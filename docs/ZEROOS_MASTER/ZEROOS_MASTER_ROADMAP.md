@@ -1,3 +1,11 @@
+### 2026-11-29 — main release current; PCI BAR mapping hardening candidate
+
+- Main Build #2058 and #2059 passed. The current docs HEAD `1902c10` has full QEMU 3/3 × 118/118 evidence, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe persistence, production desktop/network smoke, and a release asset byte-match to the production ISO. Stage 1 #479 passed on the code merge SHA `9b14e08`.
+- The current stable/versioned ISO pair is `zeroos-1902c10.iso` / `zeroos.iso`, 12,388,352 bytes, SHA-256 `6535d989211d8cd4840b658b1d26d95daaa5b3c7f8298358e336ad95c6d2383a`. It remains a legacy BIOS live ISO, not an installer.
+- Code audit identified unchecked page-span addition and missing guard-page accounting in PCI BAR MMIO mapping. Candidate branch `fix/pci-bar-span-and-window-guard-20261129` adds overflow-safe span computation, monotonic window reservation that always retains a guard page, host regression cases, and CI source wiring. Candidate acceptance is pending; do not attribute this code to main or the released ISO.
+- Next order: exact candidate source regression + PCI host test; clean native `make check`; kernel/ISO verification; QEMU 3/3 and all milestones; SMP4/NX-off/failed-IPI; AHCI/NVMe persistence; production desktop/network smoke; Stage 1; merge only after exact-head acceptance; then fresh main/release verification.
+- Remaining product gates: 600-second/four-vCPU scheduler soak; physical G560 boot and device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
 ### 2026-11-28 — PR #59 accepted and merged; post-merge release gate
 
 - PR #59 merged as `9b14e082df769a8225666a152affb4829c48894f` after exact candidate Build #2057 and Stage 1 #478 passed.

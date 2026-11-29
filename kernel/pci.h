@@ -10,10 +10,11 @@
  *    reliance on firmware bridge numbering) into a bounded table of
  *    ZEROOS_PCI_MAX_DEVICES entries. Overflow is reported, never silent.
  *  - BARs are sized with decoding disabled and restored afterwards.
- *  - pci_map_bar() maps a memory BAR uncached/NX into the kernel MMIO window
- *    (VMM_MMIO_BASE + 16 MiB .. +1 GiB, bump-allocated, never reused) which
- *    is shared by every address space, so drivers may touch registers from
- *    syscall context.
+ *  - pci_map_bar() maps a checked, page-rounded memory BAR uncached/NX into
+ *    the kernel MMIO window (VMM_MMIO_BASE + 16 MiB .. +1 GiB). Each mapping
+ *    reserves one unmapped guard page; reservations are monotonic and never
+ *    reused. The window is shared by every address space, so drivers may
+ *    touch registers from syscall context.
  *  - MSI/MSI-X messages target the BSP local APIC with fixed delivery. They
  *    are only offered when the LAPIC/IOAPIC controller is active.
  */

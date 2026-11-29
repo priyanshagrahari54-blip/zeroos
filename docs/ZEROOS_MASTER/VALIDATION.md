@@ -1,3 +1,16 @@
+## 2026-11-29 — main Build/QEMU/release verified; PCI BAR mapping candidate pending
+
+- Main Build #2058 [46099287994] on merge commit `9b14e08` and Build #2059 [46099433717] on docs HEAD `1902c10` completed SUCCESS.
+- Exact Build #2059 log: `make check` passed; Multiboot2 kernel verification passed; QEMU boot iterations 1, 2 and 3 each report all 118 milestones and no failure markers; aggregate reports `boot_test: PASS - 3/3 boots reached every milestone`.
+- Build #2059 also completed SMP4, NX-disabled, failed-IPI recovery, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Release log reports stable ISO matches the boot-tested production ISO at SHA-256 `6535d989211d8cd4840b658b1d26d95daaa5b3c7f8298358e336ad95c6d2383a`.
+- Release API confirms `zeroos-1902c10.iso` and `zeroos.iso` are 12,388,352 bytes and have the same SHA-256. Legacy BIOS El Torito live image; no standalone installer. Optional pycdlib cross-check skipped; required ISO checks passed.
+- Stage 1 Scheduler #479 [46099287963] passed on code merge `9b14e08`. No later docs-head Stage 1 pass is claimed.
+- Candidate PCI change: `pci_bar_mapping_span()` rejects BAR base+size overflow and page-rounded physical-span overflow; `pci_bar_window_advance()` reserves mapped pages plus a guard page and rejects exhausted/out-of-window cursors. Host test `tests/pci_bar_test.c` is wired into `make check`; `tools/test_pci_bar_mapping.py` checks production wiring before tool installation. Exact candidate CI is pending.
+- Branch-protection endpoint returned 403; repository rulesets query returned `[]`. Protection state is unverified through this integration.
+- Still open: 600-second/four-vCPU soak; physical G560/device/power-loss certification; ACPI S5; standalone installer/recovery; physical desktop input/display; PR #6 pipe semantics. No completion-percentage increase.
+
+---
+
 ## 2026-11-28 — PR #59 merged; post-merge main gate pending
 
 - Exact candidate PR Build #2057 [45930038783] passed source regressions, native x86-64 build, reproducible `make check`, kernel/ISO verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe persistence and production ISO/smoke. Build #2056 [45930033962] also passed on the same PR head.

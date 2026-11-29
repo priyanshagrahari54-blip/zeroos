@@ -1,7 +1,22 @@
+> 2026-11-29 verified update: Main Build #2058 (run 46099287994) and #2059 (run 46099433717) passed. Build #2059 on `1902c10` passed `make check`, kernel/ISO verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production desktop/network smoke, and release verification. Stage 1 #479 passed on merge SHA `9b14e08`. Stable/versioned ISO pair `zeroos-1902c10.iso` / `zeroos.iso`: 12,388,352 bytes, identical SHA-256 `6535d989211d8cd4840b658b1d26d95daaa5b3c7f8298358e336ad95c6d2383a`.
+
+Version: 5.12
+Updated: 2026-11-29
+
+## Current execution gate
+
+- Current main docs HEAD: `1902c10a95cc044bf540f71da1909ab2daf450f7`; code-bearing main: `9b14e082df769a8225666a152affb4829c48894f`.
+- P0 main build/QEMU/release freshness is closed for `1902c10`. Main Build #2059 log explicitly records 3/3 boots with 118/118 milestones each and stable ISO SHA equality.
+- New candidate: PCI BAR mapping span/guard-page hardening on branch `fix/pci-bar-span-and-window-guard-20261129`; source regression, host arithmetic test, and full candidate CI are pending. Do not merge before exact-head Build/QEMU/storage/production and Stage 1 pass.
+- Branch protection is not verifiable through this integration (protection endpoint 403; no rulesets returned). Verify manually in repository Settings.
+- Preserve Stage 0–10 requirements. Do not increase implementation estimate for CI, docs, or test-only work.
+
+---
+
 > 2026-11-28 verified update: PR #59 merged as `9b14e082df769a8225666a152affb4829c48894f` after candidate Build #2057 and Stage 1 #478 passed. Candidate QEMU: 3/3 × 118/118; SMP4, NX-off, failed-IPI, storage persistence, production ISO and smoke passed. Post-merge main Build #2058 and Stage 1 #479 were running; stable release still targets `04732d7`. Main branch metadata reports unprotected; manual protection setup remains a release-integrity action.
 
-Version: 5.11
-Updated: 2026-11-28
+Version: 5.12
+Updated: 2026-11-29
 
 ## Current execution gate
 
