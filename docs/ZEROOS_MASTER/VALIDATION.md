@@ -1,3 +1,15 @@
+## 2026-11-29 — main PCI MMIO fix boot/release verified; BAR sizing candidate pending
+
+- Main Build #2063 [run 46221448261] on `dd0084bc41dd17aef4709663a312970942ceb162`: SUCCESS. Source regressions, native x86-64 build, reproducible `make check`, kernel image/ISO checks, QEMU boot, scheduler fault diagnostics, storage persistence, production ISO/smoke, artifact retention and GitHub release publication all completed successfully.
+- Exact QEMU log: iterations 1, 2 and 3 each report all 118 required milestones with no failure markers; aggregate `boot_test: PASS - 3/3 boots reached every milestone`. SMP4, NX-disabled and failed-IPI recovery steps passed.
+- Storage persistence certification (q35 AHCI + NVMe, two boots) passed. Production boot smoke and desktop/network smoke passed. Stage 1 Scheduler #484 [run 46221448273] passed on the same main SHA.
+- Stable/versioned release assets `zeroos-dd0084b.iso` and `zeroos.iso` are each 12,388,352 bytes with identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. Required ISO 9660/El Torito checks passed; one optional verifier warning remains.
+- Candidate branch `fix/pci-bar-type-decode-20261129`: type-aware PCI memory BAR sizing; reject reserved type 11 and 64-bit BAR lacking an upper slot; probe both 64-bit dwords before reading either mask; decode below-1-MiB type 01 with a 20-bit address mask; reject non-power-of-two, misaligned, and overflowing spans. `tests/pci_bar_test.c` adds host cases and `tools/test_pci_bar_mapping.py` enforces production probe ordering. Exact candidate Build/QEMU/Stage 1 are pending.
+- Branch-protection endpoint is inaccessible (HTTP 403); protection state is unverified, not asserted disabled.
+- Still open: 600-second/four-vCPU soak; physical G560/device/power-loss certification; ACPI S5; standalone installer/recovery; physical desktop input/display; PR #6 pipe semantics. No completion-percentage increase.
+
+---
+
 ## 2026-11-29 — main Build/QEMU/release verified; PCI BAR mapping candidate pending
 
 - Main Build #2058 [46099287994] on merge commit `9b14e08` and Build #2059 [46099433717] on docs HEAD `1902c10` completed SUCCESS.

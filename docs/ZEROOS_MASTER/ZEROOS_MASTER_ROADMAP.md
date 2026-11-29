@@ -1,3 +1,12 @@
+### 2026-11-29 — main PCI MMIO mapping verified; BAR sizing follow-up
+
+- Main commit `dd0084b` passed Build #2063 and Stage 1 #484. Build #2063 verified QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and stable release publication.
+- Stable/versioned assets `zeroos-dd0084b.iso` / `zeroos.iso` are byte-identical at 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. Legacy BIOS El Torito live image; no disk installer.
+- Follow-up PCI review found reserved memory BAR type 11 treated as 32-bit, an orphan 64-bit BAR accepted without its high dword, 64-bit BAR halves probed separately, and type-01 below-1-MiB BARs decoded with the wrong address width.
+- Candidate `fix/pci-bar-type-decode-20261129` adds type-aware decode and pair probing, validates power-of-two size, base alignment and end-range, and adds host/source regressions. Do not merge until exact-head Build/QEMU/storage/production and Stage 1 pass.
+- Next order: candidate source regression + PCI host test; native `make check`; kernel/ISO verification; QEMU 3/3/all milestones; SMP4/NX-off/failed-IPI; AHCI/NVMe persistence; production desktop/network smoke; Stage 1; merge only after all exact-head checks; then fresh main/release verification.
+- Remaining product gates: 600-second/four-vCPU scheduler soak; physical G560 boot and device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
 ### 2026-11-29 — main release current; PCI BAR mapping hardening candidate
 
 - Main Build #2058 and #2059 passed. The current docs HEAD `1902c10` has full QEMU 3/3 × 118/118 evidence, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe persistence, production desktop/network smoke, and a release asset byte-match to the production ISO. Stage 1 #479 passed on the code merge SHA `9b14e08`.

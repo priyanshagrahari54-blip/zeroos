@@ -13,10 +13,45 @@ static unsigned failures;
     } \
 } while (0)
 
+static void test_memory_bar_decode(void) {
+    uint64_t base=0,size=0;
+    int is_64=0;
+
+    CHECK(pci_bar_decode_memory(0x80000000U,0xfffff000U,0,0,0,
+                                &base,&size,&is_64)==0);
+    CHECK(base==0x80000000ULL && size==0x1000ULL && is_64==0);
+
+    CHECK(pci_bar_decode_memory(0x00080002U,0x000ff002U,0,0,0,
+                                &base,&size,&is_64)==0);
+    CHECK(base==0x00080000ULL && size==0x1000ULL && is_64==0);
+
+    CHECK(pci_bar_decode_memory(0x34566004U,0xffffe004U,0x12U,0xffffffffU,1,
+                                &base,&size,&is_64)==0);
+    CHECK(base==0x1234566000ULL && size==0x2000ULL && is_64==1);
+
+    base=0x11ULL; size=0x22ULL; is_64=7;
+    CHECK(pci_bar_decode_memory(0x80000006U,0xfffff006U,0,0,0,
+                                &base,&size,&is_64)!=0);
+    CHECK(base==0x11ULL && size==0x22ULL && is_64==7);
+
+    CHECK(pci_bar_decode_memory(0x34566004U,0xffffe004U,0x12U,0xffffffffU,0,
+                                &base,&size,&is_64)!=0);
+    CHECK(pci_bar_decode_memory(0x00180002U,0x000ff002U,0,0,0,
+                                &base,&size,&is_64)!=0);
+    CHECK(pci_bar_decode_memory(0x80000000U,0xffffd000U,0,0,0,
+                                &base,&size,&is_64)!=0);
+    CHECK(pci_bar_decode_memory(0x80001000U,0xffffe000U,0,0,0,
+                                &base,&size,&is_64)!=0);
+    CHECK(pci_bar_decode_memory(0xffffe004U,0xffffe004U,0xffffffffU,
+                                0xffffffffU,1,&base,&size,&is_64)!=0);
+}
+
 int main(void) {
     const uint64_t page=4096ULL;
     const uint64_t max_address=~(uint64_t)0;
     uint64_t aligned=0,offset=0,pages=0,next=0;
+
+    test_memory_bar_decode();
 
     CHECK(pci_bar_mapping_span(0xfee00003ULL,0x2000ULL,0,page,
                                &aligned,&offset,&pages)==0);

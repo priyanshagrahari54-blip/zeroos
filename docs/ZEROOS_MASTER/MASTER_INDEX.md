@@ -1,3 +1,17 @@
+> 2026-11-29 verified main snapshot: `dd0084bc41dd17aef4709663a312970942ceb162`. Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Build #2063: QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke, release publication. Stable/versioned pair `zeroos-dd0084b.iso` / `zeroos.iso`, 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+
+Version: 5.13
+Updated: 2026-11-29
+
+## Current execution gate
+
+- Main release freshness is closed for `dd0084b`; the PCI BAR span/guard-page mapping fix is included in the boot-tested and released main snapshot.
+- Candidate branch `fix/pci-bar-type-decode-20261129` addresses memory BAR type decoding and 64-bit BAR pair-probe ordering. It is not merged; exact-head source/host tests, Build/QEMU/storage/production, and Stage 1 must pass before merge.
+- Branch-protection state is unverified through the integration (HTTP 403). Verify required Build and Stage 1 protections manually in repository Settings.
+- Preserve all Stage 0–10 requirements. Do not increase implementation estimate for CI, documentation, or test-only work.
+
+---
+
 > 2026-11-29 verified update: Main Build #2058 (run 46099287994) and #2059 (run 46099433717) passed. Build #2059 on `1902c10` passed `make check`, kernel/ISO verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production desktop/network smoke, and release verification. Stage 1 #479 passed on merge SHA `9b14e08`. Stable/versioned ISO pair `zeroos-1902c10.iso` / `zeroos.iso`: 12,388,352 bytes, identical SHA-256 `6535d989211d8cd4840b658b1d26d95daaa5b3c7f8298358e336ad95c6d2383a`.
 
 Version: 5.12

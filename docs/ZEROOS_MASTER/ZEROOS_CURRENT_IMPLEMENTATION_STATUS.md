@@ -1,3 +1,16 @@
+## 2026-11-29 current main review — PCI MMIO mapping verified; BAR sizing follow-up in candidate
+
+- Latest main HEAD reviewed: `dd0084bc41dd17aef4709663a312970942ceb162` (`fix(pci): validate BAR spans and reserve MMIO guard pages`). Main Build #2063 [run 46221448261] completed SUCCESS on this exact SHA; Main Stage 1 #484 [run 46221448273] completed SUCCESS.
+- Build #2063 passed native x86-64 build, reproducible `make check`, kernel/ISO verification, QEMU 3/3 with all 118/118 required milestones per boot, SMP4, NX-disabled boot, failed-IPI recovery, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke, and release publication. QEMU log explicitly reports `boot_test: PASS - 3/3 boots reached every milestone`.
+- Required ISO 9660 and El Torito checks passed. The verifier retained one optional warning; it does not override the successful QEMU guest boots.
+- Release `zeroos-bootable` now has `zeroos-dd0084b.iso` and `zeroos.iso`, each 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. It is a legacy BIOS El Torito live ISO, not a disk installer.
+- Main includes the PCI BAR span-overflow and guard-page reservation fix. Follow-up review found BAR sizing edge cases: reserved memory type 11 was treated like 32-bit; a type-10 64-bit BAR without a high slot could be mis-decoded; the low and high halves of a 64-bit BAR were not written to all-ones together before reading masks; and type-01 below-1-MiB BARs were not decoded with their 20-bit address mask.
+- Candidate branch `fix/pci-bar-type-decode-20261129` adds type-aware memory BAR decoding, validates power-of-two size/base alignment/range, probes both halves of a 64-bit BAR as a pair, rejects reserved/orphan encodings, and handles the valid 20-bit form. Host regression cases and the existing CI source-contract test are updated. Candidate Build/QEMU/Stage 1 have not yet run; do not attribute this follow-up to main or the released ISO.
+- Branch-protection state remains unverified: the integration's branch-protection endpoint returns HTTP 403. Do not infer that protections are enabled or disabled; verify required Build and Stage 1 checks in repository Settings.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6). Preserve Stage 0–10 and all product requirements. No completion estimate increase for CI/docs.
+
+---
+
 ## 2026-11-29 current main review — post-merge boot/release verified; PCI BAR hardening candidate
 
 - Latest main documentation HEAD: `1902c10a95cc044bf540f71da1909ab2daf450f7`; latest code-bearing merge: `9b14e082df769a8225666a152affb4829c48894f` (PR #59).

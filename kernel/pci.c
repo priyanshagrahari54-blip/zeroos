@@ -130,31 +130,43 @@ static void pci_size_bars(struct pci_device *device) {
             }
             continue;
         }
+
         uint32_t type=(original>>1)&3U;
-        pci_config_write32(device,offset,0xffffffffU);
-        uint64_t mask=pci_config_read32(device,offset)&~0xfULL;
-        pci_config_write32(device,offset,original);
-        uint64_t base=original&~0xfULL;
-        if (type==2U && i+1U<bar_count) {
+        /* Type 11 is reserved; a 64-bit BAR without its upper slot is invalid. */
+        if (type==3U || (type==2U && i+1U>=bar_count))
+            continue;
+
+        uint32_t low_mask=0,high_original=0,high_mask=0;
+        int has_high=0;
+        if (type==2U) {
             uint8_t high_offset=(uint8_t)(offset+4U);
-            uint32_t high_original=pci_config_read32(device,high_offset);
+            high_original=pci_config_read32(device,high_offset);
+            /* Probe a 64-bit BAR as one register pair before reading either mask. */
+            pci_config_write32(device,offset,0xffffffffU);
             pci_config_write32(device,high_offset,0xffffffffU);
-            uint64_t high_mask=pci_config_read32(device,high_offset);
+            low_mask=pci_config_read32(device,offset);
+            high_mask=pci_config_read32(device,high_offset);
             pci_config_write32(device,high_offset,high_original);
-            mask|=high_mask<<32;
-            base|=(uint64_t)high_original<<32;
-            bar->is_64=1;
+            pci_config_write32(device,offset,original);
+            has_high=1;
         } else {
-            mask|=0xffffffff00000000ULL;
+            pci_config_write32(device,offset,0xffffffffU);
+            low_mask=pci_config_read32(device,offset);
+            pci_config_write32(device,offset,original);
         }
-        if (mask&~0xfULL) {
+
+        uint64_t base,size;
+        int is_64;
+        if (pci_bar_decode_memory(original,low_mask,high_original,high_mask,
+                                  has_high,&base,&size,&is_64)==0) {
             bar->base=base;
-            bar->size=~mask+1ULL;
+            bar->size=size;
+            bar->is_64=(uint8_t)is_64;
             bar->prefetchable=(uint8_t)((original>>3)&1U);
             bar->present=base!=0;
         }
-        if (bar->is_64)
-            ++i;
+        if (type==2U)
+            ++i;                    /* upper dword is not a separate BAR */
     }
     pci_config_write16(device,0x04,command);
 }
