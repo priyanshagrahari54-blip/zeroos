@@ -1,3 +1,12 @@
+### 2026-11-29 — PR #61 exact code Build/QEMU/storage/production passed
+
+- Candidate code commit `3936afdc` passed Build #2066: source regression, native x86-64, reproducible `make check` including PCI host test, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed.
+- PR Build skips GitHub release publication. Main base `dd0084b` remains the current release-verified image (12,388,352 bytes; SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`).
+- Docs head `561a1ce` had Stage 1 #488/#489 pass; Build #2068 was at `make check` after source/native build. This docs refresh requires a new exact-head Build and Stage 1 before merge.
+- Non-blocking Build #2066 cleanup warning: missing submodule URL for `.claude/worktrees/hardening-mem-safety`; job remained SUCCESS. Track this separately from OS correctness.
+- Next: finish docs-head Build; merge PR #61 only after latest exact-head Build/Stage 1 pass; then fresh main QEMU/storage/production validation and release hash verification.
+- Remaining: 600-second/four-vCPU scheduler soak; physical G560 boot/device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
 ### 2026-11-29 — PR #61 PCI BAR sizing candidate checkpoint
 
 - Main `dd0084b` is release-verified: Build #2063 and Stage 1 #484 passed; QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke passed.

@@ -1,3 +1,29 @@
+## 2026-11-29 — PR #61 exact code Build/QEMU/storage/production passed
+
+| Gate | Run / commit | Result |
+|---|---|---|
+| PCI BAR source-contract regression | Build #2066 [46222467702], `3936afdc` | PASS |
+| Native x86-64 build | Build #2066 | PASS |
+| Reproducible `make check`, including PCI host test | Build #2066 | PASS |
+| Kernel image verification | Build #2066 | PASS |
+| QEMU boot certification | Build #2066 | 3/3 × 118/118 |
+| SMP4 | Build #2066 | PASS |
+| NX-disabled boot | Build #2066 | PASS |
+| Failed-IPI recovery | Build #2066 | PASS |
+| Scheduler panic-diagnostics | Build #2066 | PASS |
+| AHCI/NVMe two-boot persistence | Build #2066 | PASS |
+| Production ISO build | Build #2066 | PASS |
+| Production desktop/network smoke | Build #2066 | PASS |
+| Stage 1 Scheduler | #486 [46222456166] / #487 [46222467703] | PASS |
+
+- Code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` is fully validated by PR Build #2066. The PR workflow skipped release publication by design; do not claim a release asset for this candidate.
+- Docs commit `561a1ce709f12ece2dfadd008ac471a3da76035d`: Stage 1 #488/#489 passed. Build #2068 [46222955254] passed source checks, tool install and native build and was running `make check` at this update. This refresh changes the docs again, so require the new exact-head Build and Stage 1 before merge.
+- Build #2066 post-job cleanup emitted a non-fatal missing submodule URL warning for `.claude/worktrees/hardening-mem-safety`; the Build conclusion remained SUCCESS. Optional ISO verifier warning remains; required ISO 9660/El Torito checks passed.
+- Main base `dd0084b` is separately release-verified by Build #2063 and Stage 1 #484. Stable ISO SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- Physical hardware, power-loss, ACPI S5, standalone installer/recovery and physical desktop input/display remain uncertified.
+
+---
+
 ## 2026-11-29 — PR #61 candidate validation checkpoint
 
 | Gate | Run / commit | Result |

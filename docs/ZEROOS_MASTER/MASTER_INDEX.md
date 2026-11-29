@@ -1,3 +1,18 @@
+> 2026-11-29 candidate exact-code validation: PR #61 code `3936afdc` passed Build #2066 [46222467702] including source regressions, native x86-64, `make check`, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed. PR Build skips release publication. Main `dd0084b` remains release-verified with SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+
+Version: 5.15
+Updated: 2026-11-29
+
+## Current execution gate
+
+- PR #61 code validation is complete on `3936afdc`; do not merge until the latest docs-head Build and Stage 1 pass.
+- Docs head `561a1ce`: Stage 1 #488/#489 passed; Build #2068 had passed source/tool/native build and was at `make check`. This refresh creates a new docs head and requires fresh exact-head checks.
+- PR workflow does not publish a GitHub release. After merge, require fresh main Build/QEMU and release asset checksum verification.
+- Branch-protection state remains unverified through the integration (HTTP 403). Verify required Build and Stage 1 protections in repository Settings.
+- Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test-only work.
+
+---
+
 > 2026-11-29 candidate checkpoint: main `dd0084b` is release-verified (Build #2063, Stage 1 #484, QEMU 3/3 × 118/118, AHCI/NVMe persistence, production smoke). Stable/versioned pair `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. PR #61 code commit `3936afdc`: source contract, native build, `make check`, kernel verification and Stage 1 #486/#487 passed; Build #2066 QEMU Boot test still in progress, later storage/production gates pending.
 
 Version: 5.14

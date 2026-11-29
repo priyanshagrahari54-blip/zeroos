@@ -1,3 +1,17 @@
+## 2026-11-29 PR #61 exact code validation — full Build/QEMU/storage/production pass
+
+- Main HEAD remains `dd0084bc41dd17aef4709663a312970942ceb162`. Main Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Main release assets `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- PR #61 code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` passed Build #2066 [46222467702]: source-contract regressions, native x86-64 build, clean reproducible `make check` (including `tests/pci_bar_test.c`), kernel image verification, QEMU 3/3 with all 118/118 milestones each, SMP4, NX-disabled, failed-IPI recovery, scheduler panic-diagnostics, AHCI/NVMe two-boot persistence, production ISO build, and desktop/network production boot smoke.
+- Stage 1 Scheduler #486 [46222456166] and #487 [46222467703] passed on the exact code commit.
+- The PR Build correctly skipped GitHub release publication because it is a pull-request event. No new stable release is claimed for PR #61.
+- Documentation commit `561a1ce709f12ece2dfadd008ac471a3da76035d` records the earlier pending snapshot. On that docs head, Stage 1 #488 [46222951386] and #489 [46222955249] passed. Docs-head Build #2068 [46222955254] had passed source checks, tool installation, and native build and was running the reproducible `make check` gate at the time of this update.
+- This docs refresh records the completed Build #2066 evidence and will trigger a fresh docs-head Build/Stage 1. Merge only after that exact latest docs head passes all gates.
+- Non-blocking CI hygiene warning in Build #2066: post-checkout cleanup emitted `No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules`. The workflow job still concluded SUCCESS; this is not a QEMU or kernel test failure, but the stale gitlink/submodule metadata should be cleaned up separately.
+- ISO verifier retained one optional warning; required ISO 9660 and El Torito checks passed. Branch-protection state remains unverified because the integration endpoint returns HTTP 403.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6). Preserve Stage 0–10 and all product requirements. No completion estimate increase for CI/docs.
+
+---
+
 ## 2026-11-29 candidate PR #61 — source/build/Stage 1 pass; QEMU still running
 
 - Main remains verified at `dd0084bc41dd17aef4709663a312970942ceb162`: Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Main Build evidence is QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and release publication.
