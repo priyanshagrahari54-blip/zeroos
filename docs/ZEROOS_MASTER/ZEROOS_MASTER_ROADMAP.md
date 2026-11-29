@@ -1,3 +1,12 @@
+### 2026-11-29 — PR #61 PCI BAR sizing candidate checkpoint
+
+- Main `dd0084b` is release-verified: Build #2063 and Stage 1 #484 passed; QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke passed.
+- Stable/versioned ISO pair `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- PR #61 commit `3936afdc` corrects PCI memory BAR type decoding and 64-bit pair probing. Source-contract, native build, `make check` including PCI host vectors, kernel verification, and Stage 1 #486/#487 passed.
+- Build #2066 QEMU Boot test remains in progress at this checkpoint; do not merge or claim candidate boot/storage/production acceptance yet.
+- Next: finish exact-head QEMU 3/3/all milestones; SMP4/NX-off/failed-IPI; scheduler panic diagnostics; AHCI/NVMe persistence; production ISO and desktop/network smoke. Then refresh docs on the final PR head, rerun exact-head Build/Stage 1, and merge only after every gate passes.
+- Remaining: 600-second/four-vCPU scheduler soak; physical G560 boot/device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
 ### 2026-11-29 — main PCI MMIO mapping verified; BAR sizing follow-up
 
 - Main commit `dd0084b` passed Build #2063 and Stage 1 #484. Build #2063 verified QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and stable release publication.

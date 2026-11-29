@@ -1,3 +1,25 @@
+## 2026-11-29 — PR #61 candidate validation checkpoint
+
+| Gate | Run / commit | Result |
+|---|---|---|
+| Source PCI BAR span + decode contract | Build #2066 [46222467702], `3936afdc` | PASS |
+| Native x86-64 build | Build #2066 | PASS |
+| Reproducible `make check` including PCI host test | Build #2066 | PASS |
+| Kernel image verification | Build #2066 | PASS |
+| Stage 1 Scheduler | #486 [46222456166], #487 [46222467703] | PASS |
+| QEMU 3-boot milestone gate | Build #2066 | IN PROGRESS at snapshot |
+| SMP4 / NX-disabled / failed-IPI | Build #2066 | Pending Boot test |
+| Scheduler panic diagnostics | Build #2066 | Pending |
+| AHCI/NVMe two-boot persistence | Build #2066 | Pending |
+| Production ISO / desktop-network smoke | Build #2066 | Pending |
+| Stable release publication | Build #2066 | Pending |
+
+- Main base `dd0084bc41dd17aef4709663a312970942ceb162` is already release-verified by Build #2063 [46221448261] and Stage 1 #484 [46221448273]. Main QEMU: 3/3 × 118/118; stable/versioned ISO SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- Candidate PR #61 code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` has source regression, native build, `make check`, kernel verification and Stage 1 passing. The QEMU Boot test is not complete in this snapshot; no candidate boot/storage/release acceptance is claimed.
+- Branch-protection state is unverified (HTTP 403 from the integration). Physical hardware, power-loss, ACPI S5, standalone installer and physical desktop I/O remain separate certifications.
+
+---
+
 ## 2026-11-29 — main PCI MMIO fix boot/release verified; BAR sizing candidate pending
 
 - Main Build #2063 [run 46221448261] on `dd0084bc41dd17aef4709663a312970942ceb162`: SUCCESS. Source regressions, native x86-64 build, reproducible `make check`, kernel image/ISO checks, QEMU boot, scheduler fault diagnostics, storage persistence, production ISO/smoke, artifact retention and GitHub release publication all completed successfully.

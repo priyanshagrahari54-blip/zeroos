@@ -1,3 +1,16 @@
+## 2026-11-29 candidate PR #61 — source/build/Stage 1 pass; QEMU still running
+
+- Main remains verified at `dd0084bc41dd17aef4709663a312970942ceb162`: Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Main Build evidence is QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and release publication.
+- Stable/versioned main assets `zeroos-dd0084b.iso` and `zeroos.iso` are 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. Legacy BIOS El Torito live ISO; no disk installer.
+- PR #61 code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` adds type-aware PCI memory BAR decoding, correct below-1-MiB 20-bit handling, reserved/orphan type rejection, 64-bit paired probing, and power-of-two/alignment/range validation. Host vectors and source-contract ordering checks are included.
+- Exact-head candidate source-contract step passed in Build #2066 [46222467702]. Native x86-64 build, reproducible `make check` (including `tests/pci_bar_test.c`), and kernel image verification also passed. Stage 1 Scheduler #486 [46222456166] and #487 [46222467703] passed on the exact code commit.
+- Build #2066's QEMU Boot test was still in progress at this documentation snapshot. SMP4/NX-off/failed-IPI, scheduler diagnostics, storage persistence, production ISO/smoke and release checks are not yet credited for PR #61. Build #2065 [46222456215] push run was pending; PR Build #2066 is the active full gate.
+- Do not merge PR #61 until exact-head QEMU 3/3/all milestones, SMP4, NX-off, failed-IPI, storage persistence, production smoke and Stage 1 are all verified. If a docs-only commit changes the PR head, require the docs-head workflow gate as well.
+- Branch-protection state remains unverified because the integration's branch-protection endpoint returns HTTP 403; do not infer enabled or disabled.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6). Preserve Stage 0–10 and all product requirements. No completion estimate increase for CI/docs.
+
+---
+
 ## 2026-11-29 current main review — PCI MMIO mapping verified; BAR sizing follow-up in candidate
 
 - Latest main HEAD reviewed: `dd0084bc41dd17aef4709663a312970942ceb162` (`fix(pci): validate BAR spans and reserve MMIO guard pages`). Main Build #2063 [run 46221448261] completed SUCCESS on this exact SHA; Main Stage 1 #484 [run 46221448273] completed SUCCESS.
