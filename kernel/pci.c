@@ -1,4 +1,5 @@
 #include "pci.h"
+#include "pci_bar_math.h"
 #include "apic.h"
 #include "cpu.h"
 #include "kstring.h"
@@ -254,24 +255,25 @@ void pci_enable_device(struct pci_device *device, int disable_intx) {
 }
 
 uint64_t pci_map_bar(struct pci_device *device, uint32_t index, uint64_t length) {
-    if (index>=6U)
+    if (!device || index>=6U)
         return 0;
     struct pci_bar *bar=&device->bars[index];
     if (!bar->present || bar->is_io || bar->size==0)
         return 0;
-    if (length==0 || length>bar->size)
-        length=bar->size;
-    uint64_t offset=bar->base&(VMM_PAGE_SIZE-1ULL);
-    uint64_t physical=bar->base-offset;
-    uint64_t pages=(length+offset+VMM_PAGE_SIZE-1ULL)/VMM_PAGE_SIZE;
+
+    uint64_t physical,offset,pages;
+    if (pci_bar_mapping_span(bar->base,bar->size,length,VMM_PAGE_SIZE,
+                             &physical,&offset,&pages)!=0)
+        return 0;
 
     uint64_t flags=spin_lock_irqsave(&pci_lock);
-    uint64_t va=pci_mmio_next;
-    if (pages>(PCI_MMIO_WINDOW_LIMIT-va)/VMM_PAGE_SIZE) {
+    uint64_t va=pci_mmio_next,next;
+    if (pci_bar_window_advance(va,PCI_MMIO_WINDOW_LIMIT,pages,
+                               VMM_PAGE_SIZE,&next)!=0) {
         spin_unlock_irqrestore(&pci_lock,flags);
         return 0;
     }
-    pci_mmio_next+=pages*VMM_PAGE_SIZE+VMM_PAGE_SIZE;   /* guard page */
+    pci_mmio_next=next;
     spin_unlock_irqrestore(&pci_lock,flags);
 
     for (uint64_t i=0; i<pages; ++i) {

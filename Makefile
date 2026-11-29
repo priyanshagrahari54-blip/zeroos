@@ -181,6 +181,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/dhcp-client-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/dma_test.c kernel/dma.c -o $(BUILD)/dma-test
 	$(BUILD)/dma-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/pci_bar_test.c -o $(BUILD)/pci-bar-test
+	$(BUILD)/pci-bar-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/dns_core_test.c kernel/dns_core.c -o $(BUILD)/dns-core-test
 	$(BUILD)/dns-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_l2_test.c kernel/net_l2.c -o $(BUILD)/net-l2-test

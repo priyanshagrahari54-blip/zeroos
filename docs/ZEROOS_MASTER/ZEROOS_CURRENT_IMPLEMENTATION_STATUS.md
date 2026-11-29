@@ -1,3 +1,16 @@
+## 2026-11-29 current main review — post-merge boot/release verified; PCI BAR hardening candidate
+
+- Latest main documentation HEAD: `1902c10a95cc044bf540f71da1909ab2daf450f7`; latest code-bearing merge: `9b14e082df769a8225666a152affb4829c48894f` (PR #59).
+- Main Build #2058 [run 46099287994] passed on the merge SHA. Main Build #2059 [run 46099433717] passed on the current documentation HEAD: native x86-64 build, clean reproducible `make check`, kernel/Multiboot2 verification, ISO verification, QEMU 3/3 with 118/118 milestones per boot, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke, and release publication.
+- Main Stage 1 Scheduler #479 [run 46099287963] passed on the merge SHA. No separate Stage 1 pass on documentation-only HEAD `1902c10` is asserted in this snapshot.
+- Release tag `zeroos-bootable` was updated 2026-11-28. `zeroos-1902c10.iso` and `zeroos.iso` are both 12,388,352 bytes; the release API reports identical SHA-256 `6535d989211d8cd4840b658b1d26d95daaa5b3c7f8298358e336ad95c6d2383a`. The image is a legacy BIOS El Torito live ISO, not a disk installer. Optional pycdlib cross-check was skipped; required ISO 9660/El Torito checks passed.
+- Code review found two related PCI MMIO mapping defects in `pci_map_bar()`: page-count arithmetic could wrap for a large BAR/length, and the window-capacity check did not include the guard page that the allocator then advanced over. A near-full allocation could move `pci_mmio_next` beyond the limit, making a later unsigned `limit-next` calculation underflow.
+- Candidate branch `fix/pci-bar-span-and-window-guard-20261129` adds checked BAR span arithmetic, a guard-page-aware monotonic-window reservation helper, a null-device check, host regression tests, a source-contract regression, and CI wiring. Candidate Build/QEMU/Stage 1 are pending; this is not merged and no new boot pass is claimed for the fix.
+- Branch-protection read returned HTTP 403 and the repository rulesets endpoint returned an empty list. Branch protection therefore remains unverified through this integration; verify required Build and Stage 1 protections in repository Settings rather than assuming they are enabled.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe-semantics review (PR #6). Preserve Stage 0–10; no completion estimate increase for CI/docs.
+
+---
+
 ## 2026-11-28 current verification — PR #59 merged; post-merge main checks pending
 
 - Main merged PR #59 as `9b14e082df769a8225666a152affb4829c48894f`. It adds block request single-submit ownership, exact pool-slot validation, immutable DMA segment metadata after submit, and prevention of premature recycling while queued/in-flight.
