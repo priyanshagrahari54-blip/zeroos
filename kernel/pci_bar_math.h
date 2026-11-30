@@ -68,4 +68,61 @@ static inline int pci_bar_window_advance(uint64_t next, uint64_t limit,
     return 0;
 }
 
+/*
+ * Decode a probed PCI memory BAR. Type 00 is 32-bit, type 01 is the
+ * below-1-MiB 20-bit form, type 10 is a 64-bit pair, and type 11 is reserved.
+ * The caller must write both halves of a 64-bit BAR before reading either
+ * mask. Outputs are left untouched for malformed or unsupported encodings.
+ */
+static inline int pci_bar_decode_memory(uint32_t original_low,
+                                         uint32_t mask_low_raw,
+                                         uint32_t original_high,
+                                         uint32_t mask_high_raw,
+                                         int has_high,
+                                         uint64_t *base_out,
+                                         uint64_t *size_out,
+                                         int *is_64_out) {
+    const uint64_t max_address=~(uint64_t)0;
+    uint32_t type=(original_low>>1)&3U;
+    uint64_t base,mask,size;
+
+    if (!base_out || !size_out || !is_64_out)
+        return -1;
+
+    switch (type) {
+    case 0U:
+        base=(uint64_t)(original_low&0xfffffff0U);
+        mask=0xffffffff00000000ULL|
+             (uint64_t)(mask_low_raw&0xfffffff0U);
+        break;
+    case 1U:
+        if (original_low&0xfff00000U)
+            return -1;
+        base=(uint64_t)(original_low&0x000ffff0U);
+        mask=0xfffffffffff00000ULL|
+             (uint64_t)(mask_low_raw&0x000ffff0U);
+        break;
+    case 2U:
+        if (!has_high)
+            return -1;
+        base=((uint64_t)original_high<<32)|
+             (uint64_t)(original_low&0xfffffff0U);
+        mask=((uint64_t)mask_high_raw<<32)|
+             (uint64_t)(mask_low_raw&0xfffffff0U);
+        break;
+    default:
+        return -1;
+    }
+
+    size=~mask+1ULL;
+    if (!size || (size&(size-1ULL)) || (base&(size-1ULL)) ||
+        base>max_address-size)
+        return -1;
+
+    *base_out=base;
+    *size_out=size;
+    *is_64_out=(type==2U);
+    return 0;
+}
+
 #endif

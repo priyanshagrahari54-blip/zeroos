@@ -70,8 +70,19 @@ assert "length+offset+VMM_PAGE_SIZE-1ULL" not in mapping
 assert "pages>=available" in header
 assert "reserved_pages=pages+1ULL" in header
 assert "guard page" in pci_header.lower()
-assert "pci_bar_mapping_span" in runtime_test
-assert "pci_bar_window_advance" in runtime_test
+sizing = function_body(pci, "static void pci_size_bars(")
+assert "pci_bar_decode_memory(" in sizing
+assert "type==3U || (type==2U && i+1U>=bar_count)" in sizing
+pair_probe = sizing[sizing.index("if (type==2U) {"):]
+pair_writes = pair_probe.index("pci_config_write32(device,offset,0xffffffffU);")
+pair_high_writes = pair_probe.index("pci_config_write32(device,high_offset,0xffffffffU);")
+pair_low_read = pair_probe.index("low_mask=pci_config_read32(device,offset);")
+pair_high_read = pair_probe.index("high_mask=pci_config_read32(device,high_offset);")
+assert pair_writes < pair_high_writes < pair_low_read < pair_high_read
+assert "case 1U:" in header and "case 2U:" in header and "default:" in header
+assert "(size&(size-1ULL))" in header
+assert "base>max_address-size" in header
+assert "pci_bar_decode_memory" in runtime_test
 assert "tests/pci_bar_test.c" in makefile
 assert "pci-bar-test" in makefile
 

@@ -1,3 +1,43 @@
+## 2026-11-29 PR #61 exact code validation — full Build/QEMU/storage/production pass
+
+- Main HEAD remains `dd0084bc41dd17aef4709663a312970942ceb162`. Main Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Main release assets `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- PR #61 code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` passed Build #2066 [46222467702]: source-contract regressions, native x86-64 build, clean reproducible `make check` (including `tests/pci_bar_test.c`), kernel image verification, QEMU 3/3 with all 118/118 milestones each, SMP4, NX-disabled, failed-IPI recovery, scheduler panic-diagnostics, AHCI/NVMe two-boot persistence, production ISO build, and desktop/network production boot smoke.
+- Stage 1 Scheduler #486 [46222456166] and #487 [46222467703] passed on the exact code commit.
+- The PR Build correctly skipped GitHub release publication because it is a pull-request event. No new stable release is claimed for PR #61.
+- Documentation commit `561a1ce709f12ece2dfadd008ac471a3da76035d` records the earlier pending snapshot. On that docs head, Stage 1 #488 [46222951386] and #489 [46222955249] passed. Docs-head Build #2068 [46222955254] had passed source checks, tool installation, and native build and was running the reproducible `make check` gate at the time of this update.
+- This docs refresh records the completed Build #2066 evidence and will trigger a fresh docs-head Build/Stage 1. Merge only after that exact latest docs head passes all gates.
+- Non-blocking CI hygiene warning in Build #2066: post-checkout cleanup emitted `No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules`. The workflow job still concluded SUCCESS; this is not a QEMU or kernel test failure, but the stale gitlink/submodule metadata should be cleaned up separately.
+- ISO verifier retained one optional warning; required ISO 9660 and El Torito checks passed. Branch-protection state remains unverified because the integration endpoint returns HTTP 403.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6). Preserve Stage 0–10 and all product requirements. No completion estimate increase for CI/docs.
+
+---
+
+## 2026-11-29 candidate PR #61 — source/build/Stage 1 pass; QEMU still running
+
+- Main remains verified at `dd0084bc41dd17aef4709663a312970942ceb162`: Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Main Build evidence is QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and release publication.
+- Stable/versioned main assets `zeroos-dd0084b.iso` and `zeroos.iso` are 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. Legacy BIOS El Torito live ISO; no disk installer.
+- PR #61 code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` adds type-aware PCI memory BAR decoding, correct below-1-MiB 20-bit handling, reserved/orphan type rejection, 64-bit paired probing, and power-of-two/alignment/range validation. Host vectors and source-contract ordering checks are included.
+- Exact-head candidate source-contract step passed in Build #2066 [46222467702]. Native x86-64 build, reproducible `make check` (including `tests/pci_bar_test.c`), and kernel image verification also passed. Stage 1 Scheduler #486 [46222456166] and #487 [46222467703] passed on the exact code commit.
+- Build #2066's QEMU Boot test was still in progress at this documentation snapshot. SMP4/NX-off/failed-IPI, scheduler diagnostics, storage persistence, production ISO/smoke and release checks are not yet credited for PR #61. Build #2065 [46222456215] push run was pending; PR Build #2066 is the active full gate.
+- Do not merge PR #61 until exact-head QEMU 3/3/all milestones, SMP4, NX-off, failed-IPI, storage persistence, production smoke and Stage 1 are all verified. If a docs-only commit changes the PR head, require the docs-head workflow gate as well.
+- Branch-protection state remains unverified because the integration's branch-protection endpoint returns HTTP 403; do not infer enabled or disabled.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6). Preserve Stage 0–10 and all product requirements. No completion estimate increase for CI/docs.
+
+---
+
+## 2026-11-29 current main review — PCI MMIO mapping verified; BAR sizing follow-up in candidate
+
+- Latest main HEAD reviewed: `dd0084bc41dd17aef4709663a312970942ceb162` (`fix(pci): validate BAR spans and reserve MMIO guard pages`). Main Build #2063 [run 46221448261] completed SUCCESS on this exact SHA; Main Stage 1 #484 [run 46221448273] completed SUCCESS.
+- Build #2063 passed native x86-64 build, reproducible `make check`, kernel/ISO verification, QEMU 3/3 with all 118/118 required milestones per boot, SMP4, NX-disabled boot, failed-IPI recovery, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke, and release publication. QEMU log explicitly reports `boot_test: PASS - 3/3 boots reached every milestone`.
+- Required ISO 9660 and El Torito checks passed. The verifier retained one optional warning; it does not override the successful QEMU guest boots.
+- Release `zeroos-bootable` now has `zeroos-dd0084b.iso` and `zeroos.iso`, each 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. It is a legacy BIOS El Torito live ISO, not a disk installer.
+- Main includes the PCI BAR span-overflow and guard-page reservation fix. Follow-up review found BAR sizing edge cases: reserved memory type 11 was treated like 32-bit; a type-10 64-bit BAR without a high slot could be mis-decoded; the low and high halves of a 64-bit BAR were not written to all-ones together before reading masks; and type-01 below-1-MiB BARs were not decoded with their 20-bit address mask.
+- Candidate branch `fix/pci-bar-type-decode-20261129` adds type-aware memory BAR decoding, validates power-of-two size/base alignment/range, probes both halves of a 64-bit BAR as a pair, rejects reserved/orphan encodings, and handles the valid 20-bit form. Host regression cases and the existing CI source-contract test are updated. Candidate Build/QEMU/Stage 1 have not yet run; do not attribute this follow-up to main or the released ISO.
+- Branch-protection state remains unverified: the integration's branch-protection endpoint returns HTTP 403. Do not infer that protections are enabled or disabled; verify required Build and Stage 1 checks in repository Settings.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6). Preserve Stage 0–10 and all product requirements. No completion estimate increase for CI/docs.
+
+---
+
 ## 2026-11-29 current main review — post-merge boot/release verified; PCI BAR hardening candidate
 
 - Latest main documentation HEAD: `1902c10a95cc044bf540f71da1909ab2daf450f7`; latest code-bearing merge: `9b14e082df769a8225666a152affb4829c48894f` (PR #59).

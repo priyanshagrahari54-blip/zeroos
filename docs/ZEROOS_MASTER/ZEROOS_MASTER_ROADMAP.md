@@ -1,3 +1,30 @@
+### 2026-11-29 — PR #61 exact code Build/QEMU/storage/production passed
+
+- Candidate code commit `3936afdc` passed Build #2066: source regression, native x86-64, reproducible `make check` including PCI host test, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed.
+- PR Build skips GitHub release publication. Main base `dd0084b` remains the current release-verified image (12,388,352 bytes; SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`).
+- Docs head `561a1ce` had Stage 1 #488/#489 pass; Build #2068 was at `make check` after source/native build. This docs refresh requires a new exact-head Build and Stage 1 before merge.
+- Non-blocking Build #2066 cleanup warning: missing submodule URL for `.claude/worktrees/hardening-mem-safety`; job remained SUCCESS. Track this separately from OS correctness.
+- Next: finish docs-head Build; merge PR #61 only after latest exact-head Build/Stage 1 pass; then fresh main QEMU/storage/production validation and release hash verification.
+- Remaining: 600-second/four-vCPU scheduler soak; physical G560 boot/device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
+### 2026-11-29 — PR #61 PCI BAR sizing candidate checkpoint
+
+- Main `dd0084b` is release-verified: Build #2063 and Stage 1 #484 passed; QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke passed.
+- Stable/versioned ISO pair `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- PR #61 commit `3936afdc` corrects PCI memory BAR type decoding and 64-bit pair probing. Source-contract, native build, `make check` including PCI host vectors, kernel verification, and Stage 1 #486/#487 passed.
+- Build #2066 QEMU Boot test remains in progress at this checkpoint; do not merge or claim candidate boot/storage/production acceptance yet.
+- Next: finish exact-head QEMU 3/3/all milestones; SMP4/NX-off/failed-IPI; scheduler panic diagnostics; AHCI/NVMe persistence; production ISO and desktop/network smoke. Then refresh docs on the final PR head, rerun exact-head Build/Stage 1, and merge only after every gate passes.
+- Remaining: 600-second/four-vCPU scheduler soak; physical G560 boot/device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
+### 2026-11-29 — main PCI MMIO mapping verified; BAR sizing follow-up
+
+- Main commit `dd0084b` passed Build #2063 and Stage 1 #484. Build #2063 verified QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and stable release publication.
+- Stable/versioned assets `zeroos-dd0084b.iso` / `zeroos.iso` are byte-identical at 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. Legacy BIOS El Torito live image; no disk installer.
+- Follow-up PCI review found reserved memory BAR type 11 treated as 32-bit, an orphan 64-bit BAR accepted without its high dword, 64-bit BAR halves probed separately, and type-01 below-1-MiB BARs decoded with the wrong address width.
+- Candidate `fix/pci-bar-type-decode-20261129` adds type-aware decode and pair probing, validates power-of-two size, base alignment and end-range, and adds host/source regressions. Do not merge until exact-head Build/QEMU/storage/production and Stage 1 pass.
+- Next order: candidate source regression + PCI host test; native `make check`; kernel/ISO verification; QEMU 3/3/all milestones; SMP4/NX-off/failed-IPI; AHCI/NVMe persistence; production desktop/network smoke; Stage 1; merge only after all exact-head checks; then fresh main/release verification.
+- Remaining product gates: 600-second/four-vCPU scheduler soak; physical G560 boot and device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep implementation estimate unchanged.
+
 ### 2026-11-29 — main release current; PCI BAR mapping hardening candidate
 
 - Main Build #2058 and #2059 passed. The current docs HEAD `1902c10` has full QEMU 3/3 × 118/118 evidence, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe persistence, production desktop/network smoke, and a release asset byte-match to the production ISO. Stage 1 #479 passed on the code merge SHA `9b14e08`.

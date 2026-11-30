@@ -1,3 +1,46 @@
+> 2026-11-29 candidate exact-code validation: PR #61 code `3936afdc` passed Build #2066 [46222467702] including source regressions, native x86-64, `make check`, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed. PR Build skips release publication. Main `dd0084b` remains release-verified with SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+
+Version: 5.15
+Updated: 2026-11-29
+
+## Current execution gate
+
+- PR #61 code validation is complete on `3936afdc`; do not merge until the latest docs-head Build and Stage 1 pass.
+- Docs head `561a1ce`: Stage 1 #488/#489 passed; Build #2068 had passed source/tool/native build and was at `make check`. This refresh creates a new docs head and requires fresh exact-head checks.
+- PR workflow does not publish a GitHub release. After merge, require fresh main Build/QEMU and release asset checksum verification.
+- Branch-protection state remains unverified through the integration (HTTP 403). Verify required Build and Stage 1 protections in repository Settings.
+- Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test-only work.
+
+---
+
+> 2026-11-29 candidate checkpoint: main `dd0084b` is release-verified (Build #2063, Stage 1 #484, QEMU 3/3 × 118/118, AHCI/NVMe persistence, production smoke). Stable/versioned pair `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. PR #61 code commit `3936afdc`: source contract, native build, `make check`, kernel verification and Stage 1 #486/#487 passed; Build #2066 QEMU Boot test still in progress, later storage/production gates pending.
+
+Version: 5.14
+Updated: 2026-11-29
+
+## Current execution gate
+
+- Main release freshness is closed for `dd0084b`; do not attribute PR #61 to main or the current stable ISO.
+- PR #61 adds safe PCI memory BAR type decoding and correct 64-bit paired probing. Candidate source/build/host checks and Stage 1 pass; QEMU/storage/production acceptance is still pending.
+- Merge only after exact-head Build/QEMU/storage/production and Stage 1 pass. Branch-protection state is unverified through the integration (HTTP 403).
+- Preserve all Stage 0–10 requirements. Do not increase implementation estimate for CI, documentation, or test-only work.
+
+---
+
+> 2026-11-29 verified main snapshot: `dd0084bc41dd17aef4709663a312970942ceb162`. Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Build #2063: QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke, release publication. Stable/versioned pair `zeroos-dd0084b.iso` / `zeroos.iso`, 12,388,352 bytes, SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+
+Version: 5.13
+Updated: 2026-11-29
+
+## Current execution gate
+
+- Main release freshness is closed for `dd0084b`; the PCI BAR span/guard-page mapping fix is included in the boot-tested and released main snapshot.
+- Candidate branch `fix/pci-bar-type-decode-20261129` addresses memory BAR type decoding and 64-bit BAR pair-probe ordering. It is not merged; exact-head source/host tests, Build/QEMU/storage/production, and Stage 1 must pass before merge.
+- Branch-protection state is unverified through the integration (HTTP 403). Verify required Build and Stage 1 protections manually in repository Settings.
+- Preserve all Stage 0–10 requirements. Do not increase implementation estimate for CI, documentation, or test-only work.
+
+---
+
 > 2026-11-29 verified update: Main Build #2058 (run 46099287994) and #2059 (run 46099433717) passed. Build #2059 on `1902c10` passed `make check`, kernel/ISO verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production desktop/network smoke, and release verification. Stage 1 #479 passed on merge SHA `9b14e08`. Stable/versioned ISO pair `zeroos-1902c10.iso` / `zeroos.iso`: 12,388,352 bytes, identical SHA-256 `6535d989211d8cd4840b658b1d26d95daaa5b3c7f8298358e336ad95c6d2383a`.
 
 Version: 5.12

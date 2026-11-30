@@ -1,3 +1,63 @@
+## 2026-11-29 — PR #61 exact code Build/QEMU/storage/production passed
+
+| Gate | Run / commit | Result |
+|---|---|---|
+| PCI BAR source-contract regression | Build #2066 [46222467702], `3936afdc` | PASS |
+| Native x86-64 build | Build #2066 | PASS |
+| Reproducible `make check`, including PCI host test | Build #2066 | PASS |
+| Kernel image verification | Build #2066 | PASS |
+| QEMU boot certification | Build #2066 | 3/3 × 118/118 |
+| SMP4 | Build #2066 | PASS |
+| NX-disabled boot | Build #2066 | PASS |
+| Failed-IPI recovery | Build #2066 | PASS |
+| Scheduler panic-diagnostics | Build #2066 | PASS |
+| AHCI/NVMe two-boot persistence | Build #2066 | PASS |
+| Production ISO build | Build #2066 | PASS |
+| Production desktop/network smoke | Build #2066 | PASS |
+| Stage 1 Scheduler | #486 [46222456166] / #487 [46222467703] | PASS |
+
+- Code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` is fully validated by PR Build #2066. The PR workflow skipped release publication by design; do not claim a release asset for this candidate.
+- Docs commit `561a1ce709f12ece2dfadd008ac471a3da76035d`: Stage 1 #488/#489 passed. Build #2068 [46222955254] passed source checks, tool install and native build and was running `make check` at this update. This refresh changes the docs again, so require the new exact-head Build and Stage 1 before merge.
+- Build #2066 post-job cleanup emitted a non-fatal missing submodule URL warning for `.claude/worktrees/hardening-mem-safety`; the Build conclusion remained SUCCESS. Optional ISO verifier warning remains; required ISO 9660/El Torito checks passed.
+- Main base `dd0084b` is separately release-verified by Build #2063 and Stage 1 #484. Stable ISO SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- Physical hardware, power-loss, ACPI S5, standalone installer/recovery and physical desktop input/display remain uncertified.
+
+---
+
+## 2026-11-29 — PR #61 candidate validation checkpoint
+
+| Gate | Run / commit | Result |
+|---|---|---|
+| Source PCI BAR span + decode contract | Build #2066 [46222467702], `3936afdc` | PASS |
+| Native x86-64 build | Build #2066 | PASS |
+| Reproducible `make check` including PCI host test | Build #2066 | PASS |
+| Kernel image verification | Build #2066 | PASS |
+| Stage 1 Scheduler | #486 [46222456166], #487 [46222467703] | PASS |
+| QEMU 3-boot milestone gate | Build #2066 | IN PROGRESS at snapshot |
+| SMP4 / NX-disabled / failed-IPI | Build #2066 | Pending Boot test |
+| Scheduler panic diagnostics | Build #2066 | Pending |
+| AHCI/NVMe two-boot persistence | Build #2066 | Pending |
+| Production ISO / desktop-network smoke | Build #2066 | Pending |
+| Stable release publication | Build #2066 | Pending |
+
+- Main base `dd0084bc41dd17aef4709663a312970942ceb162` is already release-verified by Build #2063 [46221448261] and Stage 1 #484 [46221448273]. Main QEMU: 3/3 × 118/118; stable/versioned ISO SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
+- Candidate PR #61 code commit `3936afdc8b6f23f4a3360a361f62b3f43b53f249` has source regression, native build, `make check`, kernel verification and Stage 1 passing. The QEMU Boot test is not complete in this snapshot; no candidate boot/storage/release acceptance is claimed.
+- Branch-protection state is unverified (HTTP 403 from the integration). Physical hardware, power-loss, ACPI S5, standalone installer and physical desktop I/O remain separate certifications.
+
+---
+
+## 2026-11-29 — main PCI MMIO fix boot/release verified; BAR sizing candidate pending
+
+- Main Build #2063 [run 46221448261] on `dd0084bc41dd17aef4709663a312970942ceb162`: SUCCESS. Source regressions, native x86-64 build, reproducible `make check`, kernel image/ISO checks, QEMU boot, scheduler fault diagnostics, storage persistence, production ISO/smoke, artifact retention and GitHub release publication all completed successfully.
+- Exact QEMU log: iterations 1, 2 and 3 each report all 118 required milestones with no failure markers; aggregate `boot_test: PASS - 3/3 boots reached every milestone`. SMP4, NX-disabled and failed-IPI recovery steps passed.
+- Storage persistence certification (q35 AHCI + NVMe, two boots) passed. Production boot smoke and desktop/network smoke passed. Stage 1 Scheduler #484 [run 46221448273] passed on the same main SHA.
+- Stable/versioned release assets `zeroos-dd0084b.iso` and `zeroos.iso` are each 12,388,352 bytes with identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`. Required ISO 9660/El Torito checks passed; one optional verifier warning remains.
+- Candidate branch `fix/pci-bar-type-decode-20261129`: type-aware PCI memory BAR sizing; reject reserved type 11 and 64-bit BAR lacking an upper slot; probe both 64-bit dwords before reading either mask; decode below-1-MiB type 01 with a 20-bit address mask; reject non-power-of-two, misaligned, and overflowing spans. `tests/pci_bar_test.c` adds host cases and `tools/test_pci_bar_mapping.py` enforces production probe ordering. Exact candidate Build/QEMU/Stage 1 are pending.
+- Branch-protection endpoint is inaccessible (HTTP 403); protection state is unverified, not asserted disabled.
+- Still open: 600-second/four-vCPU soak; physical G560/device/power-loss certification; ACPI S5; standalone installer/recovery; physical desktop input/display; PR #6 pipe semantics. No completion-percentage increase.
+
+---
+
 ## 2026-11-29 — main Build/QEMU/release verified; PCI BAR mapping candidate pending
 
 - Main Build #2058 [46099287994] on merge commit `9b14e08` and Build #2059 [46099433717] on docs HEAD `1902c10` completed SUCCESS.
