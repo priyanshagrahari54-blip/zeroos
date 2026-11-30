@@ -1,7 +1,22 @@
+> 2026-11-30 main update: PR #61 merged as 8ffacae4eb40df4412cc9c1f113b66c935797bca after exact PR-head Build #2070 [46223270799] and Stage 1 #491 [46223270783] passed. Candidate QEMU: 3/3 boots, 118/118 milestones per boot; SMP4, NX-disabled, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke passed. Post-merge main Build/Stage 1 and a new release asset pair remain pending; the currently verified dd0084b ISO is pre-merge and must not be attributed to the new code.
+
+Version: 5.16
+Updated: 2026-11-30
+
+## Current execution gate
+
+- Main code HEAD: 8ffacae4eb40df4412cc9c1f113b66c935797bca (PR #61 squash merge). PCI memory BAR decoding now rejects reserved/orphan encodings, validates 20/32/64-bit forms and probes 64-bit pairs atomically.
+- Exact PR-head Build #2070 and Stage 1 #491 passed on 2f91cf4; these are candidate evidence, not post-merge main evidence.
+- Require fresh post-merge main Build/QEMU and Stage 1, then publish and verify the stable/versioned ISO pair and SHA-256.
+- Branch-protection state remains unverified through the integration (HTTP 403); verify required Build and Stage 1 checks in repository Settings.
+- Preserve all Stage 0–10 product requirements. No completion estimate increase for CI/docs/test-only work.
+
+---
+
 > 2026-11-29 candidate exact-code validation: PR #61 code `3936afdc` passed Build #2066 [46222467702] including source regressions, native x86-64, `make check`, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed. PR Build skips release publication. Main `dd0084b` remains release-verified with SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
 
-Version: 5.15
-Updated: 2026-11-29
+Version: 5.16
+Updated: 2026-11-30
 
 ## Current execution gate
 
