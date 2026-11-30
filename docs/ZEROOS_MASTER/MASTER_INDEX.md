@@ -15,8 +15,8 @@ Updated: 2026-11-30
 
 > 2026-11-29 candidate exact-code validation: PR #61 code `3936afdc` passed Build #2066 [46222467702] including source regressions, native x86-64, `make check`, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed. PR Build skips release publication. Main `dd0084b` remains release-verified with SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.
 
-Version: 5.16
-Updated: 2026-11-30
+Version: 5.15
+Updated: 2026-11-29
 
 ## Current execution gate
 
