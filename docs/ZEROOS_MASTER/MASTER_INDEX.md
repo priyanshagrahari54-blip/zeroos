@@ -1,10 +1,10 @@
-> Main `2f7f9e0`: Build #2097 and Stage 1 #518 passed; QEMU 3/3 × 119/119; verified stable/versioned ISO pair SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`.
+> Main `e906f6a`: PR #64 block-priority validation fix merged. Candidate Build #2103 and Stage 1 #524 passed on exact head `d8b24b5`; post-merge Stage 1 #525 passed; main Build #2104 is at QEMU Boot test and release refresh is pending.
 >
-> PR #64 block-priority guard code `b36c7e1` passed exact-head Build #2101 and Stage 1 #522 on `2a4119e`: `make check`, QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke. New milestone verifies corrupted request priority is rejected before queue indexing. PR release publication is skipped by policy.
+> Previous verified main release `zeroos-2f7f9e0.iso` / `zeroos.iso`: 12,388,352 bytes, SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. This predates PR #64.
 >
-> This docs refresh creates a new PR head and requires fresh exact-head Build/Stage 1 before merge. Main is unprotected (`protected=false`; required checks off). Preserve all Stage 0–10 requirements; no completion estimate increase.
+> Main is unprotected (`protected=false`; required checks off). Preserve Stage 0–10 and all product requirements; no completion estimate increase.
 
-Version: 5.19
+Version: 5.20
 Updated: 2026-12-01
 
 ## Current execution gate
