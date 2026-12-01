@@ -1,3 +1,13 @@
+### 2026-11-30 — PR #61 merged; post-merge release gate
+
+- PR #61 merged to main as 8ffacae4eb40df4412cc9c1f113b66c935797bca. The scoped PCI fix adds type-aware 20/32/64-bit memory BAR decoding, rejects reserved type 11 and orphaned 64-bit BARs, probes both halves of a 64-bit BAR before reading either mask, and rejects malformed size/alignment/range values.
+- Exact candidate PR head 2f91cf4 passed Build #2070 [46223270799] and Stage 1 #491 [46223270783]. Build #2070 records QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Candidate PR workflow skipped GitHub release publication. The last verified stable pair remains zeroos-dd0084b.iso / zeroos.iso (12,388,352 bytes; SHA-256 c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181), which predates the merge.
+- Immediate order: fresh main Build/QEMU on 8ffacae; fresh main Stage 1; verify production ISO; publish new stable/versioned assets; compare size, bytes and SHA-256. Do not call the new main release current before these gates pass.
+- Clean up the stale .claude/worktrees/hardening-mem-safety gitlink/submodule metadata and install/enable the optional pycdlib cross-check in CI when practical; neither warning failed the candidate Build.
+- Verify main branch protection and required Build/Stage 1 checks in repository Settings; integration access returned HTTP 403.
+- Remaining product gates: 600-second/four-vCPU scheduler soak; physical G560 boot and device/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe review (PR #6); later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements; no completion estimate increase for CI/docs.
+
 ### 2026-11-29 — PR #61 exact code Build/QEMU/storage/production passed
 
 - Candidate code commit `3936afdc` passed Build #2066: source regression, native x86-64, reproducible `make check` including PCI host test, kernel verification, QEMU 3/3 × 118/118, SMP4, NX-disabled, failed-IPI, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stage 1 #486/#487 passed.

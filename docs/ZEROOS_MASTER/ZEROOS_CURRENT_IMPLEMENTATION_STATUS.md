@@ -1,3 +1,17 @@
+## 2026-11-30 — PR #61 merged; post-merge main/release gate pending
+
+- Current main code HEAD: 8ffacae4eb40df4412cc9c1f113b66c935797bca, squash merge of PR #61. This adds type-aware PCI memory BAR sizing: valid 32-bit, below-1-MiB 20-bit and 64-bit forms are decoded separately; reserved type 11 and a 64-bit BAR without an upper slot are rejected; both dwords of a 64-bit BAR are written to all-ones before either sizing mask is read; malformed size, misaligned base and overflowing ranges are rejected without modifying outputs.
+- Exact latest PR-head evidence: Build #2070 (run 46223270799) on 2f91cf4926ccb2821c48672f13c535d57ef4fc06 completed SUCCESS. The log records QEMU iterations 1–3 each with all 118 required milestones, including 32-bit entry and long-mode markers; aggregate boot_test: PASS - 3/3 boots reached every milestone. The same job completed source-contract checks, native x86-64 build, reproducible make check (including the PCI host regression), kernel/ISO verification, SMP4, NX-disabled, failed-IPI recovery, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Stage 1 Scheduler #491 (run 46223270783) passed on the same exact PR head. Build #2069 (run 46223267746) also completed SUCCESS on that head. PR Build publication of a GitHub release was skipped by design.
+- PR #61 merged only after Build #2070 and Stage 1 #491 completed successfully. Merge commit: 8ffacae4eb40df4412cc9c1f113b66c935797bca.
+- Previous main base dd0084bc41dd17aef4709663a312970942ceb162 had Build #2063 (46221448261) and Stage 1 #484 (46221448273) pass. Its stable/versioned ISO pair zeroos-dd0084b.iso / zeroos.iso is 12,388,352 bytes, SHA-256 c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181. This is pre-merge evidence only; do not attribute the new BAR decoder to that image.
+- Post-merge main Build/QEMU, post-merge Stage 1 and a new stable/versioned ISO for 8ffacae are not yet verified in this snapshot. The old dd0084b release remains the latest verified release until those gates and asset checks pass.
+- Non-blocking candidate CI warnings: optional pycdlib independent ISO cross-check was skipped; required ISO 9660/El Torito checks passed. The successful Build job's checkout cleanup emitted a missing submodule URL for .claude/worktrees/hardening-mem-safety in .gitmodules; this is repository hygiene, not a kernel/QEMU failure.
+- Branch-protection state remains unverified through the GitHub integration (HTTP 403); do not claim enabled or disabled. Verify required Build and Stage 1 checks in repository Settings.
+- Remaining independent gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics (PR #6). Preserve all Stage 0–10 requirements. No implementation estimate increase for CI, docs or test-only work.
+
+---
+
 ## 2026-11-29 PR #61 exact code validation — full Build/QEMU/storage/production pass
 
 - Main HEAD remains `dd0084bc41dd17aef4709663a312970942ceb162`. Main Build #2063 [46221448261] and Stage 1 #484 [46221448273] passed. Main release assets `zeroos-dd0084b.iso` / `zeroos.iso`: 12,388,352 bytes, identical SHA-256 `c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181`.

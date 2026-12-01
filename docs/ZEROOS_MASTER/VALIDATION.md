@@ -1,3 +1,29 @@
+## 2026-11-30 — PR #61 merged; exact candidate validation passed; post-merge main pending
+
+| Gate | Run / commit | Result |
+|---|---|---|
+| PCI BAR source-contract regression | Build #2070 [46223270799], PR head 2f91cf4 | PASS |
+| Native x86-64 build | Build #2070 | PASS |
+| Reproducible make check, including PCI host vectors | Build #2070 | PASS |
+| Kernel image and ISO verification | Build #2070 | PASS; optional pycdlib cross-check skipped |
+| QEMU boot | Build #2070 | 3/3; 118/118 milestones per boot |
+| SMP4 / NX-disabled / failed-IPI | Build #2070 | PASS |
+| Scheduler panic diagnostics | Build #2070 | PASS |
+| AHCI/NVMe two-boot persistence | Build #2070 | PASS |
+| Production ISO and desktop/network smoke | Build #2070 | PASS |
+| Stage 1 Scheduler | #491 [46223270783] | PASS |
+| Post-merge main Build/QEMU on 8ffacae | Not yet verified | PENDING |
+| Post-merge Stage 1 on 8ffacae | Not yet verified | PENDING |
+| New stable/versioned release and SHA-256 | Not yet verified | PENDING |
+
+- PR #61 merged by squash as 8ffacae4eb40df4412cc9c1f113b66c935797bca after exact PR-head Build #2070 and Stage 1 #491 passed. The QEMU log explicitly records three successful boots with 118/118 milestones each.
+- Candidate Build #2070 did not publish a GitHub release because it was a PR workflow. The current verified release remains the pre-merge zeroos-dd0084b.iso / zeroos.iso pair (12,388,352 bytes; SHA-256 c8bc51b7ddf7035edd03ba2bcb317f152f3783bb4e310434358e0a8767c6c181).
+- The preceding main base dd0084b passed Build #2063 and Stage 1 #484; those results do not replace post-merge validation for 8ffacae.
+- Non-blocking warnings: pycdlib was unavailable for the optional independent ISO cross-check; required ISO 9660/El Torito checks passed. Checkout cleanup reported a missing .gitmodules URL for .claude/worktrees/hardening-mem-safety; the Build conclusion remained SUCCESS.
+- Do not mark the new main release current until fresh main Build/QEMU, Stage 1, production ISO, and stable/versioned asset byte/checksum verification complete.
+
+---
+
 ## 2026-11-29 — PR #61 exact code Build/QEMU/storage/production passed
 
 | Gate | Run / commit | Result |
