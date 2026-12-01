@@ -379,6 +379,31 @@ static int tb_request_lifecycle(struct block_device *disk, uint8_t *buffer) {
              "unknown operation is not misreported as a read completion");
     TB_CHECK(block_idle(disk),"invalid-op request leaves queue drained");
     klog("ZEROOS: invalid block operation rejected without statistics corruption.");
+    TB_CHECK(block_request_alloc(disk,0xffU,0)==0,
+             "allocator rejects an invalid priority");
+
+    struct block_request *bad_priority=block_request_alloc(disk,BLOCK_PRIO_NORMAL,0);
+    struct block_stats before_priority,after_priority;
+    TB_CHECK(bad_priority!=0,"invalid-priority request allocated");
+    TB_CHECK(block_idle(disk),"invalid-priority test starts with drained queue");
+    bad_priority->op=BLOCK_OP_READ;
+    bad_priority->lba=128;
+    TB_CHECK(block_request_add_buffer(bad_priority,(uint64_t)buffer,512)==0,
+             "invalid-priority request has a valid DMA buffer");
+    /* Simulate corrupted kernel-visible request metadata after allocation. */
+    bad_priority->priority=0xffU;
+    block_stats_snapshot(disk,&before_priority,0,0);
+    block_submit(disk,bad_priority);
+    int bad_priority_status=block_wait(bad_priority);
+    block_request_free(bad_priority);
+    block_stats_snapshot(disk,&after_priority,0,0);
+    TB_CHECK(bad_priority_status==-SE_INVAL,
+             "submit rejects a corrupted request priority");
+    TB_CHECK(after_priority.invalid_priorities==
+             before_priority.invalid_priorities+1ULL,
+             "invalid priority is counted without queue indexing");
+    TB_CHECK(block_idle(disk),"invalid-priority request leaves queue drained");
+    klog("ZEROOS: invalid block priority rejected before queue indexing.");
     klog("ZEROOS: block request mutation and duplicate submit rejected.");
     return 0;
 }

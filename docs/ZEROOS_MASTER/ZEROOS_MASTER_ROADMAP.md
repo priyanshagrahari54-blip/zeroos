@@ -1,11 +1,13 @@
-### 2026-12-01 — block invalid-operation statistics safety candidate
+### 2026-12-01 — main release verified; block-priority guard passed
 
-- Latest main docs commit is `7563ef9` (PR #62 merged); code-bearing main remains `8ffacae`. PR #62 exact head passed Build #2079 [46343907109] and Stage 1 #500 [46343907026]. Build #2079's log reports QEMU 3/3 with every milestone, storage persistence and production smoke. These are PR candidate results; fresh post-merge main/release evidence is not independently verified here.
-- Highest-priority scoped defect found in the block layer: `block_submit()` rejects unknown operation values, but its completion/error path indexed three-element per-operation statistics arrays with the untrusted `request->op`. This creates an out-of-bounds kernel write on malformed requests; the submit counter also misclassified invalid operations as READ.
-- Candidate branch `fix/block-invalid-op-stats-20261201` centralizes the operation enum and checked statistics-index conversion, adds an `invalid_ops` metric, prevents invalid-op array indexing, adds a host helper test, source-contract test, ramdisk runtime regression and a required QEMU milestone. Code/test/milestone tip before docs refresh: `e3e3558`. No candidate CI result is claimed yet.
-- Next: finish exact-head source regression and host test; run native build and clean `make check`; verify kernel/ISO; QEMU 3/3 including the invalid-op milestone; SMP4/NX-off/failed-IPI; scheduler diagnostics; AHCI/NVMe two-boot persistence; production ISO and desktop/network smoke; Stage 1. Merge only after every gate passes.
-- After candidate merge: fresh main Build/QEMU and Stage 1, then publish and byte/hash-verify the stable/versioned ISO. Do not attribute the prior `dd0084b` release to the PCI BAR code merged in `8ffacae`.
-- Remaining: 600-second/four-vCPU scheduler soak; physical G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics (PR #6); later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep the feature-completion estimate unchanged.
+- Main `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`: Build #2097 and Stage 1 #518 SUCCESS. Build passed native x86-64, `make check`, QEMU 3/3 × 119/119, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Stable `zeroos.iso` matches the boot-tested production ISO. Versioned/stable pair is 12,388,352 bytes each, SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. Legacy BIOS El Torito live image, not an installer.
+- PR #64 fixes adjacent block-layer request metadata safety: `block_request_alloc()` validates priority, but submit did not revalidate the kernel-visible field before queue/merge helpers indexed three scheduler arrays. Code commit `b36c7e1` adds submit-time validation, `invalid_priorities` accounting, runtime/source regressions and a required QEMU milestone.
+- Exact PR head `2a4119e` passed Build #2101 and Stage 1 #522: `make check`, QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke.
+- This follow-up docs commit requires a fresh exact-head Build/Stage 1 before merge. After merge, require fresh main Build/Stage 1 and stable ISO digest verification.
+- Main is unprotected (`protected=false`; required checks off). Enable Build and Stage 1 required checks.
+- Remaining: 600-second/four-vCPU scheduler soak, physical G560/device matrix, power-loss recovery, ACPI S5, installer/recovery, physical desktop display/input, Stage 2 pipe semantics (PR #6), then browser/media/AI/compatibility. Preserve all Stage 0–10 requirements; no completion estimate increase.
+
 
 ---
 
