@@ -358,6 +358,27 @@ static int tb_request_lifecycle(struct block_device *disk, uint8_t *buffer) {
     block_request_free(corrupt);
     TB_CHECK(corrupt_status==-SE_INVAL,
              "submit rejects segment count beyond fixed array capacity");
+
+    struct block_request *invalid=block_request_alloc(disk,BLOCK_PRIO_NORMAL,0);
+    struct block_stats before_invalid,after_invalid;
+    TB_CHECK(invalid!=0,"invalid-op request allocated");
+    TB_CHECK(block_idle(disk),"invalid-op test starts with drained queue");
+    invalid->op=0xffU;
+    invalid->lba=128;
+    block_stats_snapshot(disk,&before_invalid,0,0);
+    block_submit(disk,invalid);
+    int invalid_status=block_wait(invalid);
+    block_request_free(invalid);
+    block_stats_snapshot(disk,&after_invalid,0,0);
+    TB_CHECK(invalid_status==-SE_INVAL,"unknown block operation rejected");
+    TB_CHECK(after_invalid.invalid_ops==before_invalid.invalid_ops+1ULL,
+             "unknown operation counted without indexing per-op arrays");
+    TB_CHECK(after_invalid.submitted[BLOCK_OP_READ]==before_invalid.submitted[BLOCK_OP_READ],
+             "unknown operation is not misreported as a read submission");
+    TB_CHECK(after_invalid.completed[BLOCK_OP_READ]==before_invalid.completed[BLOCK_OP_READ],
+             "unknown operation is not misreported as a read completion");
+    TB_CHECK(block_idle(disk),"invalid-op request leaves queue drained");
+    klog("ZEROOS: invalid block operation rejected without statistics corruption.");
     klog("ZEROOS: block request mutation and duplicate submit rejected.");
     return 0;
 }
