@@ -1,12 +1,12 @@
-### 2026-12-01 — main release verified; block-priority queue-index hardening next
+### 2026-12-01 — main release verified; block-priority guard passed
 
-- Latest main `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`: Build #2097 [46566442460] and Stage 1 #518 [46566442247] both SUCCESS. Build passed native x86-64, reproducible `make check`, kernel/ISO verification, QEMU 3/3 with 119/119 milestones per boot, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
-- The release workflow reports that stable `zeroos.iso` matches the boot-tested production ISO. Versioned `zeroos-2f7f9e0.iso` and stable `zeroos.iso` are each 12,388,352 bytes, SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. This is a legacy BIOS El Torito live image, not an installer.
-- The invalid-operation statistics fix is now in main and its host test passed (9 checks, 0 failures). The next concrete block-layer defect is adjacent: allocation validates `request->priority`, but submit does not revalidate it before priority-indexed merge/queue helpers. A corrupted request priority can index outside the three-entry scheduler queue arrays.
-- Candidate branch `fix/block-priority-bounds-20261201`, code commit `b36c7e1`, adds submit-time validation, `invalid_priorities` observability, a ramdisk runtime regression, a required QEMU milestone and a source-contract CI regression. Candidate exact-head checks are pending; merge only after full Build/QEMU/storage/production and Stage 1 success.
-- Main branch is currently unprotected (`protected=false`; required checks are off). Enable Build and Stage 1 as required status checks.
-- Next order: candidate full CI; merge only on pass; post-merge main Build/Stage 1 and ISO digest verification; then 600-second/four-vCPU scheduler soak, physical G560/device matrix, power-loss recovery, ACPI S5, installer/recovery and physical desktop display/input. Stage 2 pipe semantics (PR #6) remains open; browser/media/AI/compatibility follow later.
-- Preserve all Stage 0–10 requirements and distinguish implemented code, QEMU evidence, physical-hardware certification and plans. No completion estimate increase for CI/docs/test-only work.
+- Main `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`: Build #2097 and Stage 1 #518 SUCCESS. Build passed native x86-64, `make check`, QEMU 3/3 × 119/119, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Stable `zeroos.iso` matches the boot-tested production ISO. Versioned/stable pair is 12,388,352 bytes each, SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. Legacy BIOS El Torito live image, not an installer.
+- PR #64 fixes adjacent block-layer request metadata safety: `block_request_alloc()` validates priority, but submit did not revalidate the kernel-visible field before queue/merge helpers indexed three scheduler arrays. Code commit `b36c7e1` adds submit-time validation, `invalid_priorities` accounting, runtime/source regressions and a required QEMU milestone.
+- Exact PR head `2a4119e` passed Build #2101 and Stage 1 #522: `make check`, QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke.
+- This follow-up docs commit requires a fresh exact-head Build/Stage 1 before merge. After merge, require fresh main Build/Stage 1 and stable ISO digest verification.
+- Main is unprotected (`protected=false`; required checks off). Enable Build and Stage 1 required checks.
+- Remaining: 600-second/four-vCPU scheduler soak, physical G560/device matrix, power-loss recovery, ACPI S5, installer/recovery, physical desktop display/input, Stage 2 pipe semantics (PR #6), then browser/media/AI/compatibility. Preserve all Stage 0–10 requirements; no completion estimate increase.
 
 
 ---

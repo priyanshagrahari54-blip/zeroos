@@ -1,14 +1,13 @@
-## 2026-12-01 — main release verified; block-priority hardening candidate
+## 2026-12-01 — main release verified; block-priority candidate passed
 
-- Latest main HEAD: `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`.
-- Main Build #2097 [46566442460] completed SUCCESS on this exact HEAD. It passed source regressions, native x86-64 build, clean reproducible `make check`, kernel/ISO verification, QEMU 3/3 with 119/119 required milestones per boot, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and release publication.
-- Main Stage 1 Scheduler #518 [46566442247] completed SUCCESS on the same HEAD.
-- The Build log reports `block-op-stats-test: 9 checks, 0 failures`, `boot_test: PASS - 3/3 boots reached every milestone`, and `stable release ISO matches the boot-tested production ISO`.
-- Current release assets `zeroos-2f7f9e0.iso` and `zeroos.iso` are each 12,388,352 bytes with identical SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. The image is a legacy BIOS El Torito live ISO; no disk installer is provided.
-- Review of the merged invalid-op statistics fix found an adjacent request-metadata boundary: `block_request_alloc()` validates priority, but `block_submit()` did not revalidate the public kernel-visible `request->priority` field before merge/queue helpers use it as an index into `queue_head[]` and `queue_tail[]`. A corrupted priority after allocation could cause an out-of-bounds queue access.
-- Candidate branch `fix/block-priority-bounds-20261201`, code commit `b36c7e1714b7f89150cb9886dd4d3f1df6cfec5b`, adds submit-time priority validation, an `invalid_priorities` counter/report field, a ramdisk runtime regression and required QEMU milestone, plus a source-contract regression in CI. Exact-head Build/QEMU/storage/production and Stage 1 are pending; do not merge until all pass.
-- Main branch metadata reports `protected=false` and required status checks disabled. This is a release-integrity blocker; enable required Build and Stage 1 checks in repository settings.
-- Remaining product/evidence gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics (PR #6); later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements. No implementation estimate increase for CI, docs or test-only work.
+- Main HEAD `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`: Build #2097 [46566442460] and Stage 1 #518 [46566442247] both PASS.
+- Main Build #2097 passed native x86-64, reproducible `make check`, QEMU 3/3 with 119/119 milestones per boot, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and release publication.
+- Main release assets `zeroos-2f7f9e0.iso` and `zeroos.iso`: 12,388,352 bytes each, matching SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. Build log confirms stable ISO matches the boot-tested production ISO. Legacy BIOS El Torito live image; no disk installer.
+- PR #64 code commit `b36c7e1714b7f89150cb9886dd4d3f1df6cfec5b` revalidates `request->priority` in `block_submit()` before priority-indexed merge/queue helpers, rejects corrupt values with `-SE_INVAL`, increments/reports `invalid_priorities`, and adds source/runtime regressions plus a required QEMU milestone.
+- Exact PR head `2a4119e203c436798bfcd2113b1bb00afbf20636`: Build #2101 [46569567173] and Stage 1 #522 [46569567172] both PASS. Build #2101 verified source regression, native build, `make check`, QEMU 3/3 × 120/120 milestones, SMP4, NX-disabled, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. PR event skipped GitHub Release publication.
+- This documentation-only refresh creates a new PR head; require fresh exact-head Build and Stage 1 before merging PR #64. After merge, require fresh main Build/Stage 1 and release asset digest verification.
+- Main branch is unprotected (`protected=false`; required checks off). Enable Build and Stage 1 as required status checks.
+- Remaining: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics (PR #6); later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements. No completion estimate increase.
 
 
 ---

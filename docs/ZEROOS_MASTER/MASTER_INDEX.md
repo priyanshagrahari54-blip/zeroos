@@ -1,19 +1,19 @@
-> 2026-12-01 current main: `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`. Main Build #2097 [46566442460] and Stage 1 #518 [46566442247] both passed. Build #2097 verified native x86-64, clean `make check`, QEMU 3/3 × 119/119, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stable/versioned ISO pair matches at 12,388,352 bytes and SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`.
+> Main `2f7f9e0`: Build #2097 and Stage 1 #518 passed; QEMU 3/3 × 119/119; verified stable/versioned ISO pair SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`.
 >
-> Next scoped candidate: validate `request->priority` again in `block_submit()` before queue/merge indexing. Allocation validates it, but the kernel-visible request field can be corrupted after allocation; unchecked values can index the three-entry scheduler arrays. Candidate branch `fix/block-priority-bounds-20261201`, code commit `b36c7e1`, adds a fail-closed guard, `invalid_priorities` accounting, runtime/source regressions and a required boot milestone. Exact-head CI pending; do not merge before Build/QEMU/storage/production and Stage 1 pass.
+> PR #64 block-priority guard code `b36c7e1` passed exact-head Build #2101 and Stage 1 #522 on `2a4119e`: `make check`, QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke. New milestone verifies corrupted request priority is rejected before queue indexing. PR release publication is skipped by policy.
 >
-> Main branch protection is disabled (`protected=false`, required checks off). Enable required Build and Stage 1 checks. Preserve all Stage 0–10 product requirements; no completion estimate increase for CI/docs/test work.
+> This docs refresh creates a new PR head and requires fresh exact-head Build/Stage 1 before merge. Main is unprotected (`protected=false`; required checks off). Preserve all Stage 0–10 requirements; no completion estimate increase.
 
-Version: 5.18
+Version: 5.19
 Updated: 2026-12-01
 
 ## Current execution gate
 
-- Main HEAD `2f7f9e0`: Build #2097 and Stage 1 #518 passed on the exact same commit.
-- Latest release pair is verified by the Build workflow: versioned and stable ISO match the boot-tested production ISO at SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`.
-- New block-priority bounds candidate `b36c7e1` is on `fix/block-priority-bounds-20261201`; source/runtime tests and full CI are pending.
-- Main is not branch-protected. Configure required Build and Stage 1 checks before release merges.
-- Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test-only work.
+- Main `2f7f9e0`: Build #2097 and Stage 1 #518 passed; stable ISO pair checksum verified.
+- PR #64 code `b36c7e1` passed Build #2101 and Stage 1 #522 on `2a4119e`.
+- This docs-only refresh requires fresh Build/QEMU and Stage 1 before merge.
+- Main is not branch-protected. Configure required Build and Stage 1 checks.
+- Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test work.
 
 
 ---
