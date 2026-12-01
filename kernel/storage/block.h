@@ -187,6 +187,7 @@ struct block_stats {
     uint64_t polls;
     uint64_t faults_injected;
     uint64_t invalid_ops;             /* rejected request op values */
+    uint64_t invalid_priorities;      /* rejected request priority values */
 };
 
 struct block_device {

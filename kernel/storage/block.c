@@ -850,6 +850,11 @@ void block_submit(struct block_device *device, struct block_request *request) {
     }
     uint64_t bytes=0;
     int error=0;
+    /* Revalidate kernel-visible request metadata before priority-indexed queues. */
+    if (request->priority>=BLOCK_PRIO_COUNT) {
+        ++root->stats.invalid_priorities;
+        error=-SE_INVAL;
+    }
     if (request->segment_count>BLOCK_MAX_SEGMENTS)
         error=-SE_INVAL;
     else
@@ -1073,12 +1078,12 @@ void block_report(struct block_device *device) {
          device->name,s.completed[0],s.completed[1],s.completed[2],
          s.sectors[0],s.sectors[1],s.errors[0],s.errors[1],s.errors[2],
          s.merges,s.retries,s.timeouts,s.resets,s.interrupts,s.polls);
-    klog("ZEROOS: block sched %s: avg_rd_us=%llu avg_wr_us=%llu max_rd_us=%llu max_wr_us=%llu max_q=%llu max_inflight=%llu fg=%llu norm=%llu bg=%llu aged=%llu bg_throttled=%llu pool_waits=%llu q=%u inflight=%u faults=%llu invalid_ops=%llu",
+    klog("ZEROOS: block sched %s: avg_rd_us=%llu avg_wr_us=%llu max_rd_us=%llu max_wr_us=%llu max_q=%llu max_inflight=%llu fg=%llu norm=%llu bg=%llu aged=%llu bg_throttled=%llu pool_waits=%llu q=%u inflight=%u faults=%llu invalid_ops=%llu invalid_prios=%llu",
          device->name,avg_r,avg_w,s.latency_ns_max[0]/1000ULL,
          s.latency_ns_max[1]/1000ULL,s.max_queued,s.max_inflight,
          s.dispatched_by_prio[0],s.dispatched_by_prio[1],s.dispatched_by_prio[2],
          s.aging_promotions,s.background_throttled,s.pool_waits,queued,inflight,
-         s.faults_injected,s.invalid_ops);
+         s.faults_injected,s.invalid_ops,s.invalid_priorities);
 }
 
 /* -------------------------------------------------------------- watchdog */

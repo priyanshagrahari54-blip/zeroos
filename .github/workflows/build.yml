@@ -84,6 +84,9 @@ jobs:
       - name: Verify block invalid-operation stats bounds
         run: python3 tools/test_block_op_stats_bounds.py
 
+      - name: Verify block priority bounds before queue indexing
+        run: python3 tools/test_block_priority_bounds.py
+
       - name: Verify PCI BAR span and MMIO guard-page arithmetic
         run: python3 tools/test_pci_bar_mapping.py
 
