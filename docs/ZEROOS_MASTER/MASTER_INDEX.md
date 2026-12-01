@@ -1,3 +1,23 @@
+> 2026-12-01 update: PR #62 documentation synchronization merged as `7563ef906a0282bea3ab90d0085a538c543f5573`. Exact PR head `c438205` passed Build #2079 [46343907109] (QEMU 3/3, all milestones; storage persistence and production smoke passed) and Stage 1 #500 [46343907026]. Code-bearing main remains `8ffacae`; post-merge main Build/Stage 1 and a new stable ISO were not independently verified in this run.
+>
+> New scoped storage candidate: invalid block request operations were rejected by submit but then used unchecked as indices into three-element completion/error/latency arrays during finalization. Branch `fix/block-invalid-op-stats-20261201` adds checked op-index conversion, an `invalid_ops` counter, host/source/runtime regressions and a required boot milestone. Candidate code/test/milestone tip before this documentation refresh: `e3e3558`; exact candidate CI is pending. Do not merge until all exact-head Build/QEMU/storage/production and Stage 1 gates pass.
+>
+> The latest release evidence in the previous snapshot remains the pre-PR #61 `dd0084b` ISO pair; do not claim it contains the PCI BAR fix. Preserve all Stage 0–10 product requirements. No completion estimate increase for CI/docs/test-only work.
+
+Version: 5.17
+Updated: 2026-12-01
+
+## Current execution gate
+
+- Main docs HEAD: `7563ef9`; code-bearing main: `8ffacae`.
+- PR #62 Build #2079 and Stage 1 #500 passed on exact PR head `c438205`; PR #62 is merged. These are documentation-branch results, not post-merge main release evidence.
+- New block invalid-operation accounting fix is on `fix/block-invalid-op-stats-20261201`; source, host and runtime tests are added but have not run in CI yet.
+- Require exact-head candidate Build/QEMU, storage persistence, production smoke and Stage 1 before merge. Then require fresh post-merge main Build/Stage 1 and stable/versioned ISO hash verification.
+- Branch-protection state remains unverified through the integration (HTTP 403); verify required Build and Stage 1 checks in repository Settings.
+- Preserve all Stage 0–10 product requirements. No completion estimate increase for CI/docs/test-only work.
+
+---
+
 > 2026-11-30 main update: PR #61 merged as 8ffacae4eb40df4412cc9c1f113b66c935797bca after exact PR-head Build #2070 [46223270799] and Stage 1 #491 [46223270783] passed. Candidate QEMU: 3/3 boots, 118/118 milestones per boot; SMP4, NX-disabled, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke passed. Post-merge main Build/Stage 1 and a new release asset pair remain pending; the currently verified dd0084b ISO is pre-merge and must not be attributed to the new code.
 
 Version: 5.16
