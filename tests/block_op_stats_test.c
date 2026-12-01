@@ -9,7 +9,7 @@ static unsigned failures;
     ++checks; \
     if (!(condition)) { \
         ++failures; \
-        fprintf(stderr,"FAIL %s:%d: %s\\n",__FILE__,__LINE__,#condition); \
+        fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#condition); \
     } \
 } while (0)
 
@@ -30,6 +30,6 @@ int main(void) {
     CHECK(block_op_stats_index(BLOCK_OP_READ,0)!=0);
     CHECK(BLOCK_OP_STATS_COUNT==3U);
 
-    printf("block-op-stats-test: %u checks, %u failures\\n",checks,failures);
+    printf("block-op-stats-test: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }
