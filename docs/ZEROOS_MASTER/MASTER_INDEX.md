@@ -1,20 +1,20 @@
-> 2026-12-01 update: PR #62 documentation synchronization merged as `7563ef906a0282bea3ab90d0085a538c543f5573`. Exact PR head `c438205` passed Build #2079 [46343907109] (QEMU 3/3, all milestones; storage persistence and production smoke passed) and Stage 1 #500 [46343907026]. Code-bearing main remains `8ffacae`; post-merge main Build/Stage 1 and a new stable ISO were not independently verified in this run.
+> 2026-12-01 current main: `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`. Main Build #2097 [46566442460] and Stage 1 #518 [46566442247] both passed. Build #2097 verified native x86-64, clean `make check`, QEMU 3/3 × 119/119, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. Stable/versioned ISO pair matches at 12,388,352 bytes and SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`.
 >
-> New scoped storage candidate: invalid block request operations were rejected by submit but then used unchecked as indices into three-element completion/error/latency arrays during finalization. Branch `fix/block-invalid-op-stats-20261201` adds checked op-index conversion, an `invalid_ops` counter, host/source/runtime regressions and a required boot milestone. Candidate code/test/milestone tip before this documentation refresh: `e3e3558`; exact candidate CI is pending. Do not merge until all exact-head Build/QEMU/storage/production and Stage 1 gates pass.
+> Next scoped candidate: validate `request->priority` again in `block_submit()` before queue/merge indexing. Allocation validates it, but the kernel-visible request field can be corrupted after allocation; unchecked values can index the three-entry scheduler arrays. Candidate branch `fix/block-priority-bounds-20261201`, code commit `b36c7e1`, adds a fail-closed guard, `invalid_priorities` accounting, runtime/source regressions and a required boot milestone. Exact-head CI pending; do not merge before Build/QEMU/storage/production and Stage 1 pass.
 >
-> The latest release evidence in the previous snapshot remains the pre-PR #61 `dd0084b` ISO pair; do not claim it contains the PCI BAR fix. Preserve all Stage 0–10 product requirements. No completion estimate increase for CI/docs/test-only work.
+> Main branch protection is disabled (`protected=false`, required checks off). Enable required Build and Stage 1 checks. Preserve all Stage 0–10 product requirements; no completion estimate increase for CI/docs/test work.
 
-Version: 5.17
+Version: 5.18
 Updated: 2026-12-01
 
 ## Current execution gate
 
-- Main docs HEAD: `7563ef9`; code-bearing main: `8ffacae`.
-- PR #62 Build #2079 and Stage 1 #500 passed on exact PR head `c438205`; PR #62 is merged. These are documentation-branch results, not post-merge main release evidence.
-- New block invalid-operation accounting fix is on `fix/block-invalid-op-stats-20261201`; source, host and runtime tests are added but have not run in CI yet.
-- Require exact-head candidate Build/QEMU, storage persistence, production smoke and Stage 1 before merge. Then require fresh post-merge main Build/Stage 1 and stable/versioned ISO hash verification.
-- Branch-protection state remains unverified through the integration (HTTP 403); verify required Build and Stage 1 checks in repository Settings.
-- Preserve all Stage 0–10 product requirements. No completion estimate increase for CI/docs/test-only work.
+- Main HEAD `2f7f9e0`: Build #2097 and Stage 1 #518 passed on the exact same commit.
+- Latest release pair is verified by the Build workflow: versioned and stable ISO match the boot-tested production ISO at SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`.
+- New block-priority bounds candidate `b36c7e1` is on `fix/block-priority-bounds-20261201`; source/runtime tests and full CI are pending.
+- Main is not branch-protected. Configure required Build and Stage 1 checks before release merges.
+- Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test-only work.
+
 
 ---
 
