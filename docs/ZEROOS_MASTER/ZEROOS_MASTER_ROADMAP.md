@@ -2,10 +2,10 @@
 
 - Main `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The block layer now revalidates `request->priority` while holding the root-device lock before priority-indexed queue/merge helpers. Invalid values complete with `-SE_INVAL`, increment `invalid_priorities`, and are visible in block diagnostics.
 - Exact candidate head `d8b24b5`: Build #2103 and Stage 1 #524 passed. Build #2103 includes source-contract regression, native x86-64, clean `make check`, kernel/ISO verification, QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
-- Post-merge Stage 1 #525 passed on `e906f6a`. Main Build #2104 was still at the QEMU Boot test step at this documentation checkpoint; post-merge QEMU, storage persistence, production smoke and stable ISO are not yet credited.
-- The previous stable/versioned ISO pair is still for `2f7f9e0` (12,388,352 bytes, SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`). Do not attribute PR #64 to it.
+- Post-merge Stage 1 #525 and Build #2104 passed on `e906f6a`: QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Stable/versioned assets `zeroos-e906f6a.iso` and `zeroos.iso` are byte-identical at 12,392,448 bytes, SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`. Build #2104 explicitly confirmed stable release ISO matches the boot-tested production ISO. Legacy BIOS El Torito live image; no disk installer.
 - Main branch protection is disabled. Enable required Build and Stage 1 checks.
-- Next: complete main Build #2104; verify 3/3 QEMU, all milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke; then verify stable/versioned byte equality and SHA-256. Continue scheduler soak, physical G560/device/power-loss certification, ACPI S5, installer/recovery, physical desktop input/display and PR #6 pipe semantics. Browser/media/AI/compatibility remain later. Preserve all Stage 0–10 requirements; no completion estimate increase.
+- Next: require fresh exact-head Build/QEMU and Stage 1 for this documentation PR, then merge; after merge, verify the docs-only main head remains release-current. Continue scheduler soak, physical G560/device/power-loss certification, ACPI S5, installer/recovery, physical desktop input/display and PR #6 pipe semantics. Browser/media/AI/compatibility remain later. Preserve all Stage 0–10 requirements; no completion estimate increase.
 
 ### 2026-12-01 — main release verified; block-priority guard passed
 

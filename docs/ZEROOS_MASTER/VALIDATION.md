@@ -14,12 +14,16 @@
 | PR #64 Stage 1 | #524 [46570932810] | PASS |
 | PR #64 merge | `e906f6a` | Merged |
 | Post-merge main Stage 1 | #525 [46572760667], `e906f6a` | PASS |
-| Post-merge main Build/QEMU | #2104 [46572760662], `e906f6a` | IN PROGRESS at Boot test; no final QEMU/release claim |
-| New stable/versioned ISO | Main Build #2104 | Pending post-merge Build success and digest verification |
+| Post-merge main Build/QEMU | #2104 [46572760662], `e906f6a` | PASS; QEMU 3/3 × 120/120 |
+| Post-merge Stage 1 | #525 [46572760667], `e906f6a` | PASS |
+| SMP4 / NX-off / failed-IPI / scheduler diagnostics | Build #2104 | PASS |
+| AHCI/NVMe two-boot persistence | Build #2104 | PASS |
+| Production ISO / desktop-network smoke | Build #2104 | PASS |
+| New stable/versioned ISO | `zeroos-e906f6a.iso` + `zeroos.iso` | 12,392,448 bytes each; SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8` |
 
 - The PR Build #2103 job completed successfully; its QEMU log explicitly reports three boots with all 120 required milestones per boot. The source regression checks that the invalid-priority guard precedes priority-indexed merge and queue helpers. The runtime regression mutates a valid request's priority to `0xff`, requires `-SE_INVAL`, verifies `invalid_priorities` increments, and checks the queue is drained.
 - Build #2103 emitted the non-fatal warning that optional `pycdlib` was not installed; required ISO 9660/El Torito and QEMU boot gates passed.
-- The main base release remains the pre-PR #64 image. After Build #2104, verify its QEMU/storage/production steps and compare the new versioned/stable asset digests before marking release current.
+- Build #2104's QEMU log reports three successful boots with all 120 required milestones per boot; the release step byte-compared the downloaded stable alias with the boot-tested production ISO and reported the matching SHA-256 above.
 - Main is not branch-protected (`protected=false`; required status checks off). Physical hardware, power-loss, ACPI S5, scheduler soak, installer, physical desktop and PR #6 pipe review remain open. No completion estimate increase.
 
 ---

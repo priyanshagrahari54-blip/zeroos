@@ -1,17 +1,17 @@
-> Main `e906f6a`: PR #64 block-priority validation fix merged. Candidate Build #2103 and Stage 1 #524 passed on exact head `d8b24b5`; post-merge Stage 1 #525 passed; main Build #2104 is at QEMU Boot test and release refresh is pending.
+> Main `e906f6a`: PR #64 block-priority validation fix merged. Candidate Build #2103 / Stage 1 #524 passed; post-merge main Build #2104 and Stage 1 #525 passed. QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence and production smoke passed.
 >
-> Previous verified main release `zeroos-2f7f9e0.iso` / `zeroos.iso`: 12,388,352 bytes, SHA-256 `1e16b5331f37ccfa5c9884e01f093b1c6f2f2f2c9c00a0fd704e56f824059491`. This predates PR #64.
+> Current stable/versioned ISO pair `zeroos-e906f6a.iso` / `zeroos.iso`: 12,392,448 bytes each, matching SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`.
 >
 > Main is unprotected (`protected=false`; required checks off). Preserve Stage 0–10 and all product requirements; no completion estimate increase.
 
-Version: 5.20
+Version: 5.21
 Updated: 2026-12-01
 
 ## Current execution gate
 
-- Main `2f7f9e0`: Build #2097 and Stage 1 #518 passed; stable ISO pair checksum verified.
-- PR #64 code `b36c7e1` passed Build #2101 and Stage 1 #522 on `2a4119e`.
-- This docs-only refresh requires fresh Build/QEMU and Stage 1 before merge.
+- Main `e906f6a`: PR #64 is merged; post-merge Build #2104 and Stage 1 #525 passed. QEMU 3/3 × 120/120 and stable ISO digest are verified.
+- Current stable/versioned ISO pair: `zeroos-e906f6a.iso` / `zeroos.iso`, 12,392,448 bytes, SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`.
+- This documentation follow-up still requires exact-head Build/QEMU and Stage 1 before merge.
 - Main is not branch-protected. Configure required Build and Stage 1 checks.
 - Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test work.
 
