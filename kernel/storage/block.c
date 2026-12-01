@@ -308,7 +308,11 @@ static void block_finish_one(struct block_request *request) {
 
 static void block_account_locked(struct block_device *device,
                                  struct block_request *request) {
-    uint32_t op=request->op;
+    uint32_t op;
+    if (block_op_stats_index(request->op,&op)!=0) {
+        ++device->stats.invalid_ops;
+        return;
+    }
     uint64_t latency=block_now_ns()-request->submit_ns;
     ++device->stats.completed[op];
     device->stats.sectors[op]+=request->own_sectors;
@@ -887,7 +891,9 @@ void block_submit(struct block_device *device, struct block_request *request) {
         else if (root->state==BLOCK_STATE_FAILED)
             error=-SE_IO;
     }
-    ++root->stats.submitted[request->op<=BLOCK_OP_FLUSH ? request->op : 0];
+    uint32_t op_index;
+    if (block_op_stats_index(request->op,&op_index)==0)
+        ++root->stats.submitted[op_index];
     if (error) {
         spin_unlock_irqrestore(&root->lock,flags);
         block_finalize_chain(root,request,error);
@@ -1067,12 +1073,12 @@ void block_report(struct block_device *device) {
          device->name,s.completed[0],s.completed[1],s.completed[2],
          s.sectors[0],s.sectors[1],s.errors[0],s.errors[1],s.errors[2],
          s.merges,s.retries,s.timeouts,s.resets,s.interrupts,s.polls);
-    klog("ZEROOS: block sched %s: avg_rd_us=%llu avg_wr_us=%llu max_rd_us=%llu max_wr_us=%llu max_q=%llu max_inflight=%llu fg=%llu norm=%llu bg=%llu aged=%llu bg_throttled=%llu pool_waits=%llu q=%u inflight=%u faults=%llu",
+    klog("ZEROOS: block sched %s: avg_rd_us=%llu avg_wr_us=%llu max_rd_us=%llu max_wr_us=%llu max_q=%llu max_inflight=%llu fg=%llu norm=%llu bg=%llu aged=%llu bg_throttled=%llu pool_waits=%llu q=%u inflight=%u faults=%llu invalid_ops=%llu",
          device->name,avg_r,avg_w,s.latency_ns_max[0]/1000ULL,
          s.latency_ns_max[1]/1000ULL,s.max_queued,s.max_inflight,
          s.dispatched_by_prio[0],s.dispatched_by_prio[1],s.dispatched_by_prio[2],
          s.aging_promotions,s.background_throttled,s.pool_waits,queued,inflight,
-         s.faults_injected);
+         s.faults_injected,s.invalid_ops);
 }
 
 /* -------------------------------------------------------------- watchdog */

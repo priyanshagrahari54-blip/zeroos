@@ -1,3 +1,14 @@
+### 2026-12-01 — block invalid-operation statistics safety candidate
+
+- Latest main docs commit is `7563ef9` (PR #62 merged); code-bearing main remains `8ffacae`. PR #62 exact head passed Build #2079 [46343907109] and Stage 1 #500 [46343907026]. Build #2079's log reports QEMU 3/3 with every milestone, storage persistence and production smoke. These are PR candidate results; fresh post-merge main/release evidence is not independently verified here.
+- Highest-priority scoped defect found in the block layer: `block_submit()` rejects unknown operation values, but its completion/error path indexed three-element per-operation statistics arrays with the untrusted `request->op`. This creates an out-of-bounds kernel write on malformed requests; the submit counter also misclassified invalid operations as READ.
+- Candidate branch `fix/block-invalid-op-stats-20261201` centralizes the operation enum and checked statistics-index conversion, adds an `invalid_ops` metric, prevents invalid-op array indexing, adds a host helper test, source-contract test, ramdisk runtime regression and a required QEMU milestone. Code/test/milestone tip before docs refresh: `e3e3558`. No candidate CI result is claimed yet.
+- Next: finish exact-head source regression and host test; run native build and clean `make check`; verify kernel/ISO; QEMU 3/3 including the invalid-op milestone; SMP4/NX-off/failed-IPI; scheduler diagnostics; AHCI/NVMe two-boot persistence; production ISO and desktop/network smoke; Stage 1. Merge only after every gate passes.
+- After candidate merge: fresh main Build/QEMU and Stage 1, then publish and byte/hash-verify the stable/versioned ISO. Do not attribute the prior `dd0084b` release to the PCI BAR code merged in `8ffacae`.
+- Remaining: 600-second/four-vCPU scheduler soak; physical G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics (PR #6); later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements and keep the feature-completion estimate unchanged.
+
+---
+
 ### 2026-11-30 — PR #61 merged; post-merge release gate
 
 - PR #61 merged to main as 8ffacae4eb40df4412cc9c1f113b66c935797bca. The scoped PCI fix adds type-aware 20/32/64-bit memory BAR decoding, rejects reserved type 11 and orphaned 64-bit BARs, probes both halves of a 64-bit BAR before reading either mask, and rejects malformed size/alignment/range values.

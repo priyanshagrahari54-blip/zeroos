@@ -1,3 +1,26 @@
+## 2026-12-01 — latest documentation merge and storage invalid-op candidate
+
+| Gate | Run / commit | Result |
+|---|---|---|
+| PR #62 exact-head Build | #2079 [46343907109], head `c438205` | PASS; QEMU 3/3 reached every milestone |
+| PR #62 Stage 1 Scheduler | #500 [46343907026], head `c438205` | PASS |
+| PR #62 merge | `7563ef9` | Merged; documentation-only |
+| Main code-bearing merge | `8ffacae` | PCI BAR code merged; fresh post-merge main Build/Stage 1 not independently verified here |
+| New block invalid-op host test | Candidate branch `fix/block-invalid-op-stats-20261201` | Added; not yet run |
+| New source-contract regression | Same candidate branch | Added; not yet run |
+| New runtime invalid-op test / QEMU milestone | Same candidate branch | Added; not yet run |
+| Candidate native build, `make check`, QEMU, storage and production smoke | Candidate branch | PENDING |
+| Candidate Stage 1 Scheduler | Candidate branch | PENDING |
+| New stable/versioned ISO and SHA-256 for `8ffacae` | Main release | Not verified in this run |
+
+- Build #2079's completed job log explicitly reports `boot_test: PASS - 3/3 boots reached every milestone`; scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and production boot smoke also completed successfully. The PR event skipped GitHub Release publication.
+- PR #62 changed only the four ZEROOS master documents and is merged as `7563ef9`. Its Build/Stage 1 results do not substitute for post-merge main checks on `8ffacae`.
+- Candidate root cause: invalid `request->op` is rejected by `block_submit()`, but the failure finalizer previously indexed per-operation statistics using that invalid value. Candidate fix validates the index before any statistics subscript, records `invalid_ops`, and avoids misclassifying malformed requests as READs.
+- Do not merge the candidate until the exact latest PR head passes the source regression, host test, clean native `make check`, kernel/ISO verification, QEMU 3/3 with the new milestone, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 Scheduler.
+- Physical G560/device/power-loss/ACPI certification, 600-second scheduler soak, standalone installer/recovery, physical desktop input/display and PR #6 pipe review remain separate gates.
+
+---
+
 ## 2026-11-30 — PR #61 merged; exact candidate validation passed; post-merge main pending
 
 | Gate | Run / commit | Result |

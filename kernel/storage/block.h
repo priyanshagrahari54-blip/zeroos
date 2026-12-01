@@ -4,6 +4,7 @@
 #include "../sync.h"
 #include "../ksync.h"
 #include "errno.h"
+#include "block_op_stats.h"
 
 /*
  * ZEROOS block layer.
@@ -37,12 +38,6 @@
 #define BLOCK_MAX_RETRIES 2U
 #define BLOCK_AGING_TICKS 50U
 #define BLOCK_LAT_BUCKETS 24U
-
-enum block_op {
-    BLOCK_OP_READ=0,
-    BLOCK_OP_WRITE=1,
-    BLOCK_OP_FLUSH=2
-};
 
 enum block_priority {
     BLOCK_PRIO_FOREGROUND=0,    /* synchronous user I/O, fsync, journal */
@@ -170,12 +165,12 @@ struct block_fault {
 #define BLOCK_FAULT_POWER_CUT 4U    /* simulated power loss (ramdisk) */
 
 struct block_stats {
-    uint64_t submitted[3];
-    uint64_t completed[3];
-    uint64_t sectors[3];
-    uint64_t errors[3];
-    uint64_t latency_ns_total[3];
-    uint64_t latency_ns_max[3];
+    uint64_t submitted[BLOCK_OP_STATS_COUNT];
+    uint64_t completed[BLOCK_OP_STATS_COUNT];
+    uint64_t sectors[BLOCK_OP_STATS_COUNT];
+    uint64_t errors[BLOCK_OP_STATS_COUNT];
+    uint64_t latency_ns_total[BLOCK_OP_STATS_COUNT];
+    uint64_t latency_ns_max[BLOCK_OP_STATS_COUNT];
     uint64_t latency_hist[BLOCK_LAT_BUCKETS];   /* log2(us) buckets */
     uint64_t merges;
     uint64_t retries;
@@ -191,6 +186,7 @@ struct block_stats {
     uint64_t interrupts;
     uint64_t polls;
     uint64_t faults_injected;
+    uint64_t invalid_ops;             /* rejected request op values */
 };
 
 struct block_device {
