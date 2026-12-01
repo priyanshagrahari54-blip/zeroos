@@ -4,14 +4,14 @@
 >
 > Main is unprotected (`protected=false`; required checks off). Preserve Stage 0–10 and all product requirements; no completion estimate increase.
 
-Version: 5.21
+Version: 5.22
 Updated: 2026-12-01
 
 ## Current execution gate
 
 - Main `e906f6a`: PR #64 is merged; post-merge Build #2104 and Stage 1 #525 passed. QEMU 3/3 × 120/120 and stable ISO digest are verified.
 - Current stable/versioned ISO pair: `zeroos-e906f6a.iso` / `zeroos.iso`, 12,392,448 bytes, SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`.
-- This documentation follow-up still requires exact-head Build/QEMU and Stage 1 before merge.
+- The four-document synchronization is documentation-only and does not alter kernel code or the verified `e906f6a` release; keep Build and Stage 1 required on subsequent main updates.
 - Main is not branch-protected. Configure required Build and Stage 1 checks.
 - Preserve all Stage 0–10 requirements. No completion estimate increase for CI/docs/test work.
 

@@ -5,7 +5,7 @@
 - Post-merge Stage 1 #525 and Build #2104 passed on `e906f6a`: QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
 - Stable/versioned assets `zeroos-e906f6a.iso` and `zeroos.iso` are byte-identical at 12,392,448 bytes, SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`. Build #2104 explicitly confirmed stable release ISO matches the boot-tested production ISO. Legacy BIOS El Torito live image; no disk installer.
 - Main branch protection is disabled. Enable required Build and Stage 1 checks.
-- Next: require fresh exact-head Build/QEMU and Stage 1 for this documentation PR, then merge; after merge, verify the docs-only main head remains release-current. Continue scheduler soak, physical G560/device/power-loss certification, ACPI S5, installer/recovery, physical desktop input/display and PR #6 pipe semantics. Browser/media/AI/compatibility remain later. Preserve all Stage 0–10 requirements; no completion estimate increase.
+- This follow-up changes only the four master documents; it does not alter kernel code or the verified `e906f6a` release. Keep Build and Stage 1 required for subsequent main updates. Continue scheduler soak, physical G560/device/power-loss certification, ACPI S5, installer/recovery, physical desktop input/display and PR #6 pipe semantics. Browser/media/AI/compatibility remain later. Preserve all Stage 0–10 requirements; no completion estimate increase.
 
 ### 2026-12-01 — main release verified; block-priority guard passed
 

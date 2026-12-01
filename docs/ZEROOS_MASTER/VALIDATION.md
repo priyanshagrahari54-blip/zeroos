@@ -1,4 +1,4 @@
-## 2026-12-01 — PR #64 merged; post-merge Build in progress
+## 2026-12-01 — PR #64 merged; post-merge main Build and release verified
 
 | Gate | Run / head | Result |
 |---|---|---|
