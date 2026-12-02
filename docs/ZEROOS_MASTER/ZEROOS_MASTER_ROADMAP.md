@@ -1,3 +1,12 @@
+### 2026-12-01 — block request priority validation merged
+
+- Main `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The block layer now revalidates `request->priority` while holding the root-device lock before priority-indexed queue/merge helpers. Invalid values complete with `-SE_INVAL`, increment `invalid_priorities`, and are visible in block diagnostics.
+- Exact candidate head `d8b24b5`: Build #2103 and Stage 1 #524 passed. Build #2103 includes source-contract regression, native x86-64, clean `make check`, kernel/ISO verification, QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Post-merge Stage 1 #525 and Build #2104 passed on `e906f6a`: QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.
+- Stable/versioned assets `zeroos-e906f6a.iso` and `zeroos.iso` are byte-identical at 12,392,448 bytes, SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`. Build #2104 explicitly confirmed stable release ISO matches the boot-tested production ISO. Legacy BIOS El Torito live image; no disk installer.
+- Main branch protection is disabled. Enable required Build and Stage 1 checks.
+- This follow-up changes only the four master documents; it does not alter kernel code or the verified `e906f6a` release. Keep Build and Stage 1 required for subsequent main updates. Continue scheduler soak, physical G560/device/power-loss certification, ACPI S5, installer/recovery, physical desktop input/display and PR #6 pipe semantics. Browser/media/AI/compatibility remain later. Preserve all Stage 0–10 requirements; no completion estimate increase.
+
 ### 2026-12-01 — main release verified; block-priority guard passed
 
 - Main `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`: Build #2097 and Stage 1 #518 SUCCESS. Build passed native x86-64, `make check`, QEMU 3/3 × 119/119, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke.

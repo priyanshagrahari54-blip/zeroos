@@ -1,3 +1,12 @@
+## 2026-12-01 — PR #64 merged; post-merge validation checkpoint
+
+- Main HEAD `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The scoped block-request priority fix revalidates `request->priority` under the root-device lock before any priority-indexed merge/queue helper; malformed values are rejected with `-SE_INVAL`, counted in `invalid_priorities`, and exposed in block diagnostics.
+- Exact PR head `d8b24b5504343eff30034dc6c07caf5a0d110d65`: Build #2103 [46570932872] and Stage 1 #524 [46570932810] both PASS. Build #2103 passed the source-contract regression, native x86-64 build, clean reproducible `make check`, kernel/ISO verification, QEMU 3/3 with 120/120 milestones per boot, SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. PR release publication was skipped by policy.
+- Main Stage 1 #525 [46572760667] and post-merge main Build #2104 [46572760662] both passed on `e906f6a`. Build #2104 passed clean reproducible `make check`, kernel/ISO verification, QEMU 3/3 with 120/120 milestones per boot, SMP4, NX-disabled, failed-IPI recovery, scheduler panic diagnostics, AHCI/NVMe two-boot persistence, production ISO, desktop/network smoke and release publication.
+- New release assets `zeroos-e906f6a.iso` and `zeroos.iso` are 12,392,448 bytes each with matching SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`. Build #2104 explicitly logged `stable release ISO matches the boot-tested production ISO`. This is a legacy BIOS El Torito live image, not a disk installer.
+- Main branch protection is disabled (`protected=false`, required status checks off). Enable Build and Stage 1 as required checks in repository Settings.
+- Remaining gates: 600-second/four-vCPU scheduler soak; physical Lenovo G560 boot and SATA/NVMe/NIC/USB/graphics matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics (PR #6); later browser/media/AI/compatibility. Preserve all Stage 0–10 product requirements. No completion estimate increase for CI/docs/test work.
+
 ## 2026-12-01 — main release verified; block-priority candidate passed
 
 - Main HEAD `2f7f9e0e2ff0f5d3160fe3945a8be71168e34ce8`: Build #2097 [46566442460] and Stage 1 #518 [46566442247] both PASS.
