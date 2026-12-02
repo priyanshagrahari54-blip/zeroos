@@ -214,7 +214,7 @@ int storage_selftest_gpt(void) {
     TG_CHECK(block_add_partition(disk,99,2048,64,good[0].type,0,
                                 &invalid_part)==-SE_INVAL && !invalid_part,
              "null unique GUID rejected and output cleared");
-    klog("ZEROOS: partition API rejects null GUIDs and clears output.\\n");
+    klog("ZEROOS: partition API rejects null GUIDs and clears output.\n");
 
     /* 10. registration exposes bounded, correctly offset partitions */
     tg_build(disk,good,2,entries,sector);
