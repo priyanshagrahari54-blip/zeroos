@@ -1,3 +1,5 @@
+> **2026-12-02 review:** PR #65 is merged as `b6b9857`; its Build #2111 and Stage 1 #532 passed. Main code `e906f6a` passed Build #2104 (QEMU 3/3 × 120/120, persistence, production smoke) and Stage 1 #525. Main post-doc Build #2113 / Stage 1 #534 were running at the initial review snapshot. Stable ISO remains `zeroos-e906f6a.iso` / `zeroos.iso` (12,392,448 bytes; SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`). A new unvalidated candidate branch adds null-GUID/output guards to partition registration with a GPT runtime test; do not count it as merged or boot-certified. No completion estimate change.
+
 > Main `e906f6a`: PR #64 block-priority validation fix merged. Candidate Build #2103 / Stage 1 #524 passed; post-merge main Build #2104 and Stage 1 #525 passed. QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence and production smoke passed.
 >
 > Current stable/versioned ISO pair `zeroos-e906f6a.iso` / `zeroos.iso`: 12,392,448 bytes each, matching SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`.
