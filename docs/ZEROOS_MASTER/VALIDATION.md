@@ -1,3 +1,19 @@
+## 2026-12-02 — docs PR merged; partition API guard candidate
+
+| Gate | Revision / run | Evidence |
+|---|---|---|
+| PR #65 docs | `c909890` / Build #2111 | PASS |
+| PR #65 docs | Stage 1 #532 | PASS |
+| Main code | `e906f6a` / Build #2104 | PASS; QEMU 3/3 × 120/120; storage persistence and production smoke |
+| Main code | Stage 1 #525 | PASS |
+| Main docs merge | `b6b9857` / Build #2113 | In progress at first 2026-12-02 check |
+| Main docs merge | Stage 1 #534 | In progress at first 2026-12-02 check |
+| Partition API candidate | `fix/storage-partition-api-guards-20261202` | Source, guest GPT regression, milestone added; Build/QEMU not yet run |
+
+Candidate change is intentionally narrow: `block_add_partition()` now clears optional output before validation and rejects null type/unique GUIDs before allocating a block-device slot or copying bytes. The test submits each null GUID variant with a sentinel output pointer and requires `-SE_INVAL` plus a cleared output. CI also checks guard order and milestone wiring.
+
+The stable release at this checkpoint is the `e906f6a` image, not the unvalidated partition candidate. No physical-device or interrupted-power certification is inferred from QEMU.
+
 ## 2026-12-01 — PR #64 merged; post-merge main Build and release verified
 
 | Gate | Run / head | Result |
