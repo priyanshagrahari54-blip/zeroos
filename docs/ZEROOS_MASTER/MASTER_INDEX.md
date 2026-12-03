@@ -1,3 +1,5 @@
+> 2026-12-03: Main code snapshot 9935533 is CI/QEMU/release verified by Build #1970 and Stage 1 #391; 3/3 QEMU boots × 113 milestones, storage persistence and stable ISO equality passed. New partition API GUID-pointer guard is candidate-only pending exact-head CI; do not mark merged.
+
 > Main `e906f6a`: PR #64 block-priority validation fix merged. Candidate Build #2103 / Stage 1 #524 passed; post-merge main Build #2104 and Stage 1 #525 passed. QEMU 3/3 × 120/120, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence and production smoke passed.
 >
 > Current stable/versioned ISO pair `zeroos-e906f6a.iso` / `zeroos.iso`: 12,392,448 bytes each, matching SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`.
@@ -5,7 +7,7 @@
 > Main is unprotected (`protected=false`; required checks off). Preserve Stage 0–10 and all product requirements; no completion estimate increase.
 
 Version: 5.22
-Updated: 2026-12-01
+Updated: 2026-12-03 (main Build #1970 / Stage 1 #391 verified on code snapshot 9935533; partition GUID guard candidate pending exact-head CI).
 
 ## Current execution gate
 
