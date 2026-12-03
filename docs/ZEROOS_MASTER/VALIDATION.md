@@ -1,3 +1,20 @@
+## 2026-12-03 — PR #66 candidate and merge / release gate
+
+| Gate | Commit / run | Result |
+|---|---|---|
+| PR #66 exact-head Build | `6a51b0c` / #2125 [46803353346] | PASS |
+| PR #66 source regression | Build #2125 | PASS |
+| PR #66 QEMU | Build #2125 | 3/3; 121/121 milestones each |
+| SMP4 / NX-off / failed-IPI / scheduler diagnostics | Build #2125 | PASS |
+| AHCI/NVMe persistence / production ISO / desktop-network smoke | Build #2125 | PASS |
+| PR #66 Stage 1 | #546 [46803353299] | PASS |
+| PR #66 merge | `d95c2f2` | Merged |
+| Post-merge main Build | #2136 [47025610353] | In progress at latest check |
+| Post-merge main Stage 1 | #557 [47025610384] | In progress at latest check |
+| New stable ISO / digest | `d95c2f2` | Pending post-merge Build |
+
+Build #2125's PR event skipped release publication. The current main release remains the prior `e906f6a` image until the post-merge Build publishes and verifies a fresh production ISO.
+
 ## 2026-12-02 — docs PR merged; partition API guard candidate
 
 | Gate | Revision / run | Evidence |
