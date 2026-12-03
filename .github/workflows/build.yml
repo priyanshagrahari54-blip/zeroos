@@ -87,6 +87,9 @@ jobs:
       - name: Verify block priority bounds before queue indexing
         run: python3 tools/test_block_priority_bounds.py
 
+      - name: Verify partition registration rejects null GUID pointers
+        run: python3 tools/test_block_partition_args.py
+
       - name: Verify PCI BAR span and MMIO guard-page arithmetic
         run: python3 tools/test_pci_bar_mapping.py
 
