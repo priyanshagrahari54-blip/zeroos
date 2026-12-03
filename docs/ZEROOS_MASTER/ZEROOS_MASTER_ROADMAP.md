@@ -1,3 +1,10 @@
+### 2026-12-02 — partition API argument-safety candidate
+
+- PR #65 documentation merge `b6b9857` completed after its exact-head Build #2111 and Stage 1 #532 passed.
+- Main `e906f6a` has successful Build #2104 / Stage 1 #525 evidence (QEMU 3/3, 120/120 milestones per boot, SMP and storage persistence, production ISO/smoke). Main docs-merge CI #2113 / #534 was still running at the initial review snapshot; release freshness must be rechecked after it finishes.
+- Next scoped kernel hardening: prevent null partition GUID pointers from reaching `memcpy` and prevent a stale output pointer on API failure. Candidate branch adds runtime GPT checks, source-contract regression, and boot milestone. Merge only after candidate Build/QEMU and Stage 1 succeed.
+- Release priorities remain: latest-main Build/ISO verification; then scheduler soak, physical G560/device/storage recovery, power-loss consistency and ACPI S5; installer and physical desktop certification; Stage 2 pipe review; browser/media/AI/compatibility only afterward. Preserve all Stage 0–10 product requirements; this candidate does not satisfy those later gates.
+
 ### 2026-12-01 — block request priority validation merged
 
 - Main `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The block layer now revalidates `request->priority` while holding the root-device lock before priority-indexed queue/merge helpers. Invalid values complete with `-SE_INVAL`, increment `invalid_priorities`, and are visible in block diagnostics.

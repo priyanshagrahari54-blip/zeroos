@@ -204,6 +204,18 @@ int storage_selftest_gpt(void) {
              result.primary_status==GPT_ERR_ALTERNATE,
              "primary alternate must identify final disk LBA");
 
+    /* Null GUID metadata must fail before consuming a device slot, and
+     * the optional output must be cleared rather than retain a stale pointer. */
+    struct block_device *invalid_part=disk;
+    TG_CHECK(block_add_partition(disk,99,2048,64,0,good[0].type,
+                                &invalid_part)==-SE_INVAL && !invalid_part,
+             "null type GUID rejected and output cleared");
+    invalid_part=disk;
+    TG_CHECK(block_add_partition(disk,99,2048,64,good[0].type,0,
+                                &invalid_part)==-SE_INVAL && !invalid_part,
+             "null unique GUID rejected and output cleared");
+    klog("ZEROOS: partition API rejects null GUIDs and clears output.\n");
+
     /* 10. registration exposes bounded, correctly offset partitions */
     tg_build(disk,good,2,entries,sector);
     TG_CHECK(gpt_scan(disk,&result)==0,"rescan");

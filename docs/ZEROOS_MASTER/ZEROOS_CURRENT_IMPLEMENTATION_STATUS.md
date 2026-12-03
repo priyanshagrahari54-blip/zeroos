@@ -1,3 +1,12 @@
+## 2026-12-02 — main docs merge complete; partition API guard candidate
+
+- PR #65 documentation synchronization merged as `b6b9857a507ee4c9089c910aea9e3a35348ec2b8`; its exact-head Build #2111 and Stage 1 #532 passed.
+- Main code remains `e906f6a80534c035a9ddfe1a11a94230a3840992` at the last completed code merge. Build #2104 and Stage 1 #525 passed; QEMU booted 3/3 with 120/120 required milestones per boot, including SMP4, NX-disabled, failed-IPI recovery, scheduler diagnostics, AHCI/NVMe persistence and production smoke.
+- Main documentation merge triggered Build #2113 and Stage 1 #534 on `b6b9857`; both were in progress at the initial 2026-12-02 status snapshot. Do not call the merged documentation head fully release-current until these complete.
+- Current published stable pair remains `zeroos-e906f6a.iso` and `zeroos.iso`, 12,392,448 bytes, SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`.
+- New candidate branch `fix/storage-partition-api-guards-20261202` rejects null partition GUID pointers before allocation/dereference and clears optional `out` before failure. GPT guest regression, boot milestone, and CI source-contract test are added; candidate Build/QEMU is pending.
+- No implementation percentage increase. Main branch protection is reported unprotected in the merged PR evidence. Physical G560 boot/device matrix, power-loss recovery, ACPI S5, standalone installer, physical desktop, and Stage 2 pipe review remain uncertified/open.
+
 ## 2026-12-01 — PR #64 merged; post-merge validation checkpoint
 
 - Main HEAD `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The scoped block-request priority fix revalidates `request->priority` under the root-device lock before any priority-indexed merge/queue helper; malformed values are rejected with `-SE_INVAL`, counted in `invalid_priorities`, and exposed in block diagnostics.
