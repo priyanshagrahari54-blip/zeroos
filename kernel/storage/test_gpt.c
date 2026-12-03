@@ -110,6 +110,18 @@ int storage_selftest_gpt(void) {
         {2048,4095,gpt_type_zeroos_zjfs},
         {4096,8191,gpt_type_zeroos_scratch}};
 
+    /* Public partition registration must reject null GUID buffers before
+     * allocating a device slot, and must clear the optional output. */
+    uint32_t devices_before=block_device_count();
+    struct block_device *bad_out=disk;
+    TG_CHECK(block_add_partition(disk,9,0,1,0,good[0].type,&bad_out)==-SE_INVAL &&
+             bad_out==0 && block_device_count()==devices_before,
+             "null partition type GUID rejected before allocation");
+    bad_out=disk;
+    TG_CHECK(block_add_partition(disk,9,0,1,good[0].type,0,&bad_out)==-SE_INVAL &&
+             bad_out==0 && block_device_count()==devices_before,
+             "null partition unique GUID rejected before allocation");
+
     /* 1. valid table */
     tg_build(disk,good,2,entries,sector);
     TG_CHECK(gpt_scan(disk,&result)==0,"valid table accepted");
@@ -218,6 +230,7 @@ int storage_selftest_gpt(void) {
              sector[0]==0x5a,"partition LBA remap");
     TG_CHECK(block_rw(p1,BLOCK_OP_READ,2048,sector,512,BLOCK_PRIO_NORMAL)==-SE_INVAL,
              "partition bound enforced");
+    klog("ZEROOS: block partition GUID pointers rejected before allocation.");
     page_free_contiguous(entries,5);
     return 0;
 }
