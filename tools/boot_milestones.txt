@@ -137,3 +137,4 @@ ZEROOS: block request double-free rejected without pool corruption.
 ZEROOS: block request mutation and duplicate submit rejected.
 ZEROOS: invalid block operation rejected without statistics corruption.
 ZEROOS: invalid block priority rejected before queue indexing.
+ZEROOS: block partition GUID pointers rejected before allocation.
