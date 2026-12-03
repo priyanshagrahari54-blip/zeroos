@@ -1,3 +1,10 @@
+### 2026-12-03 — partition API GUID validation merged
+
+- PR #66 squash merge `d95c2f2`: null type/unique GUIDs are rejected before block-device allocation or copy; optional output is cleared on invalid input.
+- Candidate Build #2125 and Stage 1 #546 passed on `6a51b0c`; QEMU 3/3 × 121/121, source regression, native build, reproducible `make check`, SMP4, NX-off, failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke.
+- Post-merge main Build #2136 and Stage 1 #557 were in progress. Require their completion, then verify the new stable/versioned ISO checksum before marking release current.
+- Prior stable `e906f6a` ISO must not be attributed to this merge. Continue physical hardware/recovery, scheduler soak, ACPI S5, installer, physical desktop, Stage 2 and later product gates. Preserve all requirements; no completion estimate increase.
+
 ### 2026-12-02 — partition API argument-safety candidate
 
 - PR #65 documentation merge `b6b9857` completed after its exact-head Build #2111 and Stage 1 #532 passed.
