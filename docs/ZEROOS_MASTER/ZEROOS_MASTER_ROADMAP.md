@@ -1,3 +1,10 @@
+### 2026-12-03 — partition API null-GUID safety candidate
+
+- Current main code snapshot `9935533` has Build #1970 and Stage 1 #391 PASS; Build log confirms 3/3 QEMU boots × 113/113 milestones, AHCI/NVMe two-boot persistence, production ISO/smoke and stable ISO byte equality. Docs-only main ref `a6fdbd1` is newer; no workflow evidence for it was retrieved.
+- Priority storage correction: `block_add_partition()` previously copied unvalidated GUID pointers. Candidate now clears optional `out`, rejects null type/unique GUID before device-slot allocation, and adds runtime/source regressions plus a required boot milestone.
+- Exact candidate CI, QEMU, Stage 1 and post-merge release remain pending. Continue only after candidate acceptance; then fresh main validation and ISO checksum verification.
+- Do not increase completion estimates. Physical hardware, power-loss recovery, ACPI S5, long scheduler soak, installer, desktop certification, Stage 2 and later compatibility/product stages remain separate requirements.
+
 ### 2026-12-01 — block request priority validation merged
 
 - Main `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The block layer now revalidates `request->priority` while holding the root-device lock before priority-indexed queue/merge helpers. Invalid values complete with `-SE_INVAL`, increment `invalid_priorities`, and are visible in block diagnostics.
