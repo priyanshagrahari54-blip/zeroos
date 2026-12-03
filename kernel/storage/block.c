@@ -158,8 +158,12 @@ int block_add_partition(struct block_device *disk, uint32_t number,
                         const uint8_t type_guid[16],
                         const uint8_t unique_guid[16],
                         struct block_device **out) {
-    if (!disk || disk->parent || sectors==0 || first_lba>disk->sectors ||
-        sectors>disk->sectors-first_lba)
+    /* Clear the optional result before any failure path.  Validate both
+     * caller-owned GUID buffers before reserving a device slot or copying. */
+    if (out)
+        *out=0;
+    if (!disk || disk->parent || !type_guid || !unique_guid || sectors==0 ||
+        first_lba>disk->sectors || sectors>disk->sectors-first_lba)
         return -SE_INVAL;
     struct block_device *part=block_device_alloc();
     if (!part)
