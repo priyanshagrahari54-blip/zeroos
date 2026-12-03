@@ -1,3 +1,18 @@
+## 2026-12-03 — current main evidence and partition-GUID candidate
+
+| Gate | Exact evidence | Result |
+|---|---|---|
+| Main code snapshot | `99355334375300383b7eeb1c956babfe3ab2db5c` | Build #1970 / Stage 1 #391 PASS |
+| Main QEMU | Build #1970 | 3/3; 113/113 milestones each |
+| Main persistence / production | Build #1970 | AHCI/NVMe two-boot persistence and production ISO/smoke PASS |
+| Stable release verification | Build #1970 | SHA-256 `e7024915fa4e8be008c56c5e944959ca6bff7c1b79ac16c7437e5f2e10383836`; stable alias byte-compared to boot-tested ISO |
+| Latest docs-only main ref | `a6fdbd1` | No newer workflow result retrieved |
+| Partition-GUID candidate | `automation/partition-guid-null-guard-20261203` | Source/runtime regression wired; exact-head Build/QEMU/Stage 1 pending |
+
+Main run links: Build [44006506107](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/44006506107), Stage 1 [44006506109](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/44006506109).
+
+The candidate rejects null partition GUID pointers before block-device allocation and clears the optional output on failure. The new runtime test requires unchanged device-table count and the required boot milestone. No candidate boot or release claim is made until exact-head CI finishes.
+
 ## 2026-12-01 — PR #64 merged; post-merge main Build and release verified
 
 | Gate | Run / head | Result |
