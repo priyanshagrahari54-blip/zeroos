@@ -1,3 +1,11 @@
+## 2026-12-03 — partition registration GUID-pointer hardening candidate
+
+- Reviewed current main documentation/code snapshot: main code commit `99355334375300383b7eeb1c956babfe3ab2db5c`; Build #1970 (run 44006506107) and Stage 1 #391 (run 44006506109) completed SUCCESS on that code snapshot. Build log records QEMU iterations 1–3 each passing all 113 required boot milestones, `boot_test: PASS - 3/3 boots reached every milestone`, AHCI/NVMe two-boot persistence, production ISO/smoke, and stable alias equality with the boot-tested production ISO. Release SHA-256 reported by that run: `e7024915fa4e8be008c56c5e944959ca6bff7c1b79ac16c7437e5f2e10383836`. A later main update was docs-only (main advanced to `a6fdbd1`); no newer workflow evidence was returned for that documentation-only head.
+- Found a kernel API defect in `block_add_partition()`: it copied caller-provided type/unique GUID pointers without null validation, and an invalid call could consume a block-device table slot. Candidate branch `automation/partition-guid-null-guard-20261203` clears `out` first and rejects either null GUID before allocation/copy.
+- Added guest GPT runtime regressions for both null GUID inputs, output clearing, and unchanged device-table count; added a source-contract test, required boot milestone, and Build workflow step.
+- Candidate is not merged or boot-certified at this checkpoint. Exact-head Build/QEMU, Stage 1 and storage/production gates are pending; do not attribute this fix to main or the current release.
+- Release blockers remain: latest candidate acceptance and post-merge release; main branch protection required checks; 600-second scheduler soak; physical Lenovo G560/storage/power-loss/device matrix; ACPI S5; standalone installer/recovery; physical desktop input/display; Stage 2 pipe semantics; later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements; no completion estimate increase.
+
 ## 2026-12-01 — PR #64 merged; post-merge validation checkpoint
 
 - Main HEAD `e906f6a80534c035a9ddfe1a11a94230a3840992` is the squash merge of PR #64. The scoped block-request priority fix revalidates `request->priority` under the root-device lock before any priority-indexed merge/queue helper; malformed values are rejected with `-SE_INVAL`, counted in `invalid_priorities`, and exposed in block diagnostics.
