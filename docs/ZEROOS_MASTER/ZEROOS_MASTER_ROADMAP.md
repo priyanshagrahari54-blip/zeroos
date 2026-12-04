@@ -1417,3 +1417,11 @@ Do not count documentation, workflow, or test infrastructure as product feature 
 - Main Build #2021 (run 45318017587) remains in progress on code-bearing merge `04732d7`; last observed active step was the reproducible local release gate after source regressions and native compilation completed.
 - Main Stage 1 #442 (run 45318017602) was cancelled after a subsequent documentation-only push. Do not mark it passed. Candidate Stage 1 #439 passed on code commit `883a332`; rerun main Stage 1 after Build #2021 if an exact main-HEAD result is required.
 - PR #58 candidate Build #2020 (run 45104643866) completed successfully with the QEMU boot-test step, scheduler diagnostics, AHCI/NVMe persistence, production image and desktop/network smoke. This supports candidate acceptance; main Build #2021 and release freshness are still pending.
+
+
+### 2026-12-04 — GPT partition identity integrity candidate
+
+- Reject GPT used entries with an all-zero or duplicate unique partition GUID. The parser already verifies CRC, usable range and non-overlap; this addresses partition identity integrity, which affects consumers that key metadata by GUID.
+- Candidate includes primary/backup resealed CRC runtime cases, error status, guest milestone, source-contract test and Build CI wiring. Require exact-head Build/QEMU, storage persistence, production ISO/smoke and Stage 1 before merge.
+- Current main post-doc Build #2143 and Stage 1 #564 were pending at review. Last code-bearing main `d95c2f2` has Build #2136 and Stage 1 #557 passing.
+- Continue scheduler soak, physical G560/storage/device matrix, power-loss recovery, ACPI S5, installer/recovery, native desktop input/display, then browser/media/AI/compatibility. Preserve all Stage 0–10 requirements.
