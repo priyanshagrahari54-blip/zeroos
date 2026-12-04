@@ -11,8 +11,8 @@
  *          inside the disk and after/before the header+entry arrays,
  *          entry size (>=128, power of two, <= 1024), entry count
  *          (<= GPT_MAX_ENTRIES), entry-array CRC32, no 64-bit overflow.
- *  entries: first <= last, within [first_usable, last_usable], pairwise
- *          non-overlapping.
+ *  entries: nonzero, unique partition GUIDs; first <= last, within
+ *          [first_usable, last_usable], pairwise non-overlapping.
  * Recovery policy: primary valid -> use it (backup damage is reported);
  * primary invalid, backup valid -> use backup and report "degraded" (the
  * host tool `tools/storage/gpt.py repair` rewrites the primary); both
@@ -41,7 +41,8 @@ enum gpt_error {
     GPT_ERR_OVERLAP=11,
     GPT_ERR_TOO_MANY=12,
     GPT_ERR_NO_MEMORY=13,
-    GPT_ERR_ALTERNATE=14
+    GPT_ERR_ALTERNATE=14,
+    GPT_ERR_UNIQUE_GUID=15
 };
 
 struct gpt_partition {
