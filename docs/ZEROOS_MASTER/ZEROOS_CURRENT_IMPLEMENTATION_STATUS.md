@@ -1,3 +1,11 @@
+## 2026-12-03 — PR #66 merged; post-merge main CI in progress
+
+- PR #66 merged by squash as `d95c2f2e788f5691c06b5020b83bc89124564499`. It validates nullable type/unique partition GUID arguments before device allocation/copy and clears the optional output pointer on invalid input.
+- Exact candidate head `6a51b0c1f7abcdc7270872937f1b959531ba6509`: Build #2125 (run 46803353346) PASS; Stage 1 #546 (run 46803353299) PASS. Build log confirms the partition-API source regression passed, native x86-64 build and reproducible `make check`, QEMU 3/3 with 121/121 milestones each, SMP4, NX-disabled, failed-IPI, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO and desktop/network smoke. PR release publication skipped as expected.
+- Post-merge main Build #2136 (run 47025610353) and Stage 1 #557 (run 47025610384) were still in progress when checked. Do not claim post-merge QEMU or new release yet.
+- Prior main snapshot `e906f6a` Build #2104 / Stage 1 #525 passed, with 120/120 milestones; its stable ISO SHA-256 was `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`. That release predates PR #66 and is not the release for `d95c2f2`.
+- Main branch protection was reported disabled in earlier repository evidence. Recheck/configure required Build and Stage 1 status checks. Physical G560/device/power-loss recovery, 600-second scheduler soak, ACPI S5, standalone installer, physical desktop and Stage 2 pipe semantics remain open. Preserve all Stage 0–10 requirements; no completion estimate increase.
+
 ## 2026-12-02 — main docs merge complete; partition API guard candidate
 
 - PR #65 documentation synchronization merged as `b6b9857a507ee4c9089c910aea9e3a35348ec2b8`; its exact-head Build #2111 and Stage 1 #532 passed.
