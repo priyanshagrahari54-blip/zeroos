@@ -93,6 +93,9 @@ jobs:
       - name: Verify PCI BAR span and MMIO guard-page arithmetic
         run: python3 tools/test_pci_bar_mapping.py
 
+      - name: Verify GPT partition unique GUID integrity
+        run: python3 tools/test_gpt_unique_guid.py
+
       - name: Verify ZJFS ordered-data writeback failure handling
         run: python3 tools/test_zjfs_ordered_writeback.py
 
