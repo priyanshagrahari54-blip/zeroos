@@ -138,3 +138,4 @@ ZEROOS: block request mutation and duplicate submit rejected.
 ZEROOS: invalid block operation rejected without statistics corruption.
 ZEROOS: invalid block priority rejected before queue indexing.
 ZEROOS: partition API rejects null GUIDs and clears output.
+ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.
