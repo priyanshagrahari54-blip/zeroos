@@ -746,3 +746,9 @@ Canonical product and architecture requirements remain in `ZEROOS_ALL_IN_ONE_MAS
 - Product gaps remain: scheduler long soak, physical G560/device and recovery matrix, ACPI S5, standalone installer, physical desktop display/input. Completion estimate remains ~43%; no CI/documentation completion credit.
 
 Canonical product and architecture requirements remain in `ZEROOS_ALL_IN_ONE_MASTER_SPEC.md`; this index update preserves all Stage 0-10 requirements.
+
+
+> **2026-12-04 evidence:** PR #67 merged as `0c9ef0a`; exact-head Build #2142 and Stage 1 #563 passed. Code-bearing main `d95c2f2` passed Build #2136 and Stage 1 #557, including QEMU/storage/production/release gates. Current main Build #2143 and Stage 1 #564 are running after the docs merge. GPT unique partition-GUID hardening is a candidate only; exact-head CI pending. Preserve Stage 0–10 scope; no completion estimate increase.
+
+Version: 5.23
+Updated: 2026-12-04

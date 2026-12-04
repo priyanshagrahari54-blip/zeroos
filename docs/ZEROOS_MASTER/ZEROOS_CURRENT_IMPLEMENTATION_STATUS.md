@@ -885,3 +885,13 @@ The release pipeline itself is no longer a P0 blocker for code snapshot `100c8e2
 - Main Build #2021 (run 45318017587) remains in progress on code-bearing merge `04732d7`; last observed active step was the reproducible local release gate after source regressions and native compilation completed.
 - Main Stage 1 #442 (run 45318017602) was cancelled after a subsequent documentation-only push. Do not mark it passed. Candidate Stage 1 #439 passed on code commit `883a332`; rerun main Stage 1 after Build #2021 if an exact main-HEAD result is required.
 - PR #58 candidate Build #2020 (run 45104643866) completed successfully with the QEMU boot-test step, scheduler diagnostics, AHCI/NVMe persistence, production image and desktop/network smoke. This supports candidate acceptance; main Build #2021 and release freshness are still pending.
+
+
+## 2026-12-04 — main evidence refresh and GPT unique-GUID candidate
+
+- PR #67 documentation synchronization merged as `0c9ef0acdc8c745fcbf9442e14c4767645dca591`. Its exact head `4fcc78e` passed Build #2142 (run 47025719478) and Stage 1 #563 (run 47025719241).
+- The preceding code-bearing main `d95c2f2e` passed Build #2136 (run 47025610353) and Stage 1 #557 (run 47025610384). Build #2136 completed native x86-64, clean reproducible `make check`, kernel verification, QEMU, SMP4/NX-disabled/failed-IPI/scheduler diagnostics, AHCI+NVMe two-boot persistence, production ISO, desktop/network smoke and release publication. PR-head Build #2137 also passed; its branch-run release status is not substituted for main release evidence.
+- Latest main docs merge `0c9ef0` triggered Build #2143 (run 47253350243) and Stage 1 #564 (run 47253350239); both were in progress at this review checkpoint. Freshness for this exact main head remains pending.
+- Candidate branch `fix/storage-gpt-unique-guid-20261204` rejects used GPT entries with a zero or duplicate unique partition GUID. Existing parser checked CRC, usable bounds and overlap but not identity uniqueness; duplicates can make partition identity ambiguous. Added parser error, runtime tests that reseal both primary/backup arrays and headers, guest milestone, source-contract regression and Build CI wiring.
+- Candidate CI has not run yet. Do not call this fix boot-tested or merge before exact-head Build/QEMU/storage/production and Stage 1 pass.
+- Remaining gates: main protection (previously reported disabled; recheck), 600-second/four-vCPU scheduler soak, physical Lenovo G560 and storage/NIC/USB/graphics matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, physical desktop display/input, Stage 2 pipe semantics and later browser/media/AI/compatibility. Preserve all Stage 0–10 requirements; no implementation percentage increase.

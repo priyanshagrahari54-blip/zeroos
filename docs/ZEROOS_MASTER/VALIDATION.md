@@ -1029,3 +1029,20 @@ Build #1970's source-regression steps have passed. Its build-tool installation, 
 - Main Build #2021 (run 45318017587) remains in progress on code-bearing merge `04732d7`; last observed active step was the reproducible local release gate after source regressions and native compilation completed.
 - Main Stage 1 #442 (run 45318017602) was cancelled after a subsequent documentation-only push. Do not mark it passed. Candidate Stage 1 #439 passed on code commit `883a332`; rerun main Stage 1 after Build #2021 if an exact main-HEAD result is required.
 - PR #58 candidate Build #2020 (run 45104643866) completed successfully with the QEMU boot-test step, scheduler diagnostics, AHCI/NVMe persistence, production image and desktop/network smoke. This supports candidate acceptance; main Build #2021 and release freshness are still pending.
+
+
+## 2026-12-04 — latest main and GPT unique-GUID candidate
+
+| Gate | Revision / run | Result |
+|---|---|---|
+| PR #67 exact head | `4fcc78e`, Build #2142 [47025719478] | PASS |
+| PR #67 exact head | Stage 1 #563 [47025719241] | PASS |
+| Last code-bearing main | `d95c2f2`, Build #2136 [47025610353] | PASS; QEMU, persistence, production and release steps |
+| Last code-bearing main | Stage 1 #557 [47025610384] | PASS |
+| Current main after docs merge | `0c9ef0`, Build #2143 [47253350243] | In progress at review |
+| Current main after docs merge | Stage 1 #564 [47253350239] | In progress at review |
+| GPT unique-GUID candidate | `fix/storage-gpt-unique-guid-20261204` | Committed; exact-head CI pending |
+
+Candidate rejects zero and duplicate unique partition GUIDs. Runtime tests mutate a valid table and recompute primary and backup entry/header CRCs, ensuring the identity validation is reached rather than masked by CRC failure. A source-contract regression and required guest milestone are wired into Build CI. No candidate boot/release claim until CI completes.
+
+Latest-main release freshness requires Build #2143 and Stage 1 #564. Physical hardware, power-loss recovery, ACPI S5, installer, scheduler soak and physical desktop input/display remain separate gates.
