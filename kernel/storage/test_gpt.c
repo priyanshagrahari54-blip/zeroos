@@ -91,6 +91,24 @@ static void tg_edit_header(struct block_device *disk, uint64_t lba,
     ramdisk_poke(disk,lba,sector,1);
 }
 
+/* Reseal both GPT copies after a hostile entry edit. */
+static void tg_reseal_entries(struct block_device *disk, uint8_t *entries,
+                              uint8_t *sector) {
+    const uint32_t entry_sectors=TG_ENTRIES*128U/512U;
+    const uint64_t backup_entries_lba=disk->sectors-1ULL-entry_sectors;
+    uint32_t entries_crc=crc32_ieee(entries,TG_ENTRIES*128U);
+    ramdisk_poke(disk,2ULL,entries,entry_sectors);
+    ramdisk_poke(disk,backup_entries_lba,entries,entry_sectors);
+    const uint64_t headers[2]={1ULL,disk->sectors-1ULL};
+    for (uint32_t i=0; i<2; ++i) {
+        ramdisk_peek(disk,headers[i],sector,1);
+        wr32(sector+88,entries_crc);
+        wr32(sector+16,0);
+        wr32(sector+16,crc32_ieee(sector,92));
+        ramdisk_poke(disk,headers[i],sector,1);
+    }
+}
+
 int storage_selftest_gpt(void) {
     struct block_device *disk=ramdisk_create("ramgpt0",8U*1024U*1024U,
                                              BLOCK_MEDIA_SSD,4);
@@ -216,7 +234,25 @@ int storage_selftest_gpt(void) {
              "null unique GUID rejected and output cleared");
     klog("ZEROOS: partition API rejects null GUIDs and clears output.\n");
 
-    /* 10. registration exposes bounded, correctly offset partitions */
+    /* 10. used GPT entries require nonzero and unique partition GUIDs. */
+    tg_build(disk,good,2,entries,sector);
+    memset(entries+16,0,16);
+    tg_reseal_entries(disk,entries,sector);
+    TG_CHECK(gpt_scan(disk,&result)==-SE_UCLEAN &&
+             result.primary_status==GPT_ERR_UNIQUE_GUID &&
+             result.backup_status==GPT_ERR_UNIQUE_GUID,
+             "zero partition unique GUID rejected in both copies");
+
+    tg_build(disk,good,2,entries,sector);
+    memcpy(entries+128U+16U,entries+16U,16);
+    tg_reseal_entries(disk,entries,sector);
+    TG_CHECK(gpt_scan(disk,&result)==-SE_UCLEAN &&
+             result.primary_status==GPT_ERR_UNIQUE_GUID &&
+             result.backup_status==GPT_ERR_UNIQUE_GUID,
+             "duplicate partition unique GUID rejected in both copies");
+    klog("ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.\\n");
+
+    /* 11. registration exposes bounded, correctly offset partitions */
     tg_build(disk,good,2,entries,sector);
     TG_CHECK(gpt_scan(disk,&result)==0,"rescan");
     TG_CHECK(gpt_register(disk,&result)==2,"partitions registered");
