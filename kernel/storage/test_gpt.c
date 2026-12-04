@@ -250,7 +250,7 @@ int storage_selftest_gpt(void) {
              result.primary_status==GPT_ERR_UNIQUE_GUID &&
              result.backup_status==GPT_ERR_UNIQUE_GUID,
              "duplicate partition unique GUID rejected in both copies");
-    klog("ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.\\n");
+    klog("ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.\n");
 
     /* 11. registration exposes bounded, correctly offset partitions */
     tg_build(disk,good,2,entries,sector);
