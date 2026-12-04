@@ -10,6 +10,7 @@ milestones = (root / "tools/boot_milestones.txt").read_text()
 workflow = (root / ".github/workflows/build.yml").read_text()
 
 assert "GPT_ERR_UNIQUE_GUID=15" in header
+assert "error>GPT_ERR_UNIQUE_GUID" in gpt
 assert "gpt_guid_zero(e+16)" in gpt
 assert "gpt_guid_equal(result->partitions[j].unique_guid,e+16)" in gpt
 parse = gpt.index("static int gpt_parse_entries")
