@@ -18,7 +18,7 @@ static const char *gpt_error_names[]={
     "too-many-partitions","no-memory","alternate-lba","unique-guid"};
 
 const char *gpt_error_name(int error) {
-    if (error<0 || error>GPT_ERR_ALTERNATE)
+    if (error<0 || error>GPT_ERR_UNIQUE_GUID)
         return "unknown";
     return gpt_error_names[error];
 }
