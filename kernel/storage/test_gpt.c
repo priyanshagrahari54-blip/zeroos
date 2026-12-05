@@ -241,7 +241,7 @@ int storage_selftest_gpt(void) {
     TG_CHECK(gpt_scan(disk,&result)==-SE_UCLEAN &&
              result.primary_status==GPT_ERR_UNIQUE_GUID &&
              result.backup_status==GPT_ERR_UNIQUE_GUID &&
-             strcmp(gpt_error_name(GPT_ERR_UNIQUE_GUID),"unique-guid")==0,
+             memcmp(gpt_error_name(GPT_ERR_UNIQUE_GUID),"unique-guid",sizeof("unique-guid"))==0,
              "zero partition unique GUID rejected in both copies");
 
     tg_build(disk,good,2,entries,sector);
