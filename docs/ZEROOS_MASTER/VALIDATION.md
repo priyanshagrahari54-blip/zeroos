@@ -1,3 +1,10 @@
+### Release verification clarification — main push Build #2170
+
+- Build #2170 (run 47599466755) is the exact `main` push at `f2c2c02`; its GitHub Release publication step completed SUCCESS. The workflow's final step uploads the commit-specific ISO, downloads it for byte comparison, updates the stable `zeroos.iso` alias, downloads and compares that alias to the boot-tested production ISO, then emits the SHA-256. Thus release publication/byte verification passed for this main run. I did not extract the checksum text itself from the connector's job-log output, so no literal digest is stated here.
+- Build #2171 (run 47599505387) also completed SUCCESS for the same code SHA, but its GitHub Release step was SKIPPED because it was not the qualifying `push refs/heads/main` event; this is expected policy, not a release failure.
+- Main Stage 1 #591 passed. #592 was a cancelled duplicate run and is not a failed gate.
+- PR #70's latest docs head had Build #2180 / Stage 1 #601 PASS before this docs correction. The newly updated docs head requires its own current Build/Stage 1 run before merge.
+
 ## 2026-12-06 — main GPT unique-GUID fix post-merge validation complete
 
 - Main code merge: `f2c2c0235772e08e9ad1399b60ed177bad62ccfe` (PR #69). GPT rejects zero and duplicate unique partition GUIDs; regression covers CRC-valid primary/backup tables. The freestanding test compile correction uses kernel `memcmp`, not libc `strcmp`.
