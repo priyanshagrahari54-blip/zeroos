@@ -1434,3 +1434,11 @@ Do not count documentation, workflow, or test infrastructure as product feature 
 - Corrective commit `282d64255c6c10b34931c4d7d5b5eca680dc7dff` replaces that assertion with bounded `memcmp(..., sizeof("unique-guid"))`, including the terminating NUL, consistent with the kernel's freestanding string API. This is a build-blocker correction, not evidence that the GPT feature has passed. New exact-head Build and Stage 1 results are pending; no local full build was possible because this runtime could not resolve github.com for git clone.
 - Next: inspect exact-head CI for branch `fix/storage-gpt-unique-guid-build-20261205`; require compiler, clean `make check`, QEMU milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge. Then run fresh main checks and verify release digest equality.
 - Release/hardware blockers remain: main branch protection/re-required checks, 600-second four-vCPU scheduler soak, physical Lenovo G560 boot and device matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, and physical desktop input/display. Stage 2 pipe semantics and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 requirements; do not raise completion estimates for CI/docs.
+
+
+### 2026-12-06 — GPT identity validation merged; release gate moved to main
+
+- PR #69 merged `f2c2c02`, carrying zero/duplicate GPT unique-GUID rejection plus the freestanding test correction. Exact PR head Build 47472643370 and Stage 1 47472643353 passed; candidate QEMU/storage/production gates passed.
+- Next gate is not another code claim: finish post-merge main Build 47599466755 and Stage 1 47599466754, then publish/verify an ISO containing this fix. The Build was still queued/in progress before QEMU at the last observation.
+- Close PR #68 as superseded by #69; retain its issue/history for traceability.
+- Following release verification, highest remaining certification priorities: enforce main branch protection, scheduler soak, physical G560 and storage/power-loss recovery, ACPI S5, standalone recovery/installer and usable physical desktop; then Stage 2 and browser/media/AI/compatibility. Preserve every Stage 0–10/product requirement; no completion percentage inflation.
