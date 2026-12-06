@@ -1,3 +1,12 @@
+## 2026-12-06 — main GPT unique-GUID fix post-merge validation complete
+
+- Main code merge: `f2c2c0235772e08e9ad1399b60ed177bad62ccfe` (PR #69). GPT rejects zero and duplicate unique partition GUIDs; regression covers CRC-valid primary/backup tables. The freestanding test compile correction uses kernel `memcmp`, not libc `strcmp`.
+- Main Build #2170 (run 47599466755) and Build #2171 (run 47599505387) completed SUCCESS on the merged code. The exact Build #2171 job reports successful native build, reproducible `make check`, kernel verification, QEMU boot test, scheduler panic-diagnostics certification, AHCI/NVMe two-boot persistence, production ISO, production boot smoke, and release-artifact upload. The GitHub Release publication step was skipped; do not claim a new published release from that run.
+- Main Stage 1 #591 (run 47599466754) PASS. Duplicate Stage 1 #592 (run 47599505441) was cancelled; it is not a failure and does not override the successful completed run.
+- Documentation PR #70 exact head `d2d9c1ad7646a4f1cd4c9a9120702805adff7fc9`: Build #2180 (run 47599580932) and Stage 1 #601 (run 47599580936) both PASS. These are documentation-branch checks, not a new kernel-code change.
+- Production boot diagnostics/release artifacts were retained by Build #2171. A fresh GitHub Release/tag and public asset SHA-256 were not verified in this check. Prior release asset evidence must not be silently attributed to `f2c2c02`.
+- Remaining: main branch protection was previously reported disabled; direct current setting not re-verified. Long scheduler soak, physical Lenovo G560 boot/device matrix, physical interrupted-write/power-loss recovery, ACPI S5, standalone installer/recovery, physical desktop display/input, stale open Stage 2/5/6/7/8 PR review, and browser/media/AI/compatibility gates remain. Preserve all Stage 0–10 requirements; no completion percentage increase.
+
 ### 2026-12-03 — partition API GUID validation merged
 
 - PR #66 squash merge `d95c2f2`: null type/unique GUIDs are rejected before block-device allocation or copy; optional output is cleared on invalid input.
