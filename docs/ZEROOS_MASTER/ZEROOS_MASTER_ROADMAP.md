@@ -1417,3 +1417,20 @@ Do not count documentation, workflow, or test infrastructure as product feature 
 - Main Build #2021 (run 45318017587) remains in progress on code-bearing merge `04732d7`; last observed active step was the reproducible local release gate after source regressions and native compilation completed.
 - Main Stage 1 #442 (run 45318017602) was cancelled after a subsequent documentation-only push. Do not mark it passed. Candidate Stage 1 #439 passed on code commit `883a332`; rerun main Stage 1 after Build #2021 if an exact main-HEAD result is required.
 - PR #58 candidate Build #2020 (run 45104643866) completed successfully with the QEMU boot-test step, scheduler diagnostics, AHCI/NVMe persistence, production image and desktop/network smoke. This supports candidate acceptance; main Build #2021 and release freshness are still pending.
+
+
+### 2026-12-04 — GPT partition identity integrity candidate
+
+- Reject GPT used entries with an all-zero or duplicate unique partition GUID. The parser already verifies CRC, usable range and non-overlap; this addresses partition identity integrity, which affects consumers that key metadata by GUID.
+- Candidate includes primary/backup resealed CRC runtime cases, error status, guest milestone, source-contract test and Build CI wiring. Require exact-head Build/QEMU, storage persistence, production ISO/smoke and Stage 1 before merge.
+- Current main post-doc Build #2143 and Stage 1 #564 were pending at review. Last code-bearing main `d95c2f2` has Build #2136 and Stage 1 #557 passing.
+- Continue scheduler soak, physical G560/storage/device matrix, power-loss recovery, ACPI S5, installer/recovery, native desktop input/display, then browser/media/AI/compatibility. Preserve all Stage 0–10 requirements.
+
+
+## 2026-12-05 — latest main evidence and GPT candidate build correction
+
+- Latest main HEAD observed: `0c9ef0acdc8c745fcbf9442e14c4767645dca591` (documentation-only successor to code-bearing `d95c2f2e788f5691c06b5020b83bc89124564499`). Main Build #2143 (run 47253350243) and #2144 (run 47253397529) completed successfully; exact Build #2144 log reports 3/3 QEMU boots, each with all 121 required milestones. Main Stage 1 #564 (run 47253350239) and #565 (run 47253397533) passed. Build #2143 completed storage persistence, production ISO, production smoke and release publication; Build #2144 release publication was skipped. Do not attribute candidate GPT code to main or the current release.
+- PR #68 GPT unique-partition-GUID candidate head `6bc2f005d60a3b7a7f19853b0240d8c617046fa6` failed Build #2161 (run 47253672132) and Stage 1 #582 (run 47253672010) at compile time: `kernel/storage/test_gpt.c:244: implicit declaration of function 'strcmp'` under `-Werror`. The new freestanding test already includes `../kstring.h`, which declares `memcmp`, not libc `strcmp`. The GPT source-contract regression passed; boot/QEMU/storage/production gates were skipped after compilation failed.
+- Corrective commit `282d64255c6c10b34931c4d7d5b5eca680dc7dff` replaces that assertion with bounded `memcmp(..., sizeof("unique-guid"))`, including the terminating NUL, consistent with the kernel's freestanding string API. This is a build-blocker correction, not evidence that the GPT feature has passed. New exact-head Build and Stage 1 results are pending; no local full build was possible because this runtime could not resolve github.com for git clone.
+- Next: inspect exact-head CI for branch `fix/storage-gpt-unique-guid-build-20261205`; require compiler, clean `make check`, QEMU milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge. Then run fresh main checks and verify release digest equality.
+- Release/hardware blockers remain: main branch protection/re-required checks, 600-second four-vCPU scheduler soak, physical Lenovo G560 boot and device matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, and physical desktop input/display. Stage 2 pipe semantics and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 requirements; do not raise completion estimates for CI/docs.

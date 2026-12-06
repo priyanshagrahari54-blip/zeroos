@@ -15,10 +15,10 @@ const uint8_t gpt_type_zeroos_scratch[16]={
 static const char *gpt_error_names[]={
     "ok","io","signature","revision","header-size","header-crc","my-lba",
     "usable-range","entry-geometry","entry-crc","entry-range","overlap",
-    "too-many-partitions","no-memory","alternate-lba"};
+    "too-many-partitions","no-memory","alternate-lba","unique-guid"};
 
 const char *gpt_error_name(int error) {
-    if (error<0 || error>GPT_ERR_ALTERNATE)
+    if (error<0 || error>GPT_ERR_UNIQUE_GUID)
         return "unknown";
     return gpt_error_names[error];
 }
@@ -125,6 +125,12 @@ static int gpt_parse_entries(const uint8_t *header, const uint8_t *entries,
         const uint8_t *e=entries+(uint64_t)i*entry_size;
         if (gpt_guid_zero(e))
             continue;
+        /* A used GPT entry needs a nonzero, table-unique partition GUID. */
+        if (gpt_guid_zero(e+16))
+            return GPT_ERR_UNIQUE_GUID;
+        for (uint32_t j=0; j<result->partition_count; ++j)
+            if (gpt_guid_equal(result->partitions[j].unique_guid,e+16))
+                return GPT_ERR_UNIQUE_GUID;
         uint64_t first=rd64(e+32);
         uint64_t last=rd64(e+40);
         if (first>last || first<first_usable || last>last_usable)
