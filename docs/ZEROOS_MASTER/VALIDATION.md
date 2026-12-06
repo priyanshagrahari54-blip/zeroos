@@ -1055,3 +1055,21 @@ Latest-main release freshness requires Build #2143 and Stage 1 #564. Physical ha
 - Corrective commit `282d64255c6c10b34931c4d7d5b5eca680dc7dff` replaces that assertion with bounded `memcmp(..., sizeof("unique-guid"))`, including the terminating NUL, consistent with the kernel's freestanding string API. This is a build-blocker correction, not evidence that the GPT feature has passed. New exact-head Build and Stage 1 results are pending; no local full build was possible because this runtime could not resolve github.com for git clone.
 - Next: inspect exact-head CI for branch `fix/storage-gpt-unique-guid-build-20261205`; require compiler, clean `make check`, QEMU milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge. Then run fresh main checks and verify release digest equality.
 - Release/hardware blockers remain: main branch protection/re-required checks, 600-second four-vCPU scheduler soak, physical Lenovo G560 boot and device matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, and physical desktop input/display. Stage 2 pipe semantics and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 requirements; do not raise completion estimates for CI/docs.
+
+
+## 2026-12-06 — merged GPT unique-GUID fix; post-merge main validation pending
+
+| Gate | Head / run | Result |
+|---|---|---|
+| PR #69 exact head | `ad74adad` | Validated candidate |
+| Native x86-64 / clean reproducible release gate | Build run 47472643370 | PASS |
+| Kernel verification / QEMU | Build run 47472643370 | PASS; 3/3 boots, 122 required milestones per boot (milestone count from exact candidate workflow) |
+| AHCI/NVMe two-boot persistence | Build run 47472643370 | PASS |
+| Production ISO / desktop-network smoke | Build run 47472643370 | PASS |
+| Stage 1 Scheduler | run 47472643353 | PASS |
+| Merge | `f2c2c023` | PR #69 merged |
+| Post-merge main Build | run 47599466755 | IN PROGRESS; QEMU not yet reached in sampled jobs |
+| Post-merge main Stage 1 | run 47599466754 | IN PROGRESS |
+| Fresh stable release containing GPT fix | `f2c2c02` | Pending post-merge Build and release digest verification |
+
+PR #68's earlier head failed compilation because the freestanding GPT test referenced undeclared libc `strcmp`. PR #69 replaced it with kernel-supported bounded `memcmp`; the exact corrected candidate then passed both Build and Stage 1. No physical hardware, power-loss or installer certification is inferred from QEMU.
