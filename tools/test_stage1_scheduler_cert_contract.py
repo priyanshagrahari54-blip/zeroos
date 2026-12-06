@@ -59,4 +59,4 @@ check_line = next(line for line in MAKE.splitlines() if line.startswith("check:"
 assert "stage1-scheduler-cert" in check_line, "Stage 1 cert must remain in make check"
 assert "python3 tools/test_stage1_scheduler_cert_contract.py" in WORKFLOW, \
     "Build CI must execute this regression test"
-print(f"stage1 scheduler cert contract: PASS ({len(markers)} markers, {len(symbols)} linked symbols)")")
+print(f"stage1 scheduler cert contract: PASS ({len(markers)} markers, {len(symbols)} linked symbols)")
