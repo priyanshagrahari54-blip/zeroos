@@ -1,3 +1,21 @@
+### Release verification clarification — main push Build #2170
+
+- Build #2170 (run 47599466755) is the exact `main` push at `f2c2c02`; its GitHub Release publication step completed SUCCESS. The workflow's final step uploads the commit-specific ISO, downloads it for byte comparison, updates the stable `zeroos.iso` alias, downloads and compares that alias to the boot-tested production ISO, then emits the SHA-256. Thus release publication/byte verification passed for this main run. Build #2170's production ISO was 12,392,448 bytes; the release log reported stable alias byte-match and SHA-256 `da46c33e1970bd2b58ef9c89c355febd02d26e9dca763bcae788f8a33b8bfa7f`.
+- Build #2171 (run 47599505387) also completed SUCCESS for the same code SHA, but its GitHub Release step was SKIPPED because it was not the qualifying `push refs/heads/main` event; this is expected policy, not a release failure.
+- Main Stage 1 #591 passed. #592 was a cancelled duplicate run and is not a failed gate.
+- PR #70's latest docs head had Build #2180 / Stage 1 #601 PASS before this docs correction. The newly updated docs head requires its own current Build/Stage 1 run before merge.
+
+## 2026-12-06 — main GPT unique-GUID fix post-merge validation complete
+
+- Main code merge: `f2c2c0235772e08e9ad1399b60ed177bad62ccfe` (PR #69). GPT rejects zero and duplicate unique partition GUIDs; regression covers CRC-valid primary/backup tables. The freestanding test compile correction uses kernel `memcmp`, not libc `strcmp`.
+- Main Build #2170 (run 47599466755) and Build #2171 (run 47599505387) completed SUCCESS on the merged code. The exact Build #2171 job reports successful native build, reproducible `make check`, kernel verification, QEMU boot test, scheduler panic-diagnostics certification, AHCI/NVMe two-boot persistence, production ISO, production boot smoke, and release-artifact upload. The GitHub Release publication step was skipped; do not claim a new published release from that run.
+- Main Stage 1 #591 (run 47599466754) PASS. Duplicate Stage 1 #592 (run 47599505441) was cancelled; it is not a failure and does not override the successful completed run.
+- Documentation PR #70 exact head `d2d9c1ad7646a4f1cd4c9a9120702805adff7fc9`: Build #2180 (run 47599580932) and Stage 1 #601 (run 47599580936) both PASS. These are documentation-branch checks, not a new kernel-code change.
+- Production boot diagnostics/release artifacts were retained by Build #2171. A fresh GitHub Release/tag and public asset SHA-256 were not verified in this check. Prior release asset evidence must not be silently attributed to `f2c2c02`.
+- Remaining: main branch protection was previously reported disabled; direct current setting not re-verified. Long scheduler soak, physical Lenovo G560 boot/device matrix, physical interrupted-write/power-loss recovery, ACPI S5, standalone installer/recovery, physical desktop display/input, stale open Stage 2/5/6/7/8 PR review, and browser/media/AI/compatibility gates remain. Preserve all Stage 0–10 requirements; no completion percentage increase.
+
+> **2026-12-06 current main:** PR #69 merged as `f2c2c02`, including GPT zero/duplicate unique-partition-GUID validation and the freestanding test correction. Exact PR head Build run 47472643370 and Stage 1 run 47472643353 passed; QEMU, AHCI/NVMe persistence, production ISO and desktop/network smoke passed on candidate. Post-merge main Build run 47599466755 is still in reproducible `make check`; Stage 1 run 47599466754 passed. Fresh main boot/release evidence is pending. PR #68 is superseded/closed. Do not increase completion estimates; branch protection, scheduler soak, physical G560/storage recovery, ACPI S5, installer/desktop and later Stage 2+ requirements remain open.
+
 > 2026-12-03: PR #66 merged as `d95c2f2` after exact-head Build #2125 (QEMU 3/3 × 121/121; storage persistence and production smoke) and Stage 1 #546 passed. Post-merge main Build #2136 / Stage 1 #557 are still running; release freshness remains pending. Main branch protection/recovery and physical hardware gates remain open.
 
 > **2026-12-02 review:** PR #65 is merged as `b6b9857`; its Build #2111 and Stage 1 #532 passed. Main code `e906f6a` passed Build #2104 (QEMU 3/3 × 120/120, persistence, production smoke) and Stage 1 #525. Main post-doc Build #2113 / Stage 1 #534 were running at the initial review snapshot. Stable ISO remains `zeroos-e906f6a.iso` / `zeroos.iso` (12,392,448 bytes; SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`). A new unvalidated candidate branch adds null-GUID/output guards to partition registration with a GPT runtime test; do not count it as merged or boot-certified. No completion estimate change.
@@ -8,8 +26,8 @@
 >
 > Main is unprotected (`protected=false`; required checks off). Preserve Stage 0–10 and all product requirements; no completion estimate increase.
 
-Version: 5.22
-Updated: 2026-12-01
+Version: 5.23
+Updated: 2026-12-06
 
 ## Current execution gate
 
@@ -761,3 +779,11 @@ Updated: 2026-12-04
 - Corrective commit `282d64255c6c10b34931c4d7d5b5eca680dc7dff` replaces that assertion with bounded `memcmp(..., sizeof("unique-guid"))`, including the terminating NUL, consistent with the kernel's freestanding string API. This is a build-blocker correction, not evidence that the GPT feature has passed. New exact-head Build and Stage 1 results are pending; no local full build was possible because this runtime could not resolve github.com for git clone.
 - Next: inspect exact-head CI for branch `fix/storage-gpt-unique-guid-build-20261205`; require compiler, clean `make check`, QEMU milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge. Then run fresh main checks and verify release digest equality.
 - Release/hardware blockers remain: main branch protection/re-required checks, 600-second four-vCPU scheduler soak, physical Lenovo G560 boot and device matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, and physical desktop input/display. Stage 2 pipe semantics and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 requirements; do not raise completion estimates for CI/docs.
+
+
+## 2026-12-06 validation index update
+
+- Latest main SHA: `f2c2c0235772e08e9ad1399b60ed177bad62ccfe` (PR #69 merge; GPT unique partition GUID validation now in main).
+- Exact candidate Build 47472643370 and Stage 1 47472643353 passed on `ad74adad`.
+- Post-merge main Build 47599466755 and Stage 1 47599466754 are in progress; no post-merge boot pass or new release is asserted yet.
+- The prior release does not contain the GPT GUID fix until a post-merge main image is built and verified. Keep all physical/hardware, scheduler-soak, recovery, ACPI, installer, desktop and later-stage gates open. No completion estimate increase.
