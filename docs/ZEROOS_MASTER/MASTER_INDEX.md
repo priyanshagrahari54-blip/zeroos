@@ -761,3 +761,11 @@ Updated: 2026-12-04
 - Corrective commit `282d64255c6c10b34931c4d7d5b5eca680dc7dff` replaces that assertion with bounded `memcmp(..., sizeof("unique-guid"))`, including the terminating NUL, consistent with the kernel's freestanding string API. This is a build-blocker correction, not evidence that the GPT feature has passed. New exact-head Build and Stage 1 results are pending; no local full build was possible because this runtime could not resolve github.com for git clone.
 - Next: inspect exact-head CI for branch `fix/storage-gpt-unique-guid-build-20261205`; require compiler, clean `make check`, QEMU milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge. Then run fresh main checks and verify release digest equality.
 - Release/hardware blockers remain: main branch protection/re-required checks, 600-second four-vCPU scheduler soak, physical Lenovo G560 boot and device matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, and physical desktop input/display. Stage 2 pipe semantics and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 requirements; do not raise completion estimates for CI/docs.
+
+
+## 2026-12-06 validation index update
+
+- Latest main SHA: `f2c2c0235772e08e9ad1399b60ed177bad62ccfe` (PR #69 merge; GPT unique partition GUID validation now in main).
+- Exact candidate Build 47472643370 and Stage 1 47472643353 passed on `ad74adad`.
+- Post-merge main Build 47599466755 and Stage 1 47599466754 are in progress; no post-merge boot pass or new release is asserted yet.
+- The prior release does not contain the GPT GUID fix until a post-merge main image is built and verified. Keep all physical/hardware, scheduler-soak, recovery, ACPI, installer, desktop and later-stage gates open. No completion estimate increase.
