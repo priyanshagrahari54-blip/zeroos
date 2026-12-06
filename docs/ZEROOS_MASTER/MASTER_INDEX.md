@@ -1,3 +1,5 @@
+> **2026-12-06 current main:** PR #69 merged as `f2c2c02`, including GPT zero/duplicate unique-partition-GUID validation and the freestanding test correction. Exact PR head Build run 47472643370 and Stage 1 run 47472643353 passed; QEMU, AHCI/NVMe persistence, production ISO and desktop/network smoke passed on candidate. Post-merge main Build run 47599466755 is still in reproducible `make check`; Stage 1 run 47599466754 passed. Fresh main boot/release evidence is pending. PR #68 is superseded/closed. Do not increase completion estimates; branch protection, scheduler soak, physical G560/storage recovery, ACPI S5, installer/desktop and later Stage 2+ requirements remain open.
+
 > 2026-12-03: PR #66 merged as `d95c2f2` after exact-head Build #2125 (QEMU 3/3 × 121/121; storage persistence and production smoke) and Stage 1 #546 passed. Post-merge main Build #2136 / Stage 1 #557 are still running; release freshness remains pending. Main branch protection/recovery and physical hardware gates remain open.
 
 > **2026-12-02 review:** PR #65 is merged as `b6b9857`; its Build #2111 and Stage 1 #532 passed. Main code `e906f6a` passed Build #2104 (QEMU 3/3 × 120/120, persistence, production smoke) and Stage 1 #525. Main post-doc Build #2113 / Stage 1 #534 were running at the initial review snapshot. Stable ISO remains `zeroos-e906f6a.iso` / `zeroos.iso` (12,392,448 bytes; SHA-256 `3cc315962ebc8bca0e10f5b76d61d66940b93678804367bc871fe300562ce6c8`). A new unvalidated candidate branch adds null-GUID/output guards to partition registration with a GPT runtime test; do not count it as merged or boot-certified. No completion estimate change.
@@ -8,8 +10,8 @@
 >
 > Main is unprotected (`protected=false`; required checks off). Preserve Stage 0–10 and all product requirements; no completion estimate increase.
 
-Version: 5.22
-Updated: 2026-12-01
+Version: 5.23
+Updated: 2026-12-06
 
 ## Current execution gate
 
