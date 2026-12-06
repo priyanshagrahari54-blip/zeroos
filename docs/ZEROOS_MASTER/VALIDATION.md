@@ -1063,7 +1063,7 @@ Latest-main release freshness requires Build #2143 and Stage 1 #564. Physical ha
 |---|---|---|
 | PR #69 exact head | `ad74adad` | Validated candidate |
 | Native x86-64 / clean reproducible release gate | Build run 47472643370 | PASS |
-| Kernel verification / QEMU | Build run 47472643370 | PASS; 3/3 boots, 122 required milestones per boot (milestone count from exact candidate workflow) |
+| Kernel verification / QEMU | Build run 47472643370 | PASS; 3/3 boots reached all required milestones (per-boot milestone count not independently extracted in this review) |
 | AHCI/NVMe two-boot persistence | Build run 47472643370 | PASS |
 | Production ISO / desktop-network smoke | Build run 47472643370 | PASS |
 | Stage 1 Scheduler | run 47472643353 | PASS |
