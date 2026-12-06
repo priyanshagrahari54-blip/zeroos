@@ -30,6 +30,9 @@ jobs:
       - name: Verify scheduler affinity hot-offline race
         run: python3 tools/test_task_affinity_offline_race.py
 
+      - name: Verify Stage 1 scheduler certification contract
+        run: python3 tools/test_stage1_scheduler_cert_contract.py
+
       - name: Verify Ring-3 interrupt GS ownership
         run: python3 tools/test_interrupt_gs_entry.py
 
