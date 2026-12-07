@@ -1055,3 +1055,17 @@ Latest-main release freshness requires Build #2143 and Stage 1 #564. Physical ha
 - Corrective commit `282d64255c6c10b34931c4d7d5b5eca680dc7dff` replaces that assertion with bounded `memcmp(..., sizeof("unique-guid"))`, including the terminating NUL, consistent with the kernel's freestanding string API. This is a build-blocker correction, not evidence that the GPT feature has passed. New exact-head Build and Stage 1 results are pending; no local full build was possible because this runtime could not resolve github.com for git clone.
 - Next: inspect exact-head CI for branch `fix/storage-gpt-unique-guid-build-20261205`; require compiler, clean `make check`, QEMU milestones, SMP4/NX-off/failed-IPI, scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge. Then run fresh main checks and verify release digest equality.
 - Release/hardware blockers remain: main branch protection/re-required checks, 600-second four-vCPU scheduler soak, physical Lenovo G560 boot and device matrix, physical power-loss recovery, ACPI S5, standalone installer/recovery, and physical desktop input/display. Stage 2 pipe semantics and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 requirements; do not raise completion estimates for CI/docs.
+
+## 2026-12-07 — Stage 1 contract PR merged; main rerun queued
+
+| Gate | Revision / run | Result |
+|---|---|---|
+| PR #71 exact head | `f5e3c2e`, Build #2209 [47620090868] | PASS |
+| PR #71 exact head | Stage 1 #630 [47620090853] | PASS |
+| PR #71 merge | `a90f87513a5d3391961129e32cc1b2e8abea9ca9` | Merged |
+| Pre-merge main | `f2c2c02`, Build #2170 [47599466755] | PASS; QEMU, storage, production ISO/smoke, release |
+| Pre-merge main | Stage 1 #591 [47599466754] | PASS |
+| Post-merge main | Build #2210 [47737864732] | Queued at review; no boot claim yet |
+| Post-merge main | Stage 1 / release digest | Pending exact-head verification |
+
+PR #71 updates the Stage 1 marker/symbol contract and regression test only; kernel scheduling runtime is unchanged. Its exact-head CI passed. The predecessor main QEMU and release results do not validate merge SHA `a90f875`. Branch protection is off; required checks are not enforced. Hardware, power-loss, ACPI S5, installer, scheduler long-soak and physical desktop remain separate certification gates.

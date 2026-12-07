@@ -111,3 +111,9 @@ All stage claims remain evidence-gated: detection != operational support, host-t
 - Regression coverage: 16 source-contract tests in `tools/test_process_child_reap_claim.py`; the CI regression step passed on the final candidate.
 - Next execution: integrate the fully validated candidate after review; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; physical power-loss recovery; ACPI S5; standalone disk installer; physical desktop display/input.
 - Browser/media/AI/compatibility remain lower priority. QEMU results do not certify physical hardware. Overall completion estimate remains ~43%; docs and CI are not feature completion.
+
+## 2026-12-07 execution checkpoint
+
+- Stage 1 certification contract PR #71 merged as `a90f875`. Exact PR-head Build #2209 and Stage 1 #630 passed; coverage now verifies required scheduler serial markers, linked ELF symbol definitions, and the real `scheduler_sleep_ticks` name. This is test/certification hardening, not a scheduler feature completion or runtime change.
+- Pre-merge main `f2c2c02` passed Build #2170 and Stage 1 #591, including QEMU, storage persistence and production release checks. The new merge head Build #2210 was queued; post-merge boot and release freshness remain open until exact-head Build + Stage 1 complete.
+- Continue execution in priority order: exact-main build/boot/release freshness; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; interrupted-write recovery; ACPI S5; installer/recovery; physical desktop input/display; Stage 2 pipe semantics; then browser/media/AI/compatibility. No roadmap or product requirements are dropped, and no completion estimate is raised for CI-only work.
