@@ -117,3 +117,11 @@ All stage claims remain evidence-gated: detection != operational support, host-t
 - Stage 1 certification contract PR #71 merged as `a90f875`. Exact PR-head Build #2209 and Stage 1 #630 passed; coverage now verifies required scheduler serial markers, linked ELF symbol definitions, and the real `scheduler_sleep_ticks` name. This is test/certification hardening, not a scheduler feature completion or runtime change.
 - Pre-merge main `f2c2c02` passed Build #2170 and Stage 1 #591, including QEMU, storage persistence and production release checks. The new merge head Build #2210 was queued; post-merge boot and release freshness remain open until exact-head Build + Stage 1 complete.
 - Continue execution in priority order: exact-main build/boot/release freshness; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; interrupted-write recovery; ACPI S5; installer/recovery; physical desktop input/display; Stage 2 pipe semantics; then browser/media/AI/compatibility. No roadmap or product requirements are dropped, and no completion estimate is raised for CI-only work.
+
+## 2026-12-08 evidence-based execution checkpoint
+
+**Boot/release gate:** exact current main Build #2211 and Stage 1 #632 passed on `1a947f8343055f2578470c3103924e66d5f20757`. QEMU passed 3/3 with 122/122 milestones per boot; SMP/NX-off/failed-IPI/scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke, and stable release SHA comparison passed. The latest boot-tested release SHA-256 is `8e44b7d30dd33a994bfac2190f471bf78bc6b13a298bf23c5251ce9c55a8de5d`.
+
+Next in priority order: (1) enforce branch protection and Build + Stage 1 required checks; (2) run/retain the 600-second four-vCPU scheduler soak; (3) physical G560 and device matrix; (4) interrupted-write/power-loss recovery, ACPI S5 and installer/recovery; (5) physical desktop display/input; (6) close the Stage 2 pipe semantics review using targeted current-main regression and concurrency/wakeup evidence; only then accelerate browser/media/AI/compatibility.
+
+No Stage 0–10 requirement is removed or declared complete from documentation or CI alone. QEMU certification is not physical hardware certification. No completion percentage increase.
