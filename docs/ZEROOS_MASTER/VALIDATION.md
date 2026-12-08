@@ -1069,3 +1069,21 @@ Latest-main release freshness requires Build #2143 and Stage 1 #564. Physical ha
 | Post-merge main | Stage 1 / release digest | Pending exact-head verification |
 
 PR #71 updates the Stage 1 marker/symbol contract and regression test only; kernel scheduling runtime is unchanged. Its exact-head CI passed. The predecessor main QEMU and release results do not validate merge SHA `a90f875`. Branch protection is off; required checks are not enforced. Hardware, power-loss, ACPI S5, installer, scheduler long-soak and physical desktop remain separate certification gates.
+
+## 2026-12-08 — exact latest-main release/boot validation
+
+| Gate | Exact head / run | Result |
+|---|---|---|
+| Main Build | `1a947f8343055f2578470c3103924e66d5f20757` / #2211 [47737929787] | PASS |
+| Native x86-64 + clean reproducible `make check` | Build #2211 | PASS |
+| QEMU normal boot | Build #2211 | 3/3 boots; 122/122 required milestones per boot |
+| NX-disabled / failed-IPI recovery / scheduler diagnostics | Build #2211 | PASS |
+| AHCI + NVMe two-boot persistence | Build #2211 | PASS |
+| Production ISO + desktop/network smoke | Build #2211 | PASS |
+| Stable release alias byte comparison | Build #2211 | PASS; SHA-256 `8e44b7d30dd33a994bfac2190f471bf78bc6b13a298bf23c5251ce9c55a8de5d` |
+| Stage 1 Scheduler | exact documentation HEAD / #632 [47737929851] | PASS |
+| Earlier merge-head Stage 1 #631 | `a90f875` | CANCELLED; superseded by exact-main #632 |
+
+CI source-contract regression, compiler/build, ISO, QEMU, storage and release checks are verified from GitHub Actions logs. The ISO is a boot-tested live image; it does not imply a disk installer or physical G560 support. Do not credit CI/test infrastructure as product feature completion.
+
+Open independent gates: main branch protection and required status checks; 600-second four-vCPU scheduler soak; physical Lenovo G560/device matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop display/input; Stage 2 pipe review; subsequent browser/media/AI/compatibility. Keep these separate from QEMU evidence.
