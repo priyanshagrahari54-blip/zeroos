@@ -1087,3 +1087,21 @@ PR #71 updates the Stage 1 marker/symbol contract and regression test only; kern
 CI source-contract regression, compiler/build, ISO, QEMU, storage and release checks are verified from GitHub Actions logs. The ISO is a boot-tested live image; it does not imply a disk installer or physical G560 support. Do not credit CI/test infrastructure as product feature completion.
 
 Open independent gates: main branch protection and required status checks; 600-second four-vCPU scheduler soak; physical Lenovo G560/device matrix; physical power-loss/interrupted-write recovery; ACPI S5; standalone installer/recovery; physical desktop display/input; Stage 2 pipe review; subsequent browser/media/AI/compatibility. Keep these separate from QEMU evidence.
+
+
+## 2026-12-09 — exact current-main CI and ISO verification
+
+| Gate | Main head / run | Result |
+|---|---|---|
+| Build + source-contract suite | `c8539cb` / Build #2215 [47972637569] | PASS |
+| Native x86-64 + reproducible release gate + kernel verification | Build #2215 | PASS |
+| QEMU boot certification | Build #2215 | PASS; 3/3 boots reached every required milestone |
+| Scheduler fault diagnostics | Build #2215 | PASS |
+| AHCI/NVMe two-boot persistence | Build #2215 | PASS |
+| Production ISO + desktop/network smoke | Build #2215 | PASS |
+| Release publication + stable alias byte comparison | Build #2215 | PASS |
+| Stable ISO | `zeroos.iso`, 12,392,448 bytes | SHA-256 `7441b018389f14237a32e6b86574e1cc9066a70570bb8834509d23f99ce0497b` |
+| Stage 1 Scheduler | #636 [47972637512], `c8539cb` | PASS |
+| Local clone/native run | DNS failure resolving `github.com` | BLOCKED; no local result claimed |
+
+Build #2215 log explicitly confirms the stable release ISO matches the boot-tested production ISO. Image is legacy BIOS El Torito live media, not a disk installer. Physical G560 and power-loss tests remain unverified.
