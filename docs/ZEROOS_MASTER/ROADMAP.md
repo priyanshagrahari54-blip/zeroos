@@ -125,3 +125,11 @@ All stage claims remain evidence-gated: detection != operational support, host-t
 Next in priority order: (1) enforce branch protection and Build + Stage 1 required checks; (2) run/retain the 600-second four-vCPU scheduler soak; (3) physical G560 and device matrix; (4) interrupted-write/power-loss recovery, ACPI S5 and installer/recovery; (5) physical desktop display/input; (6) close the Stage 2 pipe semantics review using targeted current-main regression and concurrency/wakeup evidence; only then accelerate browser/media/AI/compatibility.
 
 No Stage 0–10 requirement is removed or declared complete from documentation or CI alone. QEMU certification is not physical hardware certification. No completion percentage increase.
+
+
+## 2026-12-09 execution checkpoint
+
+- Latest main `c8539cb` exact-head Build #2215 and Stage 1 #636 passed. Build #2215 confirms native build/reproducible checks, QEMU 3/3 reaching all required milestones, scheduler fault checks, AHCI/NVMe two-boot persistence, production ISO/desktop-network smoke, and stable release ISO byte comparison. Verified stable image SHA-256: `7441b018389f14237a32e6b86574e1cc9066a70570bb8834509d23f99ce0497b` (12,392,448 bytes).
+- This is CI/QEMU and release evidence, not physical hardware validation. No implementation percentage increase.
+- Execution order unchanged: enforce required checks; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; interrupted-write/power-loss recovery; ACPI S5; installer/recovery; physical desktop display/input; Stage 2 pipe current-main regression and close/wakeup review; then browser/media/AI/compatibility.
+- Local code/test execution could not be performed because DNS could not resolve `github.com`. Do not mark a new runtime fix as implemented; retry from a network-enabled checkout and run targeted test, clean `make check`, QEMU and Stage 1 on the exact candidate.

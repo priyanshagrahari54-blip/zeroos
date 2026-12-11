@@ -1441,3 +1441,10 @@ Do not count documentation, workflow, or test infrastructure as product feature 
 - Main predecessor `f2c2c02` Build #2170 and Stage 1 #591 passed, including 3/3 QEMU boot, storage persistence and production ISO/release checks. These are not post-merge evidence for `a90f875`.
 - Post-merge Build #2210 was queued. Require exact-head Build/QEMU/storage/production and Stage 1 before treating the merged main head as release-current. Branch protection remains disabled; set Build and Stage 1 required checks.
 - Product gates remain physical G560/device matrix, 600-second scheduler soak, power-loss recovery, ACPI S5, standalone installer, physical desktop, Stage 2 pipe semantics, then later browser/media/AI/compatibility. Preserve every Stage 0–10 requirement; test hardening does not earn feature-completion credit.
+
+
+### 2026-12-09 — latest main validation refresh
+
+- Main `c8539cb` Build #2215 and Stage 1 #636 passed. Build #2215 completed native x86-64/reproducible checks, QEMU 3/3 required milestones, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke, and release publication. Stable ISO byte-matched production ISO; 12,392,448 bytes; SHA-256 `7441b018389f14237a32e6b86574e1cc9066a70570bb8834509d23f99ce0497b`.
+- The legacy BIOS El Torito ISO is live media, not an installer. QEMU evidence is not physical G560/power-loss certification.
+- Local implementation was blocked by inability to resolve `github.com`; no local code test was run and no code fix is claimed. Continue with exact-main Stage 2 pipe regression and lifecycle/wakeup analysis only after a network-enabled checkout; preserve all existing stages and requirements.
