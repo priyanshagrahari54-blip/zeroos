@@ -109,6 +109,18 @@ static void tg_reseal_entries(struct block_device *disk, uint8_t *entries,
     }
 }
 
+/* Zero the disk identity in both copies and reseal each header CRC. */
+static void tg_zero_disk_guid(struct block_device *disk, uint8_t *sector) {
+    const uint64_t headers[2]={1ULL,disk->sectors-1ULL};
+    for (uint32_t i=0; i<2; ++i) {
+        ramdisk_peek(disk,headers[i],sector,1);
+        memset(sector+56,0,16);
+        wr32(sector+16,0);
+        wr32(sector+16,crc32_ieee(sector,92));
+        ramdisk_poke(disk,headers[i],sector,1);
+    }
+}
+
 int storage_selftest_gpt(void) {
     struct block_device *disk=ramdisk_create("ramgpt0",8U*1024U*1024U,
                                              BLOCK_MEDIA_SSD,4);
@@ -253,7 +265,17 @@ int storage_selftest_gpt(void) {
              "duplicate partition unique GUID rejected in both copies");
     klog("ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.\n");
 
-    /* 11. registration exposes bounded, correctly offset partitions */
+    /* 11. Both GPT copies must carry a nonzero disk identity. */
+    tg_build(disk,good,2,entries,sector);
+    tg_zero_disk_guid(disk,sector);
+    TG_CHECK(gpt_scan(disk,&result)==-SE_UCLEAN &&
+             result.primary_status==GPT_ERR_DISK_GUID &&
+             result.backup_status==GPT_ERR_DISK_GUID &&
+             memcmp(gpt_error_name(GPT_ERR_DISK_GUID),"disk-guid",sizeof("disk-guid"))==0,
+             "zero disk GUID rejected in both copies");
+    klog("ZEROOS: GPT rejects zero disk GUID in both copies.\n");
+
+    /* 12. registration exposes bounded, correctly offset partitions */
     tg_build(disk,good,2,entries,sector);
     TG_CHECK(gpt_scan(disk,&result)==0,"rescan");
     TG_CHECK(gpt_register(disk,&result)==2,"partitions registered");
