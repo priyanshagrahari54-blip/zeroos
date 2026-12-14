@@ -133,3 +133,12 @@ No Stage 0–10 requirement is removed or declared complete from documentation o
 - This is CI/QEMU and release evidence, not physical hardware validation. No implementation percentage increase.
 - Execution order unchanged: enforce required checks; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; interrupted-write/power-loss recovery; ACPI S5; installer/recovery; physical desktop display/input; Stage 2 pipe current-main regression and close/wakeup review; then browser/media/AI/compatibility.
 - Local code/test execution could not be performed because DNS could not resolve `github.com`. Do not mark a new runtime fix as implemented; retry from a network-enabled checkout and run targeted test, clean `make check`, QEMU and Stage 1 on the exact candidate.
+
+
+## 2026-12-14 — storage-integrity execution checkpoint
+
+- Merged PR #73 (`668b82b`) adds primary/backup GPT Disk GUID consistency checking and a CRC-resealed backup-mismatch guest regression. A valid primary remains usable; the inconsistent backup is reported explicitly.
+- Exact candidate Build #2239 and Stage 1 #660 passed. Build recorded 3/3 QEMU boots with 123/123 milestones, SMP4/NX-disabled/failed-IPI/scheduler diagnostics, AHCI/NVMe persistence, production ISO and production smoke.
+- Post-merge main Build #2247 and Stage 1 #668 were still running at this checkpoint. Candidate success is not post-merge release evidence.
+- Next: verify both exact-main workflows and any release asset/digest; then prioritize 600-second four-vCPU soak, physical G560/device matrix, power-loss recovery, ACPI S5, installer/recovery, physical desktop display/input, and Stage 2 IPC lifecycle/concurrency. Browser/media/AI/compatibility remain lower priority.
+- Preserve all Stage 0–10 requirements. No completion percentage increase; CI and documentation are not feature completion.

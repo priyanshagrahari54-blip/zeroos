@@ -1105,3 +1105,23 @@ Open independent gates: main branch protection and required status checks; 600-s
 | Local clone/native run | DNS failure resolving `github.com` | BLOCKED; no local result claimed |
 
 Build #2215 log explicitly confirms the stable release ISO matches the boot-tested production ISO. Image is legacy BIOS El Torito live media, not a disk installer. Physical G560 and power-loss tests remain unverified.
+
+
+## 2026-12-14 — GPT disk identity candidate and merge evidence
+
+| Check | Exact revision/run | Result |
+|---|---|---|
+| GPT source-contract regression | PR #73 head `b884992`, Build #2239 | PASS |
+| Native x86-64 build + reproducible release gate + Multiboot2 ELF verification | Build #2239 | PASS |
+| QEMU standard boot | Build #2239 | PASS; 3/3 boots, all 123 milestones each |
+| SMP4 / NX-disabled / failed-IPI / scheduler diagnostics | Build #2239 | PASS |
+| AHCI + NVMe two-boot persistence | Build #2239 | PASS |
+| Production ISO build + production boot smoke | Build #2239 | PASS |
+| Stage 1 scheduler certification | #660 | PASS |
+| PR-event GitHub Release publication | Build #2239 | SKIPPED (PR event); Actions release artifact uploaded |
+| Post-merge main Build | #2247, merge SHA `668b82b` | IN PROGRESS at checkpoint |
+| Post-merge main Stage 1 | #668, merge SHA `668b82b` | IN PROGRESS at checkpoint |
+
+PR #73 merged as `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`. The runtime regression changes the backup Disk GUID while recalculating its header CRC, proving the parser detects identity mismatch rather than merely a checksum error. Primary remains usable and backup status becomes `GPT_ERR_DISK_GUID_MISMATCH`.
+
+Do not mark the merge SHA release-current until Build #2247 and Stage 1 #668 complete. No stable ISO digest is claimed for the merge yet. QEMU/storage CI is not physical G560, device-compatibility, or power-loss certification.
