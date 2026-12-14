@@ -15,10 +15,10 @@ const uint8_t gpt_type_zeroos_scratch[16]={
 static const char *gpt_error_names[]={
     "ok","io","signature","revision","header-size","header-crc","my-lba",
     "usable-range","entry-geometry","entry-crc","entry-range","overlap",
-    "too-many-partitions","no-memory","alternate-lba","unique-guid"};
+    "too-many-partitions","no-memory","alternate-lba","unique-guid","disk-guid-mismatch"};
 
 const char *gpt_error_name(int error) {
-    if (error<0 || error>GPT_ERR_UNIQUE_GUID)
+    if (error<0 || error>GPT_ERR_DISK_GUID_MISMATCH)
         return "unknown";
     return gpt_error_names[error];
 }
@@ -223,6 +223,9 @@ int gpt_scan(struct block_device *disk, struct gpt_result *result) {
             struct gpt_result *target=have_primary ? &backup_result : result;
             int parsed=gpt_parse_entries(backup_header,backup_entries,target);
             result->backup_status=parsed;
+            if (parsed==GPT_OK && have_primary &&
+                !gpt_guid_equal(result->disk_guid,backup_result.disk_guid))
+                result->backup_status=GPT_ERR_DISK_GUID_MISMATCH;
             if (parsed==GPT_OK && !have_primary) {
                 result->used_backup=1;
             }

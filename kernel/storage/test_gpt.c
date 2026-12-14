@@ -109,6 +109,17 @@ static void tg_reseal_entries(struct block_device *disk, uint8_t *entries,
     }
 }
 
+/* Give the backup copy a different Disk GUID while keeping its CRC valid. */
+static void tg_mismatch_backup_disk_guid(struct block_device *disk,
+                                         uint8_t *sector) {
+    uint64_t backup_lba=disk->sectors-1ULL;
+    ramdisk_peek(disk,backup_lba,sector,1);
+    sector[56]^=0x01;
+    wr32(sector+16,0);
+    wr32(sector+16,crc32_ieee(sector,92));
+    ramdisk_poke(disk,backup_lba,sector,1);
+}
+
 int storage_selftest_gpt(void) {
     struct block_device *disk=ramdisk_create("ramgpt0",8U*1024U*1024U,
                                              BLOCK_MEDIA_SSD,4);
@@ -253,7 +264,17 @@ int storage_selftest_gpt(void) {
              "duplicate partition unique GUID rejected in both copies");
     klog("ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.\n");
 
-    /* 11. registration exposes bounded, correctly offset partitions */
+    /* 11. A CRC-valid backup with a different Disk GUID is inconsistent. */
+    tg_build(disk,good,2,entries,sector);
+    tg_mismatch_backup_disk_guid(disk,sector);
+    TG_CHECK(gpt_scan(disk,&result)==0 && !result.used_backup &&
+             result.primary_status==GPT_OK &&
+             result.backup_status==GPT_ERR_DISK_GUID_MISMATCH &&
+             result.disk_guid[0]==0x40,
+             "mismatched backup disk GUID reported while primary remains usable");
+    klog("ZEROOS: GPT primary/backup disk GUID consistency passed.\\n");
+
+    /* 12. registration exposes bounded, correctly offset partitions */
     tg_build(disk,good,2,entries,sector);
     TG_CHECK(gpt_scan(disk,&result)==0,"rescan");
     TG_CHECK(gpt_register(disk,&result)==2,"partitions registered");
