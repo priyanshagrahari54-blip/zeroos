@@ -15,10 +15,10 @@ const uint8_t gpt_type_zeroos_scratch[16]={
 static const char *gpt_error_names[]={
     "ok","io","signature","revision","header-size","header-crc","my-lba",
     "usable-range","entry-geometry","entry-crc","entry-range","overlap",
-    "too-many-partitions","no-memory","alternate-lba","unique-guid","disk-guid-mismatch"};
+    "too-many-partitions","no-memory","alternate-lba","unique-guid","disk-guid-mismatch","entry-array-mismatch"};
 
 const char *gpt_error_name(int error) {
-    if (error<0 || error>GPT_ERR_DISK_GUID_MISMATCH)
+    if (error<0 || error>GPT_ERR_ENTRY_ARRAY_MISMATCH)
         return "unknown";
     return gpt_error_names[error];
 }
@@ -168,6 +168,7 @@ int gpt_scan(struct block_device *disk, struct gpt_result *result) {
     uint8_t *backup_header;
     uint32_t ss;
     uint64_t bytes=0;
+    uint64_t primary_bytes=0;
 
     if (!result)
         return -SE_INVAL;
@@ -208,6 +209,8 @@ int gpt_scan(struct block_device *disk, struct gpt_result *result) {
     /* Always verify the backup so damage is reported, not discovered later. */
     uint8_t *backup_entries=entries;
     int have_primary=result->primary_status==GPT_OK;
+    if (have_primary)
+        primary_bytes=bytes;
     struct gpt_result backup_result;
     if (have_primary) {
         backup_result=*result;
@@ -223,9 +226,18 @@ int gpt_scan(struct block_device *disk, struct gpt_result *result) {
             struct gpt_result *target=have_primary ? &backup_result : result;
             int parsed=gpt_parse_entries(backup_header,backup_entries,target);
             result->backup_status=parsed;
-            if (parsed==GPT_OK && have_primary &&
-                !gpt_guid_equal(result->disk_guid,backup_result.disk_guid))
-                result->backup_status=GPT_ERR_DISK_GUID_MISMATCH;
+            if (parsed==GPT_OK && have_primary) {
+                if (!gpt_guid_equal(result->disk_guid,backup_result.disk_guid)) {
+                    result->backup_status=GPT_ERR_DISK_GUID_MISMATCH;
+                } else if (rd64(primary_header+40)!=rd64(backup_header+40) ||
+                           rd64(primary_header+48)!=rd64(backup_header+48) ||
+                           rd32(primary_header+80)!=rd32(backup_header+80) ||
+                           rd32(primary_header+84)!=rd32(backup_header+84) ||
+                           primary_bytes!=bytes ||
+                           memcmp(entries,backup_entries,(size_t)primary_bytes)!=0) {
+                    result->backup_status=GPT_ERR_ENTRY_ARRAY_MISMATCH;
+                }
+            }
             if (parsed==GPT_OK && !have_primary) {
                 result->used_backup=1;
             }
