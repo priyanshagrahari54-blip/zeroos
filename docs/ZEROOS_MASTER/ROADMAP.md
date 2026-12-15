@@ -1,3 +1,8 @@
+## 2026-12-15 priority checkpoint
+
+- Immediate storage-integrity candidate: compare primary and backup GPT partition-entry arrays when both copies validate, in addition to Disk GUID and entry geometry. The candidate includes a CRC-resealed divergent-backup ramdisk regression and QEMU milestone; exact-head validation is pending. Do not mark complete before Build/QEMU/Stage 1 pass.
+- Next release gates: mandatory branch checks; 600-second/four-vCPU scheduler soak; physical G560/device matrix; interrupted-write/power-loss recovery; ACPI S5; installer/recovery media; physical desktop input/display. Preserve Stage 0–10 and all product requirements.
+
 # ZEROOS Execution Roadmap
 
 This file is the short execution bridge referenced by BLUEPRINT_VERIFICATION.md.
