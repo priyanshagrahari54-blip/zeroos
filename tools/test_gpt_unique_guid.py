@@ -12,7 +12,7 @@ workflow = (root / ".github/workflows/build.yml").read_text()
 assert "GPT_ERR_UNIQUE_GUID=15" in header
 assert "GPT_ERR_DISK_GUID_MISMATCH=16" in header
 assert "GPT_ERR_ENTRY_ARRAY_MISMATCH=17" in header
-assert "error>GPT_ERR_DISK_GUID_MISMATCH" in gpt
+assert "error>GPT_ERR_ENTRY_ARRAY_MISMATCH" in gpt
 assert "gpt_guid_zero(e+16)" in gpt
 assert "!gpt_guid_equal(result->disk_guid,backup_result.disk_guid)" in gpt
 assert "memcmp(entries,backup_entries" in gpt
