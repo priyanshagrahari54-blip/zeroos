@@ -234,7 +234,7 @@ int gpt_scan(struct block_device *disk, struct gpt_result *result) {
                            rd32(primary_header+80)!=rd32(backup_header+80) ||
                            rd32(primary_header+84)!=rd32(backup_header+84) ||
                            primary_bytes!=bytes ||
-                           memcmp(entries,backup_entries,(size_t)primary_bytes)!=0) {
+                           memcmp(entries,backup_entries,primary_bytes)!=0) {
                     result->backup_status=GPT_ERR_ENTRY_ARRAY_MISMATCH;
                 }
             }
