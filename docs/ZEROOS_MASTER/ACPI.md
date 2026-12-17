@@ -100,7 +100,7 @@ PCI BAR and framebuffer mappings) and unmapped after the parse.
   above 7 (the 3-bit `SLP_TYP` field) is rejected.
 - The embedded `zeroos_power_core_self_test()` exercises parser, AML scanner,
   planner, refusal cases and executor against synthetic tables on every boot
-  and in `make hardware-core-test` (`tests/power_core_test.c`, 34 checks).
+  and in `make hardware-core-test` (`tests/power_core_test.c`, 57 checks).
 
 **S5 plan.** ACPICA parity: PM1 control is always a 16-bit register access
 (`ACPI_PM1_REGISTER_WIDTH`), `SLP_TYP` is bits 10..12 and `SLP_EN` is bit 13.
@@ -109,6 +109,16 @@ PM1a before PM1b in each phase (at most four writes). The two-phase order lets
 a chipset settle the type before asserting the enable, and is what the
 QEMU/SeaBIOS `PM1a_CNT_BLK=0x604`, `_S5=(0,0)` tables produce as
 `0x604 <- 0x0000`, then `0x604 <- 0x2000`.
+
+**Power-cut boundary.** The `SLP_EN` write ends the CPU's execution: both
+firmware and QEMU leave the guest loop at that port write, so nothing after it
+is guaranteed to run. The certification marker that gates the S5 test is
+therefore emitted *between* the two phases, not after the whole plan:
+`zeroos_power_plan_split_s5()` returns the prefix length (every write before
+the first `SLP_EN` write) and `zeroos_power_execute_split_s5()` issues the
+prefix, calls the marker callback, then issues the `SLP_EN` tail. Logging the
+marker after the full plan was a race with the power cut and is why the first
+CI run of the gate failed.
 
 **Reset plan.** The FADT reset register when declared and usable, otherwise
 the 8042 keyboard-controller pulse (port `0x64`, value `0xFE`).
@@ -134,8 +144,9 @@ exception: `make iso-poweroff` builds the certification image with
 and both auxiliary tasks finished, and `tools/poweroff_test.sh` boots it
 without `-no-shutdown`. QEMU must exit on its own (status 0); a timeout is a
 failure. The serial log must show the power-core self-test, the S5 trigger,
-the storage quiesce line and the plan-issued line, in that order, as the last
-line. Physical G560 S5 hardware validation remains a separate gate: the state
+the storage quiesce line and the plan-issued line, in that order, with the
+plan-issued line as the final serial output before the SLP_EN write terminates
+the emulator. Physical G560 S5 hardware validation remains a separate gate: the state
 here is QEMU-certified, not hardware-validated.
 
 ## Diagnostics and validation

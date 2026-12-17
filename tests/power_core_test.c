@@ -253,11 +253,118 @@ static void test_executor_contract(void) {
     check(zeroos_power_execute(plan, 2, &io) != 0, "executor rejects missing callback");
 }
 
+struct split_log {
+    uint32_t count;
+    uint32_t marker_after;
+    uint32_t marker_calls;
+    uint16_t port[8];
+    uint32_t value[8];
+};
+
+static int split_io(void *context, uint16_t port, uint32_t value, uint8_t width) {
+    struct split_log *log = context;
+    (void)width;
+    if (log->count < 8U) {
+        log->port[log->count] = port;
+        log->value[log->count] = value;
+    }
+    ++log->count;
+    return 0;
+}
+
+static void split_marker(void *context) {
+    struct split_log *log = context;
+    log->marker_after = log->count;
+    ++log->marker_calls;
+}
+
+static void test_s5_split_across_power_cut(void) {
+    uint8_t dsdt[160];
+    uint8_t fadt[0xF4];
+    struct zeroos_power_fadt info;
+    struct zeroos_power_write plan[ZEROOS_POWER_MAX_PLAN_WRITES];
+    uint8_t aml[] = {
+        0x08, '_', 'S', '5', '_',
+        0x12, 0x08, 0x04,
+        0x0A, 0x03, 0x0A, 0x01,
+        0x00, 0x00
+    };
+    uint32_t total = 36U + (uint32_t)sizeof(aml);
+    memset(dsdt, 0, total);
+    memcpy(dsdt, "DSDT", 4);
+    put32(dsdt + 4, total);
+    dsdt[8] = 2;
+    memcpy(dsdt + 36, aml, sizeof(aml));
+    fix_checksum(dsdt, total);
+
+    /* One PM1a block, SLP_TYP from the AML above (3): 0x604 = 0x0C00 then
+     * 0x2C00. The marker must land strictly between the two writes. */
+    build_fadt(fadt, 0x604, 0, 0x1000, 0);
+    check(zeroos_power_parse_fadt(fadt, sizeof(fadt), &info) == 0,
+          "split: fadt");
+    check(zeroos_power_resolve_s5(&info, dsdt, total) == 0, "split: s5");
+    uint32_t n = zeroos_power_plan_s5(&info, plan,
+                                      ZEROOS_POWER_MAX_PLAN_WRITES);
+    check(n == 2, "split: single-block S5 plan has two writes");
+    check(zeroos_power_plan_split_s5(plan, n) == 1,
+          "split: prefix is the type-only write");
+
+    struct split_log log;
+    memset(&log, 0, sizeof(log));
+    struct zeroos_power_io io = { &log, split_io };
+    check(zeroos_power_execute_split_s5(plan, n, &io, split_marker, &log) == 0,
+          "split: execute returns 0");
+    check(log.count == 2, "split: both writes issued");
+    check(log.marker_calls == 1, "split: marker called exactly once");
+    check(log.marker_after == 1,
+          "split: marker emitted after SLP_TYP-only write and before SLP_EN");
+    check(log.port[0] == 0x604 && log.value[0] == (3U << 10),
+          "split: first write is SLP_TYP with SLP_EN clear");
+    check(log.port[1] == 0x604 &&
+          log.value[1] == ((3U << 10) | ZEROOS_POWER_SLP_EN),
+          "split: second write carries SLP_EN");
+
+    /* PM1a+PM1b: prefix covers both type-only writes, then both enable. */
+    build_fadt(fadt, 0x604, 0x624, 0x1000, 0);
+    check(zeroos_power_parse_fadt(fadt, sizeof(fadt), &info) == 0,
+          "split: dual-block fadt");
+    check(zeroos_power_resolve_s5(&info, dsdt, total) == 0, "split: dual s5");
+    n = zeroos_power_plan_s5(&info, plan, ZEROOS_POWER_MAX_PLAN_WRITES);
+    check(n == 4, "split: dual-block plan has four writes");
+    check(zeroos_power_plan_split_s5(plan, n) == 2,
+          "split: prefix covers both SLP_TYP writes");
+    memset(&log, 0, sizeof(log));
+    check(zeroos_power_execute_split_s5(plan, n, &io, split_marker, &log) == 0,
+          "split: dual execute returns 0");
+    check(log.marker_after == 2,
+          "split: marker after both type-only writes, before enable");
+    check((log.value[2] & ZEROOS_POWER_SLP_EN) &&
+          (log.value[3] & ZEROOS_POWER_SLP_EN),
+          "split: tail asserts SLP_EN on both blocks");
+
+    /* A plan with SLP_EN first is not splittable. */
+    plan[0].value |= ZEROOS_POWER_SLP_EN;
+    check(zeroos_power_plan_split_s5(plan, 2) == 0,
+          "split: SLP_EN-first plan is unsplittable");
+    memset(&log, 0, sizeof(log));
+    check(zeroos_power_execute_split_s5(plan, 2, &io, split_marker, &log) != 0,
+          "split: unsplittable plan is refused");
+    check(log.count == 0 && log.marker_calls == 0,
+          "split: refused plan issues no writes and no marker");
+
+    /* Empty/NULL inputs are rejected without touching I/O. */
+    check(zeroos_power_plan_split_s5(0, 2) == 0, "split: NULL plan");
+    check(zeroos_power_plan_split_s5(plan, 0) == 0, "split: zero count");
+    check(zeroos_power_execute_split_s5(0, 2, &io, 0, 0) != 0,
+          "split: NULL plan refused by executor");
+}
+
 int main(void) {
     test_self_test();
     test_fadt_layout_and_fields();
     test_s5_package_forms();
     test_plan_ordering();
+    test_s5_split_across_power_cut();
     test_executor_contract();
     printf("power-core-test: checks=%d PASS\n", checks);
     return 0;

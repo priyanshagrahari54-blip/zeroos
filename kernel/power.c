@@ -236,6 +236,11 @@ static void power_quiesce_storage(void) {
     nvme_shutdown_all();
 }
 
+static void power_log_s5_plan_issued(void *context) {
+    (void)context;
+    klog("ZEROOS: ACPI S5 power-off plan issued.");
+}
+
 int power_shutdown(uint32_t action) {
     struct zeroos_power_write plan[ZEROOS_POWER_MAX_PLAN_WRITES];
     struct zeroos_power_io io = { 0, power_io_write };
@@ -298,12 +303,24 @@ int power_shutdown(uint32_t action) {
         task_sleep_ticks(1);
 
     __asm__ volatile ("cli" : : : "memory");
-    int rc = zeroos_power_execute(plan, count, &io);
-    if (rc != 0)
-        klog("ZEROOS: power: plan write failed at index %d.", -rc);
-
-    if (action == ZEROOS_POWER_ACTION_POWEROFF && rc == 0)
-        klog("ZEROOS: ACPI S5 power-off plan issued.");
+    int rc;
+    if (action == ZEROOS_POWER_ACTION_POWEROFF) {
+        /*
+         * The SLP_EN write ends the machine: QEMU and real firmware leave
+         * the CPU loop at that port write, so nothing after it is guaranteed
+         * to execute. The two-phase S5 plan lets us emit the certification
+         * marker between the SLP_TYP-only phase and the SLP_EN phase instead
+         * of racing the power cut.
+         */
+        rc = zeroos_power_execute_split_s5(plan, count, &io,
+                                           power_log_s5_plan_issued, 0);
+        if (rc != 0)
+            klog("ZEROOS: power: plan write failed at index %d.", -rc - 1);
+    } else {
+        rc = zeroos_power_execute(plan, count, &io);
+        if (rc != 0)
+            klog("ZEROOS: power: plan write failed at index %d.", -rc - 1);
+    }
 
     /* A platform that ignored the plan is still halted rather than allowed
      * to resume with quiesced filesystems and a half-issued power request. */

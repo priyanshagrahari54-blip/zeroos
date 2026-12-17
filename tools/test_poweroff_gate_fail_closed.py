@@ -184,6 +184,22 @@ sys.exit(124)
             workflow.index("name: ACPI S5 power-off certification"):
             workflow.index("name: Build production release image")])
 
+    def test_kernel_emits_plan_marker_before_slp_en(self):
+        """The SLP_EN write ends the CPU, so the marker must precede it."""
+        source = (ROOT / "kernel" / "power.c").read_text(encoding="utf-8")
+        self.assertIn("zeroos_power_execute_split_s5", source)
+        self.assertIn("power_log_s5_plan_issued", source)
+        # The marker callback is passed to the split executor rather than
+        # logged after a single whole-plan execute() call.
+        call = source[source.index("zeroos_power_execute_split_s5"):
+                      source.index("zeroos_power_execute_split_s5") + 200]
+        self.assertIn("power_log_s5_plan_issued", call)
+        self.assertNotIn("int rc = zeroos_power_execute(plan, count, &io);",
+                         source)
+        core = (ROOT / "kernel" / "power_core.c").read_text(encoding="utf-8")
+        self.assertIn("zeroos_power_plan_split_s5", core)
+        self.assertIn("before_enable(context);", core)
+
     def test_ci_regression_runs_once_before_tools_are_installed(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         invocation = "python3 tools/test_poweroff_gate_fail_closed.py"

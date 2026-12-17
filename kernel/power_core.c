@@ -430,6 +430,39 @@ int zeroos_power_execute(const struct zeroos_power_write *plan, uint32_t count,
     return 0;
 }
 
+uint32_t zeroos_power_plan_split_s5(const struct zeroos_power_write *plan,
+                                    uint32_t count) {
+    if (!plan || count == 0)
+        return 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if ((plan[i].value & ZEROOS_POWER_SLP_EN) != 0)
+            return i == 0 ? 0 : i;
+    /* No SLP_EN anywhere: the whole plan is safe to issue before any marker,
+     * but that is not a valid S5 plan. Treat it as unsplittable. */
+    return count;
+}
+
+int zeroos_power_execute_split_s5(const struct zeroos_power_write *plan,
+                                  uint32_t count,
+                                  const struct zeroos_power_io *io,
+                                  void (*before_enable)(void *context),
+                                  void *context) {
+    uint32_t split = zeroos_power_plan_split_s5(plan, count);
+    if (!plan || !io || !io->write || split == 0)
+        return -1;
+    int rc = zeroos_power_execute(plan, split, io);
+    if (rc != 0)
+        return rc;
+    if (before_enable)
+        before_enable(context);
+    if (split >= count)
+        return 0;
+    rc = zeroos_power_execute(plan + split, count - split, io);
+    if (rc != 0)
+        return rc - (int)split;   /* whole-plan negative write index */
+    return 0;
+}
+
 /* ---- Deterministic self-test ------------------------------------------- */
 
 struct pc_test_log {
@@ -439,6 +472,14 @@ struct pc_test_log {
     uint8_t width[8];
     int fail_at;
 };
+
+static uint32_t pc_test_marker_after;
+
+static void pc_test_marker(void *context) {
+    struct pc_test_log *log = (struct pc_test_log *)context;
+    if (log)
+        pc_test_marker_after = log->count;
+}
 
 static int pc_test_write(void *context, uint16_t port, uint32_t value,
                          uint8_t width) {
@@ -691,6 +732,35 @@ int zeroos_power_core_self_test(void) {
             return -1;
         /* Empty plan is a no-op success. */
         if (zeroos_power_execute(two, 0, &io) != 0)
+            return -1;
+
+        /* Split execution: the marker runs after the type-only prefix and
+         * strictly before the SLP_EN write, because the write ends the CPU. */
+        struct zeroos_power_write s5[2];
+        s5[0] = (struct zeroos_power_write){ .port = 0x604, .width = 2,
+                                             .value = 0x400 };
+        s5[1] = (struct zeroos_power_write){ .port = 0x604, .width = 2,
+                                             .value = 0x2400 };
+        if (zeroos_power_plan_split_s5(s5, 2) != 1)
+            return -1;
+        memset(&log, 0, sizeof(log));
+        pc_test_marker_after = 0;
+        if (zeroos_power_execute_split_s5(s5, 2, &io, pc_test_marker, &log) != 0 ||
+            log.count != 2 || pc_test_marker_after != 1 ||
+            log.value[0] != 0x400 || log.value[1] != 0x2400)
+            return -1;
+        /* Fail on the tail's first write: log already holds the prefix
+         * write, so fail_at=2 lands on the SLP_EN write and the tail's
+         * failure index is reported relative to the whole plan. */
+        memset(&log, 0, sizeof(log));
+        log.fail_at = 2;
+        if (zeroos_power_execute_split_s5(s5, 2, &io, pc_test_marker, &log) != -2 ||
+            pc_test_marker_after != 1)
+            return -1;
+        /* SLP_EN first means the plan cannot be split around a marker. */
+        s5[0].value |= ZEROOS_POWER_SLP_EN;
+        if (zeroos_power_plan_split_s5(s5, 2) != 0 ||
+            zeroos_power_execute_split_s5(s5, 2, &io, pc_test_marker, 0) == 0)
             return -1;
     }
 

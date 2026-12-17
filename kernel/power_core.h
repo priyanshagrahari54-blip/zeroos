@@ -127,6 +127,36 @@ int zeroos_power_execute(const struct zeroos_power_write *plan, uint32_t count,
                          const struct zeroos_power_io *io);
 
 /*
+ * Execute an S5 plan across the power-cut boundary.
+ *
+ * The write that carries SLP_EN ends the CPU's execution: real firmware and
+ * QEMU both leave the guest loop at that port write, so nothing after it is
+ * guaranteed to run. Callers that must emit a final log line before the
+ * machine stops therefore split the plan:
+ *
+ *   prefix: every write up to (but excluding) the first SLP_EN write;
+ *   trail : the first SLP_EN write and everything after it.
+ *
+ * `zeroos_power_plan_split_s5` returns the prefix length (0 when a plan
+ * capacity was too small to produce a complete type-only phase). The prefix
+ * is always at least one write for a valid S5 plan, because the two-phase
+ * contract puts SLP_TYP first with SLP_EN clear.
+ *
+ * `zeroos_power_execute_split_s5` issues the prefix through `io`, calls
+ * `before_enable` (when non-NULL) only if the prefix succeeded, then issues
+ * the remainder. Returns 0 when every write was issued, or the negative
+ * index of the first failed write.
+ */
+uint32_t zeroos_power_plan_split_s5(const struct zeroos_power_write *plan,
+                                    uint32_t count);
+
+int zeroos_power_execute_split_s5(const struct zeroos_power_write *plan,
+                                  uint32_t count,
+                                  const struct zeroos_power_io *io,
+                                  void (*before_enable)(void *context),
+                                  void *context);
+
+/*
  * Deterministic self-test of the parser, AML scanner, planner and executor
  * against synthetic FADT/DSDT images (no real I/O, safe on any hardware).
  * Returns 0 on success.
