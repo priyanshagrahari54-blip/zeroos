@@ -1,25 +1,36 @@
-/* ZEROOS shell component painters.  See paint.h.  Freestanding: no libc. */
+/* ZEROOS paint: complete themed surfaces - wallpaper, glass, windows,
+ * controls, Dynamic Capsule, ZERO Bar.  Premium "Clean Custom Premium"
+ * language (design/ui/README.md): AA sans text, Font Awesome icons,
+ * layered shadows, vibrant aurora wallpaper.
+ *
+ * Integer-only: this file links into the -mgeneral-regs-only session image.
+ */
 #include <zeroos/desktop/paint.h>
+#include <zeroos/desktop/font_atlas.h>
+#include <zeroos/desktop/theme.h>
 
+#ifndef ZD_PAINT_MIN
 #define ZD_PAINT_MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef ZD_PAINT_MAX
 #define ZD_PAINT_MAX(a, b) ((a) > (b) ? (a) : (b))
+#endif
 
-/* 5-stop flowing palette: mint -> sky -> violet -> coral -> warm pink. */
+/* ---- wallpaper: vibrant aurora with flowing glows ---- */
+
 static uint32_t wall_grad(uint8_t t) {
-    static const uint32_t stops[5] = {
-        ZD_XRGB(0x5E, 0xEA, 0xD4), /* mint   */
-        ZD_XRGB(0x60, 0xA5, 0xFA), /* sky    */
-        ZD_XRGB(0x8B, 0x5C, 0xF6), /* violet */
-        ZD_XRGB(0xF4, 0x72, 0xB6), /* pink   */
-        ZD_XRGB(0xFB, 0xBF, 0x73)  /* warm   */
+    /* deep indigo -> violet -> electric blue -> cyan -> pink -> peach */
+    static const uint32_t stops[6] = {
+        0xFF2A1259u, 0xFF7C3AEDu, 0xFF3B82F6u,
+        0xFF22D3EEu, 0xFFF472B6u, 0xFFFDBA74u
     };
-    if (t < 64)
-        return zd_color_lerp(stops[0], stops[1], (uint8_t)(t * 4));
-    if (t < 128)
-        return zd_color_lerp(stops[1], stops[2], (uint8_t)((t - 64) * 4));
-    if (t < 192)
-        return zd_color_lerp(stops[2], stops[3], (uint8_t)((t - 128) * 4));
-    return zd_color_lerp(stops[3], stops[4], (uint8_t)((t - 192) * 4));
+    uint32_t seg = (uint32_t)t * 5u / 255u;
+    uint32_t u = ((uint32_t)t * 5u - seg * 255u);
+    if (seg >= 4u)
+        u = (uint32_t)t * 5u - 4u * 255u;
+    if (seg > 4u)
+        seg = 4u;
+    return zd_color_lerp(stops[seg], stops[seg + 1], (uint8_t)u);
 }
 
 /* Soft elliptical glow composited over the wallpaper (Q8 integer). */
@@ -32,7 +43,6 @@ static void wall_ellipse(struct zd_bitmap *bm, int32_t cx, int32_t cy,
     b = zd_draw_active_bounds(bm);
     {
         struct zd_rect box = { cx - rx, cy - ry, 2 * rx + 1, 2 * ry + 1 };
-        /* intersect glow box with the active bounds */
         int32_t x1 = b.x + b.w < box.x + box.w ? b.x + b.w : box.x + box.w;
         int32_t y1 = b.y + b.h < box.y + box.h ? b.y + b.h : box.y + box.h;
         b.x = b.x > box.x ? b.x : box.x;
@@ -71,8 +81,7 @@ void zd_paint_wallpaper(struct zd_bitmap *bm, const struct zd_theme *t,
     for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
         for (x = b.x; x < b.x + b.w; ++x) {
-            /* Smooth two-axis diagonal ramp (0..255).  No wraparound, so
-             * no seam streaks across the wallpaper. */
+            /* Smooth two-axis diagonal ramp (0..255), no wrap seam. */
             uint32_t u = bm->width > 1
                 ? (uint32_t)x * 255u / (uint32_t)(bm->width - 1) : 0u;
             uint32_t v = bm->height > 1
@@ -81,229 +90,276 @@ void zd_paint_wallpaper(struct zd_bitmap *bm, const struct zd_theme *t,
             row[x] = wall_grad((uint8_t)(tt > 255u ? 255u : tt));
         }
     }
-    /* Flow blobs — big, soft, overlapping (aurora-like waves). */
+    /* Flow blobs - big, soft, overlapping (aurora waves). */
     wall_ellipse(bm, bm->width * 3 / 4, bm->height / 5,
                  bm->width / 2, bm->height / 2,
-                 ZD_COLOR_SKY, 150);
+                 ZD_COLOR_SKY, 170);
     wall_ellipse(bm, bm->width / 6, bm->height * 3 / 4,
                  bm->width / 2, bm->height / 2,
-                 ZD_COLOR_CORAL, 110);
+                 ZD_COLOR_CORAL, 135);
     wall_ellipse(bm, bm->width / 2, bm->height / 2,
                  bm->width / 3, bm->height / 2,
-                 ZD_COLOR_VIOLET, 130);
+                 ZD_COLOR_VIOLET, 150);
     wall_ellipse(bm, bm->width * 7 / 8, bm->height * 7 / 8,
                  bm->width / 3, bm->height / 3,
-                 ZD_COLOR_MINT, 120);
-
-    if (t->scheme == ZD_THEME_DARK)
-        zd_draw_blend_rect(bm,
-            (struct zd_rect){ 0, 0, bm->width, bm->height },
-            t->bg, 150);
-}
-
-void zd_paint_glass(struct zd_bitmap *bm, struct zd_rect r,
-                    const struct zd_theme *t, int32_t radius) {
-    zd_draw_soft_shadow(bm, r, radius, 12, t->shadow_alpha);
-    zd_draw_blend_round_rect(bm, r, radius, t->surface_glass, t->glass_alpha);
-    zd_draw_stroke_round_rect(bm, r, radius, 1, t->hairline);
-}
-
-void zd_paint_window(struct zd_bitmap *bm, struct zd_rect r,
-                     const struct zd_theme *t, const char *title,
-                     enum zd_draw_icon icon, uint32_t icon_bg) {
-    int32_t radius = t->radius_window;
-    int32_t cy = r.y + 20;
-    struct zd_rect dots;
-
-    if (!bm || zd_rect_empty(r))
-        return;
-    zd_draw_soft_shadow(bm, r, radius, 18, (uint8_t)(t->shadow_alpha + 20));
-    zd_draw_fill_round_rect(bm, r, radius, t->surface);
-    zd_draw_stroke_round_rect(bm, r, radius, 1, t->hairline);
-
-    /* traffic dots */
-    zd_draw_fill_circle(bm, r.x + 18, cy, 5, ZD_COLOR_CORAL);
-    zd_draw_fill_circle(bm, r.x + 36, cy, 5, ZD_XRGB(0xFB, 0xBF, 0x73));
-    zd_draw_fill_circle(bm, r.x + 54, cy, 5, ZD_COLOR_MINT);
-
-    /* icon tile + title */
-    dots = (struct zd_rect){ r.x + 72, r.y + 8, 24, 24 };
-    zd_draw_icon_tile(bm, dots, icon_bg, icon, ZD_COLOR_WHITE);
-    zd_draw_text(bm, r.x + 104, r.y + 14, title ? title : "",
-                 t->text_primary, 2);
-
-    /* minimize / maximize / close (X from two diagonals) */
-    zd_draw_fill_rect(bm,
-        (struct zd_rect){ r.x + r.w - 78, cy - 1, 12, 2 }, t->text_muted);
-    zd_draw_stroke_round_rect(bm,
-        (struct zd_rect){ r.x + r.w - 56, cy - 6, 12, 12 }, 2, 1,
-        t->text_muted);
+                 ZD_COLOR_MINT, 95);
+    wall_ellipse(bm, bm->width / 8, bm->height / 8,
+                 bm->width / 3, bm->height / 3,
+                 ZD_COLOR_SKY, 110);
+    /* Gentle vignette: darken the far corners for depth. */
     {
-        int32_t i;
-        for (i = 0; i < 9; ++i) {
-            zd_draw_fill_rect(bm,
-                (struct zd_rect){ r.x + r.w - 30 + i, cy - 5 + i, 2, 2 },
-                t->text_muted);
-            zd_draw_fill_rect(bm,
-                (struct zd_rect){ r.x + r.w - 30 + i, cy + 3 - i, 2, 2 },
-                t->text_muted);
+        struct zd_rect vb = zd_draw_active_bounds(bm);
+        int32_t cx = bm->width / 2, cy = bm->height / 2;
+        int32_t rx = bm->width / 2 + bm->width / 6;
+        int32_t ry = bm->height / 2 + bm->height / 6;
+        for (y = vb.y; y < vb.y + vb.h; ++y) {
+            uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
+            for (x = vb.x; x < vb.x + vb.w; ++x) {
+                int64_t u = ((int64_t)(x - cx) * 256) / rx;
+                int64_t v = ((int64_t)(y - cy) * 256) / ry;
+                int64_t k = (u * u + v * v) / 256 - 128; /* outside core */
+                int64_t a;
+                if (k <= 0)
+                    continue;
+                if (k > 128)
+                    k = 128;
+                a = k * 55 / 128; /* max ~21% black */
+                row[x] = zd_color_blend(row[x], 0x000000, (uint8_t)a);
+            }
         }
     }
 }
 
+/* ---- glass & cards ---- */
+
+void zd_paint_glass(struct zd_bitmap *bm, struct zd_rect r,
+                    const struct zd_theme *t, int32_t radius) {
+    if (!bm || !t)
+        return;
+    zd_draw_blend_round_rect(bm, r, radius, t->surface_glass, t->glass_alpha);
+    zd_draw_stroke_round_rect(bm, r, radius, 1, t->hairline);
+    /* inner top highlight for glass depth */
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + radius, r.y + 1,
+                          r.w - 2 * radius > 0 ? r.w - 2 * radius : 0, 1 },
+        ZD_COLOR_WHITE, 60);
+}
+
+void zd_paint_card(struct zd_bitmap *bm, struct zd_rect r,
+                   const struct zd_theme *t) {
+    if (!bm || !t)
+        return;
+    zd_draw_soft_shadow(bm, r, 10, 4, 46);
+    zd_paint_glass(bm, r, t, t->radius_card);
+}
+
+/* ---- window chrome ---- */
+
+void zd_paint_window(struct zd_bitmap *bm, struct zd_rect r,
+                     const struct zd_theme *t, const char *title,
+                     enum zd_draw_icon icon, uint32_t icon_bg) {
+    struct zd_rect bar;
+    int32_t i, cx;
+    uint32_t edge = zd_color_lerp(t->surface, 0x000000, 26);
+
+    if (!bm || !t)
+        return;
+    /* layered shadow: wide soft + tight contact */
+    zd_draw_soft_shadow(bm, r, 22, 8, 40);
+    zd_draw_soft_shadow(bm, r, 8, 3, 60);
+    /* body + chrome */
+    zd_draw_fill_round_rect(bm, r, t->radius_window, t->surface);
+    bar = (struct zd_rect){ r.x, r.y, r.w, 36 };
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + t->radius_window, r.y, r.w - 2 * t->radius_window,
+                          36 },
+        zd_color_lerp(t->surface, 0xFFFFFF, t->scheme == ZD_THEME_LIGHT ? 40 : 12),
+        255);
+    zd_draw_fill_rect(bm,
+        (struct zd_rect){ r.x + 1, r.y + 35, r.w - 2, 1 }, edge);
+    /* top inner highlight */
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + t->radius_window, r.y + 1,
+                          r.w - 2 * t->radius_window, 1 },
+        ZD_COLOR_WHITE, t->scheme == ZD_THEME_LIGHT ? 120 : 26);
+
+    /* traffic dots */
+    for (i = 0; i < 3; ++i) {
+        uint32_t dot = i == 0 ? 0xFFFF5F57u : (i == 1 ? 0xFFFFBD2Eu : 0xFF28C840u);
+        zd_draw_fill_circle(bm, r.x + 22 + i * 22, r.y + 18, 6, dot);
+    }
+
+    /* app icon tile + title */
+    cx = r.x + 88;
+    zd_draw_gradient_round_rect(bm, (struct zd_rect){ cx, r.y + 8, 20, 20 },
+        6, icon_bg, zd_color_lerp(icon_bg, 0xFFFFFF, 60), 1, 255);
+    zd_icon_draw(bm, cx + 10, r.y + 18, 12, icon, ZD_COLOR_WHITE);
+    if (title)
+        zd_font_draw(bm, cx + 28, r.y + 11, title,
+                     t->text_primary, &zd_font_bold16);
+
+    /* window controls: min / max / close, thin strokes */
+    {
+        int32_t wx = r.x + r.w - 30;
+        zd_draw_fill_rect(bm, (struct zd_rect){ wx - 12, r.y + 17, 10, 2 },
+                          t->text_secondary);
+        zd_draw_stroke_round_rect(bm,
+            (struct zd_rect){ wx + 12, r.y + 13, 10, 9 }, 2, 1,
+            t->text_secondary);
+        zd_draw_stroke_line(bm, wx + 36, r.y + 14, wx + 44, r.y + 22, 2,
+                            t->text_secondary);
+        zd_draw_stroke_line(bm, wx + 44, r.y + 14, wx + 36, r.y + 22, 2,
+                            t->text_secondary);
+    }
+    (void)bar;
+}
+
+/* ---- controls ---- */
+
 void zd_paint_pill_button(struct zd_bitmap *bm, struct zd_rect r,
                           const struct zd_theme *t, const char *label,
                           int gradient) {
-    int32_t tw;
-    if (!bm || zd_rect_empty(r))
+    if (!bm || !t)
         return;
     if (gradient)
-        zd_draw_gradient_pill(bm, r, t->accent, t->accent_alt, 0);
-    else {
-        zd_draw_fill_pill(bm, r, t->surface);
-        zd_draw_stroke_round_rect(bm, r, r.h / 2, 1, t->hairline);
+        zd_draw_gradient_round_rect(bm, r, r.h / 2, t->accent, t->accent_alt,
+                                    1, 255);
+    else
+        zd_draw_fill_round_rect(bm, r, r.h / 2, t->surface_elevated);
+    if (label) {
+        int32_t tw = zd_font_width(&zd_font_bold16, label);
+        int32_t th = zd_font_bold16.ascent + zd_font_bold16.descent;
+        zd_font_draw(bm, r.x + (r.w - tw) / 2, r.y + (r.h - th) / 2, label,
+                     gradient ? ZD_COLOR_WHITE : t->text_primary,
+                     &zd_font_bold16);
     }
-    tw = zd_draw_text_width(label ? label : "", 1);
-    zd_draw_text(bm, r.x + (r.w - tw) / 2, r.y + (r.h - 8) / 2,
-                 label ? label : "",
-                 gradient ? ZD_COLOR_WHITE : t->text_primary, 1);
 }
 
 void zd_paint_chip(struct zd_bitmap *bm, struct zd_rect r,
                    const struct zd_theme *t, const char *label, int active) {
-    int32_t tw;
-    if (!bm || zd_rect_empty(r))
+    if (!bm || !t)
         return;
     if (active)
-        zd_draw_gradient_pill(bm, r, t->accent, t->accent_alt, 0);
-    else {
-        zd_draw_blend_round_rect(bm, r, r.h / 2, t->surface_glass,
-                                 t->glass_alpha);
-        zd_draw_stroke_round_rect(bm, r, r.h / 2, 1, t->hairline);
+        zd_draw_fill_round_rect(bm, r, r.h / 2, t->accent);
+    else
+        zd_draw_blend_round_rect(bm, r, r.h / 2, t->surface_elevated, 255);
+    if (label) {
+        int32_t tw = zd_font_width(&zd_font_reg11, label);
+        int32_t th = zd_font_reg11.ascent + zd_font_reg11.descent;
+        zd_font_draw(bm, r.x + (r.w - tw) / 2, r.y + (r.h - th) / 2, label,
+                     active ? ZD_COLOR_WHITE : t->text_secondary,
+                     &zd_font_reg11);
     }
-    tw = zd_draw_text_width(label ? label : "", 1);
-    zd_draw_text(bm, r.x + (r.w - tw) / 2, r.y + (r.h - 8) / 2,
-                 label ? label : "",
-                 active ? ZD_COLOR_WHITE : t->text_secondary, 1);
 }
 
 void zd_paint_toggle(struct zd_bitmap *bm, int32_t x, int32_t y,
                      const struct zd_theme *t, int on, uint32_t color) {
-    struct zd_rect track = { x, y, 40, 22 };
-    if (!bm)
+    uint32_t track;
+    if (!bm || !t)
         return;
+    track = on ? color : zd_color_lerp(t->surface, t->text_secondary, 60);
+    zd_draw_fill_pill(bm, (struct zd_rect){ x, y, 46, 26 }, track);
     if (on)
-        zd_draw_gradient_pill(bm, track,
-                              color, zd_color_lerp(color, t->accent_alt, 120),
-                              0);
+        zd_draw_fill_circle(bm, x + 33, y + 13, 10, ZD_COLOR_WHITE);
     else
-        zd_draw_fill_pill(bm, track, zd_color_lerp(t->surface,
-                                                   t->hairline, 120));
-    zd_draw_fill_circle(bm, on ? x + 29 : x + 11, y + 11, 8, ZD_COLOR_WHITE);
+        zd_draw_fill_circle(bm, x + 13, y + 13, 10, ZD_COLOR_WHITE);
 }
 
 void zd_paint_slider(struct zd_bitmap *bm, struct zd_rect r,
                      const struct zd_theme *t, int value256, uint32_t color) {
-    struct zd_rect track = { r.x, r.y + r.h / 2 - 3, r.w, 6 };
-    struct zd_rect fill;
-    int32_t kx;
-
-    if (!bm || zd_rect_empty(r))
+    struct zd_rect track;
+    int32_t fx;
+    if (!bm || !t || value256 < 0)
         return;
-    value256 = ZD_PAINT_MAX(0, ZD_PAINT_MIN(255, value256));
-    zd_draw_fill_pill(bm, track,
-                      zd_color_lerp(t->surface, t->hairline, 140));
-    fill = track;
-    fill.w = (int32_t)((int64_t)r.w * value256 / 255);
-    if (fill.w > 0)
-        zd_draw_gradient_pill(bm, fill,
-                              color, zd_color_lerp(color, t->accent_alt, 130),
-                              0);
-    kx = r.x + fill.w;
-    zd_draw_fill_circle(bm, kx, r.y + r.h / 2, 8, ZD_COLOR_WHITE);
-    zd_draw_ring(bm, kx, r.y + r.h / 2, 8, 1,
-                 zd_color_lerp(t->hairline, t->text_muted, 80));
+    if (value256 > 255)
+        value256 = 255;
+    track = (struct zd_rect){ r.x, r.y + r.h / 2 - 3, r.w, 6 };
+    zd_draw_fill_pill(bm, track, zd_color_lerp(t->surface, t->text_secondary,
+                                               60));
+    fx = (int32_t)((int64_t)r.w * value256 / 255);
+    if (fx > 0)
+        zd_draw_fill_pill(bm, (struct zd_rect){ track.x, track.y, fx, 6 },
+                          color);
+    zd_draw_fill_circle(bm, track.x + fx, track.y + 3, 10, ZD_COLOR_WHITE);
 }
 
 void zd_paint_search_pill(struct zd_bitmap *bm, struct zd_rect r,
                           const struct zd_theme *t, const char *text) {
-    if (!bm || zd_rect_empty(r))
+    if (!bm || !t)
         return;
-    zd_draw_blend_round_rect(bm, r, r.h / 2, t->surface_glass,
-                             (uint8_t)(t->glass_alpha + 20 > 255 ?
-                                       255 : t->glass_alpha + 20));
-    zd_draw_stroke_round_rect(bm, r, r.h / 2, 1, t->hairline);
-    zd_draw_icon(bm, r.x + 18, r.y + r.h / 2, 14, ZD_ICON_SEARCH,
-                 t->text_muted);
-    zd_draw_text(bm, r.x + 34, r.y + (r.h - 8) / 2,
-                 text ? text : "", t->text_muted, 1);
+    zd_draw_fill_pill(bm, r, t->surface_elevated);
+    zd_icon_draw(bm, r.x + 22, r.y + r.h / 2, 14, ZD_ICON_SEARCH,
+                 t->text_secondary);
+    if (text)
+        zd_font_draw(bm, r.x + 40, r.y + (r.h - (zd_font_reg14.ascent +
+                     zd_font_reg14.descent)) / 2, text,
+                     t->text_secondary, &zd_font_reg14);
 }
 
+/* ---- Dynamic Capsule ---- */
+
 static void capsule_base(struct zd_bitmap *bm, struct zd_rect r) {
-    zd_draw_soft_shadow(bm, r, r.h / 2, 10, 60);
     zd_draw_fill_pill(bm, r, ZD_COLOR_CAPSULE);
 }
 
 void zd_paint_capsule_music(struct zd_bitmap *bm, struct zd_rect r,
                             const struct zd_theme *t) {
-    static const int32_t bars[5] = { 6, 12, 9, 15, 8 };
-    static const uint32_t bar_colors[5] = {
-        ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_MINT, ZD_COLOR_CORAL,
-        ZD_COLOR_SKY, ZD_COLOR_VIOLET
-    };
-    int32_t i, bx;
-
-    if (!bm || zd_rect_empty(r))
+    int32_t i;
+    (void)t;
+    if (!bm)
         return;
     capsule_base(bm, r);
     /* album chip */
     zd_draw_gradient_round_rect(bm,
-        (struct zd_rect){ r.x + 6, r.y + 6, r.h - 12, r.h - 12 },
-        6, ZD_COLOR_VIOLET, ZD_COLOR_CORAL, 1, 255);
-    /* equalizer */
-    bx = r.x + r.h + 6;
+        (struct zd_rect){ r.x + 5, r.y + 5, r.h - 10, r.h - 10 }, 7,
+        ZD_COLOR_VIOLET, ZD_COLOR_CORAL, 1, 255);
+    zd_icon_draw(bm, r.x + 5 + (r.h - 10) / 2, r.y + r.h / 2, 12,
+                 ZD_ICON_MUSIC, ZD_COLOR_WHITE);
+    /* animated equalizer bars */
     for (i = 0; i < 5; ++i) {
-        int32_t hgt = bars[i] * r.h / 20;
-        struct zd_rect b = { bx + i * 7, r.y + (r.h - hgt) / 2, 4, hgt };
-        zd_draw_fill_round_rect(bm, b, 2, bar_colors[i]);
+        int32_t bh = 5 + ((i * 9 + i * i * 3) % 14);
+        zd_draw_fill_round_rect(bm,
+            (struct zd_rect){ r.x + r.h + 2 + i * 7,
+                              r.y + (r.h - bh) / 2, 4, bh },
+            2, i % 2 ? ZD_COLOR_MINT : ZD_COLOR_SKY);
     }
-    /* play glyph */
-    zd_draw_icon(bm, r.x + r.w - 16, r.y + r.h / 2, 10, ZD_ICON_PLAY,
+    zd_icon_draw(bm, r.x + r.w - 14, r.y + r.h / 2, 12, ZD_ICON_PLAY,
                  ZD_COLOR_WHITE);
-    (void)t;
 }
 
 void zd_paint_capsule_progress(struct zd_bitmap *bm, struct zd_rect r,
                                const struct zd_theme *t, int value256) {
-    struct zd_rect track;
-    struct zd_rect fill;
-
-    if (!bm || zd_rect_empty(r))
-        return;
-    value256 = ZD_PAINT_MAX(0, ZD_PAINT_MIN(255, value256));
-    capsule_base(bm, r);
-    zd_draw_icon(bm, r.x + 18, r.y + r.h / 2, 12, ZD_ICON_DOWNLOAD,
-                 ZD_COLOR_WHITE);
-    track = (struct zd_rect){ r.x + 34, r.y + r.h / 2 - 3, r.w - 74, 6 };
-    zd_draw_fill_pill(bm, track, ZD_XRGB(0x2A, 0x2A, 0x38));
-    fill = track;
-    fill.w = (int32_t)((int64_t)track.w * value256 / 255);
-    if (fill.w > 0)
-        zd_draw_gradient_pill(bm, fill, ZD_COLOR_MINT, ZD_COLOR_SKY, 0);
-    zd_draw_text(bm, r.x + r.w - 34, r.y + (r.h - 8) / 2, "...",
-                 ZD_COLOR_WHITE, 1);
     (void)t;
+    if (!bm || value256 < 0)
+        return;
+    if (value256 > 255)
+        value256 = 255;
+    capsule_base(bm, r);
+    zd_draw_fill_round_rect(bm, (struct zd_rect){ r.x + 5, r.y + 5, 18, 18 },
+        5, ZD_COLOR_MINT);
+    zd_icon_draw(bm, r.x + 14, r.y + r.h / 2, 11, ZD_ICON_DOWNLOAD,
+                 ZD_COLOR_WHITE);
+    zd_draw_fill_pill(bm,
+        (struct zd_rect){ r.x + 30, r.y + r.h / 2 - 3, r.w - 40, 6 },
+        ZD_XRGB(0x2A, 0x2F, 0x38));
+    if (value256 > 0)
+        zd_draw_fill_pill(bm,
+            (struct zd_rect){ r.x + 30, r.y + r.h / 2 - 3,
+                              (r.w - 40) * value256 / 255, 6 },
+            ZD_COLOR_MINT);
 }
+
+/* ---- ZERO Bar ---- */
 
 void zd_paint_bar(struct zd_bitmap *bm, int32_t width,
                   const struct zd_theme *t, const char *clock_text) {
     static const enum zd_draw_icon pins[6] = {
-        ZD_ICON_FOLDER, ZD_ICON_SEARCH, ZD_ICON_MUSIC,
-        ZD_ICON_DOWNLOAD, ZD_ICON_SPARKLE, ZD_ICON_GEAR
+        ZD_ICON_FOLDER, ZD_ICON_TERMINAL, ZD_ICON_ENVELOPE,
+        ZD_ICON_CALENDAR, ZD_ICON_IMAGE, ZD_ICON_GEAR
     };
     static const uint32_t pin_bg[6] = {
-        ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_SKY, ZD_COLOR_CORAL,
-        ZD_COLOR_MINT, ZD_COLOR_VIOLET, ZD_XRGB(0x64, 0x74, 0x8B)
+        ZD_COLOR_ELECTRIC_BLUE, ZD_XRGB(0x33, 0x3F, 0x52), ZD_COLOR_SKY,
+        ZD_COLOR_CORAL, ZD_COLOR_VIOLET, ZD_XRGB(0x64, 0x74, 0x8B)
     };
     struct zd_rect bar;
     int32_t i, x, y, npins;
@@ -313,18 +369,20 @@ void zd_paint_bar(struct zd_bitmap *bm, int32_t width,
         return;
     /* Adaptive floating bar (DESIGN_UI_UX.md 4.1: the bar compresses on
      * small displays): full layout from 900px, compact below. */
-    bar.w = ZD_PAINT_MIN(width * 2 / 3, 880);
-    bar.h = 52;
+    bar.w = ZD_PAINT_MIN(width * 2 / 3, 920);
+    bar.h = 60;
     if (bar.w < 320)
         bar.w = ZD_PAINT_MIN(width - 16, 320);
     bar.x = (width - bar.w) / 2;
-    bar.y = bm->height - bar.h - 12;
+    bar.y = bm->height - bar.h - 14;
 
-    zd_paint_glass(bm, bar, t, 26);
-    x = bar.x + 12;
-    y = bar.y + 6;
+    zd_draw_soft_shadow(bm, bar, 18, 6, 50);
+    zd_draw_blend_round_rect(bm, bar, 20, t->surface_glass, 240);
+    zd_draw_stroke_round_rect(bm, bar, 20, 1, t->hairline);
+    x = bar.x + 14;
+    y = bar.y + (bar.h - 40) / 2;
 
-    /* start tile: gradient squircle */
+    /* start tile: gradient squircle with the ZERO mark */
     zd_draw_gradient_round_rect(bm, (struct zd_rect){ x, y, 40, 40 },
         12, t->accent, t->accent_alt, 1, 255);
     for (i = 0; i < 4; ++i)
@@ -335,31 +393,39 @@ void zd_paint_bar(struct zd_bitmap *bm, int32_t width,
 
     if (wide) {
         zd_paint_search_pill(bm,
-            (struct zd_rect){ x, y + 5, 170, 30 }, t, "Search anything...");
-        x += 182;
+            (struct zd_rect){ x, y + 5, 180, 30 }, t, "Search anything...");
+        x += 192;
     }
 
     /* pinned apps */
     npins = wide ? 6 : 4;
     for (i = 0; i < npins; ++i) {
-        zd_draw_icon_tile(bm, (struct zd_rect){ x, y + 2, 36, 36 },
-                          pin_bg[i], pins[i], ZD_COLOR_WHITE);
-        x += 44;
+        zd_draw_gradient_round_rect(bm,
+            (struct zd_rect){ x, y + 2, 36, 36 }, 11, pin_bg[i],
+            zd_color_lerp(pin_bg[i], 0xFFFFFF, 60), 1, 255);
+        zd_icon_draw(bm, x + 18, y + 20, 18, pins[i], ZD_COLOR_WHITE);
+        x += 46;
     }
-    x += 8;
+    x += 10;
 
     /* Dynamic Capsule (music event) where there is room for it */
-    if (bar.x + bar.w - x > 220) {
-        zd_paint_capsule_music(bm, (struct zd_rect){ x, y + 5, 110, 30 }, t);
-        x += 126;
+    if (bar.x + bar.w - x > 240) {
+        zd_paint_capsule_music(bm, (struct zd_rect){ x, y + 5, 120, 30 }, t);
+        x += 136;
     }
 
     /* status cluster */
-    zd_draw_icon(bm, x + 10, y + 20, 16, ZD_ICON_WIFI, t->text_secondary);
-    zd_draw_icon(bm, x + 34, y + 20, 16, ZD_ICON_BATTERY, t->text_secondary);
-    x += 52;
-    zd_draw_text(bm, x, y + 16, clock_text ? clock_text : "10:24",
-                 t->text_primary, 1);
+    zd_icon_draw(bm, x + 10, y + 20, 15, ZD_ICON_WIFI, t->text_secondary);
+    zd_icon_draw(bm, x + 34, y + 20, 15, ZD_ICON_BATTERY, t->text_secondary);
+    x += 54;
+    if (clock_text) {
+        int32_t th = zd_font_reg14.ascent + zd_font_reg14.descent;
+        int32_t tw = zd_font_width(&zd_font_reg14, clock_text);
+        if (x + tw < bar.x + bar.w - 10)
+            zd_font_draw(bm, bar.x + bar.w - 10 - tw,
+                         y + 20 - th / 2, clock_text,
+                         t->text_primary, &zd_font_reg14);
+    }
 }
 
 void zd_paint_bar_strip(struct zd_bitmap *bm, const struct zd_theme *t,
@@ -383,32 +449,264 @@ void zd_paint_bar_strip(struct zd_bitmap *bm, const struct zd_theme *t,
     zd_draw_fill_rect(bm,
         (struct zd_rect){ strip.x, strip.y, strip.w, 1 }, t->hairline);
 
-    x = 10;
+    x = 12;
     /* start tile */
     zd_draw_gradient_round_rect(bm,
         (struct zd_rect){ x, strip.y + (h - 24) / 2, 24, 24 },
         7, t->accent, t->accent_alt, 1, 255);
-    x += 32;
+    x += 34;
 
     if (label) {
-        zd_draw_text(bm, x, strip.y + (h - 8) / 2, label,
-                     t->text_secondary, 1);
-        x += zd_draw_text_width(label, 1) + 16;
+        int32_t th = zd_font_reg11.ascent + zd_font_reg11.descent;
+        zd_font_draw(bm, x, strip.y + (h - th) / 2, label,
+                     t->text_secondary, &zd_font_reg11);
+        x += zd_font_width(&zd_font_reg11, label) + 16;
     }
 
     /* right cluster: status icons + clock */
-    right = strip.w - 10;
+    right = strip.w - 12;
     if (clock_text) {
-        int32_t tw = zd_draw_text_width(clock_text, 1);
+        int32_t tw = zd_font_width(&zd_font_reg14, clock_text);
+        int32_t th = zd_font_reg14.ascent + zd_font_reg14.descent;
         right -= tw;
-        zd_draw_text(bm, right, strip.y + (h - 8) / 2, clock_text,
-                     t->text_primary, 1);
-        right -= 14;
+        zd_font_draw(bm, right, strip.y + (h - th) / 2, clock_text,
+                     t->text_primary, &zd_font_reg14);
+        right -= 16;
     }
-    right -= 18;
-    zd_draw_icon(bm, right, strip.y + h / 2, 14, ZD_ICON_BATTERY,
+    right -= 12;
+    zd_icon_draw(bm, right, strip.y + h / 2, 15, ZD_ICON_BATTERY,
                  t->text_secondary);
-    right -= 22;
-    zd_draw_icon(bm, right, strip.y + h / 2, 14, ZD_ICON_WIFI,
+    right -= 24;
+    zd_icon_draw(bm, right, strip.y + h / 2, 15, ZD_ICON_WIFI,
                  t->text_secondary);
+}
+
+/* ---- data-viz helpers (widgets) ---- */
+
+void zd_paint_sparkline(struct zd_bitmap *bm, struct zd_rect r,
+                        uint32_t color, uint32_t seed) {
+    int32_t x, prev_y = r.y + r.h / 2;
+    if (!bm || r.w < 2 || r.h < 2)
+        return;
+    for (x = 0; x < r.w; ++x) {
+        uint32_t n = (seed + (uint32_t)x * 37u + ((uint32_t)x >> 2) * 11u);
+        int32_t amp = (int32_t)((n * 2654435761u >> 24) & 15u) - 7;
+        int32_t y = r.y + r.h / 2 + amp * r.h / 16;
+        if (y < r.y)
+            y = r.y;
+        if (y > r.y + r.h - 1)
+            y = r.y + r.h - 1;
+        if (x > 0)
+            zd_draw_stroke_line(bm, r.x + x - 1, prev_y, r.x + x, y, 2,
+                                color);
+        prev_y = y;
+    }
+}
+
+/* ---- showcase content: widgets and demo windows (boot desktop) ---- */
+
+void zd_paint_widget_weather(struct zd_bitmap *bm, struct zd_rect r,
+                             const struct zd_theme *t) {
+    static const char *const days[4] = { "Mon", "Tue", "Wed", "Thu" };
+    static const char *const temps[4] = { "19°", "20°", "18°", "17°" };
+    int32_t i, x0;
+    if (!bm || !t)
+        return;
+    zd_paint_card(bm, r, t);
+    zd_font_draw(bm, r.x + 18, r.y + 16, "Lucknow", t->text_secondary,
+                 &zd_font_reg11);
+    zd_icon_draw(bm, r.x + 34, r.y + 62, 30, ZD_ICON_CLOUD_SUN,
+                 ZD_COLOR_SKY);
+    zd_font_draw(bm, r.x + 58, r.y + 40, "18°", t->text_primary,
+                 &zd_font_bold28);
+    zd_font_draw(bm, r.x + 18, r.y + 88, "Partly cloudy", t->text_primary,
+                 &zd_font_reg14);
+    zd_font_draw(bm, r.x + 18, r.y + 108, "H: 21°   L: 13°",
+                 t->text_secondary, &zd_font_reg11);
+    /* 4-day forecast row */
+    x0 = r.x + 14;
+    for (i = 0; i < 4; ++i) {
+        int32_t cx = x0 + i * ((r.w - 28) / 4) + (r.w - 28) / 8;
+        zd_icon_draw(bm, cx, r.y + 140, 13, ZD_ICON_CLOUD_SUN,
+                     t->text_secondary);
+        zd_font_draw_c(bm, cx, r.y + 156, days[i], t->text_secondary,
+                       &zd_font_reg11);
+        zd_font_draw_c(bm, cx, r.y + 172, temps[i], t->text_primary,
+                       &zd_font_reg11);
+    }
+}
+
+void zd_paint_widget_system(struct zd_bitmap *bm, struct zd_rect r,
+                            const struct zd_theme *t) {
+    static const struct {
+        const char *name, *pct;
+        enum zd_draw_icon icon;
+        uint32_t color;
+        uint32_t seed;
+    } rows[3] = {
+        { "CPU",    "24%", ZD_ICON_CHIP,  ZD_COLOR_ELECTRIC_BLUE, 11 },
+        { "Memory", "62%", ZD_ICON_CHART, ZD_COLOR_VIOLET,        47 },
+        { "Disk",   "48%", ZD_ICON_DOWNLOAD, ZD_COLOR_MINT,       83 },
+    };
+    int32_t i;
+    if (!bm || !t)
+        return;
+    zd_paint_card(bm, r, t);
+    zd_font_draw(bm, r.x + 44, r.y + 16, "System", t->text_primary,
+                 &zd_font_bold16);
+    zd_icon_draw(bm, r.x + 24, r.y + 23, 15, ZD_ICON_CHIP, t->accent);
+    for (i = 0; i < 3; ++i) {
+        int32_t ry = r.y + 52 + i * 44;
+        zd_icon_draw(bm, r.x + 24, ry + 10, 14, rows[i].icon, rows[i].color);
+        zd_font_draw(bm, r.x + 42, ry, rows[i].name, t->text_secondary,
+                     &zd_font_reg11);
+        zd_font_draw(bm, r.x + 42, ry + 14, rows[i].pct, t->text_primary,
+                     &zd_font_bold16);
+        zd_paint_sparkline(bm,
+            (struct zd_rect){ r.x + 110, ry + 6, r.w - 130, 18 },
+            rows[i].color, rows[i].seed);
+    }
+}
+
+void zd_paint_window_terminal(struct zd_bitmap *bm, struct zd_rect r,
+                              const struct zd_theme *t) {
+    static const struct {
+        const char *text;
+        uint32_t color;
+        int bold;
+    } rows[7] = {
+        { "zeroos:~ $ make elf",        ZD_COLOR_MINT,  1 },
+        { "  CC  kernel/kernel.c",      ZD_XRGB(0x94, 0xA3, 0xB8), 0 },
+        { "  LD  build/zeroos.elf",     ZD_XRGB(0x94, 0xA3, 0xB8), 0 },
+        { "boot: kernel ready",         ZD_XRGB(0xCB, 0xD5, 0xE1), 0 },
+        { "zeroos:~ $ session &",       ZD_COLOR_MINT,  1 },
+        { "[1] 42",                     ZD_XRGB(0x94, 0xA3, 0xB8), 0 },
+        { "zeroos:~ $",                 ZD_COLOR_MINT,  1 },
+    };
+    const struct zd_theme *dark = t;
+    struct zd_theme store;
+    int32_t i, line_h = 20;
+    if (!bm || !t)
+        return;
+    store = zd_theme_make(ZD_THEME_DARK);
+    dark = &store;
+    zd_paint_window(bm, r, dark, "Terminal.app", ZD_ICON_TERMINAL,
+                    ZD_COLOR_ELECTRIC_BLUE);
+    /* deep terminal body */
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + 1, r.y + 37, r.w - 2, r.h - 38 },
+        ZD_XRGB(0x0B, 0x11, 0x20), 255);
+    for (i = 0; i < 7; ++i) {
+        if (r.y + 54 + (i + 1) * line_h > r.y + r.h - 4)
+            break;  /* window too short for more lines */
+        zd_font_draw(bm, r.x + 20, r.y + 54 + i * line_h, rows[i].text,
+                     rows[i].color,
+                     rows[i].bold ? &zd_font_bold16 : &zd_font_reg14);
+    }
+    /* block cursor after the live prompt */
+    if (r.y + 54 + 7 * line_h <= r.y + r.h - 4)
+        zd_draw_fill_rect(bm,
+            (struct zd_rect){ r.x + 20 + zd_font_width(&zd_font_bold16,
+                              "zeroos:~ $") + 4, r.y + 54 + 6 * line_h, 8, 15 },
+            ZD_COLOR_MINT);
+    /* focused window ring */
+    zd_draw_stroke_round_rect(bm, r, dark->radius_window, 2,
+                              dark->accent);
+}
+
+void zd_paint_window_files(struct zd_bitmap *bm, struct zd_rect r,
+                           const struct zd_theme *t) {
+    static const struct {
+        const char *name;
+        enum zd_draw_icon icon;
+        int active;
+    } side[4] = {
+        { "Home",      ZD_ICON_HOME,         1 },
+        { "Desktop",   ZD_ICON_FOLDER_OPEN,  0 },
+        { "Documents", ZD_ICON_FOLDER,       0 },
+        { "Downloads", ZD_ICON_DOWNLOAD,     0 },
+    };
+    static const struct {
+        const char *name, *date, *size;
+        enum zd_draw_icon icon;
+        uint32_t bg;
+    } files[5] = {
+        { "Project Aurora",  "Today 10:42 AM", "—",      ZD_ICON_FOLDER,      ZD_COLOR_ELECTRIC_BLUE },
+        { "Design v2.fig",   "Today 9:17 AM",  "4.2 MB", ZD_ICON_IMAGE,       ZD_COLOR_VIOLET },
+        { "Roadmap Q2.pdf",  "Yesterday",      "2.8 MB", ZD_ICON_ENVELOPE,    ZD_COLOR_CORAL },
+        { "Meeting notes",   "Apr 14, 2025",   "12 KB",  ZD_ICON_TERMINAL,    ZD_COLOR_MINT },
+        { "IMG_0421.png",    "Apr 13, 2025",   "3.6 MB", ZD_ICON_IMAGE,       ZD_COLOR_SKY },
+    };
+    const struct zd_theme *light = t;
+    struct zd_theme store;
+    int32_t i, sx, lx;
+    if (!bm || !t)
+        return;
+    store = zd_theme_make(ZD_THEME_LIGHT);
+    light = &store;
+    zd_paint_window(bm, r, light, "Files", ZD_ICON_FOLDER, ZD_COLOR_SKY);
+
+    /* toolbar: nav pills + path + search */
+    sx = r.x + 12;
+    zd_draw_fill_pill(bm, (struct zd_rect){ sx, r.y + 44, 28, 24 },
+                      light->surface_elevated);
+    zd_font_draw_c(bm, sx + 14, r.y + 50, "\u2190", light->text_primary,
+                   &zd_font_bold16);
+    zd_draw_fill_pill(bm, (struct zd_rect){ sx + 34, r.y + 44, 28, 24 },
+                      light->surface_elevated);
+    zd_font_draw_c(bm, sx + 48, r.y + 50, "\u2192", light->text_primary,
+                   &zd_font_bold16);
+    zd_draw_fill_pill(bm, (struct zd_rect){ sx + 74, r.y + 44, 120, 24 },
+                      light->surface_elevated);
+    zd_icon_draw(bm, sx + 92, r.y + 56, 13, ZD_ICON_HOME, light->text_secondary);
+    zd_font_draw(bm, sx + 104, r.y + 50, "Home", light->text_primary,
+                 &zd_font_reg11);
+    if (r.w > 380)
+        zd_paint_search_pill(bm,
+            (struct zd_rect){ r.x + r.w - 186, r.y + 44, 174, 24 },
+            light, "Search files...");
+
+    /* sidebar */
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + 1, r.y + 78, 132, r.h - 79 },
+        light->surface_glass, 130);
+    zd_draw_fill_rect(bm,
+        (struct zd_rect){ r.x + 132, r.y + 78, 1, r.h - 79 }, light->hairline);
+    for (i = 0; i < 4; ++i) {
+        int32_t ry = r.y + 92 + i * 32;
+        if (ry + 28 > r.y + r.h - 6)
+            break;  /* window too short for more rows */
+        if (side[i].active)
+            zd_draw_fill_round_rect(bm,
+                (struct zd_rect){ r.x + 10, ry, 112, 26 }, 8,
+                light->accent);
+        zd_icon_draw(bm, r.x + 28, ry + 13, 14, side[i].icon,
+                     side[i].active ? ZD_COLOR_WHITE : light->text_secondary);
+        zd_font_draw(bm, r.x + 46, ry + 7, side[i].name,
+                     side[i].active ? ZD_COLOR_WHITE : light->text_primary,
+                     &zd_font_reg14);
+    }
+
+    /* file list */
+    lx = r.x + 148;
+    zd_font_draw(bm, lx, r.y + 88, "Quick access", light->text_secondary,
+                 &zd_font_reg11);
+    for (i = 0; i < 5; ++i) {
+        int32_t ry = r.y + 110 + i * 34;
+        if (ry + 28 > r.y + r.h - 6)
+            break;  /* window too short for more rows */
+        zd_draw_gradient_round_rect(bm,
+            (struct zd_rect){ lx, ry, 26, 26 }, 8, files[i].bg,
+            zd_color_lerp(files[i].bg, 0xFFFFFF, 70), 1, 255);
+        zd_icon_draw(bm, lx + 13, ry + 13, 13, files[i].icon, ZD_COLOR_WHITE);
+        zd_font_draw(bm, lx + 38, ry + 2, files[i].name, light->text_primary,
+                     &zd_font_reg14);
+        if (r.w > 340) {
+            zd_font_draw(bm, lx + 38, ry + 18, files[i].date,
+                         light->text_muted, &zd_font_reg11);
+            int32_t tw = zd_font_width(&zd_font_reg11, files[i].size);
+            zd_font_draw(bm, r.x + r.w - 18 - tw, ry + 2, files[i].size,
+                         light->text_muted, &zd_font_reg11);
+        }
+    }
 }

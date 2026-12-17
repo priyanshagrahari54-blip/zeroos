@@ -251,6 +251,7 @@ SESSION_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector
 	-DSESSION_BUILD_REVISION='"$(BUILD_REVISION)$(BUILD_DIRTY)"'
 SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/theme.c userspace/desktop/src/draw.c \
+	userspace/desktop/src/font.c userspace/desktop/src/font_atlas_data.c \
 	userspace/desktop/src/paint.c \
 	userspace/desktop/src/window.c userspace/desktop/src/compositor.c \
 	userspace/desktop/src/input.c userspace/desktop/src/display.c \
@@ -267,6 +268,8 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/common.c -o $(BUILD)/session_desktop_common.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/theme.c -o $(BUILD)/session_desktop_theme.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/draw.c -o $(BUILD)/session_desktop_draw.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/font.c -o $(BUILD)/session_desktop_font.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/font_atlas_data.c -o $(BUILD)/session_desktop_font_atlas_data.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/paint.c -o $(BUILD)/session_desktop_paint.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/window.c -o $(BUILD)/session_desktop_window.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/compositor.c -o $(BUILD)/session_desktop_compositor.o
@@ -489,7 +492,8 @@ ui-render: | $(BUILD)
 	@mkdir -p design/ui/rendered
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iuserspace/include -I$(DESKTOP_DIR)/include -Ikernel \
 		-o $(BUILD)/ui_render tools/ui_render.c \
-		$(DESKTOP_DIR)/src/theme.c $(DESKTOP_DIR)/src/draw.c $(DESKTOP_DIR)/src/paint.c
+		$(DESKTOP_DIR)/src/theme.c $(DESKTOP_DIR)/src/draw.c $(DESKTOP_DIR)/src/paint.c \
+		$(DESKTOP_DIR)/src/font.c $(DESKTOP_DIR)/src/font_atlas_data.c
 	$(BUILD)/ui_render design/ui/rendered
 	python3 tools/ppm2png.py design/ui/rendered
 	@echo "ui-render: PASS -> design/ui/rendered/"

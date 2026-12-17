@@ -18,6 +18,10 @@ void zd_paint_wallpaper(struct zd_bitmap *bm, const struct zd_theme *t,
 void zd_paint_glass(struct zd_bitmap *bm, struct zd_rect r,
                     const struct zd_theme *t, int32_t radius);
 
+/* Glass card with drop shadow (widgets, panels). */
+void zd_paint_card(struct zd_bitmap *bm, struct zd_rect r,
+                   const struct zd_theme *t);
+
 /* Window chrome: shadow, surface, title bar (traffic dots + icon + title +
  * minimize/maximize/close marks). */
 void zd_paint_window(struct zd_bitmap *bm, struct zd_rect r,
@@ -66,5 +70,20 @@ void zd_paint_bar(struct zd_bitmap *bm, int32_t width,
 void zd_paint_bar_strip(struct zd_bitmap *bm, const struct zd_theme *t,
                         const char *label, const char *clock_text,
                         int32_t panel_h);
+
+/* Data-viz helpers (desktop widgets). */
+void zd_paint_sparkline(struct zd_bitmap *bm, struct zd_rect r,
+                        uint32_t color, uint32_t seed);
+
+/* Showcase content painters (boot desktop / renders): widgets and demo
+ * windows with full content. */
+void zd_paint_widget_weather(struct zd_bitmap *bm, struct zd_rect r,
+                             const struct zd_theme *t);
+void zd_paint_widget_system(struct zd_bitmap *bm, struct zd_rect r,
+                            const struct zd_theme *t);
+void zd_paint_window_terminal(struct zd_bitmap *bm, struct zd_rect r,
+                              const struct zd_theme *t);
+void zd_paint_window_files(struct zd_bitmap *bm, struct zd_rect r,
+                           const struct zd_theme *t);
 
 #endif /* ZEROOS_DESKTOP_PAINT_H */

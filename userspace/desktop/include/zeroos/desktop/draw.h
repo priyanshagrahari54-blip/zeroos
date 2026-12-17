@@ -29,6 +29,15 @@ enum zd_draw_icon {
     ZD_ICON_LOCK,
     ZD_ICON_SPARKLE,
     ZD_ICON_CHECK,
+    /* extended set (Font Awesome atlas glyphs 12..) */
+    ZD_ICON_CLOUD_SUN,
+    ZD_ICON_CHIP,
+    ZD_ICON_CHART,
+    ZD_ICON_CALENDAR,
+    ZD_ICON_ENVELOPE,
+    ZD_ICON_IMAGE,
+    ZD_ICON_TERMINAL,
+    ZD_ICON_FOLDER_OPEN,
     ZD_ICON_COUNT
 };
 
@@ -52,6 +61,9 @@ void zd_draw_blend_round_rect(struct zd_bitmap *bm, struct zd_rect r,
 void zd_draw_gradient_round_rect(struct zd_bitmap *bm, struct zd_rect r,
                                  int32_t radius, uint32_t c0, uint32_t c1,
                                  int32_t vertical, uint8_t alpha);
+void zd_draw_stroke_line(struct zd_bitmap *bm, int32_t x0, int32_t y0,
+                         int32_t x1, int32_t y1, int32_t width,
+                         uint32_t xrgb);
 void zd_draw_stroke_round_rect(struct zd_bitmap *bm, struct zd_rect r,
                                int32_t radius, int32_t thickness,
                                uint32_t xrgb);
@@ -91,5 +103,10 @@ void zd_draw_icon(struct zd_bitmap *bm, int32_t cx, int32_t cy,
 /* Squircle app tile: rounded square + centered icon (mockup icon system). */
 void zd_draw_icon_tile(struct zd_bitmap *bm, struct zd_rect r,
                        uint32_t bg, enum zd_draw_icon icon, uint32_t fg);
+
+/* Antialiased Font Awesome icon (font.c / generated atlas): centered on
+ * (cx, cy); size >= 20 picks the 22px atlas, else 16px. */
+void zd_icon_draw(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                  int32_t size, enum zd_draw_icon icon, uint32_t xrgb);
 
 #endif /* ZEROOS_DESKTOP_DRAW_H */

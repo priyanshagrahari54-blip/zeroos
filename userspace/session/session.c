@@ -15,6 +15,7 @@
 #include <zeroos/desktop/draw.h>
 #include <zeroos/desktop/paint.h>
 #include <zeroos/desktop/theme.h>
+#include <zeroos/desktop/font_atlas.h>
 
 #ifndef ZD_MIN
 #define ZD_MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -356,96 +357,67 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
     static struct zd_theme theme_store;
     static int theme_ready;
     const struct zd_theme *theme;
+    struct zd_rect tw, fw;
+    int32_t dock_top;
 
     if (!theme_ready) {
         theme_store = zd_theme_make(ZD_THEME_DARK);
         theme_ready = 1;
     }
     theme = &theme_store;
-    static const char *const term_rows[4] = {
-        "zeroos:~ $ make elf",
-        "  LD  build/zeroos.elf",
-        "boot: kernel ready",
-        "zeroos:~ $ session &"
-    };
-    static const char *const file_rows[4] = {
-        "readme.md", "zeroos.elf", "notes.txt", "wall.png"
-    };
-    struct zd_rect w1, w2;
-    int32_t i;
+    dock_top = h - 74;
 
-    /* Aurora wallpaper + glow field */
+    /* Vibrant aurora wallpaper */
     zd_paint_wallpaper(panel, theme, 0x5A0);
 
-    /* Dynamic Capsule top-center (music event; idle capsules are not
-     * rendered - design/ui/README.md). */
+    /* Dynamic Capsule top-center (music event; idle = not rendered) */
     zd_paint_capsule_music(panel,
         (struct zd_rect){ w / 2 - 85, 8, 170, 30 }, theme);
 
-    /* Window 1: Terminal.app - dark frosted, focused */
-    w1.w = ZD_MIN(440, w * 3 / 5);
-    w1.h = ZD_MIN(300, h * 3 / 5);
-    w1.x = w / 10;
-    w1.y = 62;
-    if (w1.y + w1.h > h - 44)
-        w1.h = h - 44 - w1.y;
-    zd_paint_window(panel, w1, theme, "Terminal.app", ZD_ICON_GEAR,
-                    ZD_COLOR_ELECTRIC_BLUE);
-    for (i = 0; i < 4; ++i)
-        zd_draw_text(panel, w1.x + 18, w1.y + 50 + i * 13, term_rows[i],
-                     i == 3 ? ZD_COLOR_MINT : ZD_XRGB(0xCB, 0xD5, 0xE1), 1);
-    /* block cursor after the live prompt */
-    zd_draw_fill_rect(panel,
-        (struct zd_rect){ w1.x + 18 + 19 * 8, w1.y + 50 + 3 * 13, 6, 8 },
-        ZD_COLOR_MINT);
-    zd_draw_stroke_round_rect(panel, w1, 14, 2, theme->accent);
-
-    /* Window 2: Files - light frosted with sidebar */
-    w2.w = ZD_MIN(360, w / 2);
-    w2.h = ZD_MIN(240, h / 2);
-    w2.x = w - w2.w - w / 12;
-    w2.y = h / 2 - w2.h / 2 + 30;
-    if (w2.y + w2.h > h - 44)
-        w2.y = h - 44 - w2.h;
-    {
-        struct zd_theme light = zd_theme_make(ZD_THEME_LIGHT);
-        zd_paint_window(panel, w2, &light, "Files", ZD_ICON_FOLDER,
-                        ZD_COLOR_SKY);
-        zd_draw_blend_rect(panel,
-            (struct zd_rect){ w2.x + 1, w2.y + 33, 92, w2.h - 34 },
-            light.surface_glass, 150);
-        zd_draw_text(panel, w2.x + 12, w2.y + 48, "Favorites",
-                     light.text_muted, 1);
-        for (i = 0; i < 3; ++i) {
-            int32_t ry = w2.y + 68 + i * 22;
-            if (i == 0)
-                zd_draw_fill_round_rect(panel,
-                    (struct zd_rect){ w2.x + 10, ry - 2, 74, 18 }, 5,
-                    light.accent);
-            zd_draw_text(panel, w2.x + 32, ry + 3,
-                         i == 0 ? "Desk" : (i == 1 ? "Share" : "Arch"),
-                         i == 0 ? ZD_COLOR_WHITE : light.text_secondary, 1);
-        }
-        for (i = 0; i < 4; ++i) {
-            int32_t ry = w2.y + 48 + i * 24;
-            zd_draw_fill_round_rect(panel,
-                (struct zd_rect){ w2.x + 106, ry, 18, 15 }, 4,
-                i % 2 ? ZD_COLOR_SKY : ZD_COLOR_ELECTRIC_BLUE);
-            zd_draw_text(panel, w2.x + 132, ry + 4, file_rows[i],
-                         light.text_primary, 1);
-        }
+    /* Desktop widgets (wide panels only) */
+    if (w >= 1000) {
+        zd_paint_widget_weather(panel,
+            (struct zd_rect){ 24, 58, 220, 200 }, theme);
+        zd_paint_widget_system(panel,
+            (struct zd_rect){ 24, 274, 220, 190 }, theme);
     }
 
-    /* ZERO Bar: build identity label left, geometry right */
-    zd_paint_bar_strip(panel, theme, label, geometry, h);
+    /* Window 1: Terminal.app (dark, focused) */
+    tw.x = w >= 1000 ? 276 : w / 20;
+    tw.y = 62;
+    tw.w = ZD_MIN(480, w * 2 / 5);
+    tw.h = ZD_MIN(330, h * 3 / 5);
+    if (tw.y + tw.h > dock_top - 12)
+        tw.h = dock_top - 12 - tw.y;
+    zd_paint_window_terminal(panel, tw, theme);
+
+    /* Window 2: Files (light) */
+    /* Window 2: Files (light) */
+    fw.w = ZD_MIN(460, w / 2 - 20);
+    fw.h = ZD_MIN(400, h / 2 + 80);
+    if (fw.h > dock_top - 58)
+        fw.h = dock_top - 58;
+    if (fw.h < 60)
+        fw.h = 60;
+    fw.x = w - fw.w - 28;
+    fw.y = ZD_MIN(130, dock_top - 12 - fw.h);
+    if (fw.y < 46)
+        fw.y = 46;
+
+    zd_paint_window_files(panel, fw, theme);
+
+    /* Floating ZERO Bar dock */
+    zd_paint_bar(panel, w, theme, "10:42 AM");
+
+    /* Build identity corners: the panel names the build it runs. */
+    zd_font_draw(panel, 12, 12, label, ZD_COLOR_WHITE, &zd_font_reg11);
+    if (geometry) {
+        int32_t gw = zd_font_width(&zd_font_reg11, geometry);
+        zd_font_draw(panel, w - 12 - gw, 12, geometry,
+                     ZD_COLOR_WHITE, &zd_font_reg11);
+    }
 }
 
-/* Paint the real desktop over the whole panel. Called as soon as the
- * display service is adopted, BEFORE the compositor/input contracts, so a
- * person in front of the machine sees the desktop even if a later contract
- * stalls or fails on real hardware. Contracts still run afterwards and are
- * fatal in certification builds, keeping CI strict.
- */
 static int session_paint_desktop(struct zd_display_service *display,
                                   const struct zeroos_display_info *info,
                                   int live) {

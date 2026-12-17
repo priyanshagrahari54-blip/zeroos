@@ -565,6 +565,15 @@ static void seg(struct zd_bitmap *bm, int32_t x0, int32_t y0,
     }
 }
 
+void zd_draw_stroke_line(struct zd_bitmap *bm, int32_t x0, int32_t y0,
+                         int32_t x1, int32_t y1, int32_t width,
+                         uint32_t xrgb) {
+    int32_t rad = (width - 1) / 2;
+    if (rad < 0)
+        rad = 0;
+    seg(bm, x0, y0, x1, y1, rad, xrgb);
+}
+
 /* Astroid (4-point sparkle) without sqrt:
  * sqrt(u)+sqrt(v) <= 1  <=>  u+v < 1 && (1-u-v)^2 >= 4uv. */
 static void sparkle(struct zd_bitmap *bm, int32_t cx, int32_t cy,
