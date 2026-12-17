@@ -1124,3 +1124,21 @@ Build #2215 log explicitly confirms the stable release ISO matches the boot-test
 - Exact PR head `9c75617` failed: Build #2265 source-contract step `tools/test_gpt_unique_guid.py` expected the error-name bound to be `GPT_ERR_DISK_GUID_MISMATCH`, although the new final enum is `GPT_ERR_ENTRY_ARRAY_MISMATCH`; Stage 1 #669 native build failed because `size_t` was used under the freestanding `-nostdinc` build. The diagnostics are directly visible in [Build #2265](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654195) and [Stage 1 #669](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654172).
 - Follow-up candidate correction removes the unnecessary `size_t` cast (the byte count is already `uint64_t`, matching the x86-64 size type) and updates the source-contract assertion to the actual last enum. This is a candidate change only until exact-head Build, Stage 1, QEMU/storage persistence and ISO gates pass.
 - No merge, release, physical hardware certification, or overall completion percentage increase is claimed. Preserve all Stage 0–10 product requirements; documentation and tests are not feature completion.
+
+
+## 2026-12-17 — PR #76 exact-head Build/QEMU/storage validation
+
+| Gate | Candidate head / run | Result |
+|---|---|---|
+| Source-contract regression suite | `917d471` / Build #2275 [49703961236](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49703961236) | PASS |
+| Native x86-64 build + reproducible release gate + kernel verification | Build #2275 | PASS |
+| QEMU boot test | Build #2275 | PASS (workflow step completed successfully) |
+| Scheduler panic-diagnostics fault certification | Build #2275 | PASS |
+| AHCI + NVMe two-boot persistence | Build #2275 | PASS |
+| Production ISO build + production boot smoke | Build #2275 | PASS |
+| Stage 1 native kernel + scheduler certification | #696 [49703961148](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49703961148) | PASS |
+| PR release publication | Build #2275 | SKIPPED by PR-event policy; no release claimed |
+
+Candidate head: `917d4719cd2007b6912195129ab927d718ddc960`. The code change validates complete primary/backup GPT entry-array equality after each copy's independent validation, and the regression reseals the modified backup CRCs before asserting mismatch handling and primary preservation. Initial failures on an earlier candidate (freestanding `size_t`, stale enum-bound source assertion) were corrected; this table refers only to the later exact head above.
+
+Main baseline remains `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`, with Build #2255 [49449520509](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520509) and Stage 1 #676 [49449520516](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520516) SUCCESS. PR #76 is not merged, so candidate evidence is not main/release evidence. Physical G560, physical power-loss recovery, 600-second scheduler soak, ACPI S5, standalone installer/recovery and physical desktop input/display remain unverified.
