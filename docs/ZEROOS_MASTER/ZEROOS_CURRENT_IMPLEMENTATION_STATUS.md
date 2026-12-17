@@ -271,7 +271,7 @@ ZEROOS is a real native x86-64 kernel/desktop-session project with an ISO build 
 - **Merged PR #49:** `thread_create_failure()` now avoids dereferencing an invalid process owner while reporting thread-creation rejection. Both kernel/user invalid-owner paths are exercised by a boot-time negative probe; source regression passed 3/3 tests. Full candidate QEMU/storage/production gates passed on the exact merge tree.
 - **Physical hardware:** not certified by this status entry. QEMU is not proof of G560 Wi-Fi, GPU acceleration, fan control, Bluetooth, or sustained 1080p playback.
 - **Installer:** a standalone ZEROOS disk installer is not complete; the documented dual-boot path relies on host GRUB.
-- **Dynamic linking:** unsupported ELF dynamic/interpreter segments are rejected. A production dynamic linker is not implemented.
+- **Dynamic linking:** the static loader still refuses PT_INTERP/PT_DYNAMIC images; dynamic executables are handled by `kernel/elf_dynamic.c` (host-tested parser, hash lookup, layout and relocation planner) plus `kernel/elf_dynload.c` (kernel eager binder: W^X PT_LOAD mapping, PT_INTERP policy `/zeroos/loader`, RELA RELATIVE/64/GLOB_DAT/JUMP_SLOT, library-then-main symbol resolution, Ring-3 probe certified by the boot gate). Path-name library lookup, TLS, runtime RELRO protection, auxv handoff and a userspace runtime loader process are still open; lazy PLT binding is not claimed.
 - **Compatibility:** PE/Win32 and Android-related foundations are not equivalent to a working Windows or AOSP runtime.
 - **Browser/media/AI:** lifecycle/policy/broker foundations must not be described as a complete browser engine, hardware media stack, or full autonomous AI system.
 

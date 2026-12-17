@@ -121,7 +121,7 @@ static int elf_collect(const void *image, uint64_t image_size,
 
         if (program->type==ZEROOS_ELF_PT_INTERP ||
             program->type==ZEROOS_ELF_PT_DYNAMIC)
-            return -ZEROOS_EINVAL; /* No implicit dynamic loader in v1. */
+            return -ZEROOS_EINVAL; /* Static path: dynamic images go through elf_dynload.c. */
         if (program->type!=ZEROOS_ELF_PT_LOAD)
             continue;
         uint64_t file_end;

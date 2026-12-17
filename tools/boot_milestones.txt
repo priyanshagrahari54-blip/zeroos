@@ -120,6 +120,7 @@ ZEROOS: session input pump passed.
 ZEROOS: session input routing passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.
+ZEROOS: dynamic loader probe passed.
 
 ZEROOS: Multiboot2 info range policy self-test passed.
 

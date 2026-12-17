@@ -57,6 +57,9 @@ jobs:
       - name: Verify process child reap ownership
         run: python3 tools/test_process_child_reap_claim.py
 
+      - name: Verify dynamic linker against real toolchain output
+        run: python3 tools/test_elf_dynamic_real.py
+
       - name: Verify process user-copy mapping stability
         run: python3 tools/test_process_user_copy_atomic.py
 

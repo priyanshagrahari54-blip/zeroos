@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic power_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic power_core elf_dynamic
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -211,6 +211,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/crypto-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/power_core_test.c kernel/power_core.c -o $(BUILD)/power-core-test
 	$(BUILD)/power-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/elf_dynamic_test.c kernel/elf_dynamic.c -o $(BUILD)/elf-dynamic-test
+	$(BUILD)/elf-dynamic-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
@@ -223,7 +225,8 @@ STORAGE_OBJS := $(patsubst kernel/storage/%.c,$(BUILD)/storage/%.o,$(STORAGE_SRC
 INFRA_OBJS := $(BUILD)/ksync.o $(BUILD)/crc.o $(BUILD)/kstring.o $(BUILD)/pci.o $(BUILD)/sandbox.o
 PROBE_OBJ := $(BUILD)/storage_probe_image.o
 SESSION_OBJ := $(BUILD)/session_probe_image.o
-EXTRA_OBJS := $(STORAGE_OBJS) $(INFRA_OBJS) $(PROBE_OBJ) $(SESSION_OBJ)
+ELF_DYN_OBJ := $(BUILD)/elf_dyn_probe_image.o
+EXTRA_OBJS := $(STORAGE_OBJS) $(INFRA_OBJS) $(PROBE_OBJ) $(SESSION_OBJ) $(ELF_DYN_OBJ)
 
 $(BUILD)/storage:
 	mkdir -p $(BUILD)/storage
@@ -289,6 +292,30 @@ $(BUILD)/storage_probe.elf: userspace/storage/probe.c userspace/storage/probe_st
 $(BUILD)/storage_probe_image.o: kernel/storage_probe_image.S $(BUILD)/storage_probe.elf | $(BUILD)
 	$(AS) $(ASFLAGS) -DPROBE_PATH='"$(BUILD)/storage_probe.elf"' -c $< -o $@
 
+# Stage 2 dynamic-executable probe pair: a shared object (ET_DYN with a
+# SONAME) and a PIE executable linked against it with the policy PT_INTERP.
+# Both are embedded in the kernel image; kernel/elf_dynload.c maps them,
+# resolves the PLT relocation eagerly and runs the probe in Ring 3.
+ELF_DYN_PROBE_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin \
+	-fno-stack-protector -fno-pic -fno-pie -nostdlib -mno-red-zone \
+	-mgeneral-regs-only -mcmodel=large -Wall -Wextra -Werror -O2 -Iuserspace/include
+ELF_DYN_PIE_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin \
+	-fno-stack-protector -fPIE -fpie -nostdlib -mno-red-zone \
+	-mgeneral-regs-only -mcmodel=small -Wall -Wextra -Werror -O2 -Iuserspace/include
+$(BUILD)/libzero.so.1: userspace/elfprobe/lib.c userspace/elfprobe/lib.ld | $(BUILD)
+	$(CC) $(ELF_DYN_PROBE_CFLAGS) -fPIC -c userspace/elfprobe/lib.c -o $(BUILD)/libzero.o
+	$(LD) -m elf_x86_64 -shared -T userspace/elfprobe/lib.ld \
+		-soname libzero.so.1 -o $@ $(BUILD)/libzero.o
+$(BUILD)/elf_dyn_probe.elf: userspace/elfprobe/probe.c userspace/elfprobe/probe_start.S userspace/elfprobe/probe.ld userspace/include/zeroos/syscall.h userspace/include/zeroos/dynprobe.h $(BUILD)/libzero.so.1 | $(BUILD)
+	$(CC) $(ELF_DYN_PIE_CFLAGS) -c userspace/elfprobe/probe.c -o $(BUILD)/elf_dyn_probe.o
+	$(CC) $(ELF_DYN_PIE_CFLAGS) -c userspace/elfprobe/probe_start.S -o $(BUILD)/elf_dyn_probe_start.o
+	$(LD) -m elf_x86_64 -pie --dynamic-linker /zeroos/loader \
+		-T userspace/elfprobe/probe.ld -o $@ \
+		$(BUILD)/elf_dyn_probe_start.o $(BUILD)/elf_dyn_probe.o $(BUILD)/libzero.so.1
+$(BUILD)/elf_dyn_probe_image.o: kernel/elf_dyn_probe_image.S $(BUILD)/elf_dyn_probe.elf $(BUILD)/libzero.so.1 | $(BUILD)
+	$(AS) $(ASFLAGS) -DELF_DYN_PROBE_MAIN='"$(BUILD)/elf_dyn_probe.elf"' \
+		-DELF_DYN_PROBE_LIB='"$(BUILD)/libzero.so.1"' -c $< -o $@
+
 # One rule builds every kernel C object, with compiler-generated dependency
 # files. It replaces 28 hand-written rules that each listed their headers by
 # hand - a new #include did not rebuild the object, so a header change could
@@ -314,7 +341,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -412,6 +439,7 @@ completion-matrix: elf hardware-core-test desktop-check
 		--strict Memory=QEMU_CERTIFIED \
 		--strict Process=QEMU_CERTIFIED \
 		--strict ELF=QEMU_CERTIFIED \
+		--strict "Dynamic linker=QEMU_CERTIFIED" \
 		--strict Input=QEMU_CERTIFIED \
 		--strict Display=QEMU_CERTIFIED \
 		--strict IPC=QEMU_CERTIFIED \

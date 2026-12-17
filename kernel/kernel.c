@@ -22,6 +22,7 @@
 #include "fb.h"
 #include "input.h"
 #include "power.h"
+#include "elf_dynload.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1071,6 +1072,7 @@ static void scheduler_probe_monitor(void *argument) {
     int per_cpu_reported=0;
     int hotplug_reported=0;
     int userspace_reported=0;
+    int elf_dynamic_reported=0;
     uint32_t deterministic_trace=0;
     int trace_reported=0;
 #ifdef ZEROOS_TEST_POWER_OFF
@@ -1264,6 +1266,21 @@ static void scheduler_probe_monitor(void *argument) {
                 /* Stage 5: the session/shell process certifies the
                  * display service, compositor and input paths. */
                 session_start();
+            }
+            /* Stage 2 dynamic linker: run the embedded ET_DYN probe pair
+             * (PIE + shared object) through the eager binder once the
+             * userspace boundaries are up. It is a self-contained Ring-3
+             * process that exits on its own; a failure is a certification
+             * failure, never a production boot failure. */
+            if (!elf_dynamic_reported && userspace_reported) {
+                elf_dynamic_reported=1;
+                if (elf_dynload_system_init()!=0 || elf_dynload_run_probe()!=0) {
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                    kernel_panic("dynamic linker probe failed");
+#else
+                    serial_write_public("ZEROOS: dynamic linker probe failed; continuing (production).\n");
+#endif
+                }
             }
         }
 
