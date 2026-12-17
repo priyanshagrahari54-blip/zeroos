@@ -14,6 +14,7 @@
 #include "process.h"
 #include "scheduler.h"
 #include "scheduler_stress.h"
+#include "scheduler_race_stress.h"
 #include "smp.h"
 #include "wait.h"
 #include "user.h"
@@ -1358,6 +1359,12 @@ static void scheduler_probe_monitor(void *argument) {
             per_cpu_reported=1;
             serial_write_public("ZEROOS: per-CPU scheduler ownership verified.\n");
         }
+
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+        if (certification_reported && per_cpu_reported &&
+            scheduler_race_stress_run()!=0)
+            kernel_panic("scheduler race stress certification failed");
+#endif
 
 #ifdef ZEROOS_TEST_SCHEDULER_SOAK
         if (!scheduler_soak_started && certification_reported &&

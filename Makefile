@@ -19,7 +19,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage1-scheduler-soak stage1-scheduler-soak-image stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test fpu-core-test memory-core-test block-op-stats-test desktop-check compat-check
+.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test fpu-core-test memory-core-test block-op-stats-test desktop-check compat-check
 
 all: iso
 
@@ -88,6 +88,23 @@ stage1-scheduler-soak:
 	done
 	@$(MAKE) --no-print-directory stage1-scheduler-soak-image
 	bash tools/scheduler_soak_test.sh $(STAGE1_SOAK_BUILD) 660
+
+# Dedicated deterministic H4 race image; the two- and four-vCPU runs are kept
+# separate from the ordinary boot matrix and ten-minute scheduler soak.
+STAGE1_RACE_BUILD := build-stage1-race
+stage1-scheduler-race-stress:
+	python3 tools/test_scheduler_race_contract.py
+	@for tool in gcc ld nm objdump timeout grub-mkrescue xorriso qemu-system-x86_64; do \
+		command -v "$$tool" >/dev/null 2>&1 || { \
+			echo "stage1-scheduler-race-stress: required tool missing: $$tool" >&2; \
+			exit 1; \
+		}; \
+	done
+	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 \
+		EXTRA_CFLAGS=-DZEROOS_TEST_SCHEDULER_RACE_STRESS \
+		BUILD=$(STAGE1_RACE_BUILD) iso stage1-scheduler-cert
+	bash tools/stage1_scheduler_race_cert.sh $(STAGE1_RACE_BUILD)
+	bash tools/scheduler_race_stress_test.sh $(STAGE1_RACE_BUILD) 540
 
 stage2-userspace-cert: elf
 	bash tools/stage2_userspace_cert.sh $(BUILD)
@@ -351,7 +368,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -503,7 +520,7 @@ run-test:
 	qemu-system-x86_64 -cdrom $(TEST_BUILD)/zeroos.iso -serial stdio -display none
 
 clean:
-	rm -rf $(BUILD) $(TEST_BUILD) $(STAGE1_SOAK_BUILD)
+	rm -rf $(BUILD) $(TEST_BUILD) $(STAGE1_SOAK_BUILD) $(STAGE1_RACE_BUILD)
 
 # ZEROOS_CERTIFICATION=1 builds the finite-probe certification flavour of both
 # the kernel and the embedded session. It must be a command-line variable so

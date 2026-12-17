@@ -1,0 +1,891 @@
+#include "scheduler_race_stress.h"
+
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
+#error "ZEROOS_TEST_SCHEDULER_RACE_STRESS requires ZEROOS_BOOT_CERTIFICATION"
+#endif
+
+#include "cpu.h"
+#include "process.h"
+#include "scheduler.h"
+#include "smp.h"
+#include "sync.h"
+#include "task.h"
+#include "thread.h"
+#include "timer.h"
+#include "vmm.h"
+#include "wait.h"
+
+extern void serial_write_public(const char *text);
+
+#define ZEROOS_RACE_WAIT_TICKS 200ULL
+#define ZEROOS_RACE_CHILD_SPIN_LIMIT 100000000ULL
+#define ZEROOS_RACE_SLEEP_WAKE_DELAY 100ULL
+#define ZEROOS_RACE_SLEEP_TIMEOUT_DELAY 3ULL
+#define ZEROOS_RACE_SLEEP_EDGE_DELAY 3ULL
+
+#define ZEROOS_RACE_MODE_EARLY_WAKE 0ULL
+#define ZEROOS_RACE_MODE_TIMEOUT 1ULL
+#define ZEROOS_RACE_MODE_DEADLINE_EDGE 2ULL
+
+#define ZEROOS_RACE_OUTCOME_WAKE 1ULL
+#define ZEROOS_RACE_OUTCOME_TIMEOUT 2ULL
+
+struct scheduler_race_sleep_state {
+    struct atomic_u64 start_sequence;
+    struct atomic_u64 call_sequence;
+    struct atomic_u64 return_sequence;
+    struct atomic_u64 done_sequence;
+    struct atomic_u64 outcome_sequence;
+    struct atomic_u64 mode;
+    struct atomic_u64 deadline;
+    struct atomic_u64 outcome;
+    struct atomic_u64 wake_in_progress;
+    struct atomic_u64 failures;
+    struct atomic_u64 cpu_mask;
+    struct atomic_u64 worker_finished;
+    struct atomic_u64 last_sleep_result;
+};
+
+struct scheduler_race_wait_state {
+    struct atomic_u64 start_sequence;
+    struct atomic_u64 prepared_sequence;
+    struct atomic_u64 wake_ack_sequence;
+    struct atomic_u64 done_sequence;
+    struct atomic_u64 failures;
+    struct atomic_u64 cpu_mask;
+    struct atomic_u64 worker_finished;
+};
+
+struct scheduler_race_child_context {
+    struct atomic_u64 release_sequence;
+    struct atomic_u64 cpu_mask;
+    uint64_t expected_release;
+};
+
+struct scheduler_race_lifecycle_ids {
+    process_id_t pid;
+    thread_id_t tid;
+    uint64_t task_id;
+    uint64_t task_slot_address;
+};
+
+static struct wait_queue scheduler_race_wait_queue;
+static struct scheduler_race_sleep_state scheduler_race_sleep;
+static struct scheduler_race_wait_state scheduler_race_wait;
+
+static void scheduler_race_write_u64(uint64_t value) {
+    char digits[21];
+    uint32_t count=0;
+    char text[22];
+
+    do {
+        digits[count++]=(char)('0'+value%10ULL);
+        value/=10ULL;
+    } while (value && count<sizeof(digits)-1U);
+
+    for (uint32_t i=0; i<count; ++i)
+        text[i]=digits[count-1U-i];
+    text[count]=0;
+    serial_write_public(text);
+}
+
+static int scheduler_race_fail(const char *reason, uint64_t iteration) {
+    serial_write_public("ZEROOS H4 FAILURE: ");
+    serial_write_public(reason);
+    serial_write_public(" iteration=");
+    scheduler_race_write_u64(iteration);
+    serial_write_public(".\n");
+    return -1;
+}
+
+static void scheduler_race_record_cpu(struct atomic_u64 *mask) {
+    uint32_t cpu=cpu_current_id();
+    if (cpu<64U)
+        __atomic_fetch_or(&mask->value,1ULL<<cpu,__ATOMIC_ACQ_REL);
+}
+
+static uint64_t scheduler_race_online_mask(void) {
+    uint64_t mask=0;
+    for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu) {
+        struct cpu_local *local=cpu_local_for_id(cpu);
+        if (local && __atomic_load_n(&local->online,__ATOMIC_ACQUIRE))
+            mask|=1ULL<<cpu;
+    }
+    return mask;
+}
+
+static int scheduler_race_deadline_reached(uint64_t deadline) {
+    return (int64_t)(deadline-timer_ticks())<=0;
+}
+
+static int scheduler_race_wait_task_cpu(struct task *task,
+                                        struct atomic_u64 *cpu_mask,
+                                        uint32_t cpu_id) {
+    uint64_t deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+    (void)task;
+
+    while (!(__atomic_load_n(&cpu_mask->value,__ATOMIC_ACQUIRE) &
+             (1ULL<<cpu_id))) {
+        if (scheduler_race_deadline_reached(deadline))
+            return -1;
+        scheduler_yield();
+    }
+    return 0;
+}
+
+static int scheduler_race_wait_sequence(struct atomic_u64 *sequence,
+                                        uint64_t expected) {
+    uint64_t deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+    while (atomic_u64_load(sequence)<expected) {
+        if (scheduler_race_deadline_reached(deadline))
+            return -1;
+        scheduler_yield();
+    }
+    return 0;
+}
+
+static int scheduler_race_wait_task_reaped(uint64_t task_id) {
+    uint64_t deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+    while (task_lookup(task_id)!=0) {
+        if (scheduler_race_deadline_reached(deadline))
+            return -1;
+        scheduler_yield();
+    }
+    return 0;
+}
+
+static uint64_t scheduler_race_child_cpu_mask(
+    const struct scheduler_race_child_context *context) {
+    return __atomic_load_n(&context->cpu_mask.value,__ATOMIC_ACQUIRE);
+}
+
+static void scheduler_race_child_entry(void *argument) {
+    struct scheduler_race_child_context *context=
+        (struct scheduler_race_child_context *)argument;
+
+    if (!context)
+        return;
+
+    while (atomic_u64_load(&context->release_sequence)!=
+           context->expected_release) {
+        scheduler_race_record_cpu(&context->cpu_mask);
+        cpu_relax();
+    }
+}
+
+static void scheduler_race_sleep_worker(void *argument) {
+    struct scheduler_race_sleep_state *state=
+        (struct scheduler_race_sleep_state *)argument;
+
+    if (!state)
+        return;
+
+    for (uint64_t iteration=1;
+         iteration<=ZEROOS_STAGE1_RACE_ITERATIONS; ++iteration) {
+        uint64_t mode;
+        uint64_t deadline;
+        uint64_t delay;
+        uint64_t expected_outcome;
+        int sleep_result;
+        uint64_t wait_deadline;
+
+        while (atomic_u64_load(&state->start_sequence)<iteration) {
+            scheduler_race_record_cpu(&state->cpu_mask);
+            scheduler_yield();
+        }
+
+        scheduler_race_record_cpu(&state->cpu_mask);
+        mode=atomic_u64_load(&state->mode);
+        if (mode==ZEROOS_RACE_MODE_EARLY_WAKE) {
+            delay=ZEROOS_RACE_SLEEP_WAKE_DELAY;
+            expected_outcome=ZEROOS_RACE_OUTCOME_WAKE;
+        } else if (mode==ZEROOS_RACE_MODE_TIMEOUT) {
+            delay=ZEROOS_RACE_SLEEP_TIMEOUT_DELAY;
+            expected_outcome=ZEROOS_RACE_OUTCOME_TIMEOUT;
+        } else if (mode==ZEROOS_RACE_MODE_DEADLINE_EDGE) {
+            delay=ZEROOS_RACE_SLEEP_EDGE_DELAY;
+            expected_outcome=0;
+        } else {
+            atomic_u64_fetch_add(&state->failures,1);
+            atomic_u64_store(&state->worker_finished,1);
+            return;
+        }
+
+        deadline=timer_ticks()+delay;
+        atomic_u64_store(&state->deadline,deadline);
+        atomic_u64_store(&state->call_sequence,iteration);
+        sleep_result=task_sleep_until(deadline);
+        atomic_u64_store(&state->last_sleep_result,(uint64_t)sleep_result);
+        if (sleep_result!=0)
+            atomic_u64_fetch_add(&state->failures,1);
+        atomic_u64_store(&state->return_sequence,iteration);
+
+        wait_deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+        while (atomic_u64_load(&state->wake_in_progress)!=0) {
+            if (scheduler_race_deadline_reached(wait_deadline)) {
+                atomic_u64_fetch_add(&state->failures,1);
+                atomic_u64_store(&state->worker_finished,1);
+                return;
+            }
+            scheduler_yield();
+        }
+        while (atomic_u64_load(&state->outcome_sequence)<iteration) {
+            if (scheduler_race_deadline_reached(wait_deadline)) {
+                atomic_u64_fetch_add(&state->failures,1);
+                atomic_u64_store(&state->worker_finished,1);
+                return;
+            }
+            scheduler_yield();
+        }
+
+        uint64_t outcome=atomic_u64_load(&state->outcome);
+        if ((expected_outcome && outcome!=expected_outcome) ||
+            (outcome!=ZEROOS_RACE_OUTCOME_WAKE &&
+             outcome!=ZEROOS_RACE_OUTCOME_TIMEOUT))
+            atomic_u64_fetch_add(&state->failures,1);
+
+        atomic_u64_store(&state->done_sequence,iteration);
+    }
+
+    atomic_u64_store(&state->worker_finished,1);
+}
+
+static int scheduler_race_wait_for_sleep_transition(struct task *task,
+                                                    uint64_t iteration) {
+    uint64_t deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+
+    for (;;) {
+        uint64_t returned=atomic_u64_load(&scheduler_race_sleep.return_sequence);
+        uint8_t armed=__atomic_load_n(&task->sleep_armed,__ATOMIC_ACQUIRE);
+        enum task_state task_state=__atomic_load_n(&task->state,
+                                                   __ATOMIC_ACQUIRE);
+        if (returned>=iteration)
+            return 1;
+        if (task_state==TASK_BLOCKED && armed)
+            return 0;
+        if (scheduler_race_deadline_reached(deadline))
+            return -1;
+        scheduler_yield();
+    }
+}
+
+static int scheduler_race_sleep_terminal(struct task *task,
+                                        uint64_t iteration) {
+    uint64_t deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+
+    while (__atomic_load_n(&task->sleep_armed,__ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&task->state,__ATOMIC_ACQUIRE)==TASK_BLOCKED) {
+        if (atomic_u64_load(&scheduler_race_sleep.return_sequence)>=iteration)
+            break;
+        if (scheduler_race_deadline_reached(deadline))
+            return -1;
+        scheduler_yield();
+    }
+    if (__atomic_load_n(&task->sleep_armed,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&task->state,__ATOMIC_ACQUIRE)==TASK_BLOCKED)
+        return -1;
+    return 0;
+}
+
+static void scheduler_race_publish_sleep_outcome(uint64_t iteration,
+                                                 uint64_t outcome) {
+    atomic_u64_store(&scheduler_race_sleep.outcome,outcome);
+    atomic_u64_store(&scheduler_race_sleep.outcome_sequence,iteration);
+    atomic_u64_store(&scheduler_race_sleep.wake_in_progress,0);
+}
+
+static int scheduler_race_sleep_test(uint32_t remote_cpu) {
+    uint64_t worker_id=0;
+    struct task *worker=0;
+    uint64_t early_wakes=0;
+    uint64_t forced_timeouts=0;
+    uint64_t edge_attempts=0;
+    uint64_t edge_wakes=0;
+    uint64_t edge_timeouts=0;
+    uint64_t duplicate_rejected=0;
+
+    atomic_u64_init(&scheduler_race_sleep.start_sequence,0);
+    atomic_u64_init(&scheduler_race_sleep.call_sequence,0);
+    atomic_u64_init(&scheduler_race_sleep.return_sequence,0);
+    atomic_u64_init(&scheduler_race_sleep.done_sequence,0);
+    atomic_u64_init(&scheduler_race_sleep.outcome_sequence,0);
+    atomic_u64_init(&scheduler_race_sleep.mode,0);
+    atomic_u64_init(&scheduler_race_sleep.deadline,0);
+    atomic_u64_init(&scheduler_race_sleep.outcome,0);
+    atomic_u64_init(&scheduler_race_sleep.wake_in_progress,0);
+    atomic_u64_init(&scheduler_race_sleep.failures,0);
+    atomic_u64_init(&scheduler_race_sleep.cpu_mask,0);
+    atomic_u64_init(&scheduler_race_sleep.worker_finished,0);
+    atomic_u64_init(&scheduler_race_sleep.last_sleep_result,0);
+
+    if (task_create(scheduler_race_sleep_worker,&scheduler_race_sleep,
+                    &worker_id)!=0)
+        return scheduler_race_fail("timed-sleep worker creation failed",0);
+    worker=task_lookup(worker_id);
+    if (!worker || task_set_affinity(worker,1ULL<<remote_cpu)!=0)
+        return scheduler_race_fail("timed-sleep worker affinity failed",0);
+    if (scheduler_race_wait_task_cpu(worker,
+            &scheduler_race_sleep.cpu_mask,remote_cpu)!=0)
+        return scheduler_race_fail("timed-sleep worker did not reach the AP",0);
+
+    for (uint64_t iteration=1;
+         iteration<=ZEROOS_STAGE1_RACE_ITERATIONS; ++iteration) {
+        uint64_t mode=(iteration-1ULL)%3ULL;
+        uint64_t deadline;
+        uint64_t outcome=0;
+        int wake_result;
+        uint64_t wait_deadline;
+
+        atomic_u64_store(&scheduler_race_sleep.mode,mode);
+        atomic_u64_store(&scheduler_race_sleep.start_sequence,iteration);
+        if (scheduler_race_wait_sequence(
+                &scheduler_race_sleep.call_sequence,iteration)!=0)
+            return scheduler_race_fail("timed-sleep worker start timed out",
+                                       iteration);
+        deadline=atomic_u64_load(&scheduler_race_sleep.deadline);
+        wait_deadline=timer_ticks()+ZEROOS_RACE_WAIT_TICKS;
+
+        if (mode==ZEROOS_RACE_MODE_EARLY_WAKE) {
+            int transition=scheduler_race_wait_for_sleep_transition(worker,
+                                                                      iteration);
+            if (transition!=0)
+                return scheduler_race_fail("early-wake sleeper failed to block",
+                                           iteration);
+            atomic_u64_store(&scheduler_race_sleep.wake_in_progress,1);
+            wake_result=task_wake(worker);
+            if (wake_result!=0)
+                return scheduler_race_fail("early cancellation lost before deadline",
+                                           iteration);
+            outcome=ZEROOS_RACE_OUTCOME_WAKE;
+            ++early_wakes;
+        } else if (mode==ZEROOS_RACE_MODE_TIMEOUT) {
+            int transition=scheduler_race_wait_for_sleep_transition(worker,
+                                                                      iteration);
+            if (transition!=0)
+                return scheduler_race_fail("forced-timeout sleeper failed to block",
+                                           iteration);
+            while (!scheduler_race_deadline_reached(deadline) &&
+                   atomic_u64_load(&scheduler_race_sleep.return_sequence)<
+                       iteration) {
+                if (scheduler_race_deadline_reached(wait_deadline))
+                    return scheduler_race_fail("timeout deadline wait exceeded bound",
+                                               iteration);
+                scheduler_yield();
+            }
+            if (scheduler_race_sleep_terminal(worker,iteration)!=0)
+                return scheduler_race_fail("timed sleep did not leave its queue at expiry",
+                                           iteration);
+            wake_result=task_wake(worker);
+            if (wake_result!=-1)
+                return scheduler_race_fail("wake was accepted after timeout won",
+                                           iteration);
+            outcome=ZEROOS_RACE_OUTCOME_TIMEOUT;
+            ++forced_timeouts;
+        } else {
+            uint64_t edge_tick=deadline-1ULL;
+            int transition=scheduler_race_wait_for_sleep_transition(worker,
+                                                                      iteration);
+            ++edge_attempts;
+            if (transition<0)
+                return scheduler_race_fail("deadline-edge sleeper state timed out",
+                                           iteration);
+            while (!scheduler_race_deadline_reached(edge_tick) &&
+                   atomic_u64_load(&scheduler_race_sleep.return_sequence)<
+                       iteration) {
+                if (scheduler_race_deadline_reached(wait_deadline))
+                    return scheduler_race_fail("deadline-edge wait exceeded bound",
+                                               iteration);
+                scheduler_yield();
+            }
+
+            if (atomic_u64_load(&scheduler_race_sleep.return_sequence)>=
+                iteration) {
+                if (scheduler_race_sleep_terminal(worker,iteration)!=0)
+                    return scheduler_race_fail("deadline-edge timeout retained queue state",
+                                               iteration);
+                wake_result=task_wake(worker);
+            } else {
+                atomic_u64_store(&scheduler_race_sleep.wake_in_progress,1);
+                wake_result=task_wake(worker);
+            }
+
+            if (wake_result==0) {
+                outcome=ZEROOS_RACE_OUTCOME_WAKE;
+                ++edge_wakes;
+            } else if (wake_result==-1 &&
+                       !__atomic_load_n(&worker->sleep_armed,
+                                        __ATOMIC_ACQUIRE) &&
+                       __atomic_load_n(&worker->state,
+                                       __ATOMIC_ACQUIRE)!=TASK_BLOCKED) {
+                outcome=ZEROOS_RACE_OUTCOME_TIMEOUT;
+                ++edge_timeouts;
+            } else {
+                return scheduler_race_fail("deadline-edge race had no unique winner",
+                                           iteration);
+            }
+        }
+
+        scheduler_race_publish_sleep_outcome(iteration,outcome);
+        if (scheduler_race_wait_sequence(&scheduler_race_sleep.done_sequence,
+                                         iteration)!=0)
+            return scheduler_race_fail("timed-sleep worker completion timed out",
+                                       iteration);
+        if (atomic_u64_load(&scheduler_race_sleep.last_sleep_result)!=0 ||
+            __atomic_load_n(&worker->sleep_armed,__ATOMIC_ACQUIRE) ||
+            worker->sleep_next || worker->wait_queue || worker->wait_next ||
+            atomic_u64_load(&scheduler_race_sleep.failures)!=0)
+            return scheduler_race_fail("timed-sleep terminal state invalid",
+                                       iteration);
+
+        if (task_wake(worker)!=-1)
+            return scheduler_race_fail("duplicate timed-sleep wake was accepted",
+                                       iteration);
+        ++duplicate_rejected;
+
+        if ((iteration%1000ULL)==0) {
+            serial_write_public("ZEROOS: H4 timed-sleep progress completed=");
+            scheduler_race_write_u64(iteration);
+            serial_write_public("/10000.\n");
+        }
+    }
+
+    if (scheduler_race_wait_sequence(&scheduler_race_sleep.worker_finished,1)!=0 ||
+        atomic_u64_load(&scheduler_race_sleep.worker_finished)!=1 ||
+        atomic_u64_load(&scheduler_race_sleep.done_sequence)!=
+            ZEROOS_STAGE1_RACE_ITERATIONS ||
+        atomic_u64_load(&scheduler_race_sleep.failures)!=0 ||
+        scheduler_race_wait_task_reaped(worker_id)!=0)
+        return scheduler_race_fail("timed-sleep worker did not finish and reap",
+                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+
+    uint64_t total_wakes=early_wakes+edge_wakes;
+    uint64_t total_timeouts=forced_timeouts+edge_timeouts;
+    if (early_wakes!=3334ULL || forced_timeouts!=3333ULL ||
+        edge_attempts!=3333ULL || edge_wakes+edge_timeouts!=edge_attempts ||
+        total_wakes+total_timeouts!=ZEROOS_STAGE1_RACE_ITERATIONS ||
+        duplicate_rejected!=ZEROOS_STAGE1_RACE_ITERATIONS)
+        return scheduler_race_fail("timed-sleep outcome counters do not reconcile",
+                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+
+    serial_write_public("ZEROOS: H4 timed sleep timeout/wake/cancel complete attempts=10000 early_wakes=");
+    scheduler_race_write_u64(early_wakes);
+    serial_write_public(" forced_timeouts=");
+    scheduler_race_write_u64(forced_timeouts);
+    serial_write_public(" edge_attempts=");
+    scheduler_race_write_u64(edge_attempts);
+    serial_write_public(" edge_wakes=");
+    scheduler_race_write_u64(edge_wakes);
+    serial_write_public(" edge_timeouts=");
+    scheduler_race_write_u64(edge_timeouts);
+    serial_write_public(" wake_wins=");
+    scheduler_race_write_u64(total_wakes);
+    serial_write_public(" timeout_wins=");
+    scheduler_race_write_u64(total_timeouts);
+    serial_write_public(" terminal=10000 duplicate_rejects=10000 failures=0.\n");
+    return 0;
+}
+
+static void scheduler_race_wait_worker(void *argument) {
+    struct scheduler_race_wait_state *state=
+        (struct scheduler_race_wait_state *)argument;
+
+    if (!state)
+        return;
+
+    for (uint64_t iteration=1;
+         iteration<=ZEROOS_STAGE1_RACE_ITERATIONS; ++iteration) {
+        uint64_t flags=0;
+        uint64_t spin_limit=ZEROOS_RACE_CHILD_SPIN_LIMIT;
+        struct task *current=task_current();
+
+        while (atomic_u64_load(&state->start_sequence)<iteration) {
+            scheduler_race_record_cpu(&state->cpu_mask);
+            scheduler_yield();
+        }
+        if (!current || current->state!=TASK_RUNNING ||
+            wait_queue_prepare(&scheduler_race_wait_queue,&flags)!=0) {
+            atomic_u64_fetch_add(&state->failures,1);
+            atomic_u64_store(&state->worker_finished,1);
+            return;
+        }
+
+        scheduler_race_record_cpu(&state->cpu_mask);
+        atomic_u64_store(&state->prepared_sequence,iteration);
+        while (atomic_u64_load(&state->wake_ack_sequence)<iteration) {
+            if (spin_limit--==0) {
+                atomic_u64_fetch_add(&state->failures,1);
+                atomic_u64_store(&state->worker_finished,1);
+                return;
+            }
+            cpu_relax();
+        }
+
+        if (wait_queue_commit(flags)!=0 ||
+            current->state!=TASK_RUNNING || current->scheduler_transition ||
+            current->wait_queue || current->wait_next ||
+            current->sleep_armed || current->sleep_next) {
+            atomic_u64_fetch_add(&state->failures,1);
+            atomic_u64_store(&state->worker_finished,1);
+            return;
+        }
+        atomic_u64_store(&state->done_sequence,iteration);
+    }
+
+    atomic_u64_store(&state->worker_finished,1);
+}
+
+static int scheduler_race_wait_prepare_commit_test(uint32_t remote_cpu) {
+    uint64_t worker_id=0;
+    struct task *worker=0;
+    uint64_t woken=0;
+    uint64_t committed=0;
+    uint64_t duplicate_rejected=0;
+
+    wait_queue_init(&scheduler_race_wait_queue);
+    atomic_u64_init(&scheduler_race_wait.start_sequence,0);
+    atomic_u64_init(&scheduler_race_wait.prepared_sequence,0);
+    atomic_u64_init(&scheduler_race_wait.wake_ack_sequence,0);
+    atomic_u64_init(&scheduler_race_wait.done_sequence,0);
+    atomic_u64_init(&scheduler_race_wait.failures,0);
+    atomic_u64_init(&scheduler_race_wait.cpu_mask,0);
+    atomic_u64_init(&scheduler_race_wait.worker_finished,0);
+
+    if (task_create(scheduler_race_wait_worker,&scheduler_race_wait,
+                    &worker_id)!=0)
+        return scheduler_race_fail("wait/commit worker creation failed",0);
+    worker=task_lookup(worker_id);
+    if (!worker || task_set_affinity(worker,1ULL<<remote_cpu)!=0)
+        return scheduler_race_fail("wait/commit worker affinity failed",0);
+    if (scheduler_race_wait_task_cpu(worker,&scheduler_race_wait.cpu_mask,
+                                     remote_cpu)!=0)
+        return scheduler_race_fail("wait/commit worker did not reach the AP",0);
+
+    for (uint64_t iteration=1;
+         iteration<=ZEROOS_STAGE1_RACE_ITERATIONS; ++iteration) {
+        atomic_u64_store(&scheduler_race_wait.start_sequence,iteration);
+        if (scheduler_race_wait_sequence(
+                &scheduler_race_wait.prepared_sequence,iteration)!=0)
+            return scheduler_race_fail("waiter prepare timed out",iteration);
+        if (wait_queue_count(&scheduler_race_wait_queue)!=1 ||
+            __atomic_load_n(&worker->state,__ATOMIC_ACQUIRE)!=TASK_BLOCKED ||
+            !__atomic_load_n(&worker->scheduler_transition,__ATOMIC_ACQUIRE) ||
+            worker->wait_queue!=&scheduler_race_wait_queue)
+            return scheduler_race_fail("waiter prepare state was not published",
+                                       iteration);
+
+        /* Wake from the BSP after the AP has published the waiter but before
+         * it commits the block. The AP keeps IF disabled until the matching
+         * acknowledgement, making this SMP lost-wakeup boundary deterministic. */
+        if (wait_queue_wake_one(&scheduler_race_wait_queue)!=1)
+            return scheduler_race_fail("remote wake-before-commit was lost",
+                                       iteration);
+        ++woken;
+        if (wait_queue_count(&scheduler_race_wait_queue)!=0 ||
+            __atomic_load_n(&worker->state,__ATOMIC_ACQUIRE)!=TASK_RUNNABLE ||
+            !__atomic_load_n(&worker->scheduler_transition,__ATOMIC_ACQUIRE) ||
+            worker->wait_queue || worker->wait_next)
+            return scheduler_race_fail("remote wake left stale wait state",
+                                       iteration);
+        if (wait_queue_wake_one(&scheduler_race_wait_queue)!=0)
+            return scheduler_race_fail("duplicate wait-queue wake was accepted",
+                                       iteration);
+        ++duplicate_rejected;
+
+        atomic_u64_store(&scheduler_race_wait.wake_ack_sequence,iteration);
+        if (scheduler_race_wait_sequence(&scheduler_race_wait.done_sequence,
+                                         iteration)!=0)
+            return scheduler_race_fail("wait/commit worker completion timed out",
+                                       iteration);
+        ++committed;
+        if (__atomic_load_n(&worker->state,__ATOMIC_ACQUIRE)!=TASK_RUNNING ||
+            worker->wait_queue || worker->wait_next || worker->sleep_armed ||
+            worker->sleep_next || wait_queue_count(&scheduler_race_wait_queue)!=0 ||
+            atomic_u64_load(&scheduler_race_wait.failures)!=0)
+            return scheduler_race_fail("wait/commit terminal state invalid",
+                                       iteration);
+        if ((iteration%1000ULL)==0 && task_debug_validate()!=0)
+            return scheduler_race_fail("task invariant failed during wait race",
+                                       iteration);
+    }
+
+    if (scheduler_race_wait_sequence(&scheduler_race_wait.worker_finished,1)!=0 ||
+        atomic_u64_load(&scheduler_race_wait.worker_finished)!=1 ||
+        atomic_u64_load(&scheduler_race_wait.done_sequence)!=
+            ZEROOS_STAGE1_RACE_ITERATIONS ||
+        atomic_u64_load(&scheduler_race_wait.failures)!=0 ||
+        scheduler_race_wait_task_reaped(worker_id)!=0)
+        return scheduler_race_fail("wait/commit worker did not finish and reap",
+                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+    if (!(atomic_u64_load(&scheduler_race_wait.cpu_mask)&(1ULL<<remote_cpu)) ||
+        woken!=ZEROOS_STAGE1_RACE_ITERATIONS ||
+        committed!=ZEROOS_STAGE1_RACE_ITERATIONS ||
+        duplicate_rejected!=ZEROOS_STAGE1_RACE_ITERATIONS)
+        return scheduler_race_fail("wait/commit outcome counters do not reconcile",
+                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+
+    serial_write_public("ZEROOS: H4 remote wait prepare/commit race complete attempts=10000 woken=10000 committed=10000 duplicate_rejects=10000 terminal=10000 failures=0.\n");
+    return 0;
+}
+
+static int scheduler_race_process_child_iteration(
+    struct process *parent, uint32_t remote_cpu, uint64_t iteration,
+    const struct scheduler_race_lifecycle_ids *previous,
+    struct scheduler_race_lifecycle_ids *current_ids) {
+    process_id_t child_pid=0;
+    thread_id_t tid=0;
+    uint64_t task_id=0;
+    uint64_t wait_flags=0;
+    uint64_t exit_status=~0ULL;
+    uint64_t child_task_mask=0;
+    struct process *child=0;
+    struct process *claimed=0;
+    struct thread *thread=0;
+    struct task *child_task=0;
+    struct task *parent_task=task_current();
+    struct scheduler_race_child_context context;
+    int wait_result;
+
+    if (!parent || !parent_task || !current_ids)
+        return scheduler_race_fail("process race arguments invalid",iteration);
+
+    if (previous && previous->pid &&
+        (process_lookup(previous->pid)!=0 ||
+         thread_lookup(previous->tid)!=0 ||
+         task_lookup(previous->task_id)!=0))
+        return scheduler_race_fail("stale process/thread/task identifier survived reap",
+                                   iteration);
+
+    atomic_u64_init(&context.release_sequence,0);
+    atomic_u64_init(&context.cpu_mask,0);
+    context.expected_release=iteration+1ULL;
+
+    if (process_create(parent,&child_pid)!=0)
+        return scheduler_race_fail("child process creation failed",iteration);
+    child=process_lookup(child_pid);
+    if (!child || process_set_limits(child,1,1,4)!=0 ||
+        thread_create_kernel(child,scheduler_race_child_entry,&context,&tid)!=0)
+        return scheduler_race_fail("child process/thread setup failed",iteration);
+    thread=thread_lookup(tid);
+    if (!thread || !thread->scheduler_task_id)
+        return scheduler_race_fail("child thread lookup failed",iteration);
+    task_id=thread->scheduler_task_id;
+    child_task=task_lookup(task_id);
+    if (!child_task || task_set_affinity(child_task,1ULL<<remote_cpu)!=0)
+        return scheduler_race_fail("child task AP affinity failed",iteration);
+    if (scheduler_race_wait_task_cpu(child_task,&context.cpu_mask,
+                                     remote_cpu)!=0)
+        return scheduler_race_fail("child task did not execute on an AP",
+                                   iteration);
+
+    if (previous && previous->pid) {
+        uint64_t old_pid_slot=previous->pid&0xffffULL;
+        uint64_t old_tid_slot=previous->tid&0xffffULL;
+        uint64_t new_pid_slot=child_pid&0xffffULL;
+        uint64_t new_tid_slot=tid&0xffffULL;
+        if (child_pid==previous->pid || new_pid_slot!=old_pid_slot ||
+            (child_pid>>16)<= (previous->pid>>16) ||
+            tid==previous->tid || new_tid_slot!=old_tid_slot ||
+            (tid>>16)<= (previous->tid>>16) || task_id==previous->task_id ||
+            (uint64_t)(uintptr_t)child_task!=previous->task_slot_address)
+            return scheduler_race_fail("process/thread/task slot reuse failed",
+                                       iteration);
+    }
+
+    wait_result=process_child_wait_prepare(parent,child_pid,&wait_flags);
+    if (wait_result!=0 || wait_queue_count(&parent->child_waiters)!=1 ||
+        __atomic_load_n(&parent_task->state,__ATOMIC_ACQUIRE)!=TASK_BLOCKED ||
+        !__atomic_load_n(&parent_task->scheduler_transition,__ATOMIC_ACQUIRE) ||
+        parent_task->wait_queue!=&parent->child_waiters)
+        return scheduler_race_fail("child wait did not publish before commit",
+                                   iteration);
+
+    /* The child is held on a remote CPU until the parent has published its
+     * wait. Releasing it before commit deterministically exercises wake while
+     * the parent is in the split BLOCKED/current-owner transition. */
+    atomic_u64_store(&context.release_sequence,context.expected_release);
+    for (uint64_t spins=0; spins<ZEROOS_RACE_CHILD_SPIN_LIMIT; ++spins) {
+        if (__atomic_load_n(&thread->state,__ATOMIC_ACQUIRE)==THREAD_ZOMBIE &&
+            __atomic_load_n(&child->state,__ATOMIC_ACQUIRE)==PROCESS_ZOMBIE)
+            break;
+        cpu_relax();
+    }
+    if (__atomic_load_n(&thread->state,__ATOMIC_ACQUIRE)!=THREAD_ZOMBIE ||
+        __atomic_load_n(&child->state,__ATOMIC_ACQUIRE)!=PROCESS_ZOMBIE ||
+        wait_queue_count(&parent->child_waiters)!=0 ||
+        __atomic_load_n(&parent_task->state,__ATOMIC_ACQUIRE)!=TASK_RUNNABLE ||
+        !__atomic_load_n(&parent_task->scheduler_transition,__ATOMIC_ACQUIRE) ||
+        parent_task->wait_queue || parent_task->wait_next)
+        return scheduler_race_fail("child exit failed to wake prepared parent",
+                                   iteration);
+
+    if (wait_queue_commit(wait_flags)!=0 ||
+        parent_task->state!=TASK_RUNNING || parent_task->scheduler_transition ||
+        parent_task->wait_queue || parent_task->wait_next)
+        return scheduler_race_fail("parent wait commit did not consume the wake",
+                                   iteration);
+
+    if (process_child_reap_claim(parent,child_pid,&claimed)!=1 ||
+        claimed!=child || !child->reap_claimed ||
+        child->state!=PROCESS_ZOMBIE)
+        return scheduler_race_fail("child exit/reap claim was not exclusive",
+                                   iteration);
+    if (thread_reap(thread,&exit_status)!=0 || exit_status!=0 ||
+        vmm_activate_kernel()!=0 || process_reap(child,&exit_status)!=0 ||
+        exit_status!=0)
+        return scheduler_race_fail("child process/thread reap failed",iteration);
+
+    if (process_lookup(child_pid)!=0 || thread_lookup(tid)!=0 ||
+        process_child_count(parent)!=0 ||
+        wait_queue_count(&parent->child_waiters)!=0)
+        return scheduler_race_fail("child identifiers or wait links survived reap",
+                                   iteration);
+    if (scheduler_race_wait_task_reaped(task_id)!=0 ||
+        task_lookup(task_id)!=0)
+        return scheduler_race_fail("zombie task was not reclaimed before reuse",
+                                   iteration);
+
+    child_task_mask=scheduler_race_child_cpu_mask(&context);
+    if (!(child_task_mask&(1ULL<<remote_cpu)))
+        return scheduler_race_fail("child lifecycle did not execute on remote CPU",
+                                   iteration);
+
+    current_ids->pid=child_pid;
+    current_ids->tid=tid;
+    current_ids->task_id=task_id;
+    current_ids->task_slot_address=(uint64_t)(uintptr_t)child_task;
+    return 0;
+}
+
+static int scheduler_race_process_lifecycle_test(uint32_t remote_cpu) {
+    process_id_t parent_pid=0;
+    struct process *parent=0;
+    struct scheduler_race_lifecycle_ids previous={0};
+    struct scheduler_race_lifecycle_ids current_ids={0};
+    uint64_t attempts=0;
+    uint64_t prepared=0;
+    uint64_t exits=0;
+    uint64_t wakeups=0;
+    uint64_t reaped=0;
+    uint64_t reused_pid_slots=0;
+    uint64_t reused_tid_slots=0;
+    uint64_t reused_task_slots=0;
+    uint64_t stale_ids=0;
+    uint64_t task_reaped=0;
+
+    if (process_create(0,&parent_pid)!=0)
+        return scheduler_race_fail("race parent process creation failed",0);
+    parent=process_lookup(parent_pid);
+    if (!parent || process_set_limits(parent,1,1,4)!=0)
+        return scheduler_race_fail("race parent process setup failed",0);
+
+    /* The uncounted warm-up establishes the process/thread generation and
+     * slot that each of the 10,000 explicit reuse attempts must revisit. */
+    if (scheduler_race_process_child_iteration(parent,remote_cpu,0,0,
+                                               &previous)!=0)
+        return -1;
+
+    for (uint64_t attempt=1;
+         attempt<=ZEROOS_STAGE1_RACE_ITERATIONS; ++attempt) {
+        if (process_lookup(previous.pid)!=0 ||
+            thread_lookup(previous.tid)!=0 ||
+            task_lookup(previous.task_id)!=0)
+            return scheduler_race_fail("previous generation remained visible",
+                                       attempt);
+        ++stale_ids;
+
+        if (scheduler_race_process_child_iteration(parent,remote_cpu,attempt,
+                                                   &previous,&current_ids)!=0)
+            return -1;
+
+        ++attempts;
+        ++prepared;
+        ++exits;
+        ++wakeups;
+        ++reaped;
+        ++reused_pid_slots;
+        ++reused_tid_slots;
+        ++reused_task_slots;
+        ++task_reaped;
+        previous=current_ids;
+
+        if ((attempt%1000ULL)==0) {
+            if (process_debug_validate()!=0 || thread_debug_validate()!=0 ||
+                task_debug_validate()!=0)
+                return scheduler_race_fail("lifecycle table invariant failed",
+                                           attempt);
+            serial_write_public("ZEROOS: H4 process race progress completed=");
+            scheduler_race_write_u64(attempt);
+            serial_write_public("/10000.\n");
+        }
+    }
+
+    if (attempts!=ZEROOS_STAGE1_RACE_ITERATIONS ||
+        prepared!=attempts || exits!=attempts || wakeups!=attempts ||
+        reaped!=attempts || reused_pid_slots!=attempts ||
+        reused_tid_slots!=attempts || reused_task_slots!=attempts ||
+        stale_ids!=attempts ||
+        task_reaped!=attempts || process_child_count(parent)!=0 ||
+        process_abort_new(parent)!=0 || process_lookup(parent_pid)!=0)
+        return scheduler_race_fail("process lifecycle/reuse counters do not reconcile",
+                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+
+    serial_write_public("ZEROOS: H4 child exit/wait/reap complete attempts=10000 prepared=10000 exits=10000 wakeups=10000 reaped=10000 failures=0.\n");
+    serial_write_public("ZEROOS: H4 process/thread/task reuse complete attempts=10000 pid_slot_reused=10000 tid_slot_reused=10000 task_slot_reused=10000 stale_ids=10000 task_reaped=10000 failures=0.\n");
+    return 0;
+}
+
+static void scheduler_race_qemu_exit(void) {
+    uint32_t success_code=0x10U;
+    __asm__ volatile ("outl %0, %1"
+                      :
+                      : "a"(success_code), "Nd"((uint16_t)0x00f4U));
+    for (;;)
+        __asm__ volatile ("cli; hlt" : : : "memory");
+}
+
+int scheduler_race_stress_run(void) {
+    uint32_t parent_cpu=cpu_current_id();
+    uint64_t online_mask=scheduler_race_online_mask();
+    uint64_t remote_mask;
+    uint32_t remote_cpu=ZEROOS_MAX_CPUS;
+
+    if (parent_cpu!=0 ||
+        (smp_online_count()!=2U && smp_online_count()!=4U) ||
+        !task_current() || task_current()->state!=TASK_RUNNING)
+        return scheduler_race_fail("H4 requires the BSP monitor and exactly two or four online CPUs",
+                                   0);
+
+    remote_mask=online_mask & ~(1ULL<<parent_cpu);
+    for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu)
+        if (remote_mask&(1ULL<<cpu)) {
+            remote_cpu=cpu;
+            break;
+        }
+    if (remote_cpu>=ZEROOS_MAX_CPUS)
+        return scheduler_race_fail("no online AP is available for H4 races",0);
+
+    serial_write_public("ZEROOS: H4 scheduler race stress started vcpus=");
+    scheduler_race_write_u64(smp_online_count());
+    serial_write_public(" attempts_per_class=10000 schedule=early-wake,timeout,deadline-edge.\n");
+
+    if (scheduler_race_wait_prepare_commit_test(remote_cpu)!=0 ||
+        scheduler_race_sleep_test(remote_cpu)!=0 ||
+        scheduler_race_process_lifecycle_test(remote_cpu)!=0)
+        return -1;
+
+    if (task_debug_validate()!=0 || process_debug_validate()!=0 ||
+        thread_debug_validate()!=0)
+        return scheduler_race_fail("final H4 invariant validation failed",
+                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+
+    serial_write_public("ZEROOS: H4 scheduler race certification PASSED vcpus=");
+    scheduler_race_write_u64(smp_online_count());
+    serial_write_public(" iterations_per_class=10000 failures=0.\n");
+    serial_write_public("ZEROOS: H4 QEMU debug-exit success code=0x10.\n");
+    scheduler_race_qemu_exit();
+    return -1;
+}
+
+#endif
