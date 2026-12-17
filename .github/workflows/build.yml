@@ -116,6 +116,12 @@ jobs:
       - name: Verify ISO verifier warning classification
         run: python3 tools/test_verify_iso_summary.py
 
+      - name: Verify Stage 6 package lifecycle contract
+        run: python3 tools/test_package_lifecycle_cert.py
+
+      - name: Verify ACPI S5 power-off gate fails closed
+        run: python3 tools/test_poweroff_gate_fail_closed.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update
@@ -415,6 +421,18 @@ jobs:
           done
           python3 tools/storage/zjfs.py --part 1 build/disks/sata.img fsck --repair
           python3 tools/storage/zjfs.py --part 1 build/disks/sata.img info | grep -q "state=CLEAN"
+
+      - name: ACPI S5 power-off certification (guest-initiated shutdown)
+        run: |
+          # The only QEMU gate that lets the guest terminate the emulator: a
+          # guest that never reaches SLP_EN is killed by the timeout and fails
+          # the gate, so a passing run proves a real ACPI power-off.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?"' ERR
+          make iso-poweroff
+          bash tools/poweroff_test.sh --build-dir build-poweroff --timeout 60
+          grep -q "ZEROOS: ACPI S5 certification shutdown triggered." build-poweroff/serial.log
+          grep -q "ZEROOS: ACPI S5 power-off plan issued." build-poweroff/serial.log
 
       - name: Build production release image
         run: |

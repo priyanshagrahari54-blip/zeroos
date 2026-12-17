@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic power_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check compat-check
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check compat-check
 
 all: iso
 
@@ -209,6 +209,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/net-socket-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/crypto_test.c kernel/crypto.c -o $(BUILD)/crypto-core-test
 	$(BUILD)/crypto-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/power_core_test.c kernel/power_core.c -o $(BUILD)/power-core-test
+	$(BUILD)/power-core-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
@@ -312,7 +314,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -413,6 +415,7 @@ completion-matrix: elf hardware-core-test desktop-check
 		--strict Input=QEMU_CERTIFIED \
 		--strict Display=QEMU_CERTIFIED \
 		--strict IPC=QEMU_CERTIFIED \
+		--strict Power=QEMU_CERTIFIED \
 		--strict Scheduler=QEMU_CERTIFIED
 
 verify-multiboot2:
@@ -467,8 +470,23 @@ run: iso
 run-test:
 	qemu-system-x86_64 -cdrom $(TEST_BUILD)/zeroos.iso -serial stdio -display none
 
+# ACPI S5 power-off gate image: certification probes plus the
+# ZEROOS_TEST_POWER_OFF shutdown trigger. Booted WITHOUT -no-shutdown, so a
+# successful SLP_EN write makes QEMU exit instead of being killed by timeout.
+POWEROFF_BUILD := $(BUILD)-poweroff
+iso-poweroff:
+	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 \
+		EXTRA_CFLAGS=-DZEROOS_TEST_POWER_OFF BUILD=$(POWEROFF_BUILD) iso
+	@echo "iso-poweroff: ACPI S5 gate image at $(POWEROFF_BUILD)/zeroos.iso"
+
+# ACPI S5 boot test: boots the power-off gate image without -no-shutdown and
+# requires QEMU to exit on its own with the S5 plan issued and the storage
+# quiesce markers in the serial log. See tools/poweroff_test.sh.
+poweroff-test:
+	bash tools/poweroff_test.sh --build-dir $(POWEROFF_BUILD)
+
 clean:
-	rm -rf $(BUILD) $(TEST_BUILD)
+	rm -rf $(BUILD) $(TEST_BUILD) $(POWEROFF_BUILD)
 
 # ZEROOS_CERTIFICATION=1 builds the finite-probe certification flavour of both
 # the kernel and the embedded session. It must be a command-line variable so

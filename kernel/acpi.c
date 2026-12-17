@@ -112,8 +112,15 @@ static int table_valid(uint64_t physical, const char *signature,
     return 1;
 }
 
-static int find_madt(uint64_t root_physical, uint8_t xsdt,
-                     uint64_t *madt_out) {
+/* Result of one RSDT/XSDT walk: the MADT and (optionally) the FADT. */
+struct acpi_root_scan {
+    uint64_t madt_physical;
+    uint64_t fadt_physical;
+    uint32_t fadt_length;
+};
+
+static int find_tables(uint64_t root_physical, uint8_t xsdt,
+                       struct acpi_root_scan *out) {
     const struct acpi_sdt_header *root;
     if (!table_valid(root_physical,xsdt ? "XSDT" : "RSDT",&root))
         return 0;
@@ -133,14 +140,23 @@ static int find_madt(uint64_t root_physical, uint8_t xsdt,
             table_physical=*(const uint32_t *)(entries+i*4ULL);
 
         const struct acpi_sdt_header *header;
-        if (!table_valid(table_physical,0,&header))
+        if (!table_valid(table_physical,0,&header)) {
+            /* A malformed entry before the MADT is a broken root table and
+             * fails the scan exactly as before. Once the MADT is found, an
+             * unrelated bad entry (no valid FADT) is skipped: the FADT is
+             * optional for boot and only powers ACPI shutdown. */
+            if (out->madt_physical!=0)
+                continue;
             return 0;
+        }
         if (signature_is(header->signature,"APIC")) {
-            *madt_out=table_physical;
-            return 1;
+            out->madt_physical=table_physical;
+        } else if (signature_is(header->signature,"FACP")) {
+            out->fadt_physical=table_physical;
+            out->fadt_length=header->length;
         }
     }
-    return 0;
+    return out->madt_physical!=0;
 }
 
 static int parse_madt(uint64_t physical) {
@@ -302,13 +318,15 @@ int acpi_discover(uint64_t multiboot_info) {
         }
     }
 
-    uint64_t madt_physical=0;
-    if (!find_madt(root_physical,xsdt,&madt_physical)) {
+    struct acpi_root_scan scan={0};
+    if (!find_tables(root_physical,xsdt,&scan)) {
         state.error=ZEROOS_ACPI_ERROR_BAD_ROOT;
         return 0;
     }
-    state.madt_physical=madt_physical;
-    if (!parse_madt(madt_physical)) {
+    state.madt_physical=scan.madt_physical;
+    state.fadt_physical=scan.fadt_physical;
+    state.fadt_length=scan.fadt_length;
+    if (!parse_madt(scan.madt_physical)) {
         state.error=ZEROOS_ACPI_ERROR_BAD_MADT;
         return 0;
     }

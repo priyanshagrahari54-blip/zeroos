@@ -12,6 +12,8 @@
 #                           wildcard rather than literal text)
 
 ZEROOS: foundation milestone reached.
+ZEROOS: ACPI power core self-test passed.
+ZEROOS: ACPI power management initialized (fadt=1 s5=1
 ZEROOS: bootstrap stack guard verified.
 ZEROOS: CPU capabilities detected
 ZEROOS: physical page allocator initialized.

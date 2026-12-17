@@ -11,8 +11,11 @@ kernel_elf="$(cert_resolve_build "$build_dir")/zeroos.elf"
 
 require_marker "stage4-hardware-cert" \
   "$repo_root/kernel/kernel.c" "$repo_root/kernel/input.c" \
-  "$repo_root/kernel/interrupts.c" "$repo_root/kernel/smp.c" -- \
+  "$repo_root/kernel/interrupts.c" "$repo_root/kernel/smp.c" \
+  "$repo_root/kernel/power.c" "$repo_root/kernel/acpi.c" -- \
   "ZEROOS: ACPI routing discovery:" \
+  "ZEROOS: ACPI power core self-test passed." \
+  "ZEROOS: ACPI power management initialized" \
   "ZEROOS: IRQ controller capability:" \
   "ZEROOS: IRQ ownership layer initialized." \
   "ZEROOS: LAPIC/IOAPIC timer routing activated." \
@@ -26,10 +29,13 @@ require_marker "stage4-hardware-cert" "$repo_root/userspace/desktop" -- \
   "zd_bt_init" "zd_wifi_init"
 
 require_symbols "stage4-hardware-cert" "$kernel_elf" \
-  fb_init display_mode_valid fb_present_active
+  fb_init display_mode_valid fb_present_active \
+  power_init power_shutdown zeroos_power_parse_fadt zeroos_power_resolve_s5 \
+  zeroos_power_plan_s5
 
 # Real executable checks over the hardware core suites.
 require_binary "stage4-hardware-cert" "$build_dir" \
-  display-core-test input-core-test usb-core-test driver-core-test dma-test
+  display-core-test input-core-test usb-core-test driver-core-test dma-test \
+  power-core-test
 
 echo "stage4-hardware-cert: PASS"

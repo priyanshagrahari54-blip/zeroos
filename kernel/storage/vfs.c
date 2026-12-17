@@ -1236,6 +1236,30 @@ int vfs_sync_all(void) {
     return first;
 }
 
+int vfs_sync_clean_all(void) {
+    int first=0;
+    kmutex_lock(&vfs_mount_lock);
+    for (uint32_t i=0; i<VFS_MAX_MOUNTS; ++i) {
+        if (!mounts[i].in_use)
+            continue;
+        struct vfs_superblock *sb=mounts[i].sb;
+        int rc=vfs_writeback_sb(sb);
+        int src;
+        if (rc==0) {
+            if (sb->ops->sync_clean)
+                src=sb->ops->sync_clean(sb);
+            else
+                src=sb->ops->sync(sb);
+            if (src && !rc)
+                rc=src;
+        }
+        if (rc && !first)
+            first=rc;
+    }
+    kmutex_unlock(&vfs_mount_lock);
+    return first;
+}
+
 int vfs_unmount(const char *path, int force) {
     if (!path || path[0]!='/')
         return -SE_INVAL;

@@ -69,6 +69,7 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_POWER = 56,
     ZEROOS_SYS_MAX
 };
 
@@ -151,6 +152,7 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_PRESENT (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_POWER (1ULL << 12)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -558,6 +560,23 @@ static inline int64_t zeroos_pci_list(struct zeroos_pci_device_info *devices,
                                       uint64_t capacity) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_PCI_LIST,(uint64_t)(uintptr_t)devices,capacity,0,0,0,0));
+}
+
+/* ACPI power control. action is one of ZEROOS_POWER_ACTION_*:
+ *   POWEROFF (0) / REBOOT (1): quiesce filesystems, then issue the ACPI S5
+ *     or reset write plan. The call returns only on failure (negative errno).
+ *   STATUS (2): return the platform capability bits, without side effects.
+ * Requires uid 0 (root); other callers receive -EPERM. */
+#define ZEROOS_POWER_ACTION_POWEROFF 0U
+#define ZEROOS_POWER_ACTION_REBOOT   1U
+#define ZEROOS_POWER_ACTION_STATUS   2U
+#define ZEROOS_POWER_CAP_S5         (1U << 0)
+#define ZEROOS_POWER_CAP_FADT_RESET (1U << 1)
+#define ZEROOS_POWER_CAP_HW_REDUCED (1U << 2)
+
+static inline int64_t zeroos_power(uint64_t action) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_POWER,action,0,0,0,0,0));
 }
 
 #endif

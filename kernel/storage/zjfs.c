@@ -106,6 +106,7 @@ _Static_assert(ZJ_TXN_MAX<=ZJ_DESC_MAX, "txn fits descriptor");
 #define ZJ_FS_PAGES ((sizeof(struct zj_fs) + 4095U) / 4096U)
 
 static int zj_commit_locked(struct zj_fs *fs);
+static int zj_write_clean(struct zj_fs *fs);
 static void (*zj_txn_hook)(void);
 
 /* ------------------------------------------------------------ helpers */
@@ -2042,6 +2043,27 @@ static int zjop_sync(struct vfs_superblock *sb) {
     return rc;
 }
 
+/* Power-off: commit the running transaction, then retire the journal and
+ * write the CLEAN superblock to both locations. Equivalent to the close path
+ * without freeing the filesystem, so the volume stays mounted and usable if
+ * the platform ignores the power request. */
+static int zjop_sync_clean(struct vfs_superblock *sb) {
+    struct zj_fs *fs=(struct zj_fs *)sb->fs;
+    kmutex_lock(&fs->lock);
+    int rc;
+    if (fs->aborted) {
+        rc=-SE_IO;
+    } else if (fs->readonly) {
+        rc=0;
+    } else {
+        rc=zj_commit_locked(fs);
+        if (rc==0)
+            rc=zj_write_clean(fs);
+    }
+    kmutex_unlock(&fs->lock);
+    return rc;
+}
+
 static int zjop_statfs(struct vfs_superblock *sb, struct vfs_statfs *out) {
     struct zj_fs *fs=(struct zj_fs *)sb->fs;
     kmutex_lock(&fs->lock);
@@ -2425,6 +2447,7 @@ static const struct vfs_fs_ops zj_ops={
     .evict_inode=zjop_evict_inode,
     .fsync=zjop_fsync,
     .sync=zjop_sync,
+    .sync_clean=zjop_sync_clean,
     .statfs=zjop_statfs,
     .unmount=zjop_unmount,
 };

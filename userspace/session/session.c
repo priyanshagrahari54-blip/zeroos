@@ -294,6 +294,45 @@ static void shell_pci(void) {
         shell_puts("pci: (list capped at 16 devices)");
 }
 
+/* Show ACPI power capabilities (never performs a transition). */
+static void shell_power_status(void) {
+    int64_t caps = zeroos_power(ZEROOS_POWER_ACTION_STATUS);
+    char out[96];
+    uint64_t k = 0;
+
+    if (caps < 0) {
+        shell_puts("power: query failed");
+        return;
+    }
+    k = append_str(out, sizeof(out), k, "power: acpi-s5=");
+    k = append_str(out, sizeof(out), k,
+                   (caps & ZEROOS_POWER_CAP_S5) ? "yes" : "no");
+    k = append_str(out, sizeof(out), k, " fadt-reset=");
+    k = append_str(out, sizeof(out), k,
+                   (caps & ZEROOS_POWER_CAP_FADT_RESET) ? "yes" : "no");
+    k = append_str(out, sizeof(out), k, " hw-reduced=");
+    k = append_str(out, sizeof(out), k,
+                   (caps & ZEROOS_POWER_CAP_HW_REDUCED) ? "yes" : "no");
+    out[k < sizeof(out) ? k : sizeof(out) - 1] = 0;
+    shell_puts(out);
+}
+
+/* Request a real ACPI transition through ZEROOS_SYS_POWER. The call only
+ * returns when the kernel refused the transition. */
+static void shell_power_transition(uint64_t action, const char *label) {
+    int64_t rc = zeroos_power(action);
+    char out[96];
+    uint64_t k = 0;
+
+    k = append_str(out, sizeof(out), k, label);
+    k = append_str(out, sizeof(out), k, ": refused (");
+    k = append_uint(out, sizeof(out), k,
+                    (uint32_t)(rc < 0 ? -rc : rc));
+    k = append_str(out, sizeof(out), k, ")");
+    out[k < sizeof(out) ? k : sizeof(out) - 1] = 0;
+    shell_puts(out);
+}
+
 static void shell_execute(const char *cmd) {
     const char *c = skip_ws(cmd);
 
@@ -301,7 +340,14 @@ static void shell_execute(const char *cmd) {
         return;
     if (starts_with(c, "help")) {
         shell_puts("commands: help | ls [dir] | cat <file> | "
-                   "write <file> <text> | rm <file> | pci");
+                   "write <file> <text> | rm <file> | pci | power | "
+                   "shutdown | reboot");
+    } else if (starts_with(c, "power")) {
+        shell_power_status();
+    } else if (starts_with(c, "shutdown") || starts_with(c, "poweroff")) {
+        shell_power_transition(ZEROOS_POWER_ACTION_POWEROFF, "poweroff");
+    } else if (starts_with(c, "reboot")) {
+        shell_power_transition(ZEROOS_POWER_ACTION_REBOOT, "reboot");
     } else if (starts_with(c, "ls")) {
         const char *arg = skip_ws(c + 2);
         shell_ls(*arg ? arg : "/ram");

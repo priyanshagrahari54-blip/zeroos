@@ -14,6 +14,7 @@
 #include "display_core.h"
 #include "input.h"
 #include "pci.h"
+#include "power.h"
 
 extern void serial_write_public(const char *text);
 
@@ -206,7 +207,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_DISPLAY |
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
-                      ZEROOS_ABI_FEATURE_PCI,
+                      ZEROOS_ABI_FEATURE_PCI |
+                      ZEROOS_ABI_FEATURE_POWER,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -743,6 +745,29 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         frame->rax=fault?syscall_error(ZEROOS_EFAULT):syscall_result((int)i);
         break;
     }
+    case ZEROOS_SYS_POWER: {
+        /* action: 0 = power off (ACPI S5), 1 = reboot, 2 = capability query.
+         * A transition quiesces storage and halts; it returns only when the
+         * request was refused. Only uid 0 may request a transition; the
+         * capability query is unprivileged. */
+        int result;
+        if (frame->rdi==ZEROOS_POWER_ACTION_STATUS) {
+            frame->rax=syscall_result(power_shutdown(ZEROOS_POWER_ACTION_STATUS));
+            break;
+        }
+        if (process->uid!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
+        if (frame->rdi!=ZEROOS_POWER_ACTION_POWEROFF &&
+            frame->rdi!=ZEROOS_POWER_ACTION_REBOOT) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        result=power_shutdown((uint32_t)frame->rdi);
+        frame->rax=syscall_result(result);
+        break;
+    }
     default:
         if (frame->rax>=ZEROOS_SYS_OPEN && frame->rax<=ZEROOS_SYS_CHOWN) {
             fsyscall_dispatch(frame,process);
@@ -772,7 +797,8 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_DISPLAY_PRESENT+1U!=ZEROOS_SYS_INPUT_POLL ||
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
-        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_POWER ||
+        ZEROOS_SYS_POWER+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

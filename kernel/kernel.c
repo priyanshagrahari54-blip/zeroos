@@ -21,6 +21,7 @@
 #include "net_nic.h"
 #include "fb.h"
 #include "input.h"
+#include "power.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1072,6 +1073,9 @@ static void scheduler_probe_monitor(void *argument) {
     int userspace_reported=0;
     uint32_t deterministic_trace=0;
     int trace_reported=0;
+#ifdef ZEROOS_TEST_POWER_OFF
+    int poweroff_requested=0;
+#endif
     uint64_t stress_start=timer_ticks();
 
     /* Keep the certification monitor on the BSP: it owns the control-plane
@@ -1262,6 +1266,25 @@ static void scheduler_probe_monitor(void *argument) {
                 session_start();
             }
         }
+
+#ifdef ZEROOS_TEST_POWER_OFF
+        /* Dedicated ACPI S5 gate: after every certification milestone and
+         * both auxiliary tasks finished, ask for a real S5 power-off in
+         * ordinary task context. The boot test for this build is the only
+         * one run without -no-shutdown, so the guest write is what exits
+         * QEMU: a platform that ignored the plan would time out instead. */
+        if (!poweroff_requested && certification_reported &&
+            userspace_reported && storage_certification_complete() &&
+            session_finished()) {
+            poweroff_requested=1;
+            serial_write_public("ZEROOS: ACPI S5 certification shutdown triggered.\n");
+            (void)power_shutdown(ZEROOS_POWER_ACTION_POWEROFF);
+            serial_write_public("ZEROOS PANIC: ACPI S5 shutdown was refused.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+            kernel_panic("ACPI S5 shutdown refused");
+#endif
+        }
+#endif
 
         if (now>=last_report+100) {
             last_report=now;
@@ -1516,6 +1539,12 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     /* Input stack: PS/2 controller, IRQ1 route and event queue. Degrades
      * to a serial-reported state without failing the boot (fb contract). */
     (void)input_init();
+
+    /* ACPI power management: FADT/`_S5` acquisition and the pure power-core
+     * self-test. Never fatal: a missing FADT only means S5 is unavailable
+     * and the platform keeps running without ACPI shutdown. */
+    if (power_init()!=0)
+        kernel_panic("ACPI power core self-test failed");
 
     if (smp_init()!=0)
         kernel_panic("SMP startup boundary failed its internal contract");

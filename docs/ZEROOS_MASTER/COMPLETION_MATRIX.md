@@ -55,7 +55,7 @@ result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
 | Study | TESTED | source: 2/2; host-tested by desktop-tests |
 | Backup | TESTED | source: 2/2; host-tested by desktop-tests |
 | Accessibility | TESTED | source: 2/2; host-tested by desktop-tests |
-| Power | QEMU_CERTIFIED | source: 2/2; linked: acpi_; reached from the boot path: acpi_; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
+| Power | QEMU_CERTIFIED | source: 4/4; linked: acpi_, power_; reached from the boot path: acpi_, power_; host-tested by desktop-tests, power-core-test; boot gate asserts 2 milestone(s) |
 | Thermal | TESTED | source: 1/1; host-tested by desktop-tests |
 | Performance | TESTED | source: 2/2; linked: resource_; linked into the image but NOT called from the boot path; host-tested by resource-core-test |
 | G560 hardware | SPEC_ONLY | no source in the tree |
