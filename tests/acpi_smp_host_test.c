@@ -8,7 +8,7 @@
 
 #include "acpi.h"
 
-#define TEST_PHYSICAL_BASE 0x20000000ULL
+#define TEST_PHYSICAL_BASE 0x80000000ULL
 #define TEST_MEMORY_SIZE 0x10000ULL
 #define RSDP_OFFSET 0x1000ULL
 #define XSDT_OFFSET 0x2000ULL
@@ -43,7 +43,8 @@ static void set_sdt_header(uint8_t *table, const char signature[4],
     table[9U]=0U;
 }
 
-static int build_fixture(int malformed_x2apic_entry) {
+static int build_fixture(int malformed_x2apic_entry,
+                         uint64_t xsdt_physical_override) {
     uint8_t *boot=test_memory;
     uint8_t *tag=boot+8U;
     uint8_t *rsdp=tag+8U;
@@ -63,7 +64,8 @@ static int build_fixture(int malformed_x2apic_entry) {
     rsdp[15U]=2U;
     put_u32(rsdp+16U,0U);
     put_u32(rsdp+20U,36U);
-    put_u64(rsdp+24U,TEST_PHYSICAL_BASE+XSDT_OFFSET);
+    put_u64(rsdp+24U,xsdt_physical_override ? xsdt_physical_override :
+            TEST_PHYSICAL_BASE+XSDT_OFFSET);
     set_checksum(rsdp,20U,8U);
     set_checksum(rsdp,36U,32U);
 
@@ -143,18 +145,18 @@ int main(void) {
                        MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,
                        -1,0);
     if (mapping==MAP_FAILED) {
-        fprintf(stderr,"acpi_smp_host_test: cannot map low test memory: %s\n",
+        fprintf(stderr,"acpi_smp_host_test: cannot map 2-GiB test window: %s\n",
                 strerror(errno));
         return 1;
     }
-    if ((uintptr_t)mapping>=0x40000000ULL) {
-        fprintf(stderr,"acpi_smp_host_test: mapping is outside bootstrap range\n");
+    if ((uintptr_t)mapping>=0x100000000ULL) {
+        fprintf(stderr,"acpi_smp_host_test: mapping is outside 4-GiB bootstrap range\n");
         (void)munmap(mapping,(size_t)TEST_MEMORY_SIZE);
         return 1;
     }
     test_memory=(uint8_t *)mapping;
 
-    if (build_fixture(0)!=0 || acpi_discover((uint64_t)(uintptr_t)test_memory)!=0)
+    if (build_fixture(0,0)!=0 || acpi_discover((uint64_t)(uintptr_t)test_memory)!=0)
         return 1;
     const struct acpi_info *info=acpi_info();
     if (check(info->valid && info->error==ZEROOS_ACPI_ERROR_NONE,
@@ -169,14 +171,22 @@ int main(void) {
               "x2APIC processor UID was truncated")!=0)
         return 1;
 
-    if (build_fixture(1)!=0 || acpi_discover((uint64_t)(uintptr_t)test_memory)!=0)
+    if (build_fixture(1,0)!=0 || acpi_discover((uint64_t)(uintptr_t)test_memory)!=0)
         return 1;
     info=acpi_info();
     if (check(!info->valid && info->error==ZEROOS_ACPI_ERROR_BAD_MADT,
               "short x2APIC entry was not rejected")!=0)
         return 1;
 
+    if (build_fixture(0,(1ULL<<32)+XSDT_OFFSET)!=0 ||
+        acpi_discover((uint64_t)(uintptr_t)test_memory)!=0)
+        return 1;
+    info=acpi_info();
+    if (check(!info->valid && info->error==ZEROOS_ACPI_ERROR_BAD_ROOT,
+              "table root above the temporary identity map was not rejected")!=0)
+        return 1;
+
     (void)munmap(mapping,(size_t)TEST_MEMORY_SIZE);
-    puts("acpi_smp_host_test: PASS (MADT type 0/9, enabled filtering, dedupe, full-width IDs, malformed length)");
+    puts("acpi_smp_host_test: PASS (high physical root, MADT type 0/9, enabled filtering, dedupe, full-width IDs, malformed records)");
     return 0;
 }

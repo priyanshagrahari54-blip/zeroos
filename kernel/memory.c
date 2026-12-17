@@ -16,7 +16,7 @@
  * accidentally releasing kernel, boot-info or page-table reservations.
  */
 #define ZEROOS_MAX_PHYS_MEM (512ULL * 1024ULL * 1024ULL)
-#define ZEROOS_BOOT_IDENTITY_MAP_LIMIT (1024ULL * 1024ULL * 1024ULL)
+#define ZEROOS_BOOT_IDENTITY_MAP_LIMIT (4ULL * 1024ULL * 1024ULL * 1024ULL)
 #define ZEROOS_MAX_PAGES (ZEROOS_MAX_PHYS_MEM / ZEROOS_PAGE_SIZE)
 #define ZEROOS_BITMAP_WORDS ((ZEROOS_MAX_PAGES + 63ULL) / 64ULL)
 #define ZEROOS_SUMMARY_WORDS ((ZEROOS_BITMAP_WORDS + 63ULL) / 64ULL)
@@ -131,9 +131,9 @@ static void summary_refresh(uint64_t word) {
 
 /*
  * Multiboot2 places its information block at an implementation-chosen
- * physical address. boot.S identity-maps the first 1 GiB and the allocator
- * currently manages the first 512 MiB, so validate the start against that
- * managed window and cap the block's SIZE independently.
+ * physical address. boot.S identity-maps the first 4 GiB for the early
+ * Multiboot/ACPI readers, while the allocator manages the first 512 MiB.
+ * Validate against the mapped window and cap the block's SIZE independently.
  */
 static int multiboot_info_address_valid(uint64_t address) {
     return address!=0 && (address&7ULL)==0 &&
@@ -238,7 +238,7 @@ void memory_init(uint64_t multiboot_info) {
     /*
      * The Multiboot2 information block may be above 16 MiB. Only its total
      * size is capped at 16 MiB; its physical start may be anywhere in the
-     * boot identity-mapped 1 GiB window. The allocator manages the first 512 MiB.
+     * boot identity-mapped 4 GiB window. The allocator manages the first 512 MiB.
      */
     if (!multiboot_info_range_self_test()) {
         memory_debug('!');

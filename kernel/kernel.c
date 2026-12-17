@@ -1695,6 +1695,12 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     memory_init(multiboot_info);
     if (memory_total_pages()==0)
         kernel_panic("Multiboot memory map contained no usable pages");
+    /* Preserve the framebuffer descriptor before vmm_init() replaces the
+     * temporary identity map that covers a possibly high Multiboot block. */
+    (void)fb_capture_boot_descriptor(multiboot_info);
+    /* Consume ACPI roots/tables while boot.S's temporary 4-GiB identity map is
+     * still active; vmm_init() later installs the allocator's 512-MiB direct map. */
+    (void)acpi_discover(multiboot_info);
     serial_write_public("ZEROOS: physical page allocator initialized.\n");
     serial_write_public("ZEROOS: managed pages: ");
     serial_write_u64(memory_total_pages());
@@ -1717,9 +1723,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     /* Stage 5 display primitive: discover/reserve/verify the firmware
      * framebuffer. Active or degraded, the boot continues — userspace
      * consumes geometry via DISPLAY_INFO and owns all desktop policy. */
-    (void)fb_init(multiboot_info);
+    (void)fb_init();
 
-    if (apic_init(multiboot_info)!=0)
+    if (apic_init()!=0)
         kernel_panic("interrupt-controller capability probe failed");
     {
         const struct apic_info *info=apic_info();
