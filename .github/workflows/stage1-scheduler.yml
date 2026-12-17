@@ -101,6 +101,9 @@ jobs:
       - name: Run deterministic H4 scheduler races on two and four vCPUs
         timeout-minutes: 25
         run: make stage1-scheduler-race-stress
+      - name: Surface retained H4 failure tails in check annotations
+        if: failure()
+        run: python3 tools/report_scheduler_race_failure.py --build-dir build-stage1-race
       - name: Attest exact-revision H4 race manifest
         if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2

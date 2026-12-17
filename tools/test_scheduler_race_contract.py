@@ -110,6 +110,7 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
         self.assertIn("scheduler-race-stress:", workflow)
         self.assertIn("attest-build-provenance@v2", workflow)
         self.assertIn("scheduler_race_certification_manifest.json", workflow)
+        self.assertIn("report_scheduler_race_failure.py", workflow)
         self.assertIn("zeroos-stage1-scheduler-race", workflow)
         self.assertIn("race-evidence-*/smp-*/*.log", workflow)
 
