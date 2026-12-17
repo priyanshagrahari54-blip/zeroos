@@ -359,10 +359,11 @@ int elf_dynload_run_probe(void) {
         klog("ZEROOS: dynamic probe exit status %llu.", status);
         return -1;
     }
-    /* The probe printed ZEROOS_ELF_DYN_PROBE_MARKER itself over the write
-     * syscall; this is the kernel-side acknowledgement that follows it. */
-    klog("ZEROOS: dynamic probe process reaped cleanly (marker=%s).",
-         ZEROOS_ELF_DYN_PROBE_MARKER);
+    /* The probe prints the pass marker itself through the write syscall; the
+     * kernel deliberately does not echo that string, so the boot-gate
+     * milestone can only match the Ring-3 write path. */
+    (void)sizeof(ZEROOS_ELF_DYN_PROBE_MARKER);
+    klog("ZEROOS: dynamic probe process reaped cleanly.");
     return 0;
 
 fail:
