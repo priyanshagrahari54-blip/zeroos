@@ -109,6 +109,36 @@ static void kernel_panic(const char *message) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+static void kernel_report_scheduler_soak(
+    const char *marker, const struct scheduler_stress_result *result) {
+    serial_write_public(marker);
+    serial_write_public(" elapsed_ticks=");
+    serial_write_u64(result->elapsed_ticks);
+    serial_write_public(" total_iterations=");
+    serial_write_u64(result->total_iterations);
+    serial_write_public(" minimum_worker_iterations=");
+    serial_write_u64(result->minimum_worker_iterations);
+    serial_write_public(" worker_cpu_mask=");
+    serial_write_u64(result->worker_cpu_mask);
+    serial_write_public(" workers_completed=");
+    serial_write_u64(result->completed_workers);
+    serial_write_public(" failures=");
+    serial_write_u64(result->failures);
+    for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
+        serial_write_public(" worker");
+        serial_write_u64(i);
+        serial_write_public("_iterations=");
+        serial_write_u64(result->worker_iterations[i]);
+        serial_write_public("_cpu_mask=");
+        serial_write_u64(result->worker_cpu_masks[i]);
+        serial_write_public("_phase=");
+        serial_write_u64(result->worker_phases[i]);
+    }
+    serial_write_public(".\n");
+}
+#endif
+
 static void memory_self_test(void) {
     uint64_t before=memory_free_pages();
     void *a=page_alloc(), *b=page_alloc();
@@ -1394,20 +1424,18 @@ static void scheduler_probe_monitor(void *argument) {
         if (scheduler_soak_started && !scheduler_soak_ready) {
             struct scheduler_stress_result result;
             int soak_status=scheduler_stress_poll(&result);
-            if (soak_status<0)
+            if (soak_status<0) {
+                kernel_report_scheduler_soak(
+                    "ZEROOS: scheduler SMP soak failure",&result);
                 kernel_panic("scheduler SMP soak invariant or drain timeout");
+            }
 
             if (soak_status==0 &&
                 result.elapsed_ticks>=scheduler_soak_last_report+
                                       ZEROOS_STAGE1_SOAK_PROGRESS_TICKS) {
                 scheduler_soak_last_report=result.elapsed_ticks;
-                serial_write_public("ZEROOS: scheduler SMP soak progress elapsed_ticks=");
-                serial_write_u64(result.elapsed_ticks);
-                serial_write_public(" total_iterations=");
-                serial_write_u64(result.total_iterations);
-                serial_write_public(" workers_completed=");
-                serial_write_u64(result.completed_workers);
-                serial_write_public(".\n");
+                kernel_report_scheduler_soak(
+                    "ZEROOS: scheduler SMP soak progress",&result);
             }
 
             if (soak_status==1) {

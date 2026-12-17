@@ -11,7 +11,51 @@ import unittest
 from report_scheduler_soak_failure import report_failure
 
 
+def _valid_soak_log() -> str:
+    lines = [
+        "ZEROOS: SMP CPU topology: discovered=4 online=4.",
+        "ZEROOS: scheduler certification passed.",
+        "ZEROOS: per-CPU scheduler ownership verified.",
+        "ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000).",
+    ]
+    lines.extend(
+        f"ZEROOS: scheduler SMP soak progress elapsed_ticks={tick} "
+        "total_iterations=400000 minimum_worker_iterations=100000 "
+        "worker_cpu_mask=15 workers_completed=4 failures=0."
+        for tick in range(6000, 60000, 6000)
+    )
+    lines.extend([
+        "ZEROOS: scheduler SMP soak passed.",
+        "ZEROOS: scheduler SMP soak result elapsed_ticks=60000 "
+        "total_iterations=400000 minimum_worker_iterations=100000 "
+        "worker_cpu_mask=15 failures=0.",
+        "ZEROOS: CPU hot-offline queue evacuation and parking passed.",
+    ])
+    return "\n".join(lines) + "\n"
+
+
 class SchedulerSoakFailureReportTests(unittest.TestCase):
+    def test_summarizes_full_soak_even_when_the_serial_tail_has_only_later_ticks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            serial = build_dir / "serial-iteration-1.log"
+            serial.write_text(_valid_soak_log() +
+                              "".join("ZEROOS: timer tick 100.\n" for _ in range(90)),
+                              encoding="utf-8")
+            (build_dir / "timeout-iteration-1.log").write_text(
+                "timeout: sending signal TERM to command\n", encoding="utf-8"
+            )
+            output = StringIO()
+            with redirect_stdout(output):
+                status = report_failure(build_dir)
+
+            report = output.getvalue()
+            self.assertEqual(status, 0)
+            self.assertIn("soak_gate=PASS elapsed_ticks=60000", report)
+            self.assertIn("progress_records=9", report)
+            self.assertIn("ZEROOS: timer tick 100.", report)
+            self.assertNotIn("serial_log_tail:%0AZEROOS: scheduler SMP soak passed.", report)
+
     def test_reports_bounded_log_tails_and_escapes_workflow_commands(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)

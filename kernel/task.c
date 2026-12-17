@@ -226,6 +226,18 @@ static int task_saved_context_ok(const struct task *task) {
     return rip >= start && rip < end;
 }
 
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+static void task_test_qemu_failure_exit(void) {
+    uint32_t qemu_failure_code=0x11U;
+    serial_write_public("ZEROOS: scheduler test panic debug-exit.\n");
+    __asm__ volatile ("outl %0, %1"
+                      :
+                      : "a"(qemu_failure_code),
+                        "Nd"((uint16_t)0x00f4U));
+}
+#endif
+
 static void task_saved_context_panic(const struct task *task) {
     uint64_t rip=0;
     if (task_saved_stack_ok(task))
@@ -241,6 +253,10 @@ static void task_saved_context_panic(const struct task *task) {
     serial_write_public(" rip=");
     task_write_u64(rip);
     serial_write_public("\n");
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+    task_test_qemu_failure_exit();
+#endif
 
     for (;;) __asm__ volatile ("cli; hlt");
 }
@@ -347,6 +363,10 @@ static void task_context_panic(const char *message,
         task_write_u64(task->sleep_armed);
         serial_write_public("\n");
     }
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+    task_test_qemu_failure_exit();
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -655,6 +675,10 @@ static void task_stack_guard_panic(const struct task *task) {
     task_debug_dump_all("stack-guard invariant dump");
     (void)task;
     serial_write_public("ZEROOS PANIC: task stack guard corrupted.\n");
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+    task_test_qemu_failure_exit();
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
 

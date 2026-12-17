@@ -127,8 +127,26 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
         self.assertIn("timer_test_set_ticks(~0ULL-ZEROOS_RACE_TIMER_WRAP_START_MARGIN)", source)
         self.assertIn("task_test_concurrent_wake_arm(", source)
         self.assertIn("owner_locked_sequence", source)
+        self.assertIn("caller_ready_sequence", source)
+        self.assertIn("scheduler_race_irq_save()", source)
+        self.assertIn("ZEROOS_RACE_CONCURRENT_WAKE_SPIN_LIMIT", source)
+        caller = source.split("static void scheduler_race_concurrent_wake_caller(", 1)[1].split(
+            "static int scheduler_race_concurrent_wake_test(", 1)[0]
+        self.assertLess(caller.index("scheduler_race_irq_save()"),
+                        caller.index("caller_ready_sequence"))
+        self.assertLess(caller.index("caller_ready_sequence"),
+                        caller.index("task_wake(state->target_task)"))
         self.assertIn("bsp_wins!=ZEROOS_RACE_CONCURRENT_WAKE_ITERATIONS || ap_wins!=0", source)
-        self.assertIn("spin_try_lock(&task_lock)", task_text())
+        task = task_text()
+        self.assertIn("spin_try_lock(&task_lock)", task)
+        wake_hook = task.split("static void task_wake_test_after_lock(", 1)[1].split(
+            "#endif", 1
+        )[0]
+        wake_path = task.split("int task_wake(", 1)[1].split(
+            "int task_sleep_until(", 1
+        )[0]
+        self.assertIn("atomic_u64_store(competitor,expected)", wake_path)
+        self.assertIn("TASK_CONCURRENT_WAKE_SPIN_LIMIT", wake_hook)
 
     def test_make_target_is_isolated_and_retains_a_separate_build(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")

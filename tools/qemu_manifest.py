@@ -128,8 +128,26 @@ def _current_revision(commit: str) -> str:
     return commit[:7] + ("-dirty" if status.strip() else "")
 
 
-def _required_boot_gate_passed(serial_log: Path) -> None:
-    command = ["bash", str(ROOT / "tools/boot_test.sh"), "--serial-log", str(serial_log)]
+def _resolve_milestone_file(value: Path | str) -> tuple[str, Path]:
+    candidate = Path(value)
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+    else:
+        resolved = (ROOT / candidate).resolve()
+    try:
+        relative = resolved.relative_to(ROOT.resolve()).as_posix()
+    except ValueError as exc:
+        raise EvidenceError("milestone file must remain inside the repository") from exc
+    if not resolved.is_file():
+        raise EvidenceError(f"milestone file is missing: {relative}")
+    return relative, resolved
+
+
+def _required_boot_gate_passed(serial_log: Path, milestone_file: Path) -> None:
+    command = [
+        "bash", str(ROOT / "tools/boot_test.sh"), "--serial-log", str(serial_log),
+        "--milestones", str(milestone_file),
+    ]
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     if result.returncode != 0:
         raise EvidenceError(
@@ -144,6 +162,7 @@ def create_manifest(
     smp: int,
     timeout_seconds: int,
     started_at: str | None = None,
+    milestones: Path = Path("tools/boot_milestones.txt"),
 ) -> Path:
     iterations = _integer(iterations, "iterations", 1)
     smp = _integer(smp, "smp", 1)
@@ -178,7 +197,7 @@ def create_manifest(
     if version_result.returncode != 0 or not version:
         raise EvidenceError("cannot identify the QEMU executable/version used by this run")
 
-    milestone_path = ROOT / "tools/boot_milestones.txt"
+    milestone_relative, milestone_path = _resolve_milestone_file(milestones)
     milestone_text = milestone_path.read_text(encoding="utf-8")
     required_count = sum(
         1 for line in milestone_text.splitlines()
@@ -193,7 +212,7 @@ def create_manifest(
         debug = base / f"debug-iteration-{iteration}.log"
         qemu_log = base / f"qemu-iteration-{iteration}.log"
         timeout_log = base / f"timeout-iteration-{iteration}.log"
-        _required_boot_gate_passed(serial)
+        _required_boot_gate_passed(serial,milestone_path)
         if not debug.is_file() or not qemu_log.is_file() or not timeout_log.is_file():
             raise EvidenceError(f"iteration {iteration} is missing raw debug/QEMU/timeout logs")
         debug_text = debug.read_text(encoding="utf-8", errors="replace")
@@ -244,7 +263,7 @@ def create_manifest(
             "certification_eligible": eligible,
         },
         "milestone_gate": {
-            "path": "tools/boot_milestones.txt",
+            "path": milestone_relative,
             "sha256": sha256_file(milestone_path),
             "required_count": required_count,
         },
@@ -358,9 +377,11 @@ def validate_manifest(path: Path, build_dir: Path, *,
         _nonempty(qemu["host_platform"], "qemu.host_platform")
 
         milestone = _exact_object(manifest["milestone_gate"], MILESTONE_KEYS, "milestone_gate")
-        current_milestone_file = ROOT / "tools/boot_milestones.txt"
-        if milestone["path"] != "tools/boot_milestones.txt":
-            raise EvidenceError("milestone_gate.path must be tools/boot_milestones.txt")
+        milestone_relative, current_milestone_file = _resolve_milestone_file(
+            _nonempty(milestone["path"], "milestone_gate.path")
+        )
+        if milestone["path"] != milestone_relative:
+            raise EvidenceError("milestone_gate.path must be a normalized repository-relative path")
         if not is_sha256(milestone["sha256"]) or sha256_file(current_milestone_file) != milestone["sha256"]:
             raise EvidenceError("QEMU milestone definition hash is stale")
         if _integer(milestone["required_count"], "milestone_gate.required_count", 1) != _required_count(current_milestone_file):
@@ -406,7 +427,7 @@ def validate_manifest(path: Path, build_dir: Path, *,
                 if not log_path.is_file() or not is_sha256(log["sha256"]) or sha256_file(log_path) != log["sha256"]:
                     raise EvidenceError(f"iteration {expected_iteration} {log_key} missing or hash mismatch")
             serial_path = _safe_build_path(base, run["serial_log"]["path"], "serial_log.path")
-            _required_boot_gate_passed(serial_path)
+            _required_boot_gate_passed(serial_path,current_milestone_file)
             validated_serial_logs.append(str(serial_path))
             debug_path = _safe_build_path(base, run["debug_log"]["path"], "debug_log.path")
             debug_text = debug_path.read_text(encoding="utf-8", errors="replace")
@@ -496,6 +517,8 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--smp", type=int, required=True)
     create.add_argument("--timeout", type=int, required=True)
     create.add_argument("--started-at")
+    create.add_argument("--milestones", type=Path,
+                        default=Path("tools/boot_milestones.txt"))
     validate = subparsers.add_parser("validate", help="validate a QEMU manifest")
     validate.add_argument("--manifest", type=Path, required=True)
     validate.add_argument("--build-dir", type=Path, required=True)
@@ -504,7 +527,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "create":
-            path = create_manifest(args.build_dir, args.iterations, args.smp, args.timeout, args.started_at)
+            path = create_manifest(args.build_dir, args.iterations, args.smp,
+                                   args.timeout,args.started_at,args.milestones)
             state = validate_manifest(path, args.build_dir)
             print(f"QEMU manifest written: {path}")
             print(f"QEMU manifest status: {state['state']} ({state['reason']})")

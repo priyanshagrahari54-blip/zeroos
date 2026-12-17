@@ -23,6 +23,29 @@ def current_revision() -> str:
     return current_commit()[:7] + ("-dirty" if status.strip() else "")
 
 
+def synthetic_soak_serial_log() -> str:
+    lines = [
+        "ZEROOS: SMP CPU topology: discovered=4 online=4.",
+        "ZEROOS: scheduler certification passed.",
+        "ZEROOS: per-CPU scheduler ownership verified.",
+        "ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000).",
+    ]
+    lines.extend(
+        f"ZEROOS: scheduler SMP soak progress elapsed_ticks={tick} "
+        "total_iterations=400000 minimum_worker_iterations=100000 "
+        "worker_cpu_mask=15 workers_completed=4 failures=0."
+        for tick in range(6000, 60000, 6000)
+    )
+    lines.extend([
+        "ZEROOS: scheduler SMP soak passed.",
+        "ZEROOS: scheduler SMP soak result elapsed_ticks=60000 "
+        "total_iterations=400000 minimum_worker_iterations=100000 "
+        "worker_cpu_mask=15 failures=0.",
+        "ZEROOS: CPU hot-offline queue evacuation and parking passed.",
+    ])
+    return "\n".join(lines) + "\n"
+
+
 def synthetic_serial_log() -> str:
     alternatives = {
         "LAPIC/IOAPIC timer routing activated": "ZEROOS: LAPIC/IOAPIC timer routing activated.",
@@ -89,13 +112,37 @@ class QemuManifestFailClosedTests(unittest.TestCase):
     def _restore_path(self):
         os.environ["PATH"] = self.old_path
 
-    def create(self, iterations=3, smp=2, timeout=45):
-        return qemu_manifest.create_manifest(self.build, iterations, smp, timeout)
+    def create(self, iterations=3, smp=2, timeout=45,
+               milestones=Path("tools/boot_milestones.txt")):
+        return qemu_manifest.create_manifest(
+            self.build, iterations, smp, timeout, milestones=milestones
+        )
 
     def test_no_manifest_is_not_qemu_certification(self):
         result = qemu_manifest.validate_manifest(self.build / qemu_manifest.MANIFEST_NAME, self.build)
         self.assertEqual(result["state"], "NOT_PROVIDED")
         self.assertFalse(result["eligible"])
+
+    def test_manifest_records_and_revalidates_a_stage1_specific_milestone_gate(self):
+        soak_milestones = Path("tools/stage1_scheduler_soak_milestones.txt")
+        soak_serial = synthetic_soak_serial_log()
+        for iteration in range(1, 4):
+            (self.build / f"serial-iteration-{iteration}.log").write_text(
+                soak_serial, encoding="utf-8"
+            )
+
+        manifest_path = self.create(milestones=soak_milestones)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["milestone_gate"]["path"],
+                         "tools/stage1_scheduler_soak_milestones.txt")
+        result = qemu_manifest.validate_manifest(manifest_path, self.build)
+        self.assertEqual(result["state"], "CURRENT_QEMU_PASS_UNATTESTED", result["reason"])
+
+        manifest["milestone_gate"]["path"] = "../boot_milestones.txt"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        invalid = qemu_manifest.validate_manifest(manifest_path, self.build)
+        self.assertEqual(invalid["state"], "INVALID")
+        self.assertIn("inside the repository", invalid["reason"])
 
     def test_manifest_records_the_debug_exit_device_used_by_the_runner(self):
         manifest_path = self.create()

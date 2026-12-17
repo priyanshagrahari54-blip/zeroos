@@ -13,6 +13,8 @@ KERNEL = (ROOT / "kernel/kernel.c").read_text()
 CERT = (ROOT / "tools/stage1_scheduler_soak_cert.sh").read_text()
 RUNNER = (ROOT / "tools/scheduler_soak_test.sh").read_text()
 BOOT_TEST = (ROOT / "tools/boot_test.sh").read_text()
+QEMU_MANIFEST = (ROOT / "tools/qemu_manifest.py").read_text()
+SOAK_MILESTONES = (ROOT / "tools/stage1_scheduler_soak_milestones.txt").read_text()
 STAGE1_CI = (ROOT / ".github/workflows/stage1-scheduler.yml").read_text()
 BUILD_CI = (ROOT / ".github/workflows/build.yml").read_text()
 
@@ -30,16 +32,25 @@ check("soak code fails compilation outside certification builds",
       "ZEROOS_TEST_SCHEDULER_SOAK" in STRESS and
       "ZEROOS_BOOT_CERTIFICATION" in STRESS and
       re.search(r"#\s*error[^\n]*(certification|CERTIFICATION)", STRESS))
-check("workers exercise yield, timed sleep, and task-table invariants",
+check("workers exercise yield, timed sleep, and task-table invariants with a named failure reason",
       "scheduler_yield()" in STRESS and
       "scheduler_sleep_ticks(ZEROOS_STAGE1_SOAK_SLEEP_TICKS)" in STRESS and
-      "ZEROOS: scheduler SMP soak worker timed sleep failed." in STRESS and
+      "scheduler_soak_worker_fail(worker,\"timed sleep failed\")" in STRESS and
       "task_debug_validate()" in STRESS)
 check("worker progress, CPU coverage, completion, and failure are observable",
       all(token in STRESS for token in (
           "worker_iterations", "worker_cpu_mask", "workers_completed",
           "failures", "scheduler_stress_start", "scheduler_stress_poll",
           "task_lookup")))
+check("worker exit preserves a failed phase for post-mortem diagnostics",
+      re.search(
+          r"if\s*\(atomic_u64_load\(&scheduler_soak_worker_phases\[worker\]\)"
+          r"\s*!=\s*ZEROOS_STAGE1_SOAK_PHASE_FAILED\)\s*"
+          r"atomic_u64_store\(&scheduler_soak_worker_phases\[worker\],\s*"
+          r"ZEROOS_STAGE1_SOAK_PHASE_DONE\)", STRESS) is not None)
+check("soak poll retains per-worker iteration, CPU, and phase diagnostics on progress and failure",
+      all(token in STRESS_H for token in ("worker_iterations", "worker_cpu_masks", "worker_phases")) and
+      all(token in KERNEL for token in ("scheduler SMP soak failure", "worker_cpu_mask=", "_phase=")))
 check("boot monitor starts soak after normal scheduler certification and gates hot-offline",
       "#ifdef ZEROOS_TEST_SCHEDULER_SOAK" in KERNEL and
       "scheduler_stress_start()" in KERNEL and
@@ -67,6 +78,22 @@ check("runner uses one 4-vCPU boot with a 900-second external timeout and requir
       '--timeout "$timeout_s"' in RUNNER and
       "check_scheduler_soak_log.py" in RUNNER and
       "minimum_worker_iterations" in (ROOT / "tools/check_scheduler_soak_log.py").read_text())
+check("QEMU manifest binds its selected milestone path and hash during create and validation",
+      "--milestones \"$milestones\"" in BOOT_TEST and
+      "milestones: Path = Path(\"tools/boot_milestones.txt\")" in QEMU_MANIFEST and
+      "milestone_relative" in QEMU_MANIFEST and
+      "_required_boot_gate_passed(serial_path,current_milestone_file)" in QEMU_MANIFEST and
+      "milestone_gate.path must be a normalized repository-relative path" in QEMU_MANIFEST)
+check("soak uses a Stage 1-only boot milestone set, not unrelated Stage 2 gates",
+      "--milestones) milestones=\"$2\"" in BOOT_TEST and
+      "--milestones tools/stage1_scheduler_soak_milestones.txt" in RUNNER and
+      all(marker in SOAK_MILESTONES for marker in (
+          "ZEROOS: scheduler certification passed.",
+          "ZEROOS: scheduler SMP soak started",
+          "ZEROOS: scheduler SMP soak passed.",
+          "ZEROOS: CPU hot-offline queue evacuation and parking passed.",
+          "never:ZEROOS PANIC:")) and
+      "ZEROOS: Ring-3 transition" not in SOAK_MILESTONES)
 check("Stage 1 CI runs a bounded soak and always uploads raw guest logs",
       "timeout-minutes: 30" in STAGE1_CI and
       "make stage1-scheduler-soak" in STAGE1_CI and
@@ -79,10 +106,14 @@ check("Stage 1 CI runs a bounded soak and always uploads raw guest logs",
       "if: always()" in STAGE1_CI and
       "build-stage1-soak/serial-iteration-*.log" in STAGE1_CI and
       "build-stage1-soak/qemu-iteration-*.log" in STAGE1_CI)
-check("soak panics fail the QEMU guest immediately instead of waiting for the wall timeout",
+TASK = (ROOT / "kernel/task.c").read_text()
+check("kernel and task-invariant panics fail the QEMU guest immediately instead of waiting for the wall timeout",
       "ZEROOS_TEST_SCHEDULER_SOAK" in KERNEL and
       "qemu_failure_code=0x11U" in KERNEL and
       '"outl %0, %1"' in KERNEL and
+      "ZEROOS: scheduler SMP soak failure" in KERNEL and
+      "task_test_qemu_failure_exit();" in TASK and
+      "task-table invariant dump" in TASK and
       "isa-debug-exit,iobase=0xf4,iosize=0x04" in BOOT_TEST)
 check("failure-tail diagnostics are tested and run only after a failed soak",
       "python3 tools/test_scheduler_soak_failure_report.py" in STAGE1_CI and

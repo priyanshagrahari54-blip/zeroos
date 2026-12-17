@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
+
+from check_scheduler_soak_log import validate_log
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_ANNOTATION_CHARS = 8_000
@@ -19,6 +22,35 @@ def _read_tail(path: Path, line_count: int) -> str:
         return "\n".join(text.splitlines()[-line_count:]) or "<empty>"
     except OSError:
         return "<missing>"
+
+
+def _summarize_soak_log(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").replace("\r", "")
+    except OSError:
+        return "soak_gate=UNAVAILABLE serial_log=<missing>"
+
+    try:
+        result = validate_log(text)
+    except ValueError as error:
+        progress_records = len(re.findall(
+            r"ZEROOS: scheduler SMP soak progress elapsed_ticks=\d+", text
+        ))
+        return (
+            f"soak_gate=FAIL reason={error}; "
+            f"start_markers={text.count('ZEROOS: scheduler SMP soak started ')}; "
+            f"pass_markers={text.count('ZEROOS: scheduler SMP soak passed.')}; "
+            f"progress_records={progress_records}; "
+            f"failure_markers={text.count('ZEROOS: scheduler SMP soak failure')}"
+        )
+    return (
+        "soak_gate=PASS "
+        f"elapsed_ticks={result['elapsed_ticks']} "
+        f"total_iterations={result['total_iterations']} "
+        f"minimum_worker_iterations={result['minimum_worker_iterations']} "
+        f"worker_cpu_mask={result['worker_cpu_mask']} "
+        f"progress_records={result['progress_records']}"
+    )
 
 
 def _escape_command_data(value: str) -> str:
@@ -55,12 +87,14 @@ def report_failure(build_dir: Path) -> int:
             serial_log = base / f"serial-iteration-{suffix}.log"
             timeout_log = base / f"timeout-iteration-{suffix}.log"
             qemu_log = base / f"qemu-iteration-{suffix}.log"
-        message = (
-            f"iteration={suffix}\n"
+        summary = _summarize_soak_log(serial_log)
+        prefix = f"iteration={suffix}\n{summary}\n"
+        details = (
             f"serial_log_tail:\n{_read_tail(serial_log, 70)}\n"
             f"timeout_log_tail:\n{_read_tail(timeout_log, 14)}\n"
             f"qemu_log_tail:\n{_read_tail(qemu_log, 14)}"
-        )[-MAX_ANNOTATION_CHARS:]
+        )
+        message = prefix + details[-max(0, MAX_ANNOTATION_CHARS-len(prefix)):]
         print(f"::error title=Stage 1 soak guest diagnostics::{_escape_command_data(message)}")
     return 0
 

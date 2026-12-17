@@ -126,6 +126,36 @@ sys.exit(0)
         self.assertIn("serial log not produced", result.stdout)
         self.assertNotIn("stale success evidence", result.stdout)
 
+    def test_offline_serial_gate_uses_the_requested_milestone_file(self):
+        serial = self.root / "custom-serial.log"
+        serial.write_text("custom required marker\n", encoding="utf-8")
+        milestones = self.root / "custom-milestones.txt"
+        milestones.write_text("custom required marker\n", encoding="utf-8")
+        passed = subprocess.run(
+            ["bash", str(BOOT_TEST), "--serial-log", str(serial),
+             "--milestones", str(milestones)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(passed.returncode, 0, passed.stdout)
+        self.assertIn("all 1 milestones present", passed.stdout)
+
+        milestones.write_text("missing marker\n", encoding="utf-8")
+        failed = subprocess.run(
+            ["bash", str(BOOT_TEST), "--serial-log", str(serial),
+             "--milestones", str(milestones)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertIn("missing: missing marker", failed.stdout)
+
     def test_expected_timeout_is_accepted_but_milestones_are_still_required(self):
         result = self.run_gate(timeout_status=124, mode="partial")
         self.assertNotEqual(result.returncode, 0, result.stdout)

@@ -29,6 +29,7 @@ extern void serial_write_public(const char *text);
 #define ZEROOS_RACE_TIMER_WRAP_START_MARGIN 1000ULL
 #define ZEROOS_RACE_CONCURRENT_WAKE_ITERATIONS 1000ULL
 #define ZEROOS_RACE_CONCURRENT_WAKE_SLEEP 1000ULL
+#define ZEROOS_RACE_CONCURRENT_WAKE_SPIN_LIMIT 10000000ULL
 
 #define ZEROOS_RACE_MODE_EARLY_WAKE 0ULL
 #define ZEROOS_RACE_MODE_TIMEOUT 1ULL
@@ -80,6 +81,7 @@ struct scheduler_race_concurrent_wake_state {
     struct atomic_u64 target_done_sequence;
     struct atomic_u64 target_finished;
     struct atomic_u64 caller_start_sequence;
+    struct atomic_u64 caller_ready_sequence;
     struct atomic_u64 owner_locked_sequence;
     struct atomic_u64 caller_entered_sequence;
     struct atomic_u64 caller_done_sequence;
@@ -124,6 +126,22 @@ static void scheduler_race_write_u64(uint64_t value) {
         text[i]=digits[count-1U-i];
     text[count]=0;
     serial_write_public(text);
+}
+
+static uint64_t scheduler_race_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags)
+                      :
+                      : "memory");
+    return flags;
+}
+
+static void scheduler_race_irq_restore(uint64_t flags) {
+    __asm__ volatile ("pushq %0; popfq"
+                      :
+                      : "r"(flags)
+                      : "memory", "cc");
 }
 
 static int scheduler_race_fail(const char *reason, uint64_t iteration) {
@@ -824,16 +842,33 @@ static void scheduler_race_concurrent_wake_caller(void *argument) {
 
     for (uint64_t iteration=1;
          iteration<=ZEROOS_RACE_CONCURRENT_WAKE_ITERATIONS; ++iteration) {
+        uint64_t irq_flags;
+        uint64_t spin=0;
+        int result;
+
         while (atomic_u64_load(&state->caller_start_sequence)<iteration) {
             scheduler_race_record_cpu(&state->caller_cpu_mask);
             scheduler_yield();
         }
-        while (atomic_u64_load(&state->owner_locked_sequence)<iteration) {
-            scheduler_race_record_cpu(&state->caller_cpu_mask);
-            scheduler_yield();
-        }
+
+        /* Publish readiness only after disabling local interrupts. The BSP
+         * acquires task_lock next; keeping this AP task on-CPU prevents its
+         * timer handler from blocking on that lock before it can contend. */
+        irq_flags=scheduler_race_irq_save();
         scheduler_race_record_cpu(&state->caller_cpu_mask);
-        int result=task_wake(state->target_task);
+        atomic_u64_store(&state->caller_ready_sequence,iteration);
+        while (atomic_u64_load(&state->owner_locked_sequence)<iteration &&
+               spin<ZEROOS_RACE_CONCURRENT_WAKE_SPIN_LIMIT) {
+            ++spin;
+            __asm__ volatile ("pause" : : : "memory");
+        }
+        if (atomic_u64_load(&state->owner_locked_sequence)<iteration) {
+            scheduler_race_irq_restore(irq_flags);
+            atomic_u64_fetch_add(&state->failures,1);
+            return;
+        }
+        result=task_wake(state->target_task);
+        scheduler_race_irq_restore(irq_flags);
         atomic_u64_store(&state->caller_result,(uint64_t)(int64_t)result);
         atomic_u64_store(&state->caller_done_sequence,iteration);
     }
@@ -854,6 +889,7 @@ static int scheduler_race_concurrent_wake_test(uint32_t remote_cpu) {
     atomic_u64_init(&scheduler_race_concurrent_wake.target_done_sequence,0);
     atomic_u64_init(&scheduler_race_concurrent_wake.target_finished,0);
     atomic_u64_init(&scheduler_race_concurrent_wake.caller_start_sequence,0);
+    atomic_u64_init(&scheduler_race_concurrent_wake.caller_ready_sequence,0);
     atomic_u64_init(&scheduler_race_concurrent_wake.owner_locked_sequence,0);
     atomic_u64_init(&scheduler_race_concurrent_wake.caller_entered_sequence,0);
     atomic_u64_init(&scheduler_race_concurrent_wake.caller_done_sequence,0);
@@ -899,14 +935,32 @@ static int scheduler_race_concurrent_wake_test(uint32_t remote_cpu) {
             &scheduler_race_concurrent_wake.caller_entered_sequence,iteration);
         atomic_u64_store(&scheduler_race_concurrent_wake.caller_start_sequence,
                          iteration);
+        if (scheduler_race_wait_sequence(
+                &scheduler_race_concurrent_wake.caller_ready_sequence,
+                iteration)!=0)
+            return scheduler_race_fail("second task_wake caller did not become ready",
+                                       iteration);
         bsp_result=task_wake(target);
         if (task_test_concurrent_wake_timed_out()!=0 ||
             atomic_u64_load(
                 &scheduler_race_concurrent_wake.owner_locked_sequence)<iteration ||
             atomic_u64_load(
-                &scheduler_race_concurrent_wake.caller_entered_sequence)<iteration)
+                &scheduler_race_concurrent_wake.caller_entered_sequence)<iteration) {
+            serial_write_public("ZEROOS: H4 concurrent-wake barrier diagnostics timed_out=");
+            scheduler_race_write_u64(task_test_concurrent_wake_timed_out());
+            serial_write_public(" owner_locked=");
+            scheduler_race_write_u64(atomic_u64_load(
+                &scheduler_race_concurrent_wake.owner_locked_sequence));
+            serial_write_public(" caller_ready=");
+            scheduler_race_write_u64(atomic_u64_load(
+                &scheduler_race_concurrent_wake.caller_ready_sequence));
+            serial_write_public(" caller_entered=");
+            scheduler_race_write_u64(atomic_u64_load(
+                &scheduler_race_concurrent_wake.caller_entered_sequence));
+            serial_write_public(".\n");
             return scheduler_race_fail("second task_wake caller missed the lock barrier",
                                        iteration);
+        }
         task_test_concurrent_wake_disarm();
 
         if (scheduler_race_wait_sequence(

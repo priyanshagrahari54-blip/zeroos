@@ -17,6 +17,9 @@ struct scheduler_stress_result {
     uint64_t worker_cpu_mask;
     uint64_t completed_workers;
     uint64_t failures;
+    uint64_t worker_iterations[ZEROOS_STAGE1_SOAK_WORKERS];
+    uint64_t worker_cpu_masks[ZEROOS_STAGE1_SOAK_WORKERS];
+    uint64_t worker_phases[ZEROOS_STAGE1_SOAK_WORKERS];
 };
 
 #ifdef ZEROOS_TEST_SCHEDULER_SOAK

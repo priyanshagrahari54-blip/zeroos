@@ -12,7 +12,8 @@ fi
 
 cd "$repo_root"
 bash tools/boot_test.sh --build-dir "$build_dir" --iterations 1 \
-  --smp 4 --timeout "$timeout_s"
+  --smp 4 --timeout "$timeout_s" \
+  --milestones tools/stage1_scheduler_soak_milestones.txt
 
 case "$build_dir" in
   /*) build_root="$build_dir" ;;

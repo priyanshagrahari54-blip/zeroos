@@ -8,12 +8,14 @@
 # certifications never execute kernel code, so a kernel that compiles and links
 # but hangs at boot passes all of them and fails here.
 #
-# The milestone list is shared with CI (tools/boot_milestones.txt) so the two
-# cannot drift.
+# The default milestone list is shared with Build CI. A runner may select a
+# narrower checked-in gate with --milestones (for example, the long Stage 1
+# soak); QEMU manifests record the selected path and hash.
 #
 # Usage:
 #   tools/boot_test.sh [--build-dir DIR] [--iterations N] [--smp N] [--timeout S]
-#   tools/boot_test.sh --serial-log FILE        # assert an existing log, no QEMU
+#       [--milestones FILE]
+#   tools/boot_test.sh --serial-log FILE [--milestones FILE]  # assert log, no QEMU
 #
 # --serial-log exists so the assertion logic itself can be exercised on a host
 # without QEMU; it is not a substitute for a real boot.
@@ -36,10 +38,16 @@ while [ $# -gt 0 ]; do
     --smp)        smp="$2"; shift 2 ;;
     --timeout)    timeout_s="$2"; shift 2 ;;
     --serial-log) serial_log="$2"; shift 2 ;;
+    --milestones) milestones="$2"; shift 2 ;;
     -h|--help)    sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "boot_test: unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$milestones" in
+  /*) ;;
+  *) milestones="$repo_root/$milestones" ;;
+esac
 
 case "$build_dir" in
   /*) build_root="$build_dir" ;;
@@ -197,6 +205,7 @@ done
 
 python3 "$repo_root/tools/qemu_manifest.py" create \
   --build-dir "$build_root" --iterations "$iterations" --smp "$smp" \
-  --timeout "$timeout_s" --started-at "$run_started_at"
+  --timeout "$timeout_s" --started-at "$run_started_at" \
+  --milestones "$milestones"
 
 echo "boot_test: PASS - $iterations/$iterations boots reached every milestone"
