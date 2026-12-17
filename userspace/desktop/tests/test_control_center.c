@@ -1,7 +1,6 @@
 /* ZEROOS Control Center & G560 Dashboard Tests (Section 23) */
 #include <zeroos/desktop/control_center.h>
 #include "test_harness.h"
-#include <string.h>
 
 void zd_test_control_center_suite(void) {
     zd_test_current = "control_center";
@@ -15,12 +14,19 @@ void zd_test_control_center_suite(void) {
     ZD_CHECK(cc.brightness_pct == 70);
     ZD_CHECK(cc.master_volume_pct == 50);
 
-    /* Verify G560 Dashboard metrics */
-    ZD_CHECK(cc.g560.ram_total_mb == 2048);
-    ZD_CHECK(cc.g560.ram_used_mb <= 200); /* Low-memory target */
-    ZD_CHECK(strcmp(cc.g560.display_resolution, "1366x768") == 0);
-    ZD_CHECK(cc.g560.video_accel_available == 1);
-    ZD_CHECK(cc.g560.drivers_ok == 1);
+    /* No sample/default values may masquerade as live G560 measurements or
+     * as a real decoder/driver capability probe. */
+    ZD_CHECK(cc.g560.telemetry_valid == 0);
+    ZD_CHECK(cc.g560.cpu_temp_celsius == 0);
+    ZD_CHECK(cc.g560.gpu_temp_celsius == 0);
+    ZD_CHECK(cc.g560.ram_total_mb == 0);
+    ZD_CHECK(cc.g560.ram_used_mb == 0);
+    ZD_CHECK(cc.g560.hdd_health_pct == 0);
+    ZD_CHECK(cc.g560.battery_pct == 0);
+    ZD_CHECK(cc.g560.wifi_connected == 0);
+    ZD_CHECK(cc.g560.display_resolution[0] == 0);
+    ZD_CHECK(cc.g560.video_accel_available == 0);
+    ZD_CHECK(cc.g560.drivers_ok == 0);
 
     /* Section switching */
     ZD_CHECK(zd_cc_select_section(&cc, ZD_CC_SEC_BATTERY) == 0);
@@ -38,9 +44,12 @@ void zd_test_control_center_suite(void) {
 
     ZD_CHECK(zd_cc_set_volume(&cc, 75) == 0);
     ZD_CHECK(cc.master_volume_pct == 75);
-    ZD_CHECK(cc.g560.audio_volume_pct == 75);
+    ZD_CHECK(cc.g560.audio_volume_pct == 0);
+    ZD_CHECK(cc.g560.telemetry_valid == 0);
 
     /* Event-driven refresh */
     ZD_CHECK(zd_cc_refresh_g560(&cc) == 0);
     ZD_CHECK(cc.stats.telemetry_refreshes == 1);
+    ZD_CHECK(cc.g560.telemetry_valid == 0);
+    ZD_CHECK(cc.g560.video_accel_available == 0);
 }

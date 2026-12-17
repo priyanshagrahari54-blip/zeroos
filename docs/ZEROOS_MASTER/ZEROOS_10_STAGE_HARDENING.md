@@ -31,13 +31,15 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 
 ## Stage 1 — Kernel / scheduler / SMP
 
+**Active closure tracker:** [`STAGE_1_FINALIZATION_PLAN.md`](./STAGE_1_FINALIZATION_PLAN.md). It separates implemented/host-checked work from required guest, soak, and hardware evidence; these binding checkboxes remain unchecked until their evidence is recorded.
+
 - [ ] deterministic scheduler trace is emitted and checked in CI
 - [ ] panic context diagnostics are fault-injected and checked in CI
 - [ ] context ownership survives repeated yield/preemption
 - [ ] sleep/wait/timeout/exit races are stress-tested
 - [ ] SMP ownership, hot-offline, TLB and cross-CPU wake paths pass
-- [ ] register preservation and interrupt-frame lifetime are stress-tested
-- [ ] long-duration scheduler soak is recorded
+- [ ] general-register and per-task x87/MMX/SSE/MXCSR preservation and interrupt-frame lifetime are stress-tested across yield, timer preemption, and SMP migration
+- [ ] 10-minute, four-vCPU scheduler/SMP soak completes with progress/worker/CPU metrics and exact-revision raw logs retained
 - [ ] QEMU multi-vCPU evidence is green
 
 ## Stage 2 — Userspace / IPC

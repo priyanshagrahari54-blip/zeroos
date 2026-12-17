@@ -76,6 +76,35 @@ static void setup(void) {
     ZD_CHECK_OK(zd_compositor_add_listener(&compositor, on_present, 0));
 }
 
+static void test_memcpy_alignment_and_lengths(void) {
+    uint8_t source[640];
+    uint8_t destination[640];
+    uint8_t expected[640];
+    uint32_t index;
+    uint32_t source_offset;
+    uint32_t destination_offset;
+    uint32_t length;
+
+    for (index = 0; index < sizeof(source); ++index)
+        source[index] = (uint8_t)(index * 31U + 7U);
+    for (source_offset = 0; source_offset < 16U; ++source_offset) {
+        for (destination_offset = 0; destination_offset < 16U;
+             ++destination_offset) {
+            for (length = 0; length <= 256U; ++length) {
+                memset(destination, 0xA5, sizeof(destination));
+                memset(expected, 0xA5, sizeof(expected));
+                for (index = 0; index < length; ++index)
+                    expected[destination_offset + index] =
+                        source[source_offset + index];
+                zd_memcpy(destination + destination_offset,
+                          source + source_offset, length);
+                ZD_CHECK_EQ(zd_memcmp(destination, expected,
+                                      sizeof(destination)), 0);
+            }
+        }
+    }
+}
+
 static uint64_t area_touched_as(const uint32_t *pixels, uint32_t sentinel,
                                 uint64_t *out_area) {
     uint64_t touched = 0;
@@ -138,6 +167,16 @@ static void test_rectangle_overflow_boundaries(void) {
     ZD_CHECK_EQ(intersection.h,5);
     ZD_CHECK(zd_rect_bounds_valid((struct zd_rect){INT32_MAX-10,0,10,1}));
     ZD_CHECK(!zd_rect_bounds_valid((struct zd_rect){INT32_MAX-10,0,11,1}));
+}
+
+static void test_rejects_short_target_stride(void) {
+    struct zd_bitmap target;
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH - 1;
+    ZD_CHECK_EQ(zd_compositor_present(&compositor, target, 0), -ZD_EINVAL);
 }
 
 static void test_present_writes_only_damage(void) {
@@ -342,7 +381,9 @@ static void test_damage_storm_stress(void) {
 void zd_test_compositor_suite(void) {
     printf(" suite: compositor\n");
     ZD_RUN(test_rectangle_overflow_boundaries);
+    ZD_RUN(test_memcpy_alignment_and_lengths);
     ZD_RUN(test_scene_sync_and_damage);
+    ZD_RUN(test_rejects_short_target_stride);
     ZD_RUN(test_present_writes_only_damage);
     ZD_RUN(test_frame_pacing);
     ZD_RUN(test_occlusion_culling);

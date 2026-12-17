@@ -392,6 +392,9 @@ static void task_validate_table_at(const char *where,
 
         if (!task_state_valid(task->state) || !task_identity_ok(task))
             task_context_panic(where,task);
+        if (task->state!=TASK_UNUSED && !fpu_state_valid(&task->fpu))
+            task_context_panic("ZEROOS PANIC: task FPU state ownership invalid.\n",
+                               task);
 
         /* Slot 0 is the bootstrap context and intentionally has no task
          * stack. It is current only before the BSP hands off to the scheduler. */
@@ -500,6 +503,9 @@ static void task_validate_table_at(const char *where,
         struct task *idle=&ap_idle_tasks[cpu];
         if (idle->state==TASK_UNUSED)
             continue;
+        if (!fpu_state_valid(&idle->fpu))
+            task_context_panic("ZEROOS PANIC: AP idle FPU state ownership invalid.\n",
+                               idle);
         if (!task_identity_ok(idle) || !idle->stack_base ||
             idle->kernel_stack_top!=idle->stack_base+ZEROOS_TASK_STACK_SIZE ||
             !task_stack_guard_ok(idle))
@@ -738,6 +744,7 @@ static void reap_zombies_locked(void) {
         if (task_current_owner(task))
             task_context_panic("ZEROOS PANIC: zombie task still owns a CPU.\n",task);
         page_free_contiguous((void *)task->stack_base,ZEROOS_TASK_STACK_PAGES);
+        fpu_state_clear(&task->fpu);
         task->id=0;
         task->state=TASK_UNUSED;
         task->saved_stack=0;
@@ -1135,6 +1142,14 @@ static void dispatch_locked(struct task *previous, struct task *target,
                            target);
     task_activate_address_space(target);
 
+    /* Eager legacy FPU save/restore is part of the same ownership transfer
+     * as the task and address-space switch. The kernel is general-register
+     * only, so the restored user/task state remains untouched through the
+     * assembly handoff. */
+    if (fpu_task_switch(&previous->fpu,&target->fpu)!=0)
+        task_context_panic("ZEROOS PANIC: cooperative FPU context switch failed.\n",
+                           previous);
+
     if (handoff_tasks[cpu])
         task_context_panic("ZEROOS PANIC: scheduler handoff already pending.\n",
                            handoff_tasks[cpu]);
@@ -1193,6 +1208,8 @@ int task_system_init(void) {
         tasks[i].sleep_next=0;
         tasks[i].wake_tick=0;
         tasks[i].sleep_armed=0;
+        if (fpu_state_reset(&tasks[i].fpu)!=0)
+            return -1;
     }
     for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu) {
         runqueues[cpu].head=0;
@@ -1210,6 +1227,8 @@ int task_system_init(void) {
             cpu_local_for_id(cpu)->scheduler_epoch=0;
         }
         ap_idle_tasks[cpu]=(struct task){0};
+        if (fpu_state_reset(&ap_idle_tasks[cpu].fpu)!=0)
+            return -1;
     }
 
     tasks[0].id=0;
@@ -1293,6 +1312,11 @@ static int task_create_owned_internal(task_entry_t entry, void *argument,
     }
 
     struct task *task=&tasks[slot];
+    if (fpu_state_reset(&task->fpu)!=0) {
+        page_free_contiguous(stack,ZEROOS_TASK_STACK_PAGES);
+        spin_unlock_irqrestore(&task_lock,flags);
+        return -1;
+    }
     task->id=next_task_id++;
     /* Staged owned tasks are blocked but have no wait-queue membership. They
      * cannot execute until the caller has published every higher-level link. */
@@ -1800,6 +1824,9 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
         task_context_panic("ZEROOS PANIC: IRQ target kernel stack publication failed.\n",
                            target);
     task_activate_address_space(target);
+    if (fpu_task_switch(&previous->fpu,&target->fpu)!=0)
+        task_context_panic("ZEROOS PANIC: interrupt FPU context switch failed.\n",
+                           previous);
     /* previous's IRQ frame and this CPU's live call chain are both on
      * previous's kernel stack until the assembly epilogue switches RSP.
      * Publish the same per-CPU handoff marker as the cooperative path so no

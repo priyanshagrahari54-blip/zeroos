@@ -29,4 +29,13 @@ int tlb_cpu_is_online(uint32_t cpu_id);
 uint64_t tlb_shootdown_sequence(void);
 int tlb_debug_validate(void);
 
+#ifdef ZEROOS_BOOT_CERTIFICATION
+/* Deterministic pre-scheduler probes; call only while APs are on the kernel CR3. */
+int tlb_self_test_probe_page(uint64_t virtual_address, uint64_t expected_value);
+int tlb_self_test_expect_retained(uint64_t virtual_address,
+                                  uint64_t physical_address,
+                                  uint32_t minimum_references);
+int tlb_self_test_retention_result(void);
+#endif
+
 #endif

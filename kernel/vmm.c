@@ -17,18 +17,19 @@ static uint64_t *root_table;
 static uint64_t root_physical;
 static uint64_t active_root_physical[ZEROOS_MAX_CPUS];
 
-static uint64_t active_root_for_cpu(void) {
-    uint32_t cpu=cpu_current_id();
-    if (cpu>=ZEROOS_MAX_CPUS)
-        return root_physical;
-    return __atomic_load_n(&active_root_physical[cpu],__ATOMIC_ACQUIRE);
-}
-
 static int root_active_on_any_cpu(uint64_t root) {
     for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu)
         if (__atomic_load_n(&active_root_physical[cpu],__ATOMIC_ACQUIRE)==root)
             return 1;
     return 0;
+}
+
+static int root_mappings_visible_on_any_cpu(uint64_t root) {
+    /* Kernel-root PML4[0] and the MMIO slot are shared by every process root,
+     * so mutations through root_table may be visible even when no CPU loads
+     * root_physical itself. User-space roots are private and need the exact
+     * active-root test. */
+    return root==root_physical || root_active_on_any_cpu(root);
 }
 
 static int mapping_flags_valid(uint64_t flags) {
@@ -59,6 +60,12 @@ static inline void write_cr3(uint64_t value) {
 
 static inline void invalidate_page(uint64_t address) {
     if (tlb_invalidate_page(address)!=0)
+        for (;;) __asm__ volatile ("cli; hlt");
+}
+
+static void release_owned_leaf_after_invalidation(uint64_t leaf) {
+    if ((leaf&VMM_INTERNAL_OWNED) &&
+        memory_page_release(leaf&PHYS_MASK)!=0)
         for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -137,14 +144,14 @@ static int split_2m(uint64_t *pd, uint64_t index, uint64_t owner_root) {
      * the PT so no CPU can retain a stale translation for the old page size.
      */
     pd[index] = 0;
-    if (owner_root==active_root_for_cpu()) {
+    if (root_mappings_visible_on_any_cpu(owner_root)) {
         if (tlb_flush_all()!=0)
             for (;;) __asm__ volatile ("cli; hlt");
     }
     pd[index] = ((uint64_t)pt & PAGE_MASK) |
                 VMM_PRESENT | VMM_WRITABLE |
                 (old & VMM_USER);
-    if (owner_root==active_root_for_cpu()) {
+    if (root_mappings_visible_on_any_cpu(owner_root)) {
         if (tlb_flush_all()!=0)
             for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -241,7 +248,7 @@ int vmm_map_page(uint64_t virtual_address,
                    VMM_PRESENT | VMM_INTERNAL_OWNED |
                    hardware_leaf_flags(flags);
 
-    if (active_root_for_cpu()==root_physical)
+    if (root_mappings_visible_on_any_cpu(root_physical))
         invalidate_page(virtual_address);
     return 0;
 }
@@ -280,13 +287,11 @@ int vmm_unmap_page(uint64_t virtual_address) {
     uint64_t old_leaf=pt[pt_index];
     if (!(old_leaf & VMM_PRESENT))
         return -1;
-    if ((old_leaf & VMM_INTERNAL_OWNED) &&
-        memory_page_release(old_leaf & PHYS_MASK)!=0)
-        return -1;
 
     pt[pt_index] = 0;
-    if (active_root_for_cpu()==root_physical)
+    if (root_mappings_visible_on_any_cpu(root_physical))
         invalidate_page(virtual_address);
+    release_owned_leaf_after_invalidation(old_leaf);
     return 0;
 }
 
@@ -418,7 +423,7 @@ int vmm_protect_page(uint64_t virtual_address, uint64_t flags) {
     pt[pt_index] = (pt[pt_index] & (PHYS_MASK | VMM_INTERNAL_OWNED)) |
                    VMM_PRESENT |
                    hardware_leaf_flags(flags);
-    if (active_root_for_cpu()==root_physical)
+    if (root_mappings_visible_on_any_cpu(root_physical))
         invalidate_page(virtual_address);
     return 0;
 }
@@ -446,7 +451,7 @@ int vmm_map_mmio_page(uint64_t virtual_address, uint64_t physical_address,
 
     pt[pt_index]=(physical_address&PHYS_MASK)|VMM_PRESENT|
                  hardware_leaf_flags(flags);
-    if (active_root_for_cpu()==root_physical)
+    if (root_mappings_visible_on_any_cpu(root_physical))
         invalidate_page(virtual_address);
     return 0;
 }
@@ -473,24 +478,35 @@ int vmm_unmap_mmio_page(uint64_t virtual_address) {
     if (!(old&VMM_PRESENT) || (old&VMM_INTERNAL_OWNED)) return -1;
     pt[pt_index]=0;
 
-    int active=active_root_for_cpu()==root_physical;
-    if (active) invalidate_page(virtual_address);
+    int active=root_mappings_visible_on_any_cpu(root_physical);
+    if (active)
+        invalidate_page(virtual_address);
+
+    uint64_t *free_pt=0;
+    uint64_t *free_pd=0;
+    uint64_t *free_pdpt=0;
     if (page_table_empty(pt)) {
-        page_free(pt);
         pd[pd_index]=0;
+        free_pt=pt;
         if (page_table_empty(pd)) {
-            page_free(pd);
             pdpt[pdpt_index]=0;
+            free_pd=pd;
             if (page_table_empty(pdpt)) {
-                page_free(pdpt);
                 root_table[pml4_index]=0;
+                free_pdpt=pdpt;
             }
         }
     }
+    /* Parent entries are withdrawn before the full acknowledgement. Do not
+     * return any paging-structure page to the allocator until every active
+     * CPU has discarded translations/walk state for the old hierarchy. */
     if (active) {
         if (tlb_flush_all()!=0)
             for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (free_pt) page_free(free_pt);
+    if (free_pd) page_free(free_pd);
+    if (free_pdpt) page_free(free_pdpt);
     return 0;
 }
 
@@ -587,38 +603,92 @@ int vmm_space_create(struct vmm_space *space) {
     return 0;
 }
 
+static int vmm_space_destroy_preflight(const struct vmm_space *space,
+                                       uint64_t *owned_count_out) {
+    uint64_t owned_count=0;
+    uint64_t e1=space->root[VMM_USER_PML4_INDEX];
+
+    if (e1&VMM_PRESENT) {
+        uint64_t *pdpt=table_from_entry(e1);
+        for (uint64_t i=0; i<ENTRY_COUNT; ++i) {
+            uint64_t e2=pdpt[i];
+            if (!(e2&VMM_PRESENT) || (e2&HUGE_PAGE_2M))
+                continue;
+            uint64_t *pd=table_from_entry(e2);
+            for (uint64_t j=0; j<ENTRY_COUNT; ++j) {
+                uint64_t e3=pd[j];
+                if (!(e3&VMM_PRESENT) || (e3&HUGE_PAGE_2M))
+                    continue;
+                uint64_t *pt=table_from_entry(e3);
+                for (uint64_t k=0; k<ENTRY_COUNT; ++k) {
+                    uint64_t e4=pt[k];
+                    if (!(e4&VMM_PRESENT) || !(e4&VMM_INTERNAL_OWNED))
+                        continue;
+                    uint64_t physical=e4&PHYS_MASK;
+                    if (owned_count==~0ULL ||
+                        !memory_page_is_allocated(physical) ||
+                        memory_page_references(physical)==0)
+                        return -1;
+                    ++owned_count;
+                }
+            }
+        }
+    }
+    if (owned_count!=space->mapped_pages)
+        return -1;
+    *owned_count_out=owned_count;
+    return 0;
+}
+
 int vmm_space_destroy(struct vmm_space *space) {
     if (!space || !space->root)
         return -1;
+    /* Switching CR3 away flushes this non-PCID address space. A root still
+     * active on any CPU is never torn down or allowed to release its leaves. */
     if (root_active_on_any_cpu(space->root_physical))
         return -1;
-    /* User page-table pages are private to this space. */
-    uint64_t e1 = space->root[VMM_USER_PML4_INDEX];
-    if (e1 & VMM_PRESENT) {
-        uint64_t *pdpt = table_from_entry(e1);
+
+    uint64_t owned_count=0;
+    if (vmm_space_destroy_preflight(space,&owned_count)!=0)
+        return -1;
+    (void)owned_count;
+
+    /* The private user subtree is detached before any owned frame is
+     * released. No CPU can be walking it because the root is inactive. */
+    uint64_t e1=space->root[VMM_USER_PML4_INDEX];
+    space->root[VMM_USER_PML4_INDEX]=0;
+    if (e1&VMM_PRESENT) {
+        uint64_t *pdpt=table_from_entry(e1);
         for (uint64_t i=0; i<ENTRY_COUNT; ++i) {
-            uint64_t e2 = pdpt[i];
-            if (!(e2 & VMM_PRESENT) || (e2 & HUGE_PAGE_2M)) continue;
-            uint64_t *pd = table_from_entry(e2);
+            uint64_t e2=pdpt[i];
+            if (!(e2&VMM_PRESENT) || (e2&HUGE_PAGE_2M))
+                continue;
+            uint64_t *pd=table_from_entry(e2);
             for (uint64_t j=0; j<ENTRY_COUNT; ++j) {
-                uint64_t e3 = pd[j];
-                if (!(e3 & VMM_PRESENT)) continue;
-                if (e3 & HUGE_PAGE_2M) {
-                    /* User huge mappings own no page-table leaf here. */
+                uint64_t e3=pd[j];
+                if (!(e3&VMM_PRESENT))
+                    continue;
+                if (e3&HUGE_PAGE_2M) {
+                    pd[j]=0;
                     continue;
                 }
                 uint64_t *pt=table_from_entry(e3);
                 for (uint64_t k=0; k<ENTRY_COUNT; ++k) {
                     uint64_t e4=pt[k];
-                    if ((e4&VMM_PRESENT) && (e4&VMM_INTERNAL_OWNED)) {
-                        if (space->mapped_pages==0 ||
-                            memory_page_release(e4&PHYS_MASK)!=0)
-                            return -1;
+                    if (!(e4&VMM_PRESENT))
+                        continue;
+                    pt[k]=0;
+                    if (e4&VMM_INTERNAL_OWNED) {
+                        if (space->mapped_pages==0)
+                            for (;;) __asm__ volatile ("cli; hlt");
                         --space->mapped_pages;
+                        release_owned_leaf_after_invalidation(e4);
                     }
                 }
+                pd[j]=0;
                 page_free(pt);
             }
+            pdpt[i]=0;
             page_free(pd);
         }
         page_free(pdpt);
@@ -668,7 +738,7 @@ int vmm_space_map_page(struct vmm_space *space, uint64_t virtual_address,
                VMM_PRESENT | VMM_INTERNAL_OWNED |
                hardware_leaf_flags(flags);
     ++space->mapped_pages;
-    if (space->root_physical == active_root_for_cpu())
+    if (root_active_on_any_cpu(space->root_physical))
         invalidate_page(virtual_address);
     return 0;
 }
@@ -695,35 +765,43 @@ int vmm_space_unmap_page(struct vmm_space *space, uint64_t virtual_address) {
     uint64_t *pt=table_from_entry(e3);
     uint64_t old_leaf=pt[pt_index];
     if (!(old_leaf&VMM_PRESENT)) return -1;
-    if ((old_leaf&VMM_INTERNAL_OWNED) &&
-        (space->mapped_pages==0 ||
-         memory_page_release(old_leaf&PHYS_MASK)!=0))
+    if ((old_leaf&VMM_INTERNAL_OWNED) && space->mapped_pages==0)
         return -1;
+
+    int active=root_active_on_any_cpu(space->root_physical);
     if (old_leaf&VMM_INTERNAL_OWNED)
         --space->mapped_pages;
-
     pt[pt_index]=0;
-    int active=root_active_on_any_cpu(space->root_physical);
     if (active)
         invalidate_page(virtual_address);
 
-    /* Reclaim empty private paging levels immediately. */
+    uint64_t *free_pt=0;
+    uint64_t *free_pd=0;
+    uint64_t *free_pdpt=0;
     if (page_table_empty(pt)) {
-        page_free(pt);
         pd[pd_index]=0;
+        free_pt=pt;
         if (page_table_empty(pd)) {
-            page_free(pd);
             pdpt[pdpt_index]=0;
+            free_pd=pd;
             if (page_table_empty(pdpt)) {
-                page_free(pdpt);
                 space->root[pml4_index]=0;
+                free_pdpt=pdpt;
             }
         }
     }
-    if (active) {
-        if (tlb_flush_all()!=0)
-            for (;;) __asm__ volatile ("cli; hlt");
-    }
+
+    /* Withdraw the parent entries first. Active roots receive a full flush
+     * acknowledgement before any paging-structure page is allocator-visible. */
+    if (active && tlb_flush_all()!=0)
+        for (;;) __asm__ volatile ("cli; hlt");
+    if (free_pt) page_free(free_pt);
+    if (free_pd) page_free(free_pd);
+    if (free_pdpt) page_free(free_pdpt);
+
+    /* The leaf frame is retained through both the page invalidation and any
+     * page-table reclamation flush; only now can its final mapping ref drop. */
+    release_owned_leaf_after_invalidation(old_leaf);
     return 0;
 }
 
@@ -832,6 +910,112 @@ int vmm_space_is_executable(const struct vmm_space *space,
     }
     return 1;
 }
+
+#ifdef ZEROOS_BOOT_CERTIFICATION
+#define VMM_TLB_TEST_VIRTUAL_ADDRESS 0x00007f0000008000ULL
+#define VMM_TLB_TEST_OLD_VALUE 0x544c4250524f4231ULL
+#define VMM_TLB_TEST_STALE_VALUE 0x544c425354414c45ULL
+#define VMM_TLB_TEST_NEW_VALUE 0x544c4250524f4232ULL
+
+/* Install a replacement leaf without another invalidation. This private
+ * certification helper is what makes a stale remote translation observable:
+ * the test's preceding unmap must have revoked it. */
+static int vmm_selftest_map_leaf_without_invalidation(
+        uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
+    if (!root_table || !canonical_address(virtual_address) ||
+        (virtual_address&(VMM_PAGE_SIZE-1ULL)) ||
+        (physical_address&(VMM_PAGE_SIZE-1ULL)) ||
+        !physical_page_valid(physical_address) ||
+        !mapping_flags_valid(flags) ||
+        ((virtual_address>>39)&0x1ffULL)!=VMM_USER_PML4_INDEX)
+        return -1;
+
+    uint64_t e1=root_table[(virtual_address>>39)&0x1ffULL];
+    if (!(e1&VMM_PRESENT) || (e1&HUGE_PAGE_2M))
+        return -1;
+    uint64_t *pdpt=table_from_entry(e1);
+    uint64_t e2=pdpt[(virtual_address>>30)&0x1ffULL];
+    if (!(e2&VMM_PRESENT) || (e2&HUGE_PAGE_2M))
+        return -1;
+    uint64_t *pd=table_from_entry(e2);
+    uint64_t e3=pd[(virtual_address>>21)&0x1ffULL];
+    if (!(e3&VMM_PRESENT) || (e3&HUGE_PAGE_2M))
+        return -1;
+    uint64_t *pt=table_from_entry(e3);
+    uint64_t pt_index=(virtual_address>>12)&0x1ffULL;
+    if (pt[pt_index]&VMM_PRESENT ||
+        memory_page_retain(physical_address)!=0)
+        return -1;
+    pt[pt_index]=(physical_address&PHYS_MASK)|VMM_PRESENT|
+                 VMM_INTERNAL_OWNED|hardware_leaf_flags(flags);
+    return 0;
+}
+
+int vmm_tlb_remote_self_test(void) {
+    if (tlb_online_count()<2U)
+        return -1;
+
+    const uint64_t virtual_address=VMM_TLB_TEST_VIRTUAL_ADDRESS;
+    void *first=page_alloc();
+    if (!first)
+        return -1;
+    *(volatile uint64_t *)first=VMM_TLB_TEST_OLD_VALUE;
+    if (vmm_map_page(virtual_address,(uint64_t)first,VMM_NO_EXECUTE)!=0) {
+        page_free(first);
+        return -1;
+    }
+    const uint64_t free_after_mapping=memory_free_pages();
+    if (tlb_self_test_probe_page(virtual_address,VMM_TLB_TEST_OLD_VALUE)!=0)
+        return -1;
+
+    /* Leave the page-table mapping as the sole owner. The remote interrupt
+     * handler verifies that this ref survives until after its INVLPG. */
+    page_free(first);
+    if (memory_page_references((uint64_t)first)!=1 ||
+        tlb_self_test_expect_retained(virtual_address,(uint64_t)first,1)!=0 ||
+        vmm_unmap_page(virtual_address)!=0 ||
+        tlb_self_test_retention_result()!=0 ||
+        memory_page_is_allocated((uint64_t)first) ||
+        memory_free_pages()!=free_after_mapping+1ULL)
+        return -1;
+
+    /* The first available frame must be reusable exactly after the ack. Keep
+     * it allocated with a stale sentinel while the same VA is redirected to a
+     * different frame without a second shootdown to mask a missing INVLPG. */
+    void *reused=page_alloc();
+    if (reused!=first) {
+        if (reused) page_free(reused);
+        return -1;
+    }
+    *(volatile uint64_t *)reused=VMM_TLB_TEST_STALE_VALUE;
+    void *replacement=page_alloc();
+    if (!replacement || replacement==reused) {
+        page_free(reused);
+        if (replacement) page_free(replacement);
+        return -1;
+    }
+    *(volatile uint64_t *)replacement=VMM_TLB_TEST_NEW_VALUE;
+    if (vmm_selftest_map_leaf_without_invalidation(
+            virtual_address,(uint64_t)replacement,VMM_NO_EXECUTE)!=0) {
+        page_free(reused);
+        page_free(replacement);
+        return -1;
+    }
+    page_free(replacement);
+    if (memory_page_references((uint64_t)replacement)!=1 ||
+        tlb_self_test_probe_page(virtual_address,VMM_TLB_TEST_NEW_VALUE)!=0 ||
+        tlb_self_test_expect_retained(virtual_address,
+                                      (uint64_t)replacement,1)!=0 ||
+        vmm_unmap_page(virtual_address)!=0 ||
+        tlb_self_test_retention_result()!=0) {
+        page_free(reused);
+        return -1;
+    }
+    page_free(reused);
+    return memory_free_pages()==free_after_mapping+1ULL ? 0 : -1;
+}
+
+#endif
 
 /*
  * CR3 activation must be atomic with respect to preemption and migration.

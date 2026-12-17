@@ -9,6 +9,7 @@
 #include "scheduler.h"
 #include "sync.h"
 #include "vmm.h"
+#include "interrupts.h"
 #include "syscall.h"
 #include "ipc.h"
 #include "shmem.h"
@@ -63,6 +64,8 @@ static void userspace_write_decimal(uint64_t value);
 
 static const char init_message[]=
     "ZEROOS: userspace init syscall path passed.\n";
+static const char init_isr_abi_message[]=
+    "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall.\n";
 
 #define INIT_ELF_DATA_OFFSET 0x1000ULL
 #define INIT_ELF_ENTRY_OFFSET 0x100ULL
@@ -85,6 +88,7 @@ static const char init_message[]=
 /* Input probe event record (struct zeroos_input_event) lands after the
  * display-info record in the same data page. */
 #define INIT_ELF_INPUT_EVENT_OFFSET 0x3870ULL
+#define INIT_ELF_ISR_ABI_OFFSET 0x3a00ULL
 #define INIT_ELF_DATA_FILE_END (INIT_ELF_STATUS_OFFSET+sizeof(uint64_t))
 #define INIT_ELF_DATA_MEMORY_SIZE ((INIT_ELF_DATA_FILE_END-INIT_ELF_DATA_OFFSET+\
                                     VMM_PAGE_SIZE-1ULL)&~(VMM_PAGE_SIZE-1ULL))
@@ -279,6 +283,37 @@ static uint64_t build_init_code(uint8_t *code) {
     put_u64(&code[offset],ZEROOS_USER_DATA_BASE); offset+=8;
     code[offset++]=0xba;
     put_u32(&code[offset],(uint32_t)(sizeof(init_message)-1U)); offset+=4;
+    code[offset++]=0xf9; /* stc */
+    code[offset++]=0xfd; /* std */
+    code[offset++]=0xcd; code[offset++]=0x80;
+
+    /* The Ring-3 syscall above crosses privilege levels with CF, DF and IF
+     * set. Require IRETQ to restore all three; never run later user code with
+     * DF set, even on the success path. */
+    code[offset++]=0x9c; /* pushfq */
+    code[offset++]=0x59; /* pop rcx */
+    code[offset++]=0x48; code[offset++]=0x81; code[offset++]=0xe1;
+    put_u32(&code[offset],0x601U); offset+=4; /* and rcx,CF|IF|DF */
+    code[offset++]=0x48; code[offset++]=0x81; code[offset++]=0xf9;
+    put_u32(&code[offset],0x601U); offset+=4; /* cmp rcx,CF|IF|DF */
+    uint64_t iret_flags_ok_jump=offset;
+    code[offset++]=0x74; code[offset++]=0;
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_EXIT); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],0x100U); offset+=4;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0xf4;
+    code[iret_flags_ok_jump+1]=
+        (uint8_t)(offset-(iret_flags_ok_jump+2ULL));
+    code[offset++]=0xfc; /* cld */
+
+    /* Emit a success marker only after the user-mode IRET flags check passes. */
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_WRITE); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],1); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_ISR_ABI_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0xba;
+    put_u32(&code[offset],(uint32_t)(sizeof(init_isr_abi_message)-1U)); offset+=4;
     code[offset++]=0xcd; code[offset++]=0x80;
 
     code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_ABI_INFO); offset+=4;
@@ -863,6 +898,9 @@ static uint64_t build_init_elf(void) {
     }
     for (uint64_t i=0; i<sizeof(init_message)-1U; ++i)
         init_elf_image[INIT_ELF_DATA_OFFSET+i]=(uint8_t)init_message[i];
+    for (uint64_t i=0; i<sizeof(init_isr_abi_message)-1U; ++i)
+        init_elf_image[INIT_ELF_ISR_ABI_OFFSET+i]=
+            (uint8_t)init_isr_abi_message[i];
     /* Preload the present-probe payload in the scanout's native format so
      * the Ring-3 positive probe pushes real bytes through the syscall. */
     if (fb_present_active())
@@ -2780,6 +2818,8 @@ int user_thread_enter(struct thread *thread) {
         return -1;
     if (vmm_space_activate(&process->address_space)!=0)
         return -1;
+    if (process==init_process)
+        interrupt_isr_abi_user_probe_begin(thread);
     zeroos_user_enter(thread->user_entry,thread->user_stack);
     return -1;
 }

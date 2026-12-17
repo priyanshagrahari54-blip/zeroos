@@ -125,8 +125,11 @@ General rules:
   operation **aborts the filesystem**. The running transaction is
   discarded, and every later modification returns EROFS. Reads keep
   working from committed state.
-- The superblock is marked ERROR. It is mounted read-only until
-  `fsck --repair` clears the flag.
+- The superblock is marked ERROR and the mount is read-only. The kernel
+  exposes `zjfs_check()` for an unmounted device and the host
+  `tools/storage/zjfs.py ... fsck --repair` utility; neither is invoked by the
+  userspace recovery module's current simulated `fsck` command. An integrated,
+  user-accessible repair/recovery path is not established by this VFS contract.
 
 ## 6. mmap
 
@@ -193,9 +196,10 @@ These calls are additive to syscall ABI v1 and advertised by
 | 49 | `DUP` | fd → new fd |
 | 50 | `CHOWN` | path, uid, gid → 0 (root only) |
 
-- The file calls end at `CHOWN` = 50. `DISPLAY_INFO` (Stage 5) is 51,
-  `DISPLAY_PRESENT` is 52, and `ZEROOS_SYS_MAX` is 53. Descriptors are per process and are not
-  inherited by `SPAWN`.
+- The file calls end at `CHOWN` = 50. `DISPLAY_INFO` is 51,
+  `DISPLAY_PRESENT` is 52, `INPUT_POLL`/`INPUT_WAIT` are 53/54, and
+  `PCI_LIST` is 55; the `ZEROOS_SYS_MAX` sentinel is 56. Descriptors are per
+  process and are not inherited by `SPAWN`.
 - Limits: `ZEROOS_FILE_MAX_TRANSFER` = 1 MiB per call (larger requests
   return a short count), `ZEROOS_MAX_FDS` = 32, `ZEROOS_MMAP_MAX_PAGES` =
   64, `ZEROOS_MMAP_MAX_REGIONS` = 4.
@@ -214,9 +218,11 @@ These calls are additive to syscall ABI v1 and advertised by
 - **Detection:** before using any call in 25–50, a program must check
   `ZEROOS_ABI_FEATURE_FILES` in `ABI_INFO.features`. Kernels without the
   bit return ENOSYS for those numbers.
-- `SYS_MAX` moved from 25 to 53 (file calls 25–50; `DISPLAY_INFO` 51 and
-  `DISPLAY_PRESENT` 52, feature bits 8 and 9). Code that used `ZEROOS_SYS_MAX` as an
-  array bound must be rebuilt against the new header.
+- `SYS_MAX` now follows the current ABI enum: file calls 25–50,
+  `DISPLAY_INFO`/`DISPLAY_PRESENT` 51/52, `INPUT_POLL`/`INPUT_WAIT` 53/54,
+  `PCI_LIST` 55, and the sentinel `ZEROOS_SYS_MAX` 56. Display, input, and PCI
+  feature bits are advertised separately in `ABI_INFO`. Code using
+  `ZEROOS_SYS_MAX` as an array bound must be rebuilt against the current header.
 - Future changes to these structures will add sized, versioned
   successors (new syscall numbers), never change existing layouts.
 

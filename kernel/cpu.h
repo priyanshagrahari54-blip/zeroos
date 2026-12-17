@@ -19,6 +19,9 @@ struct interrupt_frame;
 #define ZEROOS_CPU_FEATURE_OSXSAVE    (1ULL << 9)
 #define ZEROOS_CPU_FEATURE_1G_PAGES   (1ULL << 10)
 #define ZEROOS_CPU_FEATURE_RDRAND     (1ULL << 11)
+#define ZEROOS_CPU_FEATURE_FPU        (1ULL << 12)
+#define ZEROOS_CPU_FEATURE_FXSR       (1ULL << 13)
+#define ZEROOS_CPU_FEATURE_SSE        (1ULL << 14)
 #define ZEROOS_MAX_CPUS               64U
 
 struct cpu_info {

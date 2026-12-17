@@ -118,12 +118,20 @@ iso="$build_root/zeroos.iso"
 
 # The production image blocks on the interactive input wait and never exits, so
 # the boot test uses QEMU's timeout as its stop condition - exactly as CI does.
+run_started_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
 for iteration in $(seq 1 "$iterations"); do
   echo "===== ZEROOS boot certification iteration ${iteration}/${iterations} ====="
 
-  # Every iteration must stand on fresh evidence. A failed QEMU launch must not
-  # be able to reuse a previous iteration's serial/debug/QEMU/timeout logs.
-  rm -f "$build_root/serial.log" "$build_root/debug.log" "$build_root/qemu.log" "$build_root/timeout.log"
+  # Each boot keeps its own raw evidence. Never let one successful iteration
+  # overwrite or satisfy a later iteration's log checks.
+  serial_log="$build_root/serial-iteration-$iteration.log"
+  debug_log="$build_root/debug-iteration-$iteration.log"
+  qemu_log="$build_root/qemu-iteration-$iteration.log"
+  timeout_log="$build_root/timeout-iteration-$iteration.log"
+  rm -f "$serial_log" "$debug_log" "$qemu_log" "$timeout_log" \
+    "$build_root/serial.log" "$build_root/debug.log" \
+    "$build_root/qemu.log" "$build_root/timeout.log"
 
   # With -no-shutdown, a healthy guest remains alive until timeout. Do not
   # swallow emulator errors or accept an early guest/emulator exit as a boot.
@@ -133,49 +141,61 @@ for iteration in $(seq 1 "$iterations"); do
     -smp "$smp" \
     -cdrom "$iso" \
     -netdev user,id=net0 -device rtl8139,netdev=net0 \
-    -serial "file:$build_root/serial.log" \
+    -serial "file:$serial_log" \
     -display none -no-reboot -no-shutdown \
-    -debugcon "file:$build_root/debug.log" \
+    -debugcon "file:$debug_log" \
     -global isa-debugcon.iobase=0xe9 \
     -d int,guest_errors,cpu_reset \
-    -D "$build_root/qemu.log" 2>"$build_root/timeout.log"
+    -D "$qemu_log" 2>"$timeout_log"
   qemu_status=$?
   set -e
+  printf '\nZEROOS_QEMU_TIMEOUT_STATUS=%s\n' "$qemu_status" >> "$timeout_log"
 
   if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 137 ]; then
     echo "boot_test iteration ${iteration}: QEMU exited unexpectedly (status=$qemu_status; expected timeout 124 or forced-kill status 137)" >&2
-    tail -40 "$build_root/timeout.log" 2>/dev/null || true
-    tail -40 "$build_root/serial.log" 2>/dev/null || true
-    tail -40 "$build_root/qemu.log" 2>/dev/null || true
+    tail -40 "$timeout_log" 2>/dev/null || true
+    tail -40 "$serial_log" 2>/dev/null || true
+    tail -40 "$qemu_log" 2>/dev/null || true
     exit 1
   fi
 
   # Exit status 124/137 alone is ambiguous: QEMU can itself exit with 124 or
   # be killed externally with SIGKILL (137) before the requested window. GNU
   # timeout --verbose emits this marker only when its deadline sends TERM.
-  if ! grep -Fq "timeout: sending signal TERM to command" "$build_root/timeout.log"; then
+  if ! grep -Fq "timeout: sending signal TERM to command" "$timeout_log"; then
     echo "boot_test iteration ${iteration}: QEMU returned a timeout-like status without the timeout supervisor sending TERM at the requested deadline (status=$qemu_status)" >&2
-    tail -40 "$build_root/timeout.log" 2>/dev/null || true
-    tail -40 "$build_root/serial.log" 2>/dev/null || true
-    tail -40 "$build_root/qemu.log" 2>/dev/null || true
+    tail -40 "$timeout_log" 2>/dev/null || true
+    tail -40 "$serial_log" 2>/dev/null || true
+    tail -40 "$qemu_log" 2>/dev/null || true
     exit 1
   fi
 
-  assert_log "$build_root/serial.log" "boot_test iteration ${iteration}"
+  assert_log "$serial_log" "boot_test iteration ${iteration}"
 
   # boot/boot.S writes 'B' at the 32-bit entry and 'L' in long mode. Require
   # both markers on every fresh run; a missing debug log is a hard failure.
-  [ -f "$build_root/debug.log" ] || {
-    echo "boot_test iteration ${iteration}: debug log not produced: $build_root/debug.log" >&2
+  [ -f "$debug_log" ] || {
+    echo "boot_test iteration ${iteration}: debug log not produced: $debug_log" >&2
     exit 1
   }
   for marker in B L; do
-    grep -q "$marker" "$build_root/debug.log" || {
-      echo "boot_test iteration ${iteration}: debug port marker '$marker' missing from $build_root/debug.log" >&2
+    grep -q "$marker" "$debug_log" || {
+      echo "boot_test iteration ${iteration}: debug port marker '$marker' missing from $debug_log" >&2
       exit 1
     }
   done
+
+  # Keep the historical names for CI diagnostics while retaining the
+  # per-iteration raw files used by the evidence manifest.
+  cp "$serial_log" "$build_root/serial.log"
+  cp "$debug_log" "$build_root/debug.log"
+  cp "$qemu_log" "$build_root/qemu.log"
+  cp "$timeout_log" "$build_root/timeout.log"
   echo "boot_test iteration ${iteration}: 32-bit entry and long-mode markers present"
 done
+
+python3 "$repo_root/tools/qemu_manifest.py" create \
+  --build-dir "$build_root" --iterations "$iterations" --smp "$smp" \
+  --timeout "$timeout_s" --started-at "$run_started_at"
 
 echo "boot_test: PASS - $iterations/$iterations boots reached every milestone"

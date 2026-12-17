@@ -34,4 +34,4 @@ done
 "$repo_root/$build_dir/audio-core-test" >/dev/null
 "$repo_root/$build_dir/input-core-test" >/dev/null
 
-echo "stage7-gpu-media-browser-apps-cert: PASS"
+echo "stage7-gpu-media-browser-apps-cert: source/host checks PASS (GPU/media/browser hardware certification not awarded)"

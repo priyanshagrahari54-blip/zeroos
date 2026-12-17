@@ -158,11 +158,11 @@ sys.exit(0)
     def test_boot_gate_checks_timeout_supervisor_before_accepting_milestones(self):
         script = BOOT_TEST.read_text(encoding="utf-8")
         self.assertIn("timeout --verbose --kill-after=5s", script)
-        self.assertIn('2>"$build_root/timeout.log"', script)
+        self.assertIn('2>"$timeout_log"', script)
         deadline_guard = script.index(
             "without the timeout supervisor sending TERM at the requested deadline"
         )
-        milestone_check = script.index('assert_log "$build_root/serial.log"')
+        milestone_check = script.index('assert_log "$serial_log" "boot_test iteration')
         self.assertLess(deadline_guard, milestone_check)
 
     def test_workflow_diagnostic_trap_preserves_original_failure(self):

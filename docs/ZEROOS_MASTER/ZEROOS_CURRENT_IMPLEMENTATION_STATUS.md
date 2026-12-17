@@ -1,3 +1,5 @@
+> **Freshness warning — 2026-12-16:** this document's latest evidence snapshot is 2026-12-03 and its stage percentages/current-release statements are historical, not revalidated for the current branch. See [`ZEROOS_COMPREHENSIVE_AUDIT_2026-12-16.md`](./ZEROOS_COMPREHENSIVE_AUDIT_2026-12-16.md) for the current audit snapshot; it intentionally does not recalculate an overall completion percentage.
+
 ## 2026-12-03 — PR #66 merged; post-merge main CI in progress
 
 - PR #66 merged by squash as `d95c2f2e788f5691c06b5020b83bc89124564499`. It validates nullable type/unique partition GUID arguments before device allocation/copy and clears the optional output pointer on invalid input.

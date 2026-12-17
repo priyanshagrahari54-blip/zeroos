@@ -211,6 +211,8 @@ Idle audio path sleeps when unused.
 
 ## 14. Bluetooth / Buds
 
+**Target requirements, not current hardware support:** the desktop Bluetooth module currently models policy/state only; no validated G560 HCI transport, secure pairing, A2DP audio data path, or physical earbud playback is established. The user's Windows 11-working/Windows 7-failing comparison is useful diagnostic evidence but does not prove ZEROOS support.
+
 For G560 models with supported Bluetooth hardware:
 - discovery;
 - pairing;
@@ -336,9 +338,9 @@ Touchpad defaults: tap/left-click, two-finger secondary click, two-finger scroll
 Clipboard history, screenshot/recording, emoji picker, command palette and accessibility controls are event-driven and dormant when unused. Sensitive clipboard data can be excluded from history/sync. Global security/recovery shortcuts cannot be overridden by applications.
 
 
-## 23. Mandatory 2 GB G560 1080p Video Certification
+## 23. Mandatory 2 GB G560 1080p60 Video Acceptance Target (Unverified)
 
-The G560 2 GB reference profile treats smooth 1080p playback as a mandatory release acceptance target, not an optional enhancement. The target is specifically **1080p H.264/AVC at 30 FPS with sustained playback, stable audio/video synchronization, no sustained stutter, and minimal dropped frames**, subject to the actual G560 GPU/decoder hardware exposing a usable acceleration path.
+The G560 2 GB reference profile has an approved smooth 1080p60 release acceptance target, not an achieved capability or optional enhancement. The target is **H.264/AVC at 1920x1080 and 60 FPS for at least 3600 seconds**, with zero dropped frames, stutters, or audio underruns and maximum A/V drift of 40 ms. It is subject to the exact physical G560 variant and a usable decode/render path. ZEROOS currently has no implemented decoder path or physical G560 measurement establishing this result. No hardware acceleration, certification, or measured performance is claimed.
 
 ### ZERO Video Adaptive Engine (ZVAE)
 - Prefer hardware H.264/AVC decode through the detected Intel/NVIDIA acceleration path where supported.
@@ -356,4 +358,7 @@ The G560 2 GB reference profile treats smooth 1080p playback as a mandatory rele
 - Never claim a codec is hardware-accelerated unless capability detection confirms it.
 
 ### Acceptance gate
-A G560 2 GB build is not media-certified until real target hardware demonstrates sustained **1080p H.264/AVC @ 30 FPS** playback with acceptable dropped-frame rate, stable A/V sync, no sustained stutter and no uncontrolled memory/swap pressure. 1080p60 and newer codecs such as AV1 remain hardware-dependent and are not implied by the 1080p30 requirement.
+A G560 2 GB build is not media-certified until an identified physical target completes the full 1080p60 protocol above, alongside the required memory, boot, idle-rendering, functional, thermal, and raw-artifact checks. A 30 FPS run is not evidence for this 60 FPS target. Newer codecs such as AV1 remain hardware-dependent. Use `tools/g560_benchmark.py` only with a complete current-source-bound physical report and hashed raw artifacts; a target pass remains `TARGETS_PASS_NOT_CERTIFIED` unless separately signed off by a trusted collector/reviewer. A missing or incomplete report is `NOT_RUN`/`INCOMPLETE`, never a target pass.
+
+### Hardware preflight (inventory only)
+Run `python3 tools/g560_hardware_report.py --output build/g560_hardware_inventory.json` on the actual target, or `py -3 tools/g560_hardware_report.py --output build/g560_hardware_inventory.json` on Windows. The tool writes JSON and Markdown and records missing fields as unknown. It excludes serial numbers and network addresses and does not require elevation. `IDENTITY_COMPLETE` only means inventory fields were observed; it does not verify a decoder, playback, 1080p60, UHD, or certification. See `ZVAE_EXECUTION_CHARTER.md` for roles, evidence gates and run instructions.

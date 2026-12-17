@@ -79,7 +79,11 @@ static void memory_debug_u64(uint64_t value) {
 }
 
 static inline void memory_debug(char marker) {
+#ifdef ZEROOS_MEMORY_HOST_TEST
+    (void)marker;
+#else
     __asm__ volatile("outb %0, $0xe9" : : "a"(marker) : "memory");
+#endif
 }
 
 static void bitmap_set(uint64_t page) {
@@ -455,12 +459,57 @@ void *page_alloc_contiguous(uint64_t count) {
     return (void *)0;
 }
 
+/*
+ * Release a contiguous extent as one allocator transaction. Validate the
+ * complete end-exclusive physical range before taking the lock, then preflight
+ * every frame and commit all reference drops while holding the same lock. A
+ * stale/malformed member therefore cannot leave a released prefix behind.
+ */
 void page_free_contiguous(void *address, uint64_t count) {
     uint64_t base=(uint64_t)address;
-    if (!address || count==0 || (base%ZEROOS_PAGE_SIZE)!=0)
+    uint64_t length;
+    uint64_t end;
+    uint64_t first;
+    uint64_t flags;
+
+    if (!address || count==0 || count>ZEROOS_MAX_PAGES ||
+        count>~0ULL/ZEROOS_PAGE_SIZE ||
+        (base&(ZEROOS_PAGE_SIZE-1ULL))!=0)
         return;
-    for (uint64_t i=0; i<count; ++i)
-        (void)memory_page_release(base+i*ZEROOS_PAGE_SIZE);
+
+    length=count*ZEROOS_PAGE_SIZE;
+    if (base>~0ULL-length)
+        return;
+    end=base+length;
+    if (end<=base || end>ZEROOS_MAX_PHYS_MEM ||
+        !memory_is_managed_range(base,length))
+        return;
+
+    first=base/ZEROOS_PAGE_SIZE;
+    if (first>ZEROOS_MAX_PAGES-count)
+        return;
+
+    flags=spin_lock_irqsave(&memory_lock);
+    for (uint64_t i=0; i<count; ++i) {
+        uint64_t page=first+i;
+        if (!usable_test(page) || !bitmap_test(page) ||
+            page_references[page]==0) {
+            spin_unlock_irqrestore(&memory_lock,flags);
+            return;
+        }
+    }
+
+    for (uint64_t i=0; i<count; ++i) {
+        uint64_t page=first+i;
+        --page_references[page];
+        if (page_references[page]==0) {
+            bitmap_clear(page);
+            ++free_pages;
+        }
+    }
+    for (uint64_t word=first>>6; word<=((first+count-1ULL)>>6); ++word)
+        summary_refresh(word);
+    spin_unlock_irqrestore(&memory_lock,flags);
 }
 
 void page_free(void *address) {
@@ -587,3 +636,16 @@ void memory_reserve_physical(uint64_t start, uint64_t length) {
         return;
     reserve_range(start,start+length);
 }
+
+#ifdef ZEROOS_MEMORY_HOST_TEST
+/* Test-only corruption hook for exercising the otherwise unreachable state
+ * where an allocated bitmap bit has lost its reference owner. */
+void memory_host_test_set_references(uint64_t physical, uint32_t references) {
+    if ((physical&(ZEROOS_PAGE_SIZE-1ULL))!=0 ||
+        physical>=ZEROOS_MAX_PHYS_MEM)
+        return;
+    uint64_t flags=spin_lock_irqsave(&memory_lock);
+    page_references[physical/ZEROOS_PAGE_SIZE]=references;
+    spin_unlock_irqrestore(&memory_lock,flags);
+}
+#endif

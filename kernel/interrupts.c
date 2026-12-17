@@ -33,6 +33,138 @@ static struct idtr runtime_idtr;
 extern void *isr_stub_table[256];
 extern void serial_write_public(const char *text);
 
+#define ZEROOS_ISR_ABI_TEST_VECTOR 0x5fU
+#define ISR_ABI_TEST_CF_IF_DF ((1ULL<<10)|(1ULL<<9)|1ULL)
+#define ISR_ABI_TEST_CALL_COUNT 3U
+
+/* The assembly entry stores the exact call-site state for the test vector. */
+volatile uint64_t isr_abi_probe_callsite_rsp_mod16[ISR_ABI_TEST_CALL_COUNT];
+volatile uint64_t isr_abi_probe_callsite_df[ISR_ABI_TEST_CALL_COUNT];
+volatile uint64_t isr_abi_probe_interrupted_rsp_mod16;
+static volatile uint64_t isr_abi_probe_active;
+static volatile uint64_t isr_abi_probe_hits;
+static volatile uint64_t isr_abi_probe_vector;
+static volatile uint64_t isr_abi_probe_frame_flags;
+static volatile uint64_t isr_abi_probe_error_code;
+static volatile uint64_t isr_abi_probe_user_cpl;
+static volatile uint64_t isr_abi_probe_user_syscall;
+static struct thread *isr_abi_probe_user_thread;
+
+extern uint64_t isr_abi_test_noerror(uint64_t stack_alignment);
+extern uint64_t isr_abi_test_gp(uint64_t stack_alignment);
+extern void isr_abi_test_gp_resume(void);
+
+static void isr_abi_probe_record_frame(const struct interrupt_frame *frame) {
+    __atomic_store_n(&isr_abi_probe_vector,frame->vector,__ATOMIC_RELEASE);
+    __atomic_store_n(&isr_abi_probe_frame_flags,
+                     frame->rflags&ISR_ABI_TEST_CF_IF_DF,__ATOMIC_RELEASE);
+    __atomic_store_n(&isr_abi_probe_error_code,frame->error_code,
+                     __ATOMIC_RELEASE);
+    __atomic_add_fetch(&isr_abi_probe_hits,1,__ATOMIC_RELEASE);
+}
+
+static int isr_abi_probe_run_case(uint64_t vector, uint64_t stack_alignment,
+                                  int error_code_vector) {
+    __atomic_store_n(&isr_abi_probe_hits,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_vector,~0ULL,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_frame_flags,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_error_code,0,__ATOMIC_RELAXED);
+    isr_abi_probe_interrupted_rsp_mod16=~0ULL;
+    for (uint32_t i=0; i<ISR_ABI_TEST_CALL_COUNT; ++i) {
+        isr_abi_probe_callsite_rsp_mod16[i]=~0ULL;
+        isr_abi_probe_callsite_df[i]=~0ULL;
+    }
+
+    __atomic_store_n(&isr_abi_probe_active,1,__ATOMIC_RELEASE);
+    uint64_t returned_flags=error_code_vector ?
+        isr_abi_test_gp(stack_alignment) :
+        isr_abi_test_noerror(stack_alignment);
+    __atomic_store_n(&isr_abi_probe_active,0,__ATOMIC_RELEASE);
+
+    uint64_t interrupted_alignment=(stack_alignment&1ULL) ? 0ULL : 8ULL;
+    if (returned_flags!=ISR_ABI_TEST_CF_IF_DF ||
+        isr_abi_probe_interrupted_rsp_mod16!=interrupted_alignment ||
+        __atomic_load_n(&isr_abi_probe_hits,__ATOMIC_ACQUIRE)!=1 ||
+        __atomic_load_n(&isr_abi_probe_vector,__ATOMIC_ACQUIRE)!=vector ||
+        __atomic_load_n(&isr_abi_probe_frame_flags,__ATOMIC_ACQUIRE)!=
+            ISR_ABI_TEST_CF_IF_DF)
+        return -1;
+
+    for (uint32_t i=0; i<ISR_ABI_TEST_CALL_COUNT; ++i)
+        if (isr_abi_probe_callsite_rsp_mod16[i]!=0 ||
+            isr_abi_probe_callsite_df[i]!=0)
+            return -1;
+
+    uint64_t error_code=
+        __atomic_load_n(&isr_abi_probe_error_code,__ATOMIC_ACQUIRE);
+    if ((error_code_vector && error_code==0) ||
+        (!error_code_vector && error_code!=0))
+        return -1;
+
+    if (error_code_vector) {
+        serial_write_public(stack_alignment ?
+            "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 0).\n" :
+            "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 8).\n");
+    } else {
+        serial_write_public(stack_alignment ?
+            "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 0).\n" :
+            "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 8).\n");
+    }
+    return 0;
+}
+
+int interrupt_isr_abi_self_test(void) {
+    for (uint64_t error_code_vector=0; error_code_vector<2;
+         ++error_code_vector) {
+        uint64_t vector=error_code_vector ? 13ULL :
+                        (uint64_t)ZEROOS_ISR_ABI_TEST_VECTOR;
+        for (uint64_t stack_alignment=0; stack_alignment<2;
+             ++stack_alignment)
+            if (isr_abi_probe_run_case(vector,stack_alignment,
+                                      (int)error_code_vector)!=0)
+                return -1;
+    }
+    return 0;
+}
+
+void interrupt_isr_abi_user_probe_begin(struct thread *thread) {
+    if (!thread)
+        return;
+    __atomic_store_n(&isr_abi_probe_user_thread,thread,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_hits,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_vector,~0ULL,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_frame_flags,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_error_code,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_user_cpl,~0ULL,__ATOMIC_RELAXED);
+    __atomic_store_n(&isr_abi_probe_user_syscall,~0ULL,__ATOMIC_RELAXED);
+    for (uint32_t i=0; i<ISR_ABI_TEST_CALL_COUNT; ++i) {
+        isr_abi_probe_callsite_rsp_mod16[i]=~0ULL;
+        isr_abi_probe_callsite_df[i]=~0ULL;
+    }
+    __atomic_store_n(&isr_abi_probe_active,2,__ATOMIC_RELEASE);
+}
+
+int interrupt_isr_abi_user_probe_result(void) {
+    int valid=__atomic_load_n(&isr_abi_probe_active,__ATOMIC_ACQUIRE)==3 &&
+        __atomic_load_n(&isr_abi_probe_hits,__ATOMIC_ACQUIRE)==1 &&
+        __atomic_load_n(&isr_abi_probe_vector,__ATOMIC_ACQUIRE)==
+            ZEROOS_SYSCALL_VECTOR &&
+        __atomic_load_n(&isr_abi_probe_frame_flags,__ATOMIC_ACQUIRE)==
+            ISR_ABI_TEST_CF_IF_DF &&
+        __atomic_load_n(&isr_abi_probe_error_code,__ATOMIC_ACQUIRE)==0 &&
+        __atomic_load_n(&isr_abi_probe_user_cpl,__ATOMIC_ACQUIRE)==3 &&
+        __atomic_load_n(&isr_abi_probe_user_syscall,__ATOMIC_ACQUIRE)==
+            ZEROOS_SYS_WRITE;
+    for (uint32_t i=0; i<ISR_ABI_TEST_CALL_COUNT; ++i)
+        if (isr_abi_probe_callsite_rsp_mod16[i]!=0 ||
+            isr_abi_probe_callsite_df[i]!=0)
+            valid=0;
+    __atomic_store_n(&isr_abi_probe_user_thread,(struct thread *)0,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&isr_abi_probe_active,0,__ATOMIC_RELEASE);
+    return valid ? 0 : -1;
+}
+
 static inline uint64_t read_cr2(void) {
     uint64_t value;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(value));
@@ -179,6 +311,37 @@ uint64_t interrupt_dispatch(struct interrupt_frame *frame) {
 
     uint64_t result=(uint64_t)frame;
     cpu_irq_enter();
+
+    uint64_t probe_active=
+        __atomic_load_n(&isr_abi_probe_active,__ATOMIC_ACQUIRE);
+    if (probe_active==1) {
+        if (frame->vector==ZEROOS_ISR_ABI_TEST_VECTOR) {
+            isr_abi_probe_record_frame(frame);
+        } else if (frame->vector==13) {
+            isr_abi_probe_record_frame(frame);
+            /* Resume immediately after the deliberate invalid DS load. The
+             * failed MOV leaves the interrupted segment state unchanged. */
+            frame->rip=(uint64_t)(uintptr_t)isr_abi_test_gp_resume;
+            cpu_irq_exit();
+            return result;
+        }
+    } else if (probe_active==2 &&
+               frame->vector==ZEROOS_SYSCALL_VECTOR) {
+        struct task *current_task=task_current();
+        struct thread *probe_thread=
+            __atomic_load_n(&isr_abi_probe_user_thread,__ATOMIC_ACQUIRE);
+        if (current_task && current_task->thread && probe_thread &&
+            current_task->thread==probe_thread) {
+            isr_abi_probe_record_frame(frame);
+            __atomic_store_n(&isr_abi_probe_user_cpl,frame->cs&3ULL,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&isr_abi_probe_user_syscall,frame->rax,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&isr_abi_probe_user_thread,(struct thread *)0,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&isr_abi_probe_active,3,__ATOMIC_RELEASE);
+        }
+    }
 
     if (frame->vector < 32) {
         if ((frame->cs & 3ULL)==3ULL &&

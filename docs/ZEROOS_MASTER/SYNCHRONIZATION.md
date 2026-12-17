@@ -10,8 +10,9 @@ interrupts, acquires the lock, and restores the previous interrupt state on
 unlock.
 
 This is intended for tiny critical sections that may be touched by both kernel
-code and interrupt handlers. Sleeping locks are deliberately absent because
-sleeping requires task/blocking state.
+code and interrupt handlers. A raw spinlock never sleeps and must not be held
+across blocking operations. Task-context sleeping synchronization is provided
+by the separate wait-queue/completion/mutex layer described below.
 
 ## Atomic counters and lock diagnostics
 
@@ -56,13 +57,18 @@ ownership metadata happens under `task_lock`; wait-queue membership is owned
 by the corresponding `wait_queue::lock`. A lock is never held across a
 context switch.
 
-## Design boundary
+## Sleeping synchronization and current limits
 
-Mutexes, semaphores and wait queues are not faked here. They will be introduced
-with task blocking/wakeup so a waiter can actually sleep instead of polling.
+Wait queues and task-context blocking are implemented in `kernel/wait.c`;
+owner-tracked non-recursive `kmutex` and IRQ-safe `kcompletion` primitives are
+implemented in `kernel/ksync.c` and declared in `kernel/ksync.h`. Storage and
+IPC paths use these primitives to wait and wake without holding raw spinlocks
+across context switches. A generic semaphore is not currently provided.
 
-Linux similarly distinguishes spinning from sleeping locks and connects wait
-queues to task sleep/wakeup. citeturn0search1turn0search0turn0search2
+The host and boot-time tests exercise selected wait/wake, cancellation,
+timeout, and lock-order paths. They do not prove every possible interleaving;
+SMP race/fault testing and a long-duration scheduler soak remain separate
+gates.
 
 ## Cost
 

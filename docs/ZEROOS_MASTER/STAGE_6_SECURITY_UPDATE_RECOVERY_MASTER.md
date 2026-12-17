@@ -1,6 +1,6 @@
 # ZEROOS STAGE 6 — SECURITY, PACKAGES, UPDATES & RECOVERY
 
-Status: IMPLEMENTED & CERTIFIED — Verified by `tools/stage6_security_update_recovery_cert.sh` and `make check`.
+Status: PARTIAL / NOT CERTIFIED (audit snapshot 2026-12-16). The host-side policy, crypto, package, update, and recovery foundations and their tests are not equivalent to trusted package enforcement, signed transactional system updates, deterministic rollback, or independent recovery. The stage script passing is not the Stage 6 exit gate.
 
 ## Mission
 Turn security policy and recovery design into real enforcement at the OS boundaries. Stage 6 must be production architecture from the first implementation: no toy sandbox, fake permission dialog, simulated firewall, or throwaway updater.

@@ -1,92 +1,180 @@
-#include "scheduler.h"
-#include "task.h"
-#include "sync.h"
+#include "scheduler_stress.h"
+
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
+#error "ZEROOS_TEST_SCHEDULER_SOAK requires ZEROOS_BOOT_CERTIFICATION"
+#endif
+
 #include "cpu.h"
+#include "scheduler.h"
+#include "smp.h"
+#include "sync.h"
+#include "task.h"
 #include "timer.h"
-#include "kstring.h"
-#include "types.h"
 
-/*
- * Register state verification: we use callee-saved registers to ensure
- * the context switch is not leaking or corrupting data.
- */
-extern void serial_write_public(const char *text);
-extern void serial_write_u64(uint64_t value);
+#define ZEROOS_STAGE1_SOAK_BATCH 64ULL
 
-static void verify_register_integrity(uint64_t rbx, uint64_t rbp, uint64_t r12, uint64_t r13, uint64_t r14, uint64_t r15, uint32_t task_id) {
-    if (rbx != (uint64_t)task_id || rbp != (uint64_t)task_id ||
-        r12 != (uint64_t)task_id || r13 != (uint64_t)task_id ||
-        r14 != (uint64_t)task_id || r15 != (uint64_t)task_id) {
+static struct atomic_u64 scheduler_soak_stop;
+static struct atomic_u64 scheduler_soak_workers_completed;
+static struct atomic_u64 scheduler_soak_failures;
+static struct atomic_u64 scheduler_soak_worker_iterations[
+    ZEROOS_STAGE1_SOAK_WORKERS];
+static uint64_t scheduler_soak_worker_cpu_masks[ZEROOS_STAGE1_SOAK_WORKERS];
+static uint64_t scheduler_soak_worker_task_ids[ZEROOS_STAGE1_SOAK_WORKERS];
+static uint64_t scheduler_soak_start_tick;
+static uint64_t scheduler_soak_stop_tick;
+static int scheduler_soak_started;
 
-        serial_write_public("ZEROOS STRESS PANIC: Register corruption detected in task ");
-        serial_write_u64(task_id);
-        serial_write_public("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+static void scheduler_soak_worker(void *argument) {
+    uint32_t worker=(uint32_t)(uintptr_t)argument;
+    uint64_t pending_iterations=0;
+
+    if (worker>=ZEROOS_STAGE1_SOAK_WORKERS) {
+        atomic_u64_fetch_add(&scheduler_soak_failures,1);
+        atomic_u64_store(&scheduler_soak_stop,1);
+        return;
     }
-}
+    {
+        uint32_t cpu_id=cpu_current_id();
+        if (cpu_id>=64U) {
+            atomic_u64_fetch_add(&scheduler_soak_failures,1);
+            atomic_u64_store(&scheduler_soak_stop,1);
+            return;
+        }
+        __atomic_fetch_or(&scheduler_soak_worker_cpu_masks[worker],
+                          1ULL<<cpu_id,__ATOMIC_ACQ_REL);
+    }
 
-/*
- * Stress task: rapidly yields and verifies its own state.
- */
-void stress_task_entry(void *arg) {
-    uint32_t task_id=(uint32_t)(uintptr_t)arg;
-    uint64_t tid=(uint64_t)task_id;
+    for (;;) {
+        uint32_t cpu_id;
 
-    // Load callee-saved registers with the Task ID
-    __asm__ volatile (
-        "movq %0, %%rbx\n\t"
-        "movq %0, %%rbp\n\t"
-        "movq %0, %%r12\n\t"
-        "movq %0, %%r13\n\t"
-        "movq %0, %%r14\n\t"
-        "movq %0, %%r15\n\t"
-        : : "r"(tid) : "rbx", "rbp", "r12", "r13", "r14", "r15"
-    );
+        if (atomic_u64_load(&scheduler_soak_stop)!=0)
+            break;
 
-    for (int i = 0; i < 10000; ++i) {
-        uint64_t rbx, rbp, r12, r13, r14, r15;
+        ++pending_iterations;
+        scheduler_yield();
+        if ((pending_iterations % ZEROOS_STAGE1_SOAK_BATCH)!=0)
+            continue;
 
-        __asm__ volatile (
-            "movq %%rbx, %0\n\t"
-            "movq %%rbp, %1\n\t"
-            "movq %%r12, %2\n\t"
-            "movq %%r13, %3\n\t"
-            "movq %%r14, %4\n\t"
-            "movq %%r15, %5\n\t"
-            : "=m"(rbx), "=m"(rbp), "=m"(r12), "=m"(r13), "=m"(r14), "=m"(r15)
-            : : "rbx", "rbp", "r12", "r13", "r14", "r15"
-        );
+        atomic_u64_fetch_add(&scheduler_soak_worker_iterations[worker],
+                             ZEROOS_STAGE1_SOAK_BATCH);
+        pending_iterations=0;
+        cpu_id=cpu_current_id();
+        if (cpu_id>=64U) {
+            atomic_u64_fetch_add(&scheduler_soak_failures,1);
+            atomic_u64_store(&scheduler_soak_stop,1);
+            break;
+        }
+        __atomic_fetch_or(&scheduler_soak_worker_cpu_masks[worker],
+                          1ULL<<cpu_id,__ATOMIC_ACQ_REL);
 
-        verify_register_integrity(rbx, rbp, r12, r13, r14, r15, task_id);
-
-        /* Mix voluntary yield with timed sleep/preemption. */
-        if (i % 10 == 0) {
-            if (scheduler_sleep_ticks(1)!=0) {
-                serial_write_public("ZEROOS STRESS PANIC: timed sleep failed.\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-        } else {
-            scheduler_yield();
+        /* Revalidate task/context/stack/runqueue ownership under concurrent
+         * SMP yields, then exercise the timed-wakeup path once per batch. */
+        if (task_debug_validate()!=0) {
+            atomic_u64_fetch_add(&scheduler_soak_failures,1);
+            atomic_u64_store(&scheduler_soak_stop,1);
+            break;
+        }
+        if (scheduler_sleep_ticks(1)!=0) {
+            atomic_u64_fetch_add(&scheduler_soak_failures,1);
+            atomic_u64_store(&scheduler_soak_stop,1);
+            break;
         }
     }
 
-    serial_write_public("Stress task completed successfully: ");
-    serial_write_u64(tid);
-    serial_write_public("\n");
+    if (pending_iterations!=0)
+        atomic_u64_fetch_add(&scheduler_soak_worker_iterations[worker],
+                             pending_iterations);
+    atomic_u64_fetch_add(&scheduler_soak_workers_completed,1);
 }
 
-/*
- * Launch a batch of stress tasks across all CPUs.
- */
-void run_scheduler_stress_test(void) {
-    serial_write_public("ZEROOS: Starting Scheduler Stress Test...\n");
+int scheduler_stress_start(void) {
+    if (scheduler_soak_started || smp_online_count()<2U)
+        return -1;
 
-    for (uint32_t i = 0; i < 8; ++i) {
-        uint64_t tid;
-        if (task_create(&stress_task_entry, (void*)(uintptr_t)(i + 100), &tid) != 0) {
-            serial_write_public("Failed to create stress task\n");
-        }
+    scheduler_soak_started=1;
+    scheduler_soak_start_tick=timer_ticks();
+    scheduler_soak_stop_tick=0;
+    atomic_u64_init(&scheduler_soak_stop,0);
+    atomic_u64_init(&scheduler_soak_workers_completed,0);
+    atomic_u64_init(&scheduler_soak_failures,0);
+    for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
+        atomic_u64_init(&scheduler_soak_worker_iterations[i],0);
+        __atomic_store_n(&scheduler_soak_worker_cpu_masks[i],0,
+                         __ATOMIC_RELEASE);
+        scheduler_soak_worker_task_ids[i]=0;
     }
 
-    serial_write_public("Stress tasks launched. Monitoring stability...\n");
+    for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
+        if (task_create(scheduler_soak_worker,(void *)(uintptr_t)i,
+                        &scheduler_soak_worker_task_ids[i])!=0) {
+            atomic_u64_fetch_add(&scheduler_soak_failures,1);
+            atomic_u64_store(&scheduler_soak_stop,1);
+            return -1;
+        }
+    }
+    return 0;
 }
+
+int scheduler_stress_poll(struct scheduler_stress_result *result) {
+    uint64_t now;
+    uint64_t elapsed;
+    uint64_t total_iterations=0;
+    uint64_t minimum_iterations=~0ULL;
+    uint64_t worker_cpu_mask=0;
+    uint64_t completed;
+    uint64_t failures;
+    int all_workers_reaped=1;
+
+    if (!result || !scheduler_soak_started)
+        return -1;
+
+    now=timer_ticks();
+    elapsed=now-scheduler_soak_start_tick;
+    failures=atomic_u64_load(&scheduler_soak_failures);
+    if (failures!=0)
+        return -1;
+
+    if (elapsed>=ZEROOS_STAGE1_SOAK_TICKS &&
+        atomic_u64_load(&scheduler_soak_stop)==0) {
+        scheduler_soak_stop_tick=now;
+        atomic_u64_store(&scheduler_soak_stop,1);
+    }
+
+    completed=atomic_u64_load(&scheduler_soak_workers_completed);
+    for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
+        uint64_t iterations=atomic_u64_load(
+            &scheduler_soak_worker_iterations[i]);
+        uint64_t worker_mask=__atomic_load_n(
+            &scheduler_soak_worker_cpu_masks[i],__ATOMIC_ACQUIRE);
+        total_iterations+=iterations;
+        if (iterations<minimum_iterations)
+            minimum_iterations=iterations;
+        worker_cpu_mask|=worker_mask;
+        if (completed==ZEROOS_STAGE1_SOAK_WORKERS &&
+            (!scheduler_soak_worker_task_ids[i] ||
+             task_lookup(scheduler_soak_worker_task_ids[i])!=0))
+            all_workers_reaped=0;
+    }
+
+    result->elapsed_ticks=elapsed;
+    result->total_iterations=total_iterations;
+    result->minimum_worker_iterations=minimum_iterations;
+    result->worker_cpu_mask=worker_cpu_mask;
+    result->completed_workers=completed;
+    result->failures=failures;
+
+    if (atomic_u64_load(&scheduler_soak_stop)!=0 &&
+        completed<ZEROOS_STAGE1_SOAK_WORKERS &&
+        now-scheduler_soak_stop_tick>ZEROOS_STAGE1_SOAK_DRAIN_TICKS)
+        return -1;
+    if (completed==ZEROOS_STAGE1_SOAK_WORKERS && !all_workers_reaped &&
+        now-scheduler_soak_stop_tick>ZEROOS_STAGE1_SOAK_DRAIN_TICKS)
+        return -1;
+    if (completed==ZEROOS_STAGE1_SOAK_WORKERS && all_workers_reaped)
+        return 1;
+    return 0;
+}
+
+#endif

@@ -1,6 +1,7 @@
 #ifndef ZEROOS_TASK_H
 #define ZEROOS_TASK_H
 #include "types.h"
+#include "fpu.h"
 
 #define ZEROOS_MAX_TASKS 48
 /* Four contiguous pages: storage call chains (VFS -> journal -> cache ->
@@ -85,6 +86,10 @@ struct task {
      * owned by the current-task slot of their CPU instead. */
     uint32_t runqueue_cpu;
     struct task *run_next;
+
+    /* Eagerly switched legacy x87/MMX/SSE state. This is task-owned rather
+     * than CPU-owned, so a runnable task can migrate after its state is saved. */
+    struct fpu_state fpu;
 
     /*
      * Active architectural interrupt frame while suspended by preemption.
