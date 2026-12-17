@@ -1105,3 +1105,40 @@ Open independent gates: main branch protection and required status checks; 600-s
 | Local clone/native run | DNS failure resolving `github.com` | BLOCKED; no local result claimed |
 
 Build #2215 log explicitly confirms the stable release ISO matches the boot-tested production ISO. Image is legacy BIOS El Torito live media, not a disk installer. Physical G560 and power-loss tests remain unverified.
+
+
+## 2026-12-15 — exact-main validation and GPT backup-array consistency candidate
+
+- Latest code-bearing main HEAD reviewed: `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c` (PR #73 merged). Main Build #2247 (run 49205272746) and follow-up Build #2248 (run 49205378654) completed successfully. Build #2248 completed native build, reproducible release gate, kernel verification, QEMU boot test, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO, production smoke, diagnostic retention and GitHub Release publication. Main Stage 1 #668 (run 49205272659) passed. Duplicate Stage 1 #669 (run 49205378652) was cancelled and is not counted as a failure or pass.
+- Build #2248 is the latest successful main release run observed. Its release artifacts were created; a stable ISO SHA-256 was not independently extracted in this review, so no new digest is recorded. QEMU results do not establish physical hardware or power-loss certification.
+- Current-main GPT review found a remaining mirror-consistency gap: when both GPT copies have valid headers, valid entry-array CRCs and the same Disk GUID, their partition-entry arrays were not compared. A CRC-valid but divergent backup array could therefore be reported as healthy. Candidate branch `fix/storage-gpt-copy-consistency-20261215` adds entry geometry and byte-for-byte array equality checks, a ramdisk regression that changes and re-seals only the backup array/header, a guest milestone and source-contract coverage. A valid primary remains usable while the inconsistent backup is reported as `GPT_ERR_ENTRY_ARRAY_MISMATCH`; backup recovery remains available when the primary is invalid.
+- Candidate code has not yet passed Build/QEMU/Stage 1. No runtime fix is claimed as accepted or merged. Require exact-head source regression, native x86-64 build, clean reproducible `make check`, QEMU boot milestones, SMP4/NX-off/failed-IPI/scheduler diagnostics, AHCI/NVMe persistence, production ISO/smoke and Stage 1 before merge.
+- Release blockers remain: 600-second/four-vCPU scheduler soak; physical Lenovo G560 and SATA/NVMe/NIC/USB/graphics matrix; physical interrupted-write/power-loss recovery; ACPI S5; standalone installer/recovery media; physical desktop input/display certification; branch protection/mandatory Build+Stage 1 checks (previously reported disabled; verify current settings). Stage 2 IPC lifecycle/concurrency and later browser/media/AI/compatibility remain open. Preserve all Stage 0–10 product requirements; no completion estimate increase for CI or documentation.
+
+
+## 2026-12-16 — GPT backup entry-array consistency candidate (PR #76)
+
+- Current `main` is `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`. Exact-main Build #2255 (run [49449520509](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520509)) and Stage 1 #676 (run [49449520516](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520516)) completed SUCCESS on 2026-12-15. These runs are the current verified main baseline; the earlier main release publication evidence is not silently carried forward as a new ISO digest.
+- Main remains unprotected (`protected=false`; required status checks disabled). Open physical/release gates remain: 600-second/four-vCPU scheduler soak; Lenovo G560 hardware/device matrix; physical interrupted-write/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop display/input; Stage 2 IPC pipe lifecycle/concurrency review; later browser/media/AI/compatibility.
+- PR #76 adds a GPT safety rule: when both GPT copies independently pass their CRC/entry validation, require the full primary and backup partition-entry arrays to match, otherwise report `GPT_ERR_ENTRY_ARRAY_MISMATCH` and keep the valid primary table usable. Runtime regression mutates only the backup array and recomputes its CRCs, proving this is not merely a CRC-damage test.
+- Exact PR head `9c75617` failed: Build #2265 source-contract step `tools/test_gpt_unique_guid.py` expected the error-name bound to be `GPT_ERR_DISK_GUID_MISMATCH`, although the new final enum is `GPT_ERR_ENTRY_ARRAY_MISMATCH`; Stage 1 #669 native build failed because `size_t` was used under the freestanding `-nostdinc` build. The diagnostics are directly visible in [Build #2265](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654195) and [Stage 1 #669](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654172).
+- Follow-up candidate correction removes the unnecessary `size_t` cast (the byte count is already `uint64_t`, matching the x86-64 size type) and updates the source-contract assertion to the actual last enum. This is a candidate change only until exact-head Build, Stage 1, QEMU/storage persistence and ISO gates pass.
+- No merge, release, physical hardware certification, or overall completion percentage increase is claimed. Preserve all Stage 0–10 product requirements; documentation and tests are not feature completion.
+
+
+## 2026-12-17 — PR #76 exact-head Build/QEMU/storage validation
+
+| Gate | Candidate head / run | Result |
+|---|---|---|
+| Source-contract regression suite | `917d471` / Build #2275 [49703961236](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49703961236) | PASS |
+| Native x86-64 build + reproducible release gate + kernel verification | Build #2275 | PASS |
+| QEMU boot test | Build #2275 | PASS (workflow step completed successfully) |
+| Scheduler panic-diagnostics fault certification | Build #2275 | PASS |
+| AHCI + NVMe two-boot persistence | Build #2275 | PASS |
+| Production ISO build + production boot smoke | Build #2275 | PASS |
+| Stage 1 native kernel + scheduler certification | #696 [49703961148](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49703961148) | PASS |
+| PR release publication | Build #2275 | SKIPPED by PR-event policy; no release claimed |
+
+Candidate head: `917d4719cd2007b6912195129ab927d718ddc960`. The code change validates complete primary/backup GPT entry-array equality after each copy's independent validation, and the regression reseals the modified backup CRCs before asserting mismatch handling and primary preservation. Initial failures on an earlier candidate (freestanding `size_t`, stale enum-bound source assertion) were corrected; this table refers only to the later exact head above.
+
+Main baseline remains `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`, with Build #2255 [49449520509](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520509) and Stage 1 #676 [49449520516](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520516) SUCCESS. PR #76 is not merged, so candidate evidence is not main/release evidence. Physical G560, physical power-loss recovery, 600-second scheduler soak, ACPI S5, standalone installer/recovery and physical desktop input/display remain unverified.

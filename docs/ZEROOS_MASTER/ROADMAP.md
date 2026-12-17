@@ -1,3 +1,8 @@
+## 2026-12-15 priority checkpoint
+
+- Immediate storage-integrity candidate: compare primary and backup GPT partition-entry arrays when both copies validate, in addition to Disk GUID and entry geometry. The candidate includes a CRC-resealed divergent-backup ramdisk regression and QEMU milestone; exact-head validation is pending. Do not mark complete before Build/QEMU/Stage 1 pass.
+- Next release gates: mandatory branch checks; 600-second/four-vCPU scheduler soak; physical G560/device matrix; interrupted-write/power-loss recovery; ACPI S5; installer/recovery media; physical desktop input/display. Preserve Stage 0–10 and all product requirements.
+
 # ZEROOS Execution Roadmap
 
 This file is the short execution bridge referenced by BLUEPRINT_VERIFICATION.md.
@@ -133,3 +138,21 @@ No Stage 0–10 requirement is removed or declared complete from documentation o
 - This is CI/QEMU and release evidence, not physical hardware validation. No implementation percentage increase.
 - Execution order unchanged: enforce required checks; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; interrupted-write/power-loss recovery; ACPI S5; installer/recovery; physical desktop display/input; Stage 2 pipe current-main regression and close/wakeup review; then browser/media/AI/compatibility.
 - Local code/test execution could not be performed because DNS could not resolve `github.com`. Do not mark a new runtime fix as implemented; retry from a network-enabled checkout and run targeted test, clean `make check`, QEMU and Stage 1 on the exact candidate.
+
+
+## 2026-12-16 — GPT backup entry-array consistency candidate (PR #76)
+
+- Current `main` is `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`. Exact-main Build #2255 (run [49449520509](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520509)) and Stage 1 #676 (run [49449520516](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449520516)) completed SUCCESS on 2026-12-15. These runs are the current verified main baseline; the earlier main release publication evidence is not silently carried forward as a new ISO digest.
+- Main remains unprotected (`protected=false`; required status checks disabled). Open physical/release gates remain: 600-second/four-vCPU scheduler soak; Lenovo G560 hardware/device matrix; physical interrupted-write/power-loss recovery; ACPI S5; standalone installer/recovery; physical desktop display/input; Stage 2 IPC pipe lifecycle/concurrency review; later browser/media/AI/compatibility.
+- PR #76 adds a GPT safety rule: when both GPT copies independently pass their CRC/entry validation, require the full primary and backup partition-entry arrays to match, otherwise report `GPT_ERR_ENTRY_ARRAY_MISMATCH` and keep the valid primary table usable. Runtime regression mutates only the backup array and recomputes its CRCs, proving this is not merely a CRC-damage test.
+- Exact PR head `9c75617` failed: Build #2265 source-contract step `tools/test_gpt_unique_guid.py` expected the error-name bound to be `GPT_ERR_DISK_GUID_MISMATCH`, although the new final enum is `GPT_ERR_ENTRY_ARRAY_MISMATCH`; Stage 1 #669 native build failed because `size_t` was used under the freestanding `-nostdinc` build. The diagnostics are directly visible in [Build #2265](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654195) and [Stage 1 #669](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654172).
+- Follow-up candidate correction removes the unnecessary `size_t` cast (the byte count is already `uint64_t`, matching the x86-64 size type) and updates the source-contract assertion to the actual last enum. This is a candidate change only until exact-head Build, Stage 1, QEMU/storage persistence and ISO gates pass.
+- No merge, release, physical hardware certification, or overall completion percentage increase is claimed. Preserve all Stage 0–10 product requirements; documentation and tests are not feature completion.
+
+
+## 2026-12-17 execution checkpoint — candidate validation passed
+
+- Main `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`: Build #2255 and Stage 1 #676 SUCCESS.
+- GPT backup-entry-array consistency candidate PR #76, exact head `917d4719cd2007b6912195129ab927d718ddc960`: Build #2275 and Stage 1 #696 SUCCESS. Build steps include native build, reproducible gate, kernel verification, QEMU boot test, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and production boot smoke. Candidate remains unmerged; PR release publication was skipped.
+- Next: review/merge PR #76 only under repository policy; then require fresh exact-main Build, Stage 1, QEMU/storage and stable-release digest verification. Enable branch protection/required checks. Continue 600-second/four-vCPU scheduler soak, physical G560/device matrix, interrupted-write/power-loss recovery, ACPI S5, installer/recovery and physical desktop certification; then Stage 2 IPC pipe lifecycle/concurrency. Browser/media/AI/compatibility remain later stages.
+- No hardware certification or overall completion percentage increase. Preserve all Stage 0–10 requirements.
