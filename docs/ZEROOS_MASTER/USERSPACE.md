@@ -249,11 +249,12 @@ is the kernel execution layer on top of it:
   starting at `ZEROOS_DYN_LOAD_BASE` (the ZEROOS user base, page aligned) and
   strictly below `ZEROOS_DYN_LIMIT` (the user stack page). The per-object bias
   is `cursor - load_min`, so a PIE with `load_min == 0` runs at the base;
-- mapping: pages are allocated zeroed and mapped through
-  `process_address_space_map_page` with the segment-derived permissions
-  (W^X is enforced; a writable+executable PT_LOAD is rejected); file bytes are
-  copied through `process_address_space_copy_to`. Every mapping made by a
-  failed load is unmapped again, so a rejected image never leaks address space;
+- mapping: pages are allocated zeroed, the file-backed slice is copied into
+  the new page through its kernel alias, and the page is then mapped through
+  `process_address_space_map_page` with the segment-derived permissions (W^X
+  is enforced; a writable+executable PT_LOAD is rejected). Every mapping made
+  by a failed load is unmapped again, so a rejected image never leaks address
+  space;
 - linking: the library is mapped after the executable, the library's own
   relocations are applied first, then the executable's. Eager binding only -
   no lazy PLT trap. Supported relocation types are `R_X86_64_RELATIVE`,

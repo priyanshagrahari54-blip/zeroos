@@ -18,9 +18,9 @@
  * Everything ELF-shaped (header/program-header validation, dynamic table
  * decoding, hash lookup, relocation arithmetic, layout) lives in
  * elf_dynamic.c and is host-tested. This file only performs the mechanics
- * that need a live kernel: allocate and map pages, copy the file-backed
- * bytes through the process address-space copy helper, write the planned
- * 8-byte relocation values, and unwind on failure.
+ * that need a live kernel: allocate pages, populate them from the image,
+ * map them with the segment permissions, write the planned 8-byte
+ * relocation values, and unwind on failure.
  */
 
 #define EDL_PAGE ZEROOS_DYN_PAGE_SIZE
@@ -74,6 +74,7 @@ static uint64_t edl_align_up(uint64_t value) {
  * layout it validated. Returns 0 or a negative ZEROOS_DYN_* code.
  */
 static int edl_map_object(struct process *process, const uint8_t *image,
+                          uint64_t image_size,
                           const struct zeroos_dyn_info *info, uint64_t bias) {
     const uint8_t *phdrs = image + info->phoff;
     uint32_t mapped_segments = 0;
@@ -109,15 +110,11 @@ static int edl_map_object(struct process *process, const uint8_t *image,
             void *physical = page_alloc_zero();
             if (!physical)
                 return -ZEROOS_DYN_ENOMEM;
-            if (process_address_space_map_page(process, target,
-                                               (uint64_t)physical,
-                                               page_flags) != 0) {
-                page_free(physical);
-                return -ZEROOS_DYN_ENOMEM;
-            }
-            page_free(physical); /* the mapping now owns the reference */
 
-            /* Copy the file-backed slice of this page. */
+            /* Populate the file-backed slice of this page before mapping it.
+             * The page is written through its kernel alias: copying through
+             * the user mapping would fail on an R-X page, and the final PTE
+             * flags are applied once when the page is mapped. */
             uint64_t file_begin = page > vaddr ? page : vaddr;
             uint64_t vaddr_end = vaddr + filesz;
             uint64_t file_end = page + EDL_PAGE;
@@ -126,11 +123,23 @@ static int edl_map_object(struct process *process, const uint8_t *image,
             if (file_end > file_begin) {
                 uint64_t source = offset + (file_begin - vaddr);
                 uint64_t length = file_end - file_begin;
-                if (process_address_space_copy_to(
-                        process, file_begin + bias, image + source,
-                        length) != 0)
+                if (source > image_size || length > image_size - source) {
+                    page_free(physical);
                     return -ZEROOS_DYN_EBADELF;
+                }
+                uint8_t *destination = (uint8_t *)physical +
+                                       (file_begin - page);
+                for (uint64_t i = 0; i < length; ++i)
+                    destination[i] = image[source + i];
             }
+
+            if (process_address_space_map_page(process, target,
+                                               (uint64_t)physical,
+                                               page_flags) != 0) {
+                page_free(physical);
+                return -ZEROOS_DYN_ENOMEM;
+            }
+            page_free(physical); /* the mapping now owns the reference */
         }
     }
     if (mapped_segments != info->segment_count)
@@ -258,12 +267,13 @@ int elf_dynload_apply(struct process *process, const void *main_image,
     if (rc != 0)
         return rc;
 
-    rc = edl_map_object(process, main_image, &main_info, biases[0]);
+    rc = edl_map_object(process, main_image, main_size, &main_info,
+                        biases[0]);
     if (rc != 0) {
         edl_unmap_object(process, &main_info, biases[0]);
         return rc;
     }
-    rc = edl_map_object(process, lib_image, &lib_info, biases[1]);
+    rc = edl_map_object(process, lib_image, lib_size, &lib_info, biases[1]);
     if (rc != 0) {
         edl_unmap_object(process, &main_info, biases[0]);
         edl_unmap_object(process, &lib_info, biases[1]);
