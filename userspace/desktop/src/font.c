@@ -132,3 +132,17 @@ void zd_icon_draw(struct zd_bitmap *bm, int32_t cx, int32_t cy,
     glyph_blit(bm, a, g, cx - (int32_t)g->w / 2, cy - (int32_t)g->h / 2,
                xrgb);
 }
+
+void zd_brand_draw(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                   int32_t size, enum zd_brand_icon icon, uint32_t xrgb) {
+    const struct zd_font_atlas *a =
+        size >= 20 ? &zd_font_brands22 : &zd_font_brands16;
+    const struct zd_font_glyph *g;
+    if (!bm || !bm->pixels || icon < 0 || (int)icon >= a->nglyphs)
+        return;
+    g = &a->glyphs[(int)icon];
+    if (!g->w || !g->h)
+        return;
+    glyph_blit(bm, a, g, cx - (int32_t)g->w / 2, cy - (int32_t)g->h / 2,
+               xrgb);
+}

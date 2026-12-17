@@ -28,8 +28,11 @@ extern const struct zd_font_atlas zd_font_reg11;
 extern const struct zd_font_atlas zd_font_reg14;
 extern const struct zd_font_atlas zd_font_bold16;
 extern const struct zd_font_atlas zd_font_bold28;
+extern const struct zd_font_atlas zd_font_digits72;
 extern const struct zd_font_atlas zd_font_icons16;
 extern const struct zd_font_atlas zd_font_icons22;
+extern const struct zd_font_atlas zd_font_brands16;
+extern const struct zd_font_atlas zd_font_brands22;
 
 /* Renderer (userspace/desktop/src/font.c). */
 const struct zd_font_glyph *zd_font_glyph(
@@ -41,5 +44,33 @@ void zd_font_draw(struct zd_bitmap *bm, int32_t x, int32_t y,
 void zd_font_draw_c(struct zd_bitmap *bm, int32_t x, int32_t y,
                     const char *s, uint32_t xrgb,
                     const struct zd_font_atlas *a);
+
+/* Brand glyphs (fa-brands), index = order in tools/build_font_atlas.py. */
+enum zd_brand_icon {
+    ZD_BRAND_CHROME = 0,
+    ZD_BRAND_DISCORD = 1,
+    ZD_BRAND_SPOTIFY = 2,
+    ZD_BRAND_FIGMA = 3,
+    ZD_BRAND_SLACK = 4,
+    ZD_BRAND_GOOGLE_DRIVE = 5,
+    ZD_BRAND_YOUTUBE = 6,
+    ZD_BRAND_TELEGRAM = 7,
+    ZD_BRAND_WHATSAPP = 8,
+    ZD_BRAND_GITHUB = 9,
+    ZD_BRAND_DROPBOX = 10,
+    ZD_BRAND_FIREFOX = 11,
+    ZD_BRAND_APPLE = 12,
+    ZD_BRAND_WINDOWS = 13,
+    ZD_BRAND_ANDROID = 14,
+    ZD_BRAND_LINUX = 15,
+    ZD_BRAND_DRIBBBLE = 16,
+    ZD_BRAND_INSTAGRAM = 17,
+    ZD_BRAND_TWITTER = 18,
+    ZD_BRAND_STEAM = 19,
+    ZD_BRAND_COUNT
+};
+void zd_brand_draw(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                   int32_t size, enum zd_brand_icon icon,
+                   uint32_t xrgb);
 
 #endif /* ZEROOS_DESKTOP_FONT_ATLAS_H */

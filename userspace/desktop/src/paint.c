@@ -490,14 +490,14 @@ void zd_paint_sparkline(struct zd_bitmap *bm, struct zd_rect r,
         return;
     for (x = 0; x < r.w; ++x) {
         uint32_t n = (seed + (uint32_t)x * 37u + ((uint32_t)x >> 2) * 11u);
-        int32_t amp = (int32_t)((n * 2654435761u >> 24) & 15u) - 7;
+        int32_t amp = (int32_t)((n * 2654435761u >> 26) & 7u) - 3;
         int32_t y = r.y + r.h / 2 + amp * r.h / 16;
         if (y < r.y)
             y = r.y;
         if (y > r.y + r.h - 1)
             y = r.y + r.h - 1;
         if (x > 0)
-            zd_draw_stroke_line(bm, r.x + x - 1, prev_y, r.x + x, y, 2,
+            zd_draw_stroke_line(bm, r.x + x - 1, prev_y, r.x + x, y, 3,
                                 color);
         prev_y = y;
     }
@@ -515,9 +515,8 @@ void zd_paint_widget_weather(struct zd_bitmap *bm, struct zd_rect r,
     zd_paint_card(bm, r, t);
     zd_font_draw(bm, r.x + 18, r.y + 16, "Lucknow", t->text_secondary,
                  &zd_font_reg11);
-    zd_icon_draw(bm, r.x + 34, r.y + 62, 30, ZD_ICON_CLOUD_SUN,
-                 ZD_COLOR_SKY);
-    zd_font_draw(bm, r.x + 58, r.y + 40, "18°", t->text_primary,
+    zd_paint_sun_cloud(bm, r.x + r.w - 52, r.y + 56, 64);
+    zd_font_draw(bm, r.x + 18, r.y + 38, "18°", t->text_primary,
                  &zd_font_bold28);
     zd_font_draw(bm, r.x + 18, r.y + 88, "Partly cloudy", t->text_primary,
                  &zd_font_reg14);
@@ -695,10 +694,16 @@ void zd_paint_window_files(struct zd_bitmap *bm, struct zd_rect r,
         int32_t ry = r.y + 110 + i * 34;
         if (ry + 28 > r.y + r.h - 6)
             break;  /* window too short for more rows */
-        zd_draw_gradient_round_rect(bm,
-            (struct zd_rect){ lx, ry, 26, 26 }, 8, files[i].bg,
-            zd_color_lerp(files[i].bg, 0xFFFFFF, 70), 1, 255);
-        zd_icon_draw(bm, lx + 13, ry + 13, 13, files[i].icon, ZD_COLOR_WHITE);
+        if (files[i].icon == ZD_ICON_FOLDER)
+            zd_draw_folder3d(bm, (struct zd_rect){ lx, ry, 28, 25 },
+                             files[i].bg);
+        else {
+            zd_draw_gradient_round_rect(bm,
+                (struct zd_rect){ lx, ry, 26, 26 }, 8, files[i].bg,
+                zd_color_lerp(files[i].bg, 0xFFFFFF, 70), 1, 255);
+            zd_icon_draw(bm, lx + 13, ry + 13, 13, files[i].icon,
+                         ZD_COLOR_WHITE);
+        }
         zd_font_draw(bm, lx + 38, ry + 2, files[i].name, light->text_primary,
                      &zd_font_reg14);
         if (r.w > 340) {
@@ -707,6 +712,199 @@ void zd_paint_window_files(struct zd_bitmap *bm, struct zd_rect r,
             int32_t tw = zd_font_width(&zd_font_reg11, files[i].size);
             zd_font_draw(bm, r.x + r.w - 18 - tw, ry + 2, files[i].size,
                          light->text_muted, &zd_font_reg11);
+        }
+    }
+}
+
+/* ================= premium primitives (mockup-grade) ================= */
+
+
+/* ================= premium primitives (mockup-grade) ================= */
+
+/* angle: 256 units per turn, sin/cos in -256..256 */
+static const int16_t qsin_tab[65] = {
+    0, 6, 13, 19, 25, 31, 38, 44,
+    50, 56, 62, 68, 74, 80, 86, 92,
+    98, 104, 109, 115, 121, 126, 132, 137,
+    142, 147, 152, 157, 162, 167, 172, 177,
+    181, 185, 190, 194, 198, 202, 206, 209,
+    213, 216, 220, 223, 226, 229, 231, 234,
+    237, 239, 241, 243, 245, 247, 248, 250,
+    251, 252, 253, 254, 255, 255, 256, 256,
+    256,
+};
+
+static int32_t zsin256(int32_t t) {
+    t &= 255;
+    if (t <= 64)
+        return qsin_tab[t];
+    if (t <= 128)
+        return qsin_tab[128 - t];
+    if (t <= 192)
+        return -qsin_tab[t - 128];
+    return -qsin_tab[256 - t];
+}
+
+static int32_t zcos256(int32_t t) {
+    return zsin256(t + 64);
+}
+
+/* Glossy app tile: vertical gradient + inner top gloss + soft rim. */
+void zd_paint_app_tile(struct zd_bitmap *bm, struct zd_rect r,
+                       uint32_t top, uint32_t bottom) {
+    if (!bm)
+        return;
+    if (r.w < 4 || r.h < 4)
+        return;
+    zd_draw_soft_shadow(bm, r, 6, 2, 36);
+    zd_draw_gradient_round_rect(bm, r, r.w / 4 > 4 ? r.w / 4 : 4,
+                                top, bottom, 1, 255);
+    /* gloss band */
+    zd_draw_blend_round_rect(bm,
+        (struct zd_rect){ r.x + 1, r.y + 1, r.w - 2, r.h / 2 },
+        r.w / 4 > 4 ? r.w / 4 : 4, ZD_COLOR_WHITE, 42);
+    /* bottom rim shade */
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + 2, r.y + r.h - 3, r.w - 4, 2 },
+        ZD_COLOR_WHITE, 18);
+}
+
+void zd_paint_app_tile_icon(struct zd_bitmap *bm, struct zd_rect r,
+                            uint32_t top, uint32_t bottom,
+                            enum zd_draw_icon icon) {
+    zd_paint_app_tile(bm, r, top, bottom);
+    zd_icon_draw(bm, r.x + r.w / 2, r.y + r.h / 2, r.w * 5 / 8, icon,
+                 ZD_COLOR_WHITE);
+}
+
+void zd_paint_app_tile_brand(struct zd_bitmap *bm, struct zd_rect r,
+                             uint32_t top, uint32_t bottom,
+                             enum zd_brand_icon icon, uint32_t fg) {
+    zd_paint_app_tile(bm, r, top, bottom);
+    zd_brand_draw(bm, r.x + r.w / 2, r.y + r.h / 2, r.w * 5 / 8, icon, fg);
+}
+
+/* 3D folder icon (mockup Files style): tab + back + front flap. */
+void zd_draw_folder3d(struct zd_bitmap *bm, struct zd_rect r,
+                      uint32_t base) {
+    uint32_t dark = zd_color_lerp(base, 0x000000, 45);
+    uint32_t light = zd_color_lerp(base, 0xFFFFFF, 85);
+    int32_t tab_w = r.w * 44 / 100;
+    int32_t tab_h = r.h * 18 / 100;
+    int32_t front_y = r.y + r.h * 26 / 100;
+    if (r.w < 8 || r.h < 8)
+        return;
+    zd_draw_soft_shadow(bm, r, 6, 2, 42);
+    /* back panel + tab */
+    zd_draw_fill_round_rect(bm, (struct zd_rect){ r.x, r.y + tab_h,
+        r.w, r.h - tab_h }, 4, dark);
+    zd_draw_fill_round_rect(bm, (struct zd_rect){ r.x, r.y,
+        tab_w, tab_h * 2 }, 4, dark);
+    /* front flap with vertical gradient */
+    zd_draw_gradient_round_rect(bm,
+        (struct zd_rect){ r.x, front_y, r.w, r.y + r.h - front_y },
+        4, light, base, 1, 255);
+    /* top fold highlight */
+    zd_draw_blend_rect(bm,
+        (struct zd_rect){ r.x + 2, front_y + 1, r.w - 4, 2 },
+        ZD_COLOR_WHITE, 70);
+}
+
+/* Progress ring: track + colored arc (pct256 = 0..255). */
+void zd_paint_ring(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                   int32_t radius, int32_t thick, int32_t pct256,
+                   uint32_t color, uint32_t track) {
+    int32_t i, steps;
+    if (!bm || radius <= 0)
+        return;
+    if (pct256 < 0)
+        pct256 = 0;
+    if (pct256 > 255)
+        pct256 = 255;
+    steps = radius * 4;
+    if (steps < 32)
+        steps = 32;
+    for (i = 0; i < steps; ++i) {
+        int32_t a = 256 * i / steps;
+        int32_t x = cx + zcos256(a) * radius / 256;
+        int32_t y = cy + zsin256(a) * radius / 256;
+        int32_t colored = 256 * i < 256 * pct256 * steps / 255;
+        /* keep the arc solid: draw track only where the colored arc is not */
+        if (colored || i * 256 >= pct256 * steps)
+            zd_draw_fill_circle(bm, x, y, (thick - 1) / 2,
+                                colored ? color : track);
+    }
+}
+
+/* Weather illustration: sun with rays behind a soft cloud. */
+void zd_paint_sun_cloud(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                        int32_t size) {
+    uint32_t gold = ZD_XRGB(0xFD, 0xE0, 0x47);
+    uint32_t gold2 = ZD_XRGB(0xFB, 0xBF, 0x24);
+    uint32_t cloud = ZD_XRGB(0xF8, 0xFA, 0xFC);
+    uint32_t cloud_sh = ZD_XRGB(0xC7, 0xD2, 0xFE);
+    int32_t sun_r = size * 32 / 100;
+    int32_t sun_x = cx - size * 18 / 100;
+    int32_t sun_y = cy - size * 18 / 100;
+    int32_t i;
+    if (!bm || size < 12)
+        return;
+    /* rays */
+    for (i = 0; i < 8; ++i) {
+        int32_t x0 = sun_x + zcos256(i * 32) * (sun_r + 2) / 256;
+        int32_t y0 = sun_y + zsin256(i * 32) * (sun_r + 2) / 256;
+        int32_t x1 = sun_x + zcos256(i * 32) * (sun_r + size * 14 / 100) / 256;
+        int32_t y1 = sun_y + zsin256(i * 32) * (sun_r + size * 14 / 100) / 256;
+        zd_draw_stroke_line(bm, x0, y0, x1, y1, 3, gold2);
+    }
+    zd_draw_fill_circle(bm, sun_x, sun_y, sun_r, gold);
+    zd_draw_fill_circle(bm, sun_x - sun_r / 4, sun_y - sun_r / 4,
+                        sun_r / 2, ZD_XRGB(0xFE, 0xF3, 0xC7));
+    /* cloud: shadow base + body + bumps */
+    zd_draw_fill_pill(bm,
+        (struct zd_rect){ cx - size * 40 / 100, cy + size * 10 / 100,
+                          size * 72 / 100, size * 30 / 100 }, cloud_sh);
+    zd_draw_fill_pill(bm,
+        (struct zd_rect){ cx - size * 42 / 100, cy + size * 4 / 100,
+                          size * 72 / 100, size * 28 / 100 }, cloud);
+    zd_draw_fill_circle(bm, cx - size * 12 / 100, cy + size * 2 / 100,
+                        size * 18 / 100, cloud);
+    zd_draw_fill_circle(bm, cx + size * 12 / 100, cy + size * 8 / 100,
+                        size * 13 / 100, cloud);
+}
+
+/* Flowing hero waves (browser hero art): stacked soft sine bands. */
+void zd_paint_hero_waves(struct zd_bitmap *bm, struct zd_rect r,
+                         uint32_t c1, uint32_t c2, uint32_t c3) {
+    struct zd_rect bb;
+    int32_t x, y, b;
+    if (!bm || r.w < 4 || r.h < 4)
+        return;
+    bb = zd_draw_active_bounds(bm);
+    /* base gradient fill */
+    for (y = 0; y < r.h; ++y)
+        zd_draw_blend_rect(bm, (struct zd_rect){ r.x, r.y + y, r.w, 1 },
+            zd_color_lerp(c1, c2, (uint8_t)(y * 255 / (r.h > 1 ? r.h - 1 : 1))),
+            255);
+    /* three flowing bands with soft edges */
+    for (b = 0; b < 3; ++b) {
+        uint32_t col = b == 0 ? c2 : (b == 1 ? c3 : c1);
+        int32_t amp = r.h * (10 + b * 4) / 100;
+        int32_t base_y = r.h * (28 + b * 24) / 100;
+        for (x = r.x; x < r.x + r.w; ++x) {
+            int32_t wave = zsin256(((x - r.x) * 96 / r.w) + b * 60) * amp / 256;
+            int32_t wy = r.y + base_y + wave;
+            if (x < bb.x || x >= bb.x + bb.w)
+                continue;
+            for (y = wy; y < r.y + r.h; ++y) {
+                int32_t d = y - wy;
+                int32_t a = d < 12 ? 255 - d * 14 : 168;
+                uint32_t *row;
+                if (y < bb.y || y >= bb.y + bb.h)
+                    continue;
+                row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
+                row[x] = zd_color_blend(row[x], col, (uint8_t)a);
+            }
         }
     }
 }

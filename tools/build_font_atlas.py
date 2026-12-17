@@ -34,13 +34,23 @@ EXTRA = [0xB0, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026,
          0x2190, 0x2191, 0x2192, 0x2193]
 CODEPOINTS = list(range(0x20, 0x7F)) + EXTRA
 
-# (name, ttf file, px size)
+# (name, ttf file, px size, optional charset string)
 TEXT_ATLASES = [
-    ("reg11",  "DejaVuSans.ttf",      11),
-    ("reg14",  "DejaVuSans.ttf",      14),
-    ("bold16", "DejaVuSans-Bold.ttf", 16),
-    ("bold28", "DejaVuSans-Bold.ttf", 28),
+    ("reg11",  "DejaVuSans.ttf",      11, None),
+    ("reg14",  "DejaVuSans.ttf",      14, None),
+    ("bold16", "DejaVuSans-Bold.ttf", 16, None),
+    ("bold28", "DejaVuSans-Bold.ttf", 28, None),
+    ("digits72", "DejaVuSans.ttf",    72, "0123456789: "),
 ]
+
+# Brand icons (fa-brands-400.ttf): app launcher identities.
+BRANDS = [
+    "chrome", "discord", "spotify", "figma", "slack", "google-drive",
+    "youtube", "telegram", "whatsapp", "github", "dropbox", "firefox",
+    "apple", "windows", "android", "linux", "dribbble", "instagram",
+    "twitter", "steam",
+]
+BRAND_SIZES = [("brands16", 16), ("brands22", 22)]
 
 # Icon names -> (draw.h enum name, FA name candidates)
 ICONS = [
@@ -83,20 +93,21 @@ def rasterize(font, ch):
     return data, w, h, offset[0], offset[1], max(adv, 1)
 
 
-def build_text_atlas(name, ttf, px):
+def build_text_atlas(name, ttf, px, charset=None):
+    cps = [ord(c) for c in charset] if charset else CODEPOINTS
     font = ImageFont.truetype(os.path.join(FONTS, ttf), px)
     ascent, descent = font.getmetrics()
     alphas = []
     glyphs = []
     offset = 0
-    for cp in CODEPOINTS:
+    for cp in cps:
         data, w, h, bx, ty, adv = rasterize(font, chr(cp))
         alphas.append(data)
         glyphs.append((offset, w, h, adv, bx, ty))
         offset += len(data)
     return {
         "name": name, "px": px, "ascent": ascent, "descent": descent,
-        "alpha": b"".join(alphas), "glyphs": glyphs, "cps": CODEPOINTS,
+        "alpha": b"".join(alphas), "glyphs": glyphs, "cps": cps,
     }
 
 
@@ -115,6 +126,29 @@ def parse_fa_icons(path):
                 out[name] = int(m.group(1), 16)
                 name = None
     return out
+
+
+def build_brand_atlas(name, px, yml_map, fa_path):
+    font = ImageFont.truetype(fa_path, px)
+    ascent, descent = font.getmetrics()
+    alphas = []
+    glyphs = []
+    offset = 0
+    resolved = []
+    for cand in BRANDS:
+        if cand not in yml_map:
+            raise SystemExit("no FA brand glyph for %s" % cand)
+        cp = yml_map[cand]
+        data, w, h, bx, ty, adv = rasterize(font, chr(cp))
+        alphas.append(data)
+        glyphs.append((offset, w, h, adv, bx, ty))
+        offset += len(data)
+        resolved.append((cand, "%04x" % cp))
+    return {
+        "name": name, "px": px, "ascent": ascent, "descent": descent,
+        "alpha": b"".join(alphas), "glyphs": glyphs,
+        "cps": [0] * len(glyphs), "resolved": resolved,
+    }
 
 
 def build_icon_atlas(name, px, yml_map, fa_font_path):
@@ -163,8 +197,8 @@ def c_bytes(data, name):
 
 def main():
     atlases = []
-    for name, ttf, px in TEXT_ATLASES:
-        atlases.append(build_text_atlas(name, ttf, px))
+    for name, ttf, px, cs in TEXT_ATLASES:
+        atlases.append(build_text_atlas(name, ttf, px, cs))
         print("text atlas %-7s %-18s px=%d bytes=%d"
               % (name, ttf, px, len(atlases[-1]["alpha"])))
 
@@ -176,6 +210,12 @@ def main():
         print("icon atlas %-7s px=%d bytes=%d" % (name, px, len(a["alpha"])))
     for enum_name, used, cp in atlases[-1]["resolved"]:
         print("    %-20s %-22s U+%s" % (enum_name, used, cp))
+
+    brand_path = os.path.join(FONTS, "fa-brands-400.ttf")
+    for name, px in BRAND_SIZES:
+        a = build_brand_atlas(name, px, yml_map, brand_path)
+        atlases.append(a)
+        print("brand atlas %-7s px=%d bytes=%d" % (name, px, len(a["alpha"])))
 
     # ---------------- header ----------------
     h = []
@@ -218,6 +258,16 @@ def main():
     h.append("void zd_font_draw_c(struct zd_bitmap *bm, int32_t x, int32_t y,")
     h.append("                    const char *s, uint32_t xrgb,")
     h.append("                    const struct zd_font_atlas *a);")
+    h.append("")
+    h.append("/* Brand glyphs (fa-brands), index = order in tools/build_font_atlas.py. */")
+    h.append("enum zd_brand_icon {")
+    for i, b in enumerate(BRANDS):
+        h.append("    ZD_BRAND_%s = %d," % (b.upper().replace("-", "_"), i))
+    h.append("    ZD_BRAND_COUNT")
+    h.append("};")
+    h.append("void zd_brand_draw(struct zd_bitmap *bm, int32_t cx, int32_t cy,")
+    h.append("                   int32_t size, enum zd_brand_icon icon,")
+    h.append("                   uint32_t xrgb);")
     h.append("")
     h.append("#endif /* ZEROOS_DESKTOP_FONT_ATLAS_H */")
     with open(OUT_H, "w") as f:

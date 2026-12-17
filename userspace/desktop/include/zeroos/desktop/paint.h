@@ -8,6 +8,7 @@
 #define ZEROOS_DESKTOP_PAINT_H
 
 #include <zeroos/desktop/draw.h>
+#include <zeroos/desktop/font_atlas.h>
 #include <zeroos/desktop/theme.h>
 
 /* Flowing gradient wallpaper (light scheme vivid; dark scheme dimmed). */
@@ -85,5 +86,24 @@ void zd_paint_window_terminal(struct zd_bitmap *bm, struct zd_rect r,
                               const struct zd_theme *t);
 void zd_paint_window_files(struct zd_bitmap *bm, struct zd_rect r,
                            const struct zd_theme *t);
+
+/* Premium primitives (mockup-grade visuals). */
+void zd_paint_app_tile(struct zd_bitmap *bm, struct zd_rect r,
+                       uint32_t top, uint32_t bottom);
+void zd_paint_app_tile_icon(struct zd_bitmap *bm, struct zd_rect r,
+                            uint32_t top, uint32_t bottom,
+                            enum zd_draw_icon icon);
+void zd_paint_app_tile_brand(struct zd_bitmap *bm, struct zd_rect r,
+                             uint32_t top, uint32_t bottom,
+                             enum zd_brand_icon icon, uint32_t fg);
+void zd_draw_folder3d(struct zd_bitmap *bm, struct zd_rect r,
+                      uint32_t base);
+void zd_paint_ring(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                   int32_t radius, int32_t thick, int32_t pct256,
+                   uint32_t color, uint32_t track);
+void zd_paint_sun_cloud(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                        int32_t size);
+void zd_paint_hero_waves(struct zd_bitmap *bm, struct zd_rect r,
+                         uint32_t c1, uint32_t c2, uint32_t c3);
 
 #endif /* ZEROOS_DESKTOP_PAINT_H */
