@@ -514,7 +514,7 @@ static void screen_control_center(const char *dir) {
             enum zd_draw_icon icon;
             uint32_t bg, ac;
         } notes[2] = {
-            { "Aether Mail", "Project Horizon Update",
+            { "Aether", "Mail",
               "The latest build includes performance fixes.", "2m ago",
               "View message", ZD_ICON_ENVELOPE,
               ZD_COLOR_ELECTRIC_BLUE, 0xFFDBEAFE },
@@ -522,7 +522,7 @@ static void screen_control_center(const char *dir) {
               "Daily stand-up in 15 minutes.", "15m ago",
               "Join meeting", ZD_ICON_CALENDAR, ZD_COLOR_MINT, 0xFFCCFBF1 },
         };
-        int32_t ny = panel.y + 552;
+        int32_t ny = panel.y + 542;
         dtext(&bm, panel.x + 16, ny, "Notifications  3", t.text_primary, 1);
         dtext(&bm, panel.x + panel.w - 80, ny, "Clear all",
               t.text_secondary, 1);
@@ -536,8 +536,10 @@ static void screen_control_center(const char *dir) {
                 notes[i].bg);
             zd_icon_draw(&bm, panel.x + 43, ry + 28, 15, notes[i].icon,
                          ZD_COLOR_WHITE);
-            dtext(&bm, panel.x + 68, ry + 8, notes[i].app, t.text_primary, 1);
-            dtext(&bm, panel.x + 68, ry + 26, notes[i].body, t.text_muted, 1);
+            dtext(&bm, panel.x + 68, ry + 7, notes[i].app, t.text_primary, 1);
+            dtext(&bm, panel.x + 68 + 62, ry + 7, notes[i].title,
+                  t.text_muted, 1);
+            dtext(&bm, panel.x + 68, ry + 27, notes[i].body, t.text_muted, 1);
             dtext(&bm, panel.x + panel.w - 78, ry + 8, notes[i].time,
                   t.text_muted, 1);
             zd_paint_chip(&bm,
@@ -1341,9 +1343,9 @@ static void screen_browser(const char *dir) {
                 "Aura Pro X1 Headphones"
             };
             static const char *bodies[3] = {
-                "Simplicity, focus, human-centered design.",
-                "Natural, expressive motion with purpose.",
-                "Immersive sound. Adaptive noise cancel."
+                "Simplicity, focus, human design.",
+                "Natural motion with purpose.",
+                "Immersive sound. Noise cancel."
             };
             static const char *meta[3] = {
                 "nova.design . 6 min read", "yutu.be . 12:45", "auradesign.io . $349"
@@ -2037,8 +2039,8 @@ static void screen_music_capsule(const char *dir) {
 
     zd_paint_bar(&bm, W, &t, "10:24");
     /* UX: notification actions tooltip + cursor */
-    ux_tooltip(&bm, 940, 388, "Swipe rows for actions");
-    cursor_arrow(&bm, 948, 412, t.accent);
+    ux_tooltip(&bm, 1040, 640, "Swipe rows for actions");
+    cursor_arrow(&bm, 1046, 600, t.accent);
     snprintf(path, sizeof(path), "%s/14-music-capsule.ppm", dir);
     write_ppm(path, &bm);
     free(bm.pixels);
