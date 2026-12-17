@@ -94,6 +94,18 @@ static void kernel_panic(const char *message) {
     serial_write_public("ZEROOS PANIC: ");
     serial_write_public(message);
     serial_write_public("\n");
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    /* Fail the soak guest immediately instead of consuming its 900-second
+     * supervisor budget after a certification panic. boot_test.sh attaches
+     * isa-debug-exit and treats this as an unexpected, fail-closed exit. */
+    {
+        uint32_t qemu_failure_code=0x11U;
+        __asm__ volatile ("outl %0, %1"
+                          :
+                          : "a"(qemu_failure_code),
+                            "Nd"((uint16_t)0x00f4U));
+    }
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
 

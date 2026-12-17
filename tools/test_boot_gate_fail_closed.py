@@ -155,6 +155,15 @@ sys.exit(0)
                 self.assertNotIn(": FAIL -", result.stdout)
                 self.assertNotIn("boot_test: PASS", result.stdout)
 
+    def test_boot_runner_attaches_debug_exit_for_fail_fast_certification_panics(self):
+        script = BOOT_TEST.read_text(encoding="utf-8")
+        self.assertIn("isa-debug-exit,iobase=0xf4,iosize=0x04", script)
+        kernel = (ROOT / "kernel/kernel.c").read_text(encoding="utf-8")
+        panic = kernel.split("static void kernel_panic(", 1)[1].split("static void memory_self_test", 1)[0]
+        self.assertIn("#ifdef ZEROOS_TEST_SCHEDULER_SOAK", panic)
+        self.assertIn("qemu_failure_code=0x11U", panic)
+        self.assertIn('"outl %0, %1"', panic)
+
     def test_boot_gate_checks_timeout_supervisor_before_accepting_milestones(self):
         script = BOOT_TEST.read_text(encoding="utf-8")
         self.assertIn("timeout --verbose --kill-after=5s", script)

@@ -18,9 +18,11 @@ ITERATIONS = 10_000
 def _valid_log(smp: int = 2) -> str:
     return f"""ZEROOS: scheduler certification passed.
 ZEROOS: per-CPU scheduler ownership verified.
-ZEROOS: H4 scheduler race stress started vcpus={smp} attempts_per_class=10000 schedule=early-wake,timeout,deadline-edge.
+ZEROOS: H4 scheduler race stress started vcpus={smp} attempts_per_class=10000 schedule=early-wake,timeout,deadline-edge,timer-wrap,concurrent-wake.
 ZEROOS: H4 remote wait prepare/commit race complete attempts=10000 woken=10000 committed=10000 duplicate_rejects=10000 terminal=10000 failures=0.
 ZEROOS: H4 timed sleep timeout/wake/cancel complete attempts=10000 early_wakes=3334 forced_timeouts=3333 edge_attempts=3333 edge_wakes=2000 edge_timeouts=1333 wake_wins=5334 timeout_wins=4666 terminal=10000 duplicate_rejects=10000 failures=0.
+ZEROOS: H4 timed-sleep timer wrap complete start_tick=18446744073709550615 deadline_tick=999 observed_tick=1000 delay_ticks=2000 wrapped=1 expired=1 task_reaped=1 failures=0.
+ZEROOS: H4 concurrent task_wake callers complete attempts=1000 bsp_wins=1000 ap_wins=0 rejected=1000 contended=1000 failures=0.
 ZEROOS: H4 child exit/wait/reap complete attempts=10000 prepared=10000 exits=10000 wakeups=10000 reaped=10000 failures=0.
 ZEROOS: H4 process/thread/task reuse complete attempts=10000 pid_slot_reused=10000 tid_slot_reused=10000 task_slot_reused=10000 stale_ids=10000 task_reaped=10000 failures=0.
 ZEROOS: H4 scheduler race certification PASSED vcpus={smp} iterations_per_class=10000 failures=0.
@@ -44,6 +46,25 @@ class SchedulerRaceLogTests(unittest.TestCase):
 
     def test_rejects_missing_edge_winner_counter(self) -> None:
         text = _valid_log().replace(" edge_wakes=2000", "")
+        with self.assertRaises(RaceLogError):
+            validate_h4_log(text, 2)
+
+    def test_rejects_timer_deadline_that_did_not_wrap(self) -> None:
+        text = _valid_log().replace("deadline_tick=999", "deadline_tick=18446744073709550615")
+        with self.assertRaises(RaceLogError):
+            validate_h4_log(text, 2)
+
+    def test_rejects_missing_concurrent_wake_evidence(self) -> None:
+        text = _valid_log().replace(
+            "ZEROOS: H4 concurrent task_wake callers complete attempts=1000 "
+            "bsp_wins=1000 ap_wins=0 rejected=1000 contended=1000 failures=0.\n",
+            "",
+        )
+        with self.assertRaises(RaceLogError):
+            validate_h4_log(text, 2)
+
+    def test_rejects_unexpected_concurrent_wake_winner_split(self) -> None:
+        text = _valid_log().replace("bsp_wins=1000 ap_wins=0", "bsp_wins=999 ap_wins=1")
         with self.assertRaises(RaceLogError):
             validate_h4_log(text, 2)
 
@@ -79,6 +100,12 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
         self.assertIn("#error \"ZEROOS_TEST_SCHEDULER_RACE_STRESS requires ZEROOS_BOOT_CERTIFICATION\"", source)
         self.assertIn("#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS", header)
         self.assertIn("#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS", kernel)
+        task = (ROOT / "kernel/task.c").read_text(encoding="utf-8")
+        task_header = (ROOT / "kernel/task.h").read_text(encoding="utf-8")
+        timer = (ROOT / "kernel/timer.c").read_text(encoding="utf-8")
+        timer_header = (ROOT / "kernel/timer.h").read_text(encoding="utf-8")
+        for source in (task, task_header, timer, timer_header):
+            self.assertIn("#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS", source)
         self.assertIn("scheduler_race_stress_run()!=0", kernel)
 
     def test_guest_drives_production_race_and_lifecycle_apis(self) -> None:
@@ -88,7 +115,8 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
             "task_sleep_until(", "task_wake(", "process_child_wait_prepare(",
             "process_child_reap_claim(", "thread_reap(", "process_reap(",
             "process_create(", "thread_create_kernel(", "task_lookup(",
-            "process_lookup(", "thread_lookup(",
+            "process_lookup(", "thread_lookup(", "timer_test_set_ticks(",
+            "task_test_concurrent_wake_arm(",
         ):
             with self.subTest(api=api):
                 self.assertIn(api, source)
@@ -96,6 +124,11 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
         self.assertIn("scheduler_race_qemu_exit_failure", source)
         self.assertIn("worker's post-commit self-check is authoritative", source)
         self.assertIn("ZEROOS: H4 precondition diagnostics cpu=", source)
+        self.assertIn("timer_test_set_ticks(~0ULL-ZEROOS_RACE_TIMER_WRAP_START_MARGIN)", source)
+        self.assertIn("task_test_concurrent_wake_arm(", source)
+        self.assertIn("owner_locked_sequence", source)
+        self.assertIn("bsp_wins!=ZEROOS_RACE_CONCURRENT_WAKE_ITERATIONS || ap_wins!=0", source)
+        self.assertIn("spin_try_lock(&task_lock)", task_text())
 
     def test_make_target_is_isolated_and_retains_a_separate_build(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
@@ -123,6 +156,10 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
 
 def header_text() -> str:
     return (ROOT / "kernel/scheduler_race_stress.h").read_text(encoding="utf-8")
+
+
+def task_text() -> str:
+    return (ROOT / "kernel/task.c").read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -9,11 +9,15 @@ from pathlib import Path
 from typing import Any
 
 ITERATIONS = 10_000
+CONCURRENT_WAKE_ITERATIONS = 1_000
+UINT64_MASK = (1 << 64) - 1
 
 MARKERS = {
     "start": "ZEROOS: H4 scheduler race stress started ",
     "wait": "ZEROOS: H4 remote wait prepare/commit race complete ",
     "sleep": "ZEROOS: H4 timed sleep timeout/wake/cancel complete ",
+    "timer_wrap": "ZEROOS: H4 timed-sleep timer wrap complete ",
+    "concurrent_wake": "ZEROOS: H4 concurrent task_wake callers complete ",
     "child": "ZEROOS: H4 child exit/wait/reap complete ",
     "reuse": "ZEROOS: H4 process/thread/task reuse complete ",
     "passed": "ZEROOS: H4 scheduler race certification PASSED ",
@@ -65,7 +69,7 @@ def validate_h4_log(text: str, expected_vcpus: int) -> dict[str, Any]:
     start_line = _one_line(text, MARKERS["start"], "H4 start")
     if not re.search(
         rf"\bvcpus={expected_vcpus}\b.*\battempts_per_class={ITERATIONS}\b"
-        r".*\bschedule=early-wake,timeout,deadline-edge\.$",
+        r".*\bschedule=early-wake,timeout,deadline-edge,timer-wrap,concurrent-wake\.$",
         start_line,
     ):
         raise RaceLogError("H4 start marker does not match the requested CPU/count/schedule")
@@ -104,6 +108,42 @@ def validate_h4_log(text: str, expected_vcpus: int) -> dict[str, Any]:
     if sleep["wake_wins"] + sleep["timeout_wins"] != ITERATIONS:
         raise RaceLogError("timed-sleep terminal outcome count is not exactly 10,000")
 
+    wrap_line = _one_line(text, MARKERS["timer_wrap"], "timer-wrap completion")
+    wrap = _fields(wrap_line)
+    _require_fields("timer-wrap", wrap, {
+        "delay_ticks": 2_000,
+        "wrapped": 1,
+        "expired": 1,
+        "task_reaped": 1,
+        "failures": 0,
+    })
+    for key in ("start_tick", "deadline_tick", "observed_tick"):
+        if key not in wrap:
+            raise RaceLogError(f"timer-wrap: required counter {key}= is missing")
+    if wrap["deadline_tick"] >= wrap["start_tick"] or (
+        wrap["start_tick"] + wrap["delay_ticks"]
+    ) & UINT64_MASK != wrap["deadline_tick"]:
+        raise RaceLogError("timer-wrap deadline does not cross uint64_t wrap")
+    if ((wrap["observed_tick"] - wrap["deadline_tick"]) & UINT64_MASK) >= (1 << 63):
+        raise RaceLogError("timer-wrap expiry was observed before its deadline")
+
+    concurrent_line = _one_line(
+        text, MARKERS["concurrent_wake"], "concurrent task_wake completion"
+    )
+    concurrent = _fields(concurrent_line)
+    _require_fields("concurrent task_wake", concurrent, {
+        "attempts": CONCURRENT_WAKE_ITERATIONS,
+        "bsp_wins": CONCURRENT_WAKE_ITERATIONS,
+        "ap_wins": 0,
+        "rejected": CONCURRENT_WAKE_ITERATIONS,
+        "contended": CONCURRENT_WAKE_ITERATIONS,
+        "failures": 0,
+    })
+    if concurrent["bsp_wins"] + concurrent["ap_wins"] != (
+        CONCURRENT_WAKE_ITERATIONS
+    ):
+        raise RaceLogError("concurrent task_wake unique-winner count does not reconcile")
+
     child_line = _one_line(text, MARKERS["child"], "child exit/wait/reap completion")
     child = _fields(child_line)
     _require_fields("child exit/wait/reap", child, {
@@ -141,6 +181,8 @@ def validate_h4_log(text: str, expected_vcpus: int) -> dict[str, Any]:
         "iterations_per_class": ITERATIONS,
         "wait_prepare_commit": wait,
         "timed_sleep": sleep,
+        "timer_wrap": wrap,
+        "concurrent_task_wake": concurrent,
         "child_exit_wait_reap": child,
         "process_thread_task_reuse": reuse,
         "result": "PASS",

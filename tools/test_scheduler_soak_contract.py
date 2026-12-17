@@ -12,6 +12,7 @@ STRESS_H = (ROOT / "kernel/scheduler_stress.h").read_text()
 KERNEL = (ROOT / "kernel/kernel.c").read_text()
 CERT = (ROOT / "tools/stage1_scheduler_soak_cert.sh").read_text()
 RUNNER = (ROOT / "tools/scheduler_soak_test.sh").read_text()
+BOOT_TEST = (ROOT / "tools/boot_test.sh").read_text()
 STAGE1_CI = (ROOT / ".github/workflows/stage1-scheduler.yml").read_text()
 BUILD_CI = (ROOT / ".github/workflows/build.yml").read_text()
 
@@ -21,8 +22,9 @@ def check(name: str, condition: bool) -> None:
         raise AssertionError(f"scheduler soak contract missing: {name}")
 
 
-check("soak duration is an explicit ten-minute 100 Hz tick budget",
+check("soak duration and timed-sleep interval are explicit and bounded",
       "#define ZEROOS_STAGE1_SOAK_TICKS 60000ULL" in STRESS_H and
+      "#define ZEROOS_STAGE1_SOAK_SLEEP_TICKS 10ULL" in STRESS_H and
       "#define ZEROOS_STAGE1_SOAK_WORKERS 4U" in STRESS_H)
 check("soak code fails compilation outside certification builds",
       "ZEROOS_TEST_SCHEDULER_SOAK" in STRESS and
@@ -30,7 +32,8 @@ check("soak code fails compilation outside certification builds",
       re.search(r"#\s*error[^\n]*(certification|CERTIFICATION)", STRESS))
 check("workers exercise yield, timed sleep, and task-table invariants",
       "scheduler_yield()" in STRESS and
-      "scheduler_sleep_ticks(1)" in STRESS and
+      "scheduler_sleep_ticks(ZEROOS_STAGE1_SOAK_SLEEP_TICKS)" in STRESS and
+      "ZEROOS: scheduler SMP soak worker timed sleep failed." in STRESS and
       "task_debug_validate()" in STRESS)
 check("worker progress, CPU coverage, completion, and failure are observable",
       all(token in STRESS for token in (
@@ -76,6 +79,11 @@ check("Stage 1 CI runs a bounded soak and always uploads raw guest logs",
       "if: always()" in STAGE1_CI and
       "build-stage1-soak/serial-iteration-*.log" in STAGE1_CI and
       "build-stage1-soak/qemu-iteration-*.log" in STAGE1_CI)
+check("soak panics fail the QEMU guest immediately instead of waiting for the wall timeout",
+      "ZEROOS_TEST_SCHEDULER_SOAK" in KERNEL and
+      "qemu_failure_code=0x11U" in KERNEL and
+      '"outl %0, %1"' in KERNEL and
+      "isa-debug-exit,iobase=0xf4,iosize=0x04" in BOOT_TEST)
 check("failure-tail diagnostics are tested and run only after a failed soak",
       "python3 tools/test_scheduler_soak_failure_report.py" in STAGE1_CI and
       "if: failure()" in STAGE1_CI and

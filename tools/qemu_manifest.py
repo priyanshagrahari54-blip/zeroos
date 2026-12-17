@@ -261,6 +261,7 @@ def _command_args(base: Path, iso: Path, serial: Path, debug: Path,
         "-smp", str(smp), "-cdrom", str(iso),
         "-netdev", "user,id=net0", "-device", "rtl8139,netdev=net0",
         "-serial", f"file:{serial}", "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
         "-debugcon", f"file:{debug}", "-global", "isa-debugcon.iobase=0xe9",
         "-d", "int,guest_errors,cpu_reset", "-D", str(qemu_log),
     ]

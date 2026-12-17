@@ -13,6 +13,8 @@
 #include "task.h"
 #include "timer.h"
 
+extern void serial_write_public(const char *text);
+
 #define ZEROOS_STAGE1_SOAK_BATCH 64ULL
 
 static struct atomic_u64 scheduler_soak_stop;
@@ -76,7 +78,8 @@ static void scheduler_soak_worker(void *argument) {
             atomic_u64_store(&scheduler_soak_stop,1);
             break;
         }
-        if (scheduler_sleep_ticks(1)!=0) {
+        if (scheduler_sleep_ticks(ZEROOS_STAGE1_SOAK_SLEEP_TICKS)!=0) {
+            serial_write_public("ZEROOS: scheduler SMP soak worker timed sleep failed.\n");
             atomic_u64_fetch_add(&scheduler_soak_failures,1);
             atomic_u64_store(&scheduler_soak_stop,1);
             break;

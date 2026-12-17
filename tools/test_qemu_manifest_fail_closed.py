@@ -97,6 +97,12 @@ class QemuManifestFailClosedTests(unittest.TestCase):
         self.assertEqual(result["state"], "NOT_PROVIDED")
         self.assertFalse(result["eligible"])
 
+    def test_manifest_records_the_debug_exit_device_used_by_the_runner(self):
+        manifest_path = self.create()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        arguments = manifest["runs"][0]["command_args"]
+        self.assertIn("isa-debug-exit,iobase=0xf4,iosize=0x04", arguments)
+
     def test_complete_current_manifest_is_only_an_unattested_pass(self):
         manifest_path = self.create()
         result = qemu_manifest.validate_manifest(manifest_path, self.build)

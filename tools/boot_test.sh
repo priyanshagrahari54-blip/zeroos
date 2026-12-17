@@ -143,6 +143,7 @@ for iteration in $(seq 1 "$iterations"); do
     -netdev user,id=net0 -device rtl8139,netdev=net0 \
     -serial "file:$serial_log" \
     -display none -no-reboot -no-shutdown \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -debugcon "file:$debug_log" \
     -global isa-debugcon.iobase=0xe9 \
     -d int,guest_errors,cpu_reset \

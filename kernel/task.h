@@ -31,6 +31,9 @@ enum task_state {
 };
 
 struct wait_queue;
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+struct atomic_u64;
+#endif
 
 /*
  * Context ownership contract (enforced by task_validate_table()):
@@ -132,6 +135,14 @@ int task_block_irqsave(uint64_t flags);
 int task_wake(struct task *task);
 int task_sleep_until(uint64_t deadline);
 int task_sleep_ticks(uint64_t ticks);
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+/* Test-only lock-contention barrier for two simultaneous task_wake callers. */
+void task_test_concurrent_wake_arm(struct atomic_u64 *owner_locked_sequence,
+                                  struct atomic_u64 *contender_sequence,
+                                  uint64_t expected_sequence);
+void task_test_concurrent_wake_disarm(void);
+uint64_t task_test_concurrent_wake_timed_out(void);
+#endif
 void task_exit(void);
 
 /*

@@ -80,6 +80,73 @@ static uint64_t next_task_id;
 static struct task *sleep_head;
 static uint64_t frame_resume_count;
 
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+#define TASK_CONCURRENT_WAKE_SPIN_LIMIT 10000000ULL
+static struct atomic_u64 task_wake_test_armed;
+static struct atomic_u64 task_wake_test_calls;
+static struct atomic_u64 task_wake_test_timed_out;
+static struct atomic_u64 *task_wake_test_owner_locked_sequence;
+static struct atomic_u64 *task_wake_test_competitor_sequence;
+static uint64_t task_wake_test_expected_sequence;
+
+void task_test_concurrent_wake_arm(struct atomic_u64 *owner_locked_sequence,
+                                  struct atomic_u64 *contender_sequence,
+                                  uint64_t expected_sequence) {
+    __atomic_store_n(&task_wake_test_owner_locked_sequence,
+                     owner_locked_sequence,__ATOMIC_RELAXED);
+    __atomic_store_n(&task_wake_test_competitor_sequence,contender_sequence,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&task_wake_test_expected_sequence,expected_sequence,
+                     __ATOMIC_RELAXED);
+    atomic_u64_store(&task_wake_test_calls,0);
+    atomic_u64_store(&task_wake_test_timed_out,0);
+    atomic_u64_store(&task_wake_test_armed,1);
+}
+
+void task_test_concurrent_wake_disarm(void) {
+    atomic_u64_store(&task_wake_test_armed,0);
+    __atomic_store_n(&task_wake_test_owner_locked_sequence,0,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&task_wake_test_competitor_sequence,0,
+                     __ATOMIC_RELAXED);
+}
+
+uint64_t task_test_concurrent_wake_timed_out(void) {
+    return atomic_u64_load(&task_wake_test_timed_out);
+}
+
+static uint64_t task_wake_test_enter(void) {
+    if (!atomic_u64_load(&task_wake_test_armed))
+        return ~0ULL;
+    return atomic_u64_fetch_add(&task_wake_test_calls,1);
+}
+
+static void task_wake_test_after_lock(uint64_t caller) {
+    if (caller!=0)
+        return;
+
+    struct atomic_u64 *owner_locked=
+        __atomic_load_n(&task_wake_test_owner_locked_sequence,
+                        __ATOMIC_RELAXED);
+    struct atomic_u64 *competitor=
+        __atomic_load_n(&task_wake_test_competitor_sequence,
+                        __ATOMIC_RELAXED);
+    uint64_t expected=__atomic_load_n(&task_wake_test_expected_sequence,
+                                      __ATOMIC_RELAXED);
+    if (owner_locked)
+        atomic_u64_store(owner_locked,expected);
+    uint64_t spin=0;
+    while (competitor && atomic_u64_load(competitor)<expected &&
+           spin<TASK_CONCURRENT_WAKE_SPIN_LIMIT) {
+        ++spin;
+        cpu_relax();
+    }
+    if (!competitor || atomic_u64_load(competitor)<expected)
+        atomic_u64_store(&task_wake_test_timed_out,1);
+    atomic_u64_store(&task_wake_test_armed,0);
+}
+#endif
+
 static int task_stack_guard_ok(const struct task *task) {
     return task && task->stack_base &&
            *(const uint64_t *)(uint64_t)task->stack_base == ZEROOS_TASK_STACK_GUARD;
@@ -1589,11 +1656,52 @@ int task_block_irqsave(uint64_t flags) {
 
 int task_wake(struct task *task) {
     uint64_t flags;
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+    uint64_t test_caller=~0ULL;
+    uint64_t test_irq_flags=0;
+    uint8_t test_mode=atomic_u64_load(&task_wake_test_armed)!=0;
+    if (test_mode)
+        test_irq_flags=task_irq_save();
+#endif
     if (!task || task==&tasks[0] || task_is_idle(task) ||
-        task->state!=TASK_BLOCKED)
+        task->state!=TASK_BLOCKED) {
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+        if (test_mode)
+            task_irq_restore(test_irq_flags);
+#endif
         return -1;
+    }
 
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+    if (test_mode) {
+        test_caller=task_wake_test_enter();
+        if (test_caller==1 && atomic_u64_load(&task_wake_test_armed)) {
+            flags=test_irq_flags;
+            for (;;) {
+                if (spin_try_lock(&task_lock)==0)
+                    break;
+                struct atomic_u64 *competitor=
+                    __atomic_load_n(&task_wake_test_competitor_sequence,
+                                    __ATOMIC_RELAXED);
+                uint64_t expected=
+                    __atomic_load_n(&task_wake_test_expected_sequence,
+                                    __ATOMIC_RELAXED);
+                if (competitor)
+                    atomic_u64_store(competitor,expected);
+                while (__atomic_load_n(&task_lock.value,__ATOMIC_RELAXED))
+                    cpu_relax();
+            }
+        } else {
+            flags=test_irq_flags;
+            spin_lock(&task_lock);
+        }
+        task_wake_test_after_lock(test_caller);
+    } else {
+        flags=spin_lock_irqsave(&task_lock);
+    }
+#else
     flags=spin_lock_irqsave(&task_lock);
+#endif
     if (task->state!=TASK_BLOCKED) {
         spin_unlock_irqrestore(&task_lock,flags);
         return -1;

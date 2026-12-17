@@ -13,6 +13,8 @@ require_marker "stage1-scheduler-race-cert" \
   "ZEROOS: H4 scheduler race stress started vcpus=" \
   "ZEROOS: H4 remote wait prepare/commit race complete attempts=10000" \
   "ZEROOS: H4 timed sleep timeout/wake/cancel complete attempts=10000" \
+  "ZEROOS: H4 timed-sleep timer wrap complete" \
+  "ZEROOS: H4 concurrent task_wake callers complete attempts=1000" \
   "ZEROOS: H4 child exit/wait/reap complete attempts=10000" \
   "ZEROOS: H4 process/thread/task reuse complete attempts=10000" \
   "ZEROOS: H4 scheduler race certification PASSED vcpus=" \
