@@ -600,7 +600,10 @@ static int scheduler_race_wait_prepare_commit_test(uint32_t remote_cpu) {
             return scheduler_race_fail("wait/commit worker completion timed out",
                                        iteration);
         ++committed;
-        if (__atomic_load_n(&worker->state,__ATOMIC_ACQUIRE)!=TASK_RUNNING ||
+        enum task_state worker_state=__atomic_load_n(&worker->state,
+                                                      __ATOMIC_ACQUIRE);
+        if ((worker_state!=TASK_RUNNING && worker_state!=TASK_RUNNABLE) ||
+            __atomic_load_n(&worker->scheduler_transition,__ATOMIC_ACQUIRE) ||
             worker->wait_queue || worker->wait_next || worker->sleep_armed ||
             worker->sleep_next || wait_queue_count(&scheduler_race_wait_queue)!=0 ||
             atomic_u64_load(&scheduler_race_wait.failures)!=0)
