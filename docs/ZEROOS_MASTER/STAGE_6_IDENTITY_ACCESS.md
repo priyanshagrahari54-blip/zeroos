@@ -1,0 +1,148 @@
+# Stage 6 — Identity, Sessions and Capability Gating
+
+This document records the identity / access-control spine added in Stage 6:
+what it enforces, which files own it, how it is tested, and what is *not*
+claimed.
+
+## 1. Layers
+
+| Layer | Files | Responsibility |
+| --- | --- | --- |
+| Pure policy core | `kernel/access_core.{h,c}` | Credentials, file-access rule, password records + KDF, authentication with lockout, session state machine, shutdown phase table. No I/O, deterministic, host-tested. |
+| Kernel glue | `kernel/access.{h,c}` | Session table under one IRQ-saving spinlock, per-process session binding, capability checks, cross-identity grant policy, release-on-reap. |
+| Shutdown orchestrator | `kernel/shutdown.{h,c}` | Maps the 8-phase order onto real kernel steps (refuse work, bounded drain, barrier flush, socket close, display stop, capability revoke). |
+| Syscall ABI | `kernel/syscall.h`, `userspace/include/zeroos/syscall.h`, `kernel/syscall.c` | `ZEROOS_SYS_SESSION_OPEN/CTL/INFO` (63-65), `ZEROOS_ABI_FEATURE_SESSION`, and capability gates on IPC/shmem/socket/filesystem syscalls. |
+| Ring-3 certification | `userspace/session/session.c` §11 | End-to-end login, capability denial, lock/unlock, revocation on lock/logout. |
+| Host test | `tests/access_core_test.c` | 154 explicit checks over the pure core (valid, boundary and malformed inputs). |
+
+## 2. Identity model
+
+* Every process has `uid` and `gid` on `struct process`, inherited from its
+  parent at creation (`process_create`); root (uid 0) is the only identity
+  that may set another process's credentials or open a session for another
+  uid. `zeroos_cred_set` performs a one-way downgrade (`root -> non-root`
+  only) and `zeroos_cred_is_root` is the single root predicate.
+* A process may be **unbound** (no login session: kernel/boot services and
+  certification probes) or **bound** to exactly one session slot plus the
+  generation it was opened with. Unbound processes retain the kernel's
+  historical unrestricted behaviour; binding a session makes every
+  capability check enforce that session's mask. Rebinding and forged/stale
+  handles are refused.
+
+## 3. Password records and authentication
+
+* Record layout: 64 bytes, magic `ZAUT-v1\0`, 16-byte salt, big-endian
+  32-bit iteration count, 32-byte derived hash, 4 reserved zero bytes.
+* KDF: iterated salted SHA-256 built on `zeroos_sha256`
+  (`kernel/verify_core.c`). Default 1024 iterations, hard bounds 1..100000.
+* Verification is constant-time and fails closed: a record that is short,
+  mis-magiced, non-zero in the reserved bytes or outside the iteration
+  bounds returns an error rather than "not matched" being treated as "bad
+  password".
+* Account database: 8 accounts, names up to 32 printable bytes, per-account
+  failure counter and lockout after 5 failures for 30 ticks
+  (`zeroos_access_userdb_*`). The database is kernel-side only; persisting it
+  to a filesystem is not implemented and is tracked in gap-closure item J.
+
+## 4. Session lifecycle and capabilities
+
+States: `FREE -> ACTIVE <-> LOCKED`, `ACTIVE -> LOGGED_OUT` (terminal).
+Capability classes: `FILES`, `IPC`, `NET`, `DISPLAY`, `POWER` (`ALL` = union).
+
+* `ZEROOS_SYS_SESSION_OPEN(name, uid, gid, caps, &handle)` binds the calling
+  process to a fresh session and returns a generation-tagged handle.
+* `ZEROOS_SYS_SESSION_CTL(handle, action)` with `LOCK`, `UNLOCK`, `LOGOUT`
+  and `DETACH`. Only the process that opened the session (`session_owner`)
+  may control it; a child that inherited the binding is gated by the session
+  but cannot lock, log out or detach it, and its teardown does not release
+  the parent's session. Lock and logout revoke every delegated
+  IPC/shared-memory handle the process holds (`access_revoke_process_caps`).
+  Unlock restores the granted mask but does not resurrect a revoked handle:
+  a handle identity is never reused. `DETACH` is root-only and valid only
+  once the session is LOGGED_OUT with zero capabilities; it releases the
+  binding back to the unbound kernel identity (so a boot service that
+  certified the login path can keep running) and can never restore a
+  capability.
+* `ZEROOS_SYS_SESSION_INFO(&info)` reports the binding (`bound`, state, uid,
+  gid, granted mask, effective mask, handle); unbound processes report
+  `bound = 0`.
+* Gate points: `access_session_cap()` is checked by the IPC channel/grant/send
+  path, shared-memory create/grant/map, the UDP socket syscalls (`NET`) and
+  the filesystem dispatch (`FILES`, except `GETCRED`/`SETCRED`).
+* On process teardown (reap or aborted create) `access_process_release()`
+  revokes and logs out the bound session and clears the binding fields.
+
+## 5. Cross-identity IPC/shared-memory policy
+
+* `access_check_ipc_grant(owner, target)` allows same-uid grants and refuses
+  cross-uid grants with `-ZEROOS_EPERM` (confused-deputy defence). It is
+  called by `IPC_GRANT` and `SHM_GRANT` before the capability is created.
+* `access_check_manage(actor, target)` lets root manage any process and lets a
+  user manage only processes of its own uid.
+* Denials increment `access_denied_count()`.
+
+## 6. Filesystem credentials
+
+`kernel/storage/fsyscall.c` already builds `struct vfs_cred` from
+`process->uid/gid`; `vfs_permission` applies owner/group/other with root
+bypass, `vfs_chmod` is owner-or-root and `vfs_chown` is root-only. The pure
+core mirrors that rule set in `zeroos_access_check`, bounds symlink hops in
+`zeroos_access_follow_symlink`, and sanitises creation modes
+(`zeroos_access_sanitize_mode` strips setuid/setgid for non-root while
+keeping the sticky bit).
+
+## 7. Shutdown ordering (gap-closure AF)
+
+`kernel/shutdown.c` implements the fixed order defined in
+`kernel/access_core.h`:
+
+1. **STOP_NEW_WORK** — set the refusal flag (blocks new session opens).
+2. **DRAIN_WORKERS** — bounded 5-tick wait for every block device to report
+   idle, draining VFS/fsyscall deferred queues.
+3. **CANCEL_TIMERS** — confirm no periodic work remains armed.
+4. **FLUSH_STORAGE** — page-cache sync, `vfs_sync_clean_all()`, per-device
+   `block_flush` barrier, `nvme_shutdown_all()`.
+5. **CLOSE_NETWORK** — close every live owner's UDP sockets through the
+   socket bridge.
+6. **STOP_DISPLAY** — stop presentation.
+7. **REVOKE_CAPS** — revoke IPC and shmem capability tables for every live
+   process.
+8. **POWER_OFF** — the caller's ACPI S5/reset plan.
+
+A phase reports OK / AGAIN / FAIL; attempts are counted per phase (reset on
+OK), and after `max_attempts` (3) the core records the phase as forced,
+increments `escalations`, and the remaining mandatory phases still run.
+`power_shutdown()` invokes `shutdown_prepare()` before issuing the power
+plan; the boot path also runs a synthetic ordering self-test
+(`shutdown_self_test`) that never touches hardware.
+
+## 8. Evidence
+
+* `tests/access_core_test.c` — 154 checks (built by `make access-core-test`,
+  part of `hardware-core-test`).
+* `kernel/access.c` — `access_kernel_policy_self_test()` runs at boot and in
+  `access_debug_validate()`: cross-identity grant policy, session binding,
+  gating, lock/unlock/logout, forged handles, release-on-teardown.
+* Boot milestones (`tools/boot_milestones.txt`):
+  `ZEROOS: access-control core self-test passed.` and
+  `ZEROOS: session identity and capability gating passed.`
+* `tools/stage6_security_update_recovery_cert.sh` asserts the markers,
+  linked symbols (`access_system_init`, `access_session_open`,
+  `access_session_ctl`, `access_check_ipc_grant`,
+  `zeroos_access_authenticate`, `zeroos_shutdown_init`, `shutdown_prepare`)
+  and the `access-core-test` binary.
+* `tools/completion_matrix.py` Security row derives its sources, linked
+  symbols, boot-gate milestones and host tests from the built tree.
+
+## 9. Not claimed
+
+* The account database is not persisted across reboot; there is no
+  password-management UI or credential-recovery flow yet.
+* The Ring-3 desktop `/bin/login` user experience is not productised: the
+  certification proves the syscall ABI and enforcement, not a graphical
+  login screen.
+* Fast user switching, per-message peer identity stamping, and fuzzing of
+  IPC/filesystem parsers remain open items (gap closure J/K/L).
+* Guest-boot evidence for the two new milestones is produced by CI only; in
+  this environment there is no QEMU/GRUB/xorriso, so only the build,
+  host-test, ABI-consistency, cert-script and matrix gates were run locally.

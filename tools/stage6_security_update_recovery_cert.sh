@@ -116,5 +116,70 @@ require_binary "stage6-security-cert" "$build_dir" desktop-tests
 require_binary "stage6-security-cert" "$build_dir" crypto-core-test
 require_binary "stage6-security-cert" "$build_dir" random-core-test
 require_binary "stage6-security-cert" "$build_dir" net-socket-bridge-test
+require_binary "stage6-security-cert" "$build_dir" access-core-test
+
+# ---- 5. Identity, sessions and capability gating (Stage 6 access spine) ----
+# Pure auth/session/shutdown core, the kernel glue, the syscall ABI and the
+# Ring-3 certification must all be present and linked into the image.
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/access_core.c" "$repo_root/kernel/access_core.h" -- \
+  "zeroos_access_authenticate" \
+  "zeroos_access_password_verify" \
+  "zeroos_access_check" \
+  "zeroos_session_open" \
+  "zeroos_session_logout" \
+  "zeroos_shutdown_init"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/access.c" "$repo_root/kernel/access.h" -- \
+  "access_system_init" \
+  "access_session_open" \
+  "access_session_ctl" \
+  "access_session_info" \
+  "access_check_ipc_grant" \
+  "access_process_release"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/shutdown.c" "$repo_root/kernel/shutdown.h" -- \
+  "shutdown_prepare" \
+  "shutdown_status_get" \
+  "ZEROOS_SHUTDOWN_FLUSH_STORAGE"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/syscall.c" "$repo_root/kernel/storage/fsyscall.c" -- \
+  "ZEROOS_SYS_SESSION_OPEN" \
+  "ZEROOS_SYS_SESSION_CTL" \
+  "ZEROOS_SYS_SESSION_INFO" \
+  "access_session_cap" \
+  "access_check_ipc_grant"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/kernel.c" -- \
+  "access_system_init" \
+  "ZEROOS: access-control core self-test passed." \
+  "shutdown_self_test"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/userspace/session/session.c" -- \
+  "zeroos_session_open" \
+  "zeroos_session_ctl" \
+  "zeroos_session_info" \
+  "ZEROOS: session identity and capability gating passed." \
+  "session locked files denied" \
+  "session logged-out files denied" \
+  "session revoked handle dead"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/power.c" -- \
+  "shutdown_prepare"
+
+require_symbols "stage6-security-cert" "$kernel_elf" \
+  access_system_init \
+  access_session_open \
+  access_session_ctl \
+  access_check_ipc_grant \
+  zeroos_access_authenticate \
+  zeroos_shutdown_init \
+  shutdown_prepare
 
 echo "stage6-security-update-recovery-cert: PASS"

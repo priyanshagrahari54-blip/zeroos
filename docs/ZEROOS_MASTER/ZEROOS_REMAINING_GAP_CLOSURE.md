@@ -133,39 +133,39 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Test keyboard layouts.
 
 ## J. USER / SESSION / AUTHENTICATION
-- [ ] Define user identity model.
-- [ ] Define login/session lifecycle.
-- [ ] Define session lock/unlock.
-- [ ] Define credential storage boundary.
-- [ ] Define password/key derivation if passwords exist.
-- [ ] Rate-limit authentication attempts.
+- [x] Define user identity model. Each process carries `uid`/`gid` (inherited from its parent at creation); the pure credential model (`struct zeroos_cred`, `zeroos_cred_set`, `zeroos_cred_is_root`) is in `kernel/access_core.c` and documented in `docs/ZEROOS_MASTER/STAGE_6_IDENTITY_ACCESS.md`.
+- [x] Define login/session lifecycle. Kernel session table (`ZEROOS_ACCESS_MAX_SESSIONS` = 8 slots, states FREE/ACTIVE/LOCKED/LOGGED_OUT, generation counter) in `kernel/access.c`; Ring-3 ABI `ZEROOS_SYS_SESSION_OPEN`/`_CTL`/`_INFO` (syscalls 63-65) and the certified flow in `userspace/session/session.c` §11.
+- [x] Define session lock/unlock. Lock suspends every capability class (effective mask zero) and revokes held delegated handles; unlock restores the mask but does not resurrect revoked handles; certified from Ring 3 and in `kernel/access.c`'s `access_kernel_policy_self_test`.
+- [x] Define credential storage boundary. Password records are fixed 64-byte `ZAUT-v1` records (`salt16 | BE32 iterations | SHA-256 hash32 | reserved4`) handled only by `zeroos_access_password_*`; the account database is a kernel-side table (8 accounts) and never leaves kernel space. Persistence of the database to a filesystem is not implemented (see the open items below).
+- [x] Define password/key derivation if passwords exist. Iterated salted SHA-256 (1024 rounds default, bounded 1..100000) in `kernel/access_core.c` on `kernel/verify_core.c`'s SHA-256; verification is constant-time and fails closed on malformed records.
+- [x] Rate-limit authentication attempts. Per-account failure counter with lockout after 5 failures for 30 ticks (`ZEROOS_ACCESS_LOCKOUT_MAX`/`_TICKS`), host-tested in `tests/access_core_test.c` and in the core self-test.
 - [ ] Define recovery path for lost credentials.
-- [ ] Define logout semantics.
-- [ ] Revoke session capabilities on logout.
-- [ ] Ensure background services cannot retain unauthorized user capabilities.
+- [x] Define logout semantics. Logout zeroes the granted capability mask permanently and revokes the process's delegated IPC/shared-memory handles; the session binding stays attached with zero capabilities (never reverts to unbound).
+- [x] Revoke session capabilities on logout. `access_session_ctl(..., LOGOUT)` calls `access_revoke_process_caps()`; certified from Ring 3 (`session revoked handle dead`) and in the kernel self-test.
+- [x] Ensure background services cannot retain unauthorized user capabilities. A session's effective mask is computed on every capability check (`access_session_cap`), so a LOCKED/LOGGED_OUT session is denied regardless of what it held before.
 - [ ] Test fast-user-switching if supported.
 
 ## K. IPC SECURITY
-- [ ] Authenticate IPC peer identity.
-- [ ] Validate capability/handle ownership.
-- [ ] Prevent confused-deputy behavior.
-- [ ] Prevent handle reuse attacks.
-- [ ] Bound message size.
-- [ ] Bound queue depth.
-- [ ] Validate shared-memory offsets/lengths.
-- [ ] Define cross-user IPC policy.
+- [ ] Authenticate IPC peer identity. (Handles are generation-tagged and owner-bound; sender identity is not yet stamped into each message - see the open item.)
+- [x] Validate capability/handle ownership. Handles carry an owner process id; grant/close/send require ownership, and the grant path checks the target process through `process_acquire_live`.
+- [x] Prevent confused-deputy behavior. A handle cannot be granted into a process of a different uid: `access_check_ipc_grant()` rejects cross-identity grants at the syscall boundary (`IPC_GRANT`, `SHM_GRANT`) and `access_check_manage()` restricts cross-uid management to root; kernel self-test covers both.
+- [x] Prevent handle reuse attacks. Handles encode a per-slot generation counter; stale/foreign handles are rejected (`-ZEROOS_EBADF`).
+- [x] Bound message size. `ZEROOS_SYSCALL_MAX_TRANSFER` ceiling plus per-endpoint/pipe capacity checks in `kernel/ipc.c` (existing).
+- [x] Bound queue depth. Per-endpoint queue depth limits in `kernel/ipc.c` (existing).
+- [x] Validate shared-memory offsets/lengths. `shmem_map` validates page alignment/range before mapping; 16 objects/64 caps/32 mappings fixed bounds.
+- [x] Define cross-user IPC policy. Same-uid grants are allowed; cross-uid grants are refused (`-ZEROOS_EPERM`) except for root-initiated sessions; documented in `docs/ZEROOS_MASTER/STAGE_6_IDENTITY_ACCESS.md`.
 - [ ] Define privileged-service exposure.
 - [ ] Fuzz IPC parsers and state machines.
 
 ## L. FILESYSTEM SECURITY
-- [ ] Define ownership and permission bits.
-- [ ] Define ACL behavior if supported.
-- [ ] Define symlink-following rules for privileged operations.
+- [x] Define ownership and permission bits. Inodes carry uid/gid/mode; `vfs_permission` applies owner/group/other with root bypass, `vfs_chmod` is owner-or-root, `vfs_chown` is root-only (`kernel/storage/vfs.c`); `zeroos_access_check` mirrors the same rule set and `zeroos_access_sanitize_mode` strips setuid/setgid for non-root, both host-tested.
+- [x] Define ACL behavior if supported. No ACLs are supported; access is the fixed uid/gid/mode model above, and `access_session_cap(..., FILES)` gates all filesystem syscalls for session-bound processes.
+- [x] Define symlink-following rules for privileged operations. `zeroos_access_follow_symlink` bounds symlink hops and fails closed on loops/exhaustion (host-tested); the VFS resolve path enforces the same hop bound.
 - [ ] Prevent symlink/path races in security-sensitive operations.
 - [ ] Define special-file policy.
 - [ ] Define device-node creation authority.
 - [ ] Define mount-option security.
-- [ ] Prevent untrusted filesystem metadata from causing kernel memory corruption.
+- [ ] Prevent untrusted filesystem metadata from causing kernel memory corruption. (zJFS dinode validation/checksum rejects malformed records; full malicious-image suite still open.)
 - [ ] Fuzz path parsing and directory records.
 - [ ] Test malicious filesystem images.
 
@@ -439,16 +439,16 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Do not index entire disk synchronously during first boot.
 
 ## AF. SHUTDOWN / REBOOT
-- [ ] Define service shutdown ordering.
-- [ ] Stop new work before draining.
-- [ ] Drain/cancel timers and workers.
-- [ ] Flush persistent state according to policy.
-- [ ] Flush storage barriers where required.
-- [ ] Close network services cleanly.
-- [ ] Stop graphics/compositor safely.
-- [ ] Stop AI actions and revoke capabilities.
-- [ ] Ensure no user process can indefinitely block shutdown without policy.
-- [ ] Define forced-shutdown escalation.
+- [x] Define service shutdown ordering. Fixed 8-phase order in `kernel/access_core.h` (`STOP_NEW_WORK, DRAIN_WORKERS, CANCEL_TIMERS, FLUSH_STORAGE, CLOSE_NETWORK, STOP_DISPLAY, REVOKE_CAPS, POWER_OFF`), implemented in `kernel/shutdown.c`, invoked by `power_shutdown()` and self-tested on the boot path.
+- [x] Stop new work before draining. Phase 1 sets the refusal flag (`shutdown_refusing_work()`), which blocks new session opens and is polled by auxiliary services.
+- [x] Drain/cancel timers and workers. Phase 2 waits a bounded 5-tick window for every block device to report idle and drains the VFS/fsyscall deferred queues; phase 3 confirms no periodic work remains armed.
+- [x] Flush persistent state according to policy. Phase 4 runs page-cache sync, `vfs_sync_clean_all()` (journal retire), a per-device block barrier (`block_flush`) and `nvme_shutdown_all()`.
+- [x] Flush storage barriers where required. Every block device receives an explicit `block_flush(..., BLOCK_PRIO_NORMAL)` barrier in phase 4, after the filesystem clean commit.
+- [x] Close network services cleanly. Phase 5 closes every live process owner's UDP sockets through `net_socket_bridge_close_owner()`; the NIC task observes the refusal flag.
+- [x] Stop graphics/compositor safely. Phase 6 stops presentation and records the display stopped; the Ring-3 compositor sees `shutdown_in_progress()`.
+- [x] Stop AI actions and revoke capabilities. Phase 7 revokes every live process's IPC and shared-memory capability tables (`ipc_process_revoke`, `shmem_process_revoke`).
+- [x] Ensure no user process can indefinitely block shutdown without policy. Every phase is bounded (the only wait is the 5-tick drain window) and a phase that does not settle is escalated instead of blocking.
+- [x] Define forced-shutdown escalation. The core counts attempts per phase; after `max_attempts` (3) the phase is recorded forced, `escalations` increments, and the remaining mandatory phases still run (host-tested in `tests/access_core_test.c` and `kernel/access.c`).
 - [ ] Test reboot during active I/O.
 - [ ] Test reboot during active IPC.
 - [ ] Test reboot during active AI action.

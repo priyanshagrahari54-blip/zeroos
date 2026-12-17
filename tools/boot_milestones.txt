@@ -15,6 +15,7 @@ ZEROOS: foundation milestone reached.
 ZEROOS: ACPI power core self-test passed.
 ZEROOS: ACPI power management initialized (fadt=1 s5=1
 ZEROOS: verification core self-test passed.
+ZEROOS: access-control core self-test passed.
 re:ZEROOS: entropy core self-test passed \(sources=[0-9]+\)\.
 ZEROOS: bootstrap stack guard verified.
 ZEROOS: CPU capabilities detected
@@ -117,6 +118,7 @@ ZEROOS: net0: rtl8139 attached at
 re:ZEROOS: net0: dhcp bound address=10\.0\.2\.15 lease=[0-9]+s\.
 re:ZEROOS: net0: first hop 10\.0\.2\.2 resolved to ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}\.
 ZEROOS: session clock, entropy and UDP socket syscalls passed.
+ZEROOS: session identity and capability gating passed.
 ZEROOS: session compositor frame path passed.
 re:ZEROOS: session (scanout present contract|scanout degraded path) passed\.
 ZEROOS: session input pump passed.

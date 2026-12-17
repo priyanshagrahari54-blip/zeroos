@@ -491,6 +491,18 @@ int shmem_process_revoke(struct process *owner) {
     return 0;
 }
 
+int shmem_process_revoke_handles(struct process *owner) {
+    uint64_t irq_flags;
+    if (!owner)
+        return -ZEROOS_EINVAL;
+    irq_flags=spin_lock_irqsave(&shmem_lock);
+    for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_CAPABILITIES; ++i)
+        if (capabilities[i].used && capabilities[i].owner==owner)
+            capability_drop_locked(&capabilities[i]);
+    spin_unlock_irqrestore(&shmem_lock,irq_flags);
+    return 0;
+}
+
 int shmem_debug_validate(void) {
     uint64_t irq_flags=spin_lock_irqsave(&shmem_lock);
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i) {

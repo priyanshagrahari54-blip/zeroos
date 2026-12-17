@@ -13,6 +13,12 @@
 
 #include <zeroos/font8x8.h>
 
+static void zero_bytes(void *dst, uint64_t len) {
+    unsigned char *p = (unsigned char *)dst;
+    for (uint64_t i = 0; i < len; ++i)
+        p[i] = 0;
+}
+
 #define SESSION_TARGET_W 320
 #define SESSION_TARGET_H 200
 #define SESSION_WINDOW_W 180
@@ -875,6 +881,192 @@ int session_main(void) {
             zeroos_socket_close(handle_b) != 0)
             return fail("socket close", 0);
         say("ZEROOS: session clock, entropy and UDP socket syscalls passed.\n");
+    }
+
+    /* 11. Identity, sessions and capability gating: certify the login ABI
+     * end to end from Ring 3. The session process itself stays unbound (it
+     * is the kernel's boot service), so it can open a login session, verify
+     * the capability mask is enforced on filesystem/IPC/socket access, lock
+     * and unlock, and log out with revocation. */
+    {
+        struct zeroos_session_info sinfo;
+        uint64_t handle = 0;
+        const char *name = "root";
+        int64_t rc;
+
+        zero_bytes(&sinfo, sizeof(sinfo));
+        rc = zeroos_session_info(&sinfo);
+        if (rc != 0)
+            return fail("session info unbound", rc);
+        if (sinfo.bound != 0 || sinfo.handle != 0 || sinfo.capabilities != 0 ||
+            sinfo.state != ZEROOS_SESSION_STATE_FREE)
+            return fail("session info unbound fields", (int64_t)sinfo.state);
+
+        /* Bad input: zero-length name, oversized name, null handle pointer. */
+        rc = zeroos_session_open(name, 0, 0, 0, ZEROOS_SESSION_CAP_ALL, &handle);
+        if (rc != -ZEROOS_EINVAL)
+            return fail("session open empty name", rc);
+        rc = zeroos_session_open(name, 100, 0, 0, ZEROOS_SESSION_CAP_ALL, &handle);
+        if (rc != -ZEROOS_EINVAL)
+            return fail("session open long name", rc);
+        rc = zeroos_session_open(0, 1, 0, 0, ZEROOS_SESSION_CAP_ALL, &handle);
+        if (rc != -ZEROOS_EINVAL)
+            return fail("session open null name", rc);
+        rc = zeroos_session_open(name, 4, 0, 0, ZEROOS_SESSION_CAP_ALL, 0);
+        if (rc != -ZEROOS_EFAULT)
+            return fail("session open null out", rc);
+        rc = zeroos_session_open(name, 4, 0, 0, 0xffffULL, &handle);
+        if (rc != -ZEROOS_EINVAL)
+            return fail("session open bad caps", rc);
+
+        /* Open a FILES+IPC session: FILES must allow the VFS while NET is
+         * still denied, and IPC lets us hold a real channel to prove that
+         * logout revokes delegated capabilities. */
+        rc = zeroos_session_open(name, 4, 0, 0,
+                                 ZEROOS_SESSION_CAP_FILES |
+                                 ZEROOS_SESSION_CAP_IPC, &handle);
+        if (rc != 0)
+            return fail("session open files-ipc", rc);
+        if (handle == 0)
+            return fail("session open handle", 0);
+        rc = zeroos_session_info(&sinfo);
+        if (rc != 0 || sinfo.bound != 1 ||
+            sinfo.state != ZEROOS_SESSION_STATE_ACTIVE ||
+            sinfo.capabilities != (ZEROOS_SESSION_CAP_FILES |
+                                   ZEROOS_SESSION_CAP_IPC) ||
+            sinfo.granted != (ZEROOS_SESSION_CAP_FILES |
+                              ZEROOS_SESSION_CAP_IPC) ||
+            sinfo.handle != handle)
+            return fail("session info active", rc);
+        /* A process may hold at most one session. */
+        rc = zeroos_session_open(name, 4, 0, 0, ZEROOS_SESSION_CAP_ALL, &handle);
+        if (rc != -ZEROOS_EBUSY)
+            return fail("session reopen busy", rc);
+        /* FILES granted: opening /ram still works. */
+        rc = zeroos_open("/ram", ZEROOS_O_RDONLY | ZEROOS_O_DIRECTORY, 0);
+        if (rc < 0)
+            return fail("session files cap allowed open", rc);
+        zeroos_close((uint64_t)rc);
+        /* NET not granted: socket bind is denied. */
+        rc = zeroos_socket_bind(0);
+        if (rc != -ZEROOS_EPERM)
+            return fail("session net cap denied", rc);
+        /* Create and hold a channel while IPC is granted: this is the
+         * delegated capability logout must revoke. */
+        {
+            struct zeroos_ipc_pair pair;
+            struct zeroos_ipc_pair pair2;
+            uint8_t msg_out[8];
+            uint8_t msg_in[8];
+            uint64_t got = 0;
+            zero_bytes(&pair, sizeof(pair));
+            zero_bytes(&pair2, sizeof(pair2));
+            for (uint64_t i = 0; i < sizeof(msg_out); ++i)
+                msg_out[i] = (uint8_t)(0x41 + i);
+            rc = zeroos_ipc_create(&pair);
+            if (rc != 0 || pair.local == 0 || pair.peer == 0)
+                return fail("session ipc channel", rc);
+            /* While ACTIVE, IPC works: create a second channel and carry a
+             * message across it. */
+            rc = zeroos_ipc_create(&pair2);
+            if (rc != 0)
+                return fail("session ipc active works", rc);
+            rc = zeroos_ipc_send(pair2.local, msg_out, sizeof(msg_out), 0, 0);
+            if (rc != (int64_t)sizeof(msg_out))
+                return fail("session ipc active send", rc);
+            rc = zeroos_ipc_receive(pair2.peer, msg_in, sizeof(msg_in), 0,
+                                    &got, 0);
+            if (rc != (int64_t)sizeof(msg_out) || got != sizeof(msg_out) ||
+                msg_in[0] != 0x41 || msg_in[7] != 0x48)
+                return fail("session ipc active receive", rc);
+            (void)zeroos_ipc_close(pair2.local);
+            (void)zeroos_ipc_close(pair2.peer);
+            /* pair stays open across lock/unlock/logout. */
+            rc = zeroos_session_ctl(handle, ZEROOS_SESSION_ACTION_LOCK);
+            if (rc != 0)
+                return fail("session lock", rc);
+            /* Lock revokes held IPC capabilities and drops every class. */
+            rc = zeroos_ipc_create(&pair2);
+            if (rc != -ZEROOS_EPERM)
+                return fail("session locked ipc denied", rc);
+            rc = zeroos_open("/ram", ZEROOS_O_RDONLY | ZEROOS_O_DIRECTORY, 0);
+            if (rc != -ZEROOS_EPERM)
+                return fail("session locked files denied", rc);
+            rc = zeroos_ipc_send(pair.local, msg_out, sizeof(msg_out), 0, 0);
+            if (rc != -ZEROOS_EBADF)
+                return fail("session locked handle dead", rc);
+            rc = zeroos_session_ctl(handle, ZEROOS_SESSION_ACTION_UNLOCK);
+            if (rc != 0)
+                return fail("session unlock", rc);
+            /* Unlocking restores the mask, but a revoked handle stays dead:
+             * capabilities are not resurrected by unlocking. */
+            rc = zeroos_ipc_send(pair.local, msg_out, sizeof(msg_out), 0, 0);
+            if (rc != -ZEROOS_EBADF)
+                return fail("session revoked handle dead", rc);
+            rc = zeroos_ipc_create(&pair2);
+            if (rc != 0)
+                return fail("session ipc restored", rc);
+            (void)zeroos_ipc_close(pair2.local);
+            (void)zeroos_ipc_close(pair2.peer);
+        }
+        /* After unlock, FILES is restored: /ram opens again. */
+        rc = zeroos_open("/ram", ZEROOS_O_RDONLY | ZEROOS_O_DIRECTORY, 0);
+        if (rc < 0)
+            return fail("session unlocked files allowed", rc);
+        zeroos_close((uint64_t)rc);
+        /* Logout: capabilities permanently zero, handle no longer works. */
+        rc = zeroos_session_ctl(handle, ZEROOS_SESSION_ACTION_LOGOUT);
+        if (rc != 0)
+            return fail("session logout", rc);
+        rc = zeroos_session_info(&sinfo);
+        if (rc != 0 || sinfo.state != ZEROOS_SESSION_STATE_LOGGED_OUT ||
+            sinfo.capabilities != 0)
+            return fail("session logged-out info", rc);
+        rc = zeroos_open("/ram", ZEROOS_O_RDONLY | ZEROOS_O_DIRECTORY, 0);
+        if (rc != -ZEROOS_EPERM)
+            return fail("session logged-out files denied", rc);
+        rc = zeroos_session_ctl(handle, ZEROOS_SESSION_ACTION_UNLOCK);
+        if (rc != -ZEROOS_EPERM && rc != -ZEROOS_EBADF)
+            return fail("session logged-out unlock refused", rc);
+        rc = zeroos_session_ctl(handle, 9);
+        if (rc != -ZEROOS_EINVAL && rc != -ZEROOS_EBADF)
+            return fail("session bad action", rc);
+        rc = zeroos_session_info(0);
+        if (rc != -ZEROOS_EFAULT)
+            return fail("session info null", rc);
+        /* Detach is refused for a logged-out (non-zero-capable) session only
+         * up to root: this process is root and the session has zero
+         * capabilities, so it releases the binding and returns to its
+         * unbound boot-service identity so the desktop shell keeps working. */
+        rc = zeroos_session_ctl(handle, ZEROOS_SESSION_ACTION_DETACH);
+        if (rc != 0)
+            return fail("session detach", rc);
+        rc = zeroos_session_info(&sinfo);
+        if (rc != 0 || sinfo.bound != 0 || sinfo.handle != 0 ||
+            sinfo.capabilities != 0)
+            return fail("session detached info", rc);
+        rc = zeroos_open("/ram", ZEROOS_O_RDONLY | ZEROOS_O_DIRECTORY, 0);
+        if (rc < 0)
+            return fail("session detached files restored", rc);
+        zeroos_close((uint64_t)rc);
+        /* Detach on an ACTIVE session is refused even for root. */
+        {
+            uint64_t handle2 = 0;
+            rc = zeroos_session_open(name, 4, 0, 0, ZEROOS_SESSION_CAP_FILES,
+                                     &handle2);
+            if (rc != 0)
+                return fail("session reopen after detach", rc);
+            rc = zeroos_session_ctl(handle2, ZEROOS_SESSION_ACTION_DETACH);
+            if (rc != -ZEROOS_EPERM)
+                return fail("session detach active refused", rc);
+            rc = zeroos_session_ctl(handle2, ZEROOS_SESSION_ACTION_LOGOUT);
+            if (rc != 0)
+                return fail("session logout 2", rc);
+            rc = zeroos_session_ctl(handle2, ZEROOS_SESSION_ACTION_DETACH);
+            if (rc != 0)
+                return fail("session detach 2", rc);
+        }
+        say("ZEROOS: session identity and capability gating passed.\n");
     }
 
 #ifdef ZEROOS_BOOT_CERTIFICATION

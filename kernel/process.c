@@ -1,4 +1,5 @@
 #include "process.h"
+#include "access.h"
 #include "sync.h"
 #include "thread.h"
 #include "ipc.h"
@@ -7,7 +8,6 @@
 #include "net_socket_bridge.h"
 #include "storage/fsyscall.h"
 
-#define ZEROOS_MAX_PROCESSES 16U
 #define ZEROOS_PROCESS_THREAD_WALK_LIMIT 32U
 #define ZEROOS_PROCESS_SLOT_BITS 16U
 #define ZEROOS_PROCESS_SLOT_MASK ((1ULL << ZEROOS_PROCESS_SLOT_BITS) - 1ULL)
@@ -205,6 +205,9 @@ static void process_reset_locked(struct process *process) {
     process->exit_status=0;
     process->uid=0;
     process->gid=0;
+    process->session_slot=-1;
+    process->session_generation=0;
+    process->session_owner=0;
     process->address_space.root=0;
     process->address_space.root_physical=0;
     process->address_space.mapped_pages=0;
@@ -234,6 +237,11 @@ int process_system_init(void) {
         processes[i].max_address_space_pages=0;
         processes[i].resident_pages=0;
         processes[i].exit_status=0;
+        processes[i].uid=0;
+        processes[i].gid=0;
+        processes[i].session_slot=-1;
+        processes[i].session_generation=0;
+        processes[i].session_owner=0;
         processes[i].address_space.root=0;
         processes[i].address_space.root_physical=0;
         processes[i].address_space.mapped_pages=0;
@@ -291,6 +299,11 @@ int process_create(struct process *parent, process_id_t *pid_out) {
     process->parent=parent;
     process->uid=parent ? parent->uid : 0U;
     process->gid=parent ? parent->gid : 0U;
+    process->session_slot=parent ? parent->session_slot : -1;
+    process->session_generation=parent ? parent->session_generation : 0U;
+    /* A child shares its parent's session for capability gating but never
+     * owns it: only the opener may lock/logout/revoke it. */
+    process->session_owner=0;
     process->first_child=0;
     process->next_sibling=0;
     process->child_count=0;
@@ -319,6 +332,33 @@ int process_create(struct process *parent, process_id_t *pid_out) {
 
     spin_unlock_irqrestore(&process_lock,flags);
     return 0;
+}
+
+uint32_t process_count(void) {
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    uint32_t count=0;
+    for (uint32_t i=0;i<ZEROOS_MAX_PROCESSES;++i)
+        if (processes[i].state!=PROCESS_UNUSED)
+            ++count;
+    spin_unlock_irqrestore(&process_lock,flags);
+    return count;
+}
+
+struct process *process_at(uint32_t index) {
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    struct process *result=0;
+    uint32_t seen=0;
+    for (uint32_t i=0;i<ZEROOS_MAX_PROCESSES;++i) {
+        if (processes[i].state==PROCESS_UNUSED)
+            continue;
+        if (seen==index) {
+            result=&processes[i];
+            break;
+        }
+        ++seen;
+    }
+    spin_unlock_irqrestore(&process_lock,flags);
+    return result;
 }
 
 struct process *process_lookup(process_id_t pid) {
@@ -829,6 +869,7 @@ int process_reap(struct process *process, uint64_t *exit_status_out) {
         spin_unlock_irqrestore(&process_lock,flags);
         return -1;
     }
+    access_process_release(process);
 
     if (vmm_space_destroy(&process->address_space)!=0) {
         spin_unlock_irqrestore(&process_lock,flags);
@@ -877,6 +918,7 @@ int process_abort_new(struct process *process) {
         spin_unlock_irqrestore(&process_lock,flags);
         return -1;
     }
+    access_process_release(process);
     {
         process_id_t aborted_pid=process->pid;
         if (parent) {
@@ -1255,6 +1297,9 @@ int process_debug_validate(void) {
                 process->max_threads || process->max_children ||
                 wait_queue_count(&process->child_waiters) ||
                 process->max_address_space_pages || process->resident_pages ||
+                process->session_slot != -1 ||
+                process->session_generation != 0 ||
+                process->session_owner != 0 ||
                 process->address_space.root ||
                 process->address_space.root_physical ||
                 process->address_space.mapped_pages ||

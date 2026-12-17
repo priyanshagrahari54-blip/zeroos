@@ -1,4 +1,5 @@
 #include "power.h"
+#include "shutdown.h"
 #include "power_core.h"
 #include "acpi.h"
 #include "syscall.h"
@@ -288,7 +289,12 @@ int power_shutdown(uint32_t action) {
              (unsigned)plan[0].port, (unsigned)count);
     }
 
-    /* Commit clean filesystem state before the voltage goes away. */
+    /* Run the ordered service shutdown (stop new work, drain, cancel
+     * timers, flush storage with barriers, close network, stop display,
+     * revoke capabilities) before the voltage goes away. The legacy
+     * power_quiesce_storage() below remains as a final belt-and-braces
+     * clean commit for a platform whose shutdown phases were escalated. */
+    (void)shutdown_prepare();
     power_quiesce_storage();
 
     /* Give the UART time to drain the request line before SLP_EN stops the

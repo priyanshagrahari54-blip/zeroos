@@ -76,6 +76,9 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_SOCKET_SEND = 60,
     ZEROOS_SYS_SOCKET_RECEIVE = 61,
     ZEROOS_SYS_SOCKET_CLOSE = 62,
+    ZEROOS_SYS_SESSION_OPEN = 63,
+    ZEROOS_SYS_SESSION_CTL = 64,
+    ZEROOS_SYS_SESSION_INFO = 65,
     ZEROOS_SYS_MAX
 };
 
@@ -166,6 +169,7 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_RANDOM (1ULL << 13)
 #define ZEROOS_ABI_FEATURE_TIME (1ULL << 14)
 #define ZEROOS_ABI_FEATURE_NET (1ULL << 15)
+#define ZEROOS_ABI_FEATURE_SESSION (1ULL << 16)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -669,6 +673,69 @@ static inline int64_t zeroos_socket_receive(
 static inline int64_t zeroos_socket_close(uint64_t handle) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_SOCKET_CLOSE,handle,0,0,0,0,0));
+}
+
+/* ---- login sessions (ZEROOS_SYS_SESSION_*) ----
+ * open: name (UTF-8-free printable ASCII), uid/gid (root may select another
+ * identity), capability mask (ZEROOS_SESSION_CAP_*). Returns a handle
+ * (>0) that identifies this process's session; a process can hold at most
+ * one session. While bound, the process's IPC/file/socket/display syscalls
+ * are limited to the session's effective capabilities; a locked session has
+ * none, and after logout the mask is permanently zero.
+ * ctl: action is ZEROOS_SESSION_ACTION_LOCK/UNLOCK/LOGOUT/DETACH.
+ * info: fills struct zeroos_session_info (zeroed, bound=0 when unbound). */
+#define ZEROOS_SESSION_CAP_FILES    (1ULL << 0)
+#define ZEROOS_SESSION_CAP_IPC      (1ULL << 1)
+#define ZEROOS_SESSION_CAP_NET      (1ULL << 2)
+#define ZEROOS_SESSION_CAP_DISPLAY  (1ULL << 3)
+#define ZEROOS_SESSION_CAP_POWER    (1ULL << 4)
+#define ZEROOS_SESSION_CAP_ALL      (ZEROOS_SESSION_CAP_FILES | \
+                                     ZEROOS_SESSION_CAP_IPC | \
+                                     ZEROOS_SESSION_CAP_NET | \
+                                     ZEROOS_SESSION_CAP_DISPLAY | \
+                                     ZEROOS_SESSION_CAP_POWER)
+#define ZEROOS_SESSION_ACTION_LOCK   0U
+#define ZEROOS_SESSION_ACTION_UNLOCK 1U
+#define ZEROOS_SESSION_ACTION_LOGOUT 2U
+/* Detach: release the process's session binding. Only valid for a root
+ * process whose bound session is already LOGGED_OUT (so no capability is
+ * regained); unlocks are refused for logged-out sessions. Returns -EPERM
+ * while the session is ACTIVE or LOCKED, or for a non-root process. */
+#define ZEROOS_SESSION_ACTION_DETACH 3U
+#define ZEROOS_SESSION_STATE_FREE       0U
+#define ZEROOS_SESSION_STATE_ACTIVE     1U
+#define ZEROOS_SESSION_STATE_LOCKED     2U
+#define ZEROOS_SESSION_STATE_LOGGED_OUT 3U
+
+struct zeroos_session_info {
+    uint64_t handle;
+    uint64_t capabilities;
+    uint64_t granted;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t state;
+    uint32_t bound;
+};
+
+static inline int64_t zeroos_session_open(const char *name, uint32_t name_len,
+                                          uint32_t uid, uint32_t gid,
+                                          uint64_t capabilities,
+                                          uint64_t *handle_out) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SESSION_OPEN,(uint64_t)(uintptr_t)name,name_len,
+        (uint64_t)uid,(uint64_t)gid,capabilities,
+        (uint64_t)(uintptr_t)handle_out));
+}
+
+static inline int64_t zeroos_session_ctl(uint64_t handle, uint32_t action) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SESSION_CTL,handle,(uint64_t)action,0,0,0,0));
+}
+
+static inline int64_t zeroos_session_info(struct zeroos_session_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SESSION_INFO,(uint64_t)(uintptr_t)info,
+        sizeof(*info),0,0,0,0));
 }
 
 #endif

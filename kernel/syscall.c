@@ -18,6 +18,7 @@
 #include "power.h"
 #include "random.h"
 #include "net_socket_bridge.h"
+#include "access.h"
 
 extern void serial_write_public(const char *text);
 
@@ -152,6 +153,10 @@ static void syscall_create_channel(struct interrupt_frame *frame,
     struct zeroos_ipc_pair pair={0};
     int result;
 
+    if (access_session_cap(process,ZEROOS_SESSION_CAP_IPC)!=0) {
+        frame->rax=syscall_error(ZEROOS_EPERM);
+        return;
+    }
     if (frame->rdi==0 || frame->rsi<sizeof(pair) ||
         !process_address_space_is_user_range(process,frame->rdi,
                                              sizeof(pair),1)) {
@@ -250,6 +255,8 @@ static uint64_t syscall_socket(struct interrupt_frame *frame,
     case ZEROOS_SYS_SOCKET_BIND: {
         uint64_t handle=0;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_NET)!=0)
+            return syscall_error(ZEROOS_EPERM);
         if (frame->rdi>0xffffU)
             return syscall_error(ZEROOS_EINVAL);
         result=net_socket_bridge_bind(owner,(uint16_t)frame->rdi,&handle);
@@ -261,6 +268,8 @@ static uint64_t syscall_socket(struct interrupt_frame *frame,
         uint8_t payload[NET_UDP_SOCKET_PAYLOAD_MAX];
         uint16_t length=(uint16_t)frame->r8;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_NET)!=0)
+            return syscall_error(ZEROOS_EPERM);
         if (frame->rsi==0 || frame->rsi==0xffffffffU ||
             frame->rdx==0 || frame->rdx>0xffffU || frame->r8>0xffffU)
             return syscall_error(ZEROOS_EINVAL);
@@ -284,6 +293,8 @@ static uint64_t syscall_socket(struct interrupt_frame *frame,
         struct zeroos_socket_receive_info user_info;
         uint16_t capacity=(uint16_t)frame->rdx;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_NET)!=0)
+            return syscall_error(ZEROOS_EPERM);
         if (frame->rsi==0 || frame->r10==0 || capacity==0)
             return syscall_error(ZEROOS_EINVAL);
         if (capacity>NET_UDP_SOCKET_PAYLOAD_MAX)
@@ -354,7 +365,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_POWER |
                       ZEROOS_ABI_FEATURE_RANDOM |
                       ZEROOS_ABI_FEATURE_TIME |
-                      ZEROOS_ABI_FEATURE_NET,
+                      ZEROOS_ABI_FEATURE_NET |
+                      ZEROOS_ABI_FEATURE_SESSION,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -419,11 +431,16 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             break;
         }
         rights=frame->r10 ? (uint8_t)frame->r10 : ZEROOS_IPC_ALL_RIGHTS;
-        if (process_acquire_live(frame->rsi,&target)!=0)
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_IPC)!=0)
+            result=-ZEROOS_EPERM;
+        else if (process_acquire_live(frame->rsi,&target)!=0)
             result=-ZEROOS_ENOENT;
         else {
-            result=ipc_grant_rights(process,frame->rdi,frame->rsi,
-                                    rights,&target_handle);
+            /* A handle cannot be handed into a different user's process. */
+            result=access_check_ipc_grant(process,target);
+            if (result==0)
+                result=ipc_grant_rights(process,frame->rdi,frame->rsi,
+                                        rights,&target_handle);
             if (result==0 && copy_to_user(frame->rdx,&target_handle,
                                           sizeof(target_handle))!=0) {
                 /* The target owns the newly created capability. Roll it back
@@ -564,6 +581,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case ZEROOS_SYS_SHM_CREATE: {
         zeroos_shmem_handle_t handle=0;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_IPC)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
         if (frame->rdx==0 ||
             !process_address_space_is_user_range(process,frame->rdx,
                                                  sizeof(handle),1)) {
@@ -582,6 +603,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         zeroos_shmem_handle_t target_handle=0;
         struct process *target=0;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_IPC)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
         if (frame->rdx==0 ||
             !process_address_space_is_user_range(process,frame->rdx,
                                                  sizeof(target_handle),1)) {
@@ -595,8 +620,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         if (process_acquire_live(frame->rsi,&target)!=0)
             result=-ZEROOS_ENOENT;
         else {
-            result=shmem_grant(process,frame->rdi,frame->rsi,
-                               (uint8_t)frame->r10,&target_handle);
+            result=access_check_ipc_grant(process,target);
+            if (result==0)
+                result=shmem_grant(process,frame->rdi,frame->rsi,
+                                   (uint8_t)frame->r10,&target_handle);
             if (result==0 && copy_to_user(frame->rdx,&target_handle,
                                           sizeof(target_handle))!=0) {
                 (void)shmem_close(target,target_handle);
@@ -609,8 +636,13 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     }
     case ZEROOS_SYS_SHM_MAP: {
         uint64_t mapped=0;
-        int result=shmem_map(process,frame->rdi,frame->rsi,frame->rdx,
-                             &mapped);
+        int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_IPC)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
+        result=shmem_map(process,frame->rdi,frame->rsi,frame->rdx,
+                         &mapped);
         frame->rax=result==0 ? mapped : syscall_result(result);
         break;
     }
@@ -926,6 +958,64 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case ZEROOS_SYS_SOCKET_CLOSE:
         frame->rax=syscall_socket(frame,process);
         break;
+    case ZEROOS_SYS_SESSION_OPEN: {
+        char name[ZEROOS_ACCESS_SESSION_NAME_MAX];
+        uint64_t handle=0;
+        int result;
+        if (frame->rdi==0 || frame->rsi==0 ||
+            frame->rsi>ZEROOS_ACCESS_SESSION_NAME_MAX) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        if (!process_address_space_is_user_range(process,frame->rdi,
+                                                 frame->rsi,0)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        if (copy_from_user(name,frame->rdi,frame->rsi)!=0) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        if (frame->r9==0 ||
+            !process_address_space_is_user_range(process,frame->r9,
+                                                 sizeof(handle),1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        if (frame->rdx>0xffffffffULL || frame->r10>0xffffffffULL) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        /* rdi=name, rsi=name_len, rdx=uid, r10=gid, r8=capabilities,
+         * r9=handle_out. */
+        result=access_session_open(process,name,(uint32_t)frame->rsi,
+                                   (uint32_t)frame->rdx,(uint32_t)frame->r10,
+                                   frame->r8,&handle);
+        if (result==0 && copy_to_user(frame->r9,&handle,sizeof(handle))!=0)
+            result=-ZEROOS_EFAULT;
+        frame->rax=syscall_result(result);
+        break;
+    }
+    case ZEROOS_SYS_SESSION_CTL:
+        frame->rax=syscall_result(access_session_ctl(process,frame->rdi,
+                                                     (uint32_t)frame->rsi));
+        break;
+    case ZEROOS_SYS_SESSION_INFO: {
+        struct zeroos_session_info info;
+        if (frame->rdi==0 || frame->rsi<sizeof(info) ||
+            !process_address_space_is_user_range(process,frame->rdi,
+                                                 sizeof(info),1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        if (access_session_info(process,&info)!=0) {
+            frame->rax=syscall_error(ZEROOS_EBADF);
+            break;
+        }
+        frame->rax=copy_to_user(frame->rdi,&info,sizeof(info))!=0 ?
+                   syscall_error(ZEROOS_EFAULT) : 0;
+        break;
+    }
     default:
         if (frame->rax>=ZEROOS_SYS_OPEN && frame->rax<=ZEROOS_SYS_CHOWN) {
             fsyscall_dispatch(frame,process);
@@ -962,7 +1052,10 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_SOCKET_BIND+1U!=ZEROOS_SYS_SOCKET_SEND ||
         ZEROOS_SYS_SOCKET_SEND+1U!=ZEROOS_SYS_SOCKET_RECEIVE ||
         ZEROOS_SYS_SOCKET_RECEIVE+1U!=ZEROOS_SYS_SOCKET_CLOSE ||
-        ZEROOS_SYS_SOCKET_CLOSE+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_SOCKET_CLOSE+1U!=ZEROOS_SYS_SESSION_OPEN ||
+        ZEROOS_SYS_SESSION_OPEN+1U!=ZEROOS_SYS_SESSION_CTL ||
+        ZEROOS_SYS_SESSION_CTL+1U!=ZEROOS_SYS_SESSION_INFO ||
+        ZEROOS_SYS_SESSION_INFO+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

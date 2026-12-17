@@ -71,6 +71,9 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_SOCKET_SEND = 60,
     ZEROOS_SYS_SOCKET_RECEIVE = 61,
     ZEROOS_SYS_SOCKET_CLOSE = 62,
+    ZEROOS_SYS_SESSION_OPEN = 63,
+    ZEROOS_SYS_SESSION_CTL = 64,
+    ZEROOS_SYS_SESSION_INFO = 65,
     ZEROOS_SYS_MAX
 };
 
@@ -135,6 +138,7 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_RANDOM   (1ULL << 13)
 #define ZEROOS_ABI_FEATURE_TIME     (1ULL << 14)
 #define ZEROOS_ABI_FEATURE_NET      (1ULL << 15)
+#define ZEROOS_ABI_FEATURE_SESSION  (1ULL << 16)
 
 /* ACPI power control (ZEROOS_SYS_POWER) action and capability bits. ABI copy
  * of the public header; userspace/tests/abi_consistency.py gates them. */
@@ -328,6 +332,42 @@ struct zeroos_clock_info {
     uint64_t wallclock_seconds;
     uint32_t tick_hz;
     uint32_t padding;
+};
+
+/* Login session control (ZEROOS_SYS_SESSION_*). Flags and the info struct
+ * are shared byte-for-byte with the public header (gated by
+ * userspace/tests/abi_consistency.py). */
+#define ZEROOS_SESSION_CAP_FILES    (1ULL << 0)
+#define ZEROOS_SESSION_CAP_IPC      (1ULL << 1)
+#define ZEROOS_SESSION_CAP_NET      (1ULL << 2)
+#define ZEROOS_SESSION_CAP_DISPLAY  (1ULL << 3)
+#define ZEROOS_SESSION_CAP_POWER    (1ULL << 4)
+#define ZEROOS_SESSION_CAP_ALL      (ZEROOS_SESSION_CAP_FILES | \
+                                     ZEROOS_SESSION_CAP_IPC | \
+                                     ZEROOS_SESSION_CAP_NET | \
+                                     ZEROOS_SESSION_CAP_DISPLAY | \
+                                     ZEROOS_SESSION_CAP_POWER)
+#define ZEROOS_SESSION_ACTION_LOCK   0U
+#define ZEROOS_SESSION_ACTION_UNLOCK 1U
+#define ZEROOS_SESSION_ACTION_LOGOUT 2U
+/* Detach: release the process's session binding. Only valid for a root
+ * process whose bound session is already LOGGED_OUT (so no capability is
+ * regained); unlocks are refused for logged-out sessions. Returns -EPERM
+ * while the session is ACTIVE or LOCKED, or for a non-root process. */
+#define ZEROOS_SESSION_ACTION_DETACH 3U
+#define ZEROOS_SESSION_STATE_FREE       0U
+#define ZEROOS_SESSION_STATE_ACTIVE     1U
+#define ZEROOS_SESSION_STATE_LOCKED     2U
+#define ZEROOS_SESSION_STATE_LOGGED_OUT 3U
+
+struct zeroos_session_info {
+    uint64_t handle;
+    uint64_t capabilities;
+    uint64_t granted;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t state;
+    uint32_t bound;
 };
 
 /* Socket receive metadata (ZEROOS_SYS_SOCKET_RECEIVE). IPv4 addresses are

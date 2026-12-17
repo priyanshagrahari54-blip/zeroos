@@ -26,6 +26,8 @@
 #include "random.h"
 #include "net_socket_bridge.h"
 #include "elf_dynload.h"
+#include "access.h"
+#include "shutdown.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1389,6 +1391,15 @@ static void scheduler_self_test(void) {
         shmem_system_init()!=0 || shmem_debug_validate()!=0)
         kernel_panic("IPC/shared-memory capability core initialization failed");
     serial_write_public("ZEROOS: bounded capability IPC core initialized.\n");
+    /* Stage 6 access-control spine: credentials, file access policy,
+     * rate-limited authentication, session capabilities and the shutdown
+     * phase table. The core self-test runs before any userspace exists; a
+     * failure means the policy cannot be trusted, so it is fatal. */
+    if (access_system_init()!=0)
+        kernel_panic("access-control core self-test failed");
+    if (shutdown_self_test()!=0)
+        kernel_panic("shutdown ordering self-test failed");
+    serial_write_public("ZEROOS: access-control core self-test passed.\n");
     if (userspace_system_init()!=0)
         kernel_panic("userspace core initialization failed");
     serial_write_public("ZEROOS: Ring-3 GDT and versioned syscall ABI initialized.\n");

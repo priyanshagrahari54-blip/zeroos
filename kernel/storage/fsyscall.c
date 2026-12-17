@@ -26,6 +26,7 @@
 #include "../memory.h"
 #include "../process.h"
 #include "../syscall.h"
+#include "../access.h"
 #include "../user.h"
 #include "../vmm.h"
 
@@ -347,6 +348,18 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
     struct vfs_file *file=0;
     int64_t rc;
 
+    /* A process bound to a login session may only touch the filesystem when
+     * its session currently grants the FILES capability. Reader/session
+     * queries (GETCRED/SETCRED) stay available so a locked or logged-out
+     * process can still discover its identity; the capability check is for
+     * filesystem access itself. */
+    if (frame->rax!=ZEROOS_SYS_GETCRED && frame->rax!=ZEROOS_SYS_SETCRED) {
+        int access=access_session_cap(process,ZEROOS_SESSION_CAP_FILES);
+        if (access!=0) {
+            frame->rax=(uint64_t)(int64_t)access;
+            return;
+        }
+    }
     switch (frame->rax) {
     case ZEROOS_SYS_OPEN: {
         rc=fs_copy_path(frame->rdi,path);

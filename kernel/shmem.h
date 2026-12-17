@@ -38,6 +38,11 @@ int shmem_unmap(struct process *owner, zeroos_shmem_handle_t handle,
                 uint64_t virtual_address);
 int shmem_close(struct process *owner, zeroos_shmem_handle_t handle);
 int shmem_process_revoke(struct process *owner);
+/* Live-process variant used by session lock/logout: revoke and release every
+ * shared-memory capability handle the process owns, but leave its mapped
+ * pages in place (a running process may still execute; the handles it used
+ * to reach other objects are dead). Safe to call without the process lock. */
+int shmem_process_revoke_handles(struct process *owner);
 int shmem_debug_validate(void);
 
 #endif
