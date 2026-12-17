@@ -60,6 +60,12 @@ check("boot monitor starts soak after normal scheduler certification and gates h
 check("overall guest deadline accounts for the named soak plus cleanup margin",
       "ZEROOS_STAGE1_SOAK_TICKS" in KERNEL and
       "ZEROOS_STAGE1_SOAK_DRAIN_TICKS" in STRESS_H)
+check("drain-time polling cannot emit progress beyond the required soak window",
+      re.search(
+          r"if\s*\(soak_status==0\s*&&\s*"
+          r"result\.elapsed_ticks\s*<\s*ZEROOS_STAGE1_SOAK_TICKS\s*&&\s*"
+          r"result\.elapsed_ticks\s*>=scheduler_soak_last_report\s*\+",
+          KERNEL) is not None)
 check("dedicated Make target builds and certifies the isolated certification image, then runs QEMU",
       re.search(r"(?m)^stage1-scheduler-soak:", MAKE) is not None and
       "ZEROOS_CERTIFICATION=1" in MAKE and

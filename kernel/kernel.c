@@ -1431,6 +1431,7 @@ static void scheduler_probe_monitor(void *argument) {
             }
 
             if (soak_status==0 &&
+                result.elapsed_ticks<ZEROOS_STAGE1_SOAK_TICKS &&
                 result.elapsed_ticks>=scheduler_soak_last_report+
                                       ZEROOS_STAGE1_SOAK_PROGRESS_TICKS) {
                 scheduler_soak_last_report=result.elapsed_ticks;

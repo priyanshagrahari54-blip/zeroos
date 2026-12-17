@@ -33,14 +33,28 @@ def _summarize_soak_log(path: Path) -> str:
     try:
         result = validate_log(text)
     except ValueError as error:
-        progress_records = len(re.findall(
-            r"ZEROOS: scheduler SMP soak progress elapsed_ticks=\d+", text
-        ))
+        progress_ticks = re.findall(
+            r"ZEROOS: scheduler SMP soak progress elapsed_ticks=(\d+)", text
+        )
+        result_records = re.findall(
+            r"ZEROOS: scheduler SMP soak result elapsed_ticks=(\d+) "
+            r"total_iterations=(\d+) minimum_worker_iterations=(\d+) "
+            r"worker_cpu_mask=(\d+) failures=(\d+)\.", text
+        )
+        progress_summary = ",".join(progress_ticks[:20]) or "<none>"
+        if len(progress_ticks)>20:
+            progress_summary+=f",...(+{len(progress_ticks)-20})"
+        result_summary = ",".join("/".join(values)
+                                   for values in result_records[:3]) or "<none>"
+        if len(result_records)>3:
+            result_summary+=f",...(+{len(result_records)-3})"
         return (
             f"soak_gate=FAIL reason={error}; "
             f"start_markers={text.count('ZEROOS: scheduler SMP soak started ')}; "
             f"pass_markers={text.count('ZEROOS: scheduler SMP soak passed.')}; "
-            f"progress_records={progress_records}; "
+            f"progress_records={len(progress_ticks)}; "
+            f"progress_ticks={progress_summary}; "
+            f"result_records={result_summary}; "
             f"failure_markers={text.count('ZEROOS: scheduler SMP soak failure')}"
         )
     return (

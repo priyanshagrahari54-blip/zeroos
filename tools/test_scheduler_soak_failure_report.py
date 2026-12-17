@@ -56,6 +56,37 @@ class SchedulerSoakFailureReportTests(unittest.TestCase):
             self.assertIn("ZEROOS: timer tick 100.", report)
             self.assertNotIn("serial_log_tail:%0AZEROOS: scheduler SMP soak passed.", report)
 
+    def test_failure_summary_includes_out_of_window_ticks_and_final_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            serial = build_dir / "serial-iteration-1.log"
+            late_progress = (
+                "ZEROOS: scheduler SMP soak progress elapsed_ticks=60001 "
+                "total_iterations=400000 minimum_worker_iterations=100000 "
+                "worker_cpu_mask=15 workers_completed=4 failures=0.\n"
+            )
+            serial.write_text(
+                _valid_soak_log().replace(
+                    "ZEROOS: scheduler SMP soak passed.\n",
+                    late_progress + "ZEROOS: scheduler SMP soak passed.\n",
+                ), encoding="utf-8"
+            )
+            (build_dir / "timeout-iteration-1.log").write_text(
+                "timeout: sending signal TERM to command\n", encoding="utf-8"
+            )
+            output = StringIO()
+            with redirect_stdout(output):
+                status = report_failure(build_dir)
+
+            report = output.getvalue()
+            self.assertEqual(status, 0)
+            self.assertIn("soak_gate=FAIL reason=progress record lies outside", report)
+            self.assertIn(
+                "progress_ticks=6000,12000,18000,24000,30000,36000,42000,48000,54000,60001",
+                report,
+            )
+            self.assertIn("result_records=60000/400000/100000/15/0", report)
+
     def test_reports_bounded_log_tails_and_escapes_workflow_commands(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)
