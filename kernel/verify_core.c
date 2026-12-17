@@ -1268,7 +1268,10 @@ static int vc_selftest_roots_and_state(void) {
     for (uint32_t i = 0; i < 32; ++i)
         if (state.chain_hash[i] != 0) return -1;
 
-    struct zeroos_verify_audit audit;
+    /* Static, not stack: the early-boot bootstrap stack is 16 KiB and one
+     * audit chain is ~6.4 KiB. The self-test runs once from the boot path
+     * before SMP, so file-scope BSS storage is safe and loses nothing. */
+    static struct zeroos_verify_audit audit;
     zeroos_verify_audit_init(&audit);
     if (zeroos_verify_audit_verify(&audit) != ZEROOS_VERIFY_OK) return -1;
     uint8_t payload_digest[32];
@@ -1290,9 +1293,14 @@ static int vc_selftest_roots_and_state(void) {
     if (zeroos_verify_audit_verify(&audit) != ZEROOS_VERIFY_OK) return -1;
     if (!vc_equal(audit.records[1].prev_hash, audit.records[0].chain_hash, 32))
         return -1;
-    /* Truncation is detectable: the head no longer matches record 0. */
-    struct zeroos_verify_audit truncated = audit;
+    /* Truncation is detectable: the head no longer matches record 0. Copy
+     * only the prefix into a second static table to avoid another 6.4 KiB
+     * stack frame. */
+    static struct zeroos_verify_audit truncated;
     truncated.count = 1;
+    truncated.records[0] = audit.records[0];
+    for (uint32_t i = 0; i < ZEROOS_VERIFY_HASH_LEN; ++i)
+        truncated.head[i] = audit.head[i];
     if (zeroos_verify_audit_verify(&truncated) != ZEROOS_VERIFY_EVERIFY)
         return -1;
     /* Capacity is bounded and reported before storing. */
@@ -1306,7 +1314,7 @@ static int vc_selftest_roots_and_state(void) {
     if (zeroos_verify_audit_verify(&audit) != ZEROOS_VERIFY_OK) return -1;
 
     /* Manifest path: wrong key_id, wrong digest, rollback, then success. */
-    struct zeroos_verify_manifest m;
+    static struct zeroos_verify_manifest m;
     vc_zero(&m, sizeof(m));
     for (uint32_t i = 0; i < 16; ++i) m.key_id[i] = (uint8_t)(i + 1);
     m.sequence = 5;
