@@ -244,19 +244,27 @@ int elf_dynload_apply(struct process *process, const void *main_image,
                           ZEROOS_DYN_MAX_OBJECTS, &segment_count);
     if (rc != 0)
         return rc;
-    if (!main_info.is_dyn || !main_info.has_interp || !main_info.interp_ok)
+    if (!main_info.is_dyn || !main_info.has_interp || !main_info.interp_ok) {
+        klog("ZEROOS: dynload main facts dyn=%u has_interp=%u interp_ok=%u interp=%s.",
+             (unsigned)main_info.is_dyn, (unsigned)main_info.has_interp,
+             (unsigned)main_info.interp_ok, main_info.interp);
         return -ZEROOS_DYN_EBADELF; /* not an interp-policy dynamic PIE */
+    }
     rc = zeroos_dyn_parse(lib_image, lib_size, &lib_info, 0, 0, 0);
     if (rc != 0)
         return rc;
     if (!lib_info.is_dyn)
         return -ZEROOS_DYN_EBADELF;
     /* The executable must declare exactly the shared object we were handed. */
-    if (main_info.needed_count != 1U)
+    if (main_info.needed_count != 1U) {
+        klog("ZEROOS: dynload main needed_count=%u expected 1.",
+             (unsigned)main_info.needed_count);
         return -ZEROOS_DYN_EUNSUP;
+    }
     uint64_t name_len = main_info.needed[0].length;
+    /* kstrneq() returns 1 when equal, 0 on a mismatch. */
     if (name_len != kstrnlen(lib_name, ZEROOS_DYN_MAX_NAME) ||
-        kstrneq(main_info.needed[0].name, lib_name, name_len) != 0)
+        !kstrneq(main_info.needed[0].name, lib_name, name_len))
         return -ZEROOS_DYN_EUNSUP;
 
     spans[0] = main_info.load_max - main_info.load_min;
