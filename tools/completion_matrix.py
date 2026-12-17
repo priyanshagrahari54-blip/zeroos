@@ -274,7 +274,7 @@ AREA = [
          boot=["access-control core self-test passed",
                "session identity and capability gating passed"],
          host=["crypto-core-test", "verify-core-test", "access-core-test",
-               "desktop-tests"],
+               "access-kernel-policy-test", "desktop-tests"],
          docs=["docs/ZEROOS_MASTER/STAGE_6_SIGNED_TRUST.md",
                "docs/ZEROOS_MASTER/STAGE_6_IDENTITY_ACCESS.md"]),
     dict(area="Recovery",

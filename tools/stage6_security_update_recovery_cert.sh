@@ -117,6 +117,7 @@ require_binary "stage6-security-cert" "$build_dir" crypto-core-test
 require_binary "stage6-security-cert" "$build_dir" random-core-test
 require_binary "stage6-security-cert" "$build_dir" net-socket-bridge-test
 require_binary "stage6-security-cert" "$build_dir" access-core-test
+require_binary "stage6-security-cert" "$build_dir" access-kernel-policy-test
 
 # ---- 5. Identity, sessions and capability gating (Stage 6 access spine) ----
 # Pure auth/session/shutdown core, the kernel glue, the syscall ABI and the

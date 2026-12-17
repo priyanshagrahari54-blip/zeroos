@@ -120,6 +120,12 @@ plan; the boot path also runs a synthetic ordering self-test
 
 * `tests/access_core_test.c` — 154 checks (built by `make access-core-test`,
   part of `hardware-core-test`).
+* `tests/access_kernel_policy_test.c` — 9 checks: compiles `kernel/access.c`
+  against minimal stubs and runs `access_system_init()` (the exact boot-path
+  entry point that fails closed and panics the kernel), so the policy
+  self-test is a local gate rather than only a QEMU-boot gate. This caught a
+  real self-test bug (a reused `handle` variable) that only CI's boot gate
+  had flagged.
 * `kernel/access.c` — `access_kernel_policy_self_test()` runs at boot and in
   `access_debug_validate()`: cross-identity grant policy, session binding,
   gating, lock/unlock/logout, forged handles, release-on-teardown.

@@ -394,6 +394,7 @@ int access_kernel_policy_self_test(void) {
     static struct process other;
     static struct zeroos_session_info info;
     uint64_t handle = 0;
+    uint64_t other_handle = 0;
 
     if (!access_session_initialized)
         return -1;
@@ -457,7 +458,8 @@ int access_kernel_policy_self_test(void) {
                             ZEROOS_SESSION_CAP_ALL, &handle) != -ZEROOS_EPERM)
         return -1;
     if (access_session_open(&other, "user", 4, 1000, 1000,
-                            ZEROOS_SESSION_CAP_FILES, &handle) != 0)
+                            ZEROOS_SESSION_CAP_FILES, &other_handle) != 0 ||
+        other_handle == 0 || other_handle == handle)
         return -1;
 
     /* Bad inputs are refused. */
@@ -555,6 +557,10 @@ int access_system_init(void) {
         return -1;
     if (access_kernel_policy_self_test() != 0)
         return -1;
+    /* Self-test denials are intentional; do not count them as runtime
+     * policy denials. */
+    access_denied_grants = 0;
+    access_denied_caps_denied = 0;
     access_initialized = 1;
     return 0;
 }

@@ -221,6 +221,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/net-socket-bridge-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/access_core_test.c kernel/access_core.c kernel/verify_core.c -o $(BUILD)/access-core-test
 	$(BUILD)/access-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel -Iuserspace/include tests/access_kernel_policy_test.c kernel/access.c kernel/access_core.c kernel/verify_core.c -o $(BUILD)/access-kernel-policy-test
+	$(BUILD)/access-kernel-policy-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
