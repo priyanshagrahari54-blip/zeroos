@@ -6,6 +6,7 @@
 #error "ZEROOS_TEST_SCHEDULER_RACE_STRESS requires ZEROOS_BOOT_CERTIFICATION"
 #endif
 
+#include "acpi.h"
 #include "cpu.h"
 #include "process.h"
 #include "scheduler.h"
@@ -867,6 +868,21 @@ int scheduler_race_stress_run(void) {
         scheduler_race_write_u64(online_count);
         serial_write_public(" discovered=");
         scheduler_race_write_u64(smp_discovered_count());
+        const struct acpi_info *firmware=acpi_info();
+        serial_write_public(" acpi_valid=");
+        scheduler_race_write_u64(firmware->valid);
+        serial_write_public(" acpi_error=");
+        scheduler_race_write_u64(firmware->error);
+        serial_write_public(" acpi_processors=");
+        scheduler_race_write_u64(firmware->processor_count);
+        for (uint32_t i=0; i<firmware->processor_count && i<4U; ++i) {
+            serial_write_public(" apic");
+            scheduler_race_write_u64(i);
+            serial_write_public("=");
+            scheduler_race_write_u64(firmware->processors[i].apic_id);
+            serial_write_public("/");
+            scheduler_race_write_u64(firmware->processors[i].flags);
+        }
         serial_write_public(" monitor_id=");
         scheduler_race_write_u64(monitor ? monitor->id : 0);
         serial_write_public(" monitor_state=");

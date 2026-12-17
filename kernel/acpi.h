@@ -18,8 +18,9 @@
 #define ZEROOS_ACPI_MAX_OVERRIDES 32U
 
 struct acpi_processor {
-    uint8_t processor_uid;
-    uint8_t apic_id;
+    /* MADT type 9 carries 32-bit x2APIC IDs and processor UIDs. */
+    uint32_t processor_uid;
+    uint32_t apic_id;
     uint32_t flags;
 };
 
