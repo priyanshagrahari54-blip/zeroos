@@ -54,8 +54,17 @@ void zd_paint_capsule_progress(struct zd_bitmap *bm, struct zd_rect r,
                                const struct zd_theme *t, int value256);
 
 /* ZERO Bar: floating bottom bar — start tile, search pill, pinned app
- * tiles, Dynamic Capsule, status icons and clock. */
+ * tiles, Dynamic Capsule, status icons and clock.  Compresses on narrow
+ * displays (adaptive shell, DESIGN_UI_UX.md 4.1). */
 void zd_paint_bar(struct zd_bitmap *bm, int32_t width,
                   const struct zd_theme *t, const char *clock_text);
+
+/* ZERO Bar strip variant for the boot desktop: full-width flat glass
+ * strip with build identity label, status and clock.  panel_h is the full
+ * panel height (the strip sits at its bottom) so the painter works under
+ * clip-windowed strip painting where bm->height is not the panel height. */
+void zd_paint_bar_strip(struct zd_bitmap *bm, const struct zd_theme *t,
+                        const char *label, const char *clock_text,
+                        int32_t panel_h);
 
 #endif /* ZEROOS_DESKTOP_PAINT_H */

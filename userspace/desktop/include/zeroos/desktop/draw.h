@@ -2,7 +2,11 @@
  * app surface.  Draws into `struct zd_bitmap` (XRGB8888, row-major) which
  * is what the compositor presents.  The design language (radius scale,
  * pills, squircle tiles, hairline borders, soft shadows) is expressed
- * here so painters share one geometry.  Freestanding: no libc.
+ * here so painters share one geometry.
+ *
+ * Freestanding: no libc, no floating point.  All coverage math is Q8
+ * fixed-point so the same objects link into the Ring-3 session image
+ * (-mgeneral-regs-only, -nostdlib: no SSE, no soft-float helpers).
  */
 #ifndef ZEROOS_DESKTOP_DRAW_H
 #define ZEROOS_DESKTOP_DRAW_H
@@ -28,7 +32,12 @@ enum zd_draw_icon {
     ZD_ICON_COUNT
 };
 
-/* Basics. All primitives clip to the bitmap bounds. */
+/* Basics. All primitives clip to the bitmap bounds and to the clip rect
+ * set by zd_draw_clip() (damage-driven / strip painting). */
+void zd_draw_clip(struct zd_bitmap *bm, struct zd_rect r);
+void zd_draw_clip_off(void);
+/* Effective paint area: bitmap bounds intersected with the active clip. */
+struct zd_rect zd_draw_active_bounds(struct zd_bitmap *bm);
 void zd_draw_clear(struct zd_bitmap *bm, uint32_t xrgb);
 void zd_draw_pixel(struct zd_bitmap *bm, int32_t x, int32_t y, uint32_t xrgb);
 void zd_draw_fill_rect(struct zd_bitmap *bm, struct zd_rect r, uint32_t xrgb);

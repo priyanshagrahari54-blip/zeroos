@@ -104,4 +104,62 @@ void zd_test_draw_suite(void) {
     zd_draw_soft_shadow(&bm, (struct zd_rect){ 20, 20, 20, 20 }, 8, 8, 200);
     ZD_CHECK(at(&bm, 21, 32) != 0xFFFFFFu);
     ZD_CHECK_EQ(at(&bm, 63, 0), 0xFFFFFFu);
+
+    /* --- clip region (damage-driven strip painting) --- */
+
+    /* only the clip window may change */
+    zd_draw_clear(&bm, 0x000000u);
+    zd_draw_clip(&bm, (struct zd_rect){ 8, 8, 4, 4 });
+    zd_draw_fill_rect(&bm, (struct zd_rect){ 0, 0, 64, 64 }, 0xFFFFFFu);
+    zd_draw_clip_off();
+    for (int32_t y = 0; y < 64; ++y)
+        for (int32_t x = 0; x < 64; ++x) {
+            uint32_t want = (x >= 8 && x < 12 && y >= 8 && y < 12)
+                                ? 0xFFFFFFu : 0x000000u;
+            ZD_CHECK_EQ(at(&bm, x, y), want);
+        }
+
+    /* active bounds tracks the clip and its removal */
+    {
+        struct zd_rect b;
+        zd_draw_clip(&bm, (struct zd_rect){ 4, 6, 10, 12 });
+        b = zd_draw_active_bounds(&bm);
+        ZD_CHECK_EQ(b.x, 4);
+        ZD_CHECK_EQ(b.y, 6);
+        ZD_CHECK_EQ(b.w, 10);
+        ZD_CHECK_EQ(b.h, 12);
+        zd_draw_clip_off();
+        b = zd_draw_active_bounds(&bm);
+        ZD_CHECK_EQ(b.w, 64);
+        ZD_CHECK_EQ(b.h, 64);
+    }
+
+    /* gradient + glow respect the clip too (strip painting safety) */
+    zd_draw_clear(&bm, 0x000000u);
+    zd_draw_clip(&bm, (struct zd_rect){ 2, 2, 8, 8 });
+    zd_draw_gradient_round_rect(&bm, (struct zd_rect){ 0, 0, 64, 64 },
+                                4, 0xFF0000u, 0x0000FFu, 1, 255);
+    zd_draw_radial_glow(&bm, 12, 12, 20, 0x00FF00u, 120);
+    zd_draw_clip_off();
+    ZD_CHECK_EQ(at(&bm, 0, 0), 0x000000u);
+    ZD_CHECK_EQ(at(&bm, 63, 63), 0x000000u);
+    ZD_CHECK_EQ(at(&bm, 12, 12), 0x000000u);
+    ZD_CHECK(at(&bm, 5, 5) != 0x000000u);
+
+    /* radius-0 rounded rect is a plain rect (fast path parity) */
+    zd_draw_clear(&bm, 0x000000u);
+    zd_draw_fill_round_rect(&bm, (struct zd_rect){ 10, 10, 12, 12 }, 0,
+                            0x123456u);
+    ZD_CHECK_EQ(at(&bm, 10, 10), 0x123456u);
+    ZD_CHECK_EQ(at(&bm, 21, 21), 0x123456u);
+    ZD_CHECK_EQ(at(&bm, 9, 10), 0x000000u);
+    ZD_CHECK_EQ(at(&bm, 22, 21), 0x000000u);
+
+    /* solid-core fast path: interior and edge midpoints solid */
+    zd_draw_clear(&bm, 0x000000u);
+    zd_draw_fill_round_rect(&bm, (struct zd_rect){ 8, 8, 24, 24 }, 6,
+                            0x3B82F6u);
+    ZD_CHECK_EQ(at(&bm, 20, 20), 0x3B82F6u);
+    ZD_CHECK_EQ(at(&bm, 20, 9), 0x3B82F6u);
+    ZD_CHECK_EQ(at(&bm, 8, 20), 0x3B82F6u);
 }

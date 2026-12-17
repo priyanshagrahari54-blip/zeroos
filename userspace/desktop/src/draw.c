@@ -1,11 +1,75 @@
-/* ZEROOS software raster toolkit.  See draw.h.  Freestanding: no libc —
- * only compiler builtins; coverage math is double on x86-64 SSE2. */
+/* ZEROOS software raster toolkit.  See draw.h.
+ *
+ * Freestanding: no libc, NO floating point.  Coverage math is Q8
+ * fixed-point (256 units per pixel) so the same object links into the
+ * Ring-3 session image (built with -mgeneral-regs-only -nostdlib, which
+ * has neither SSE nor soft-float libgcc helpers).  Integer coverage is
+ * also faster on the hot fill paths:
+ *   - radius-0 fills degrade to fill_rect / per-row fills;
+ *   - rounded fills prefill the solid core and compute AA only in the
+ *     edge + corner band;
+ *   - every primitive honours the clip rect (damage / strip painting).
+ */
 #include <zeroos/desktop/draw.h>
 #include <zeroos/font8x8.h>
 
 #define ZD_DRAW_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define ZD_DRAW_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define ZD_DRAW_CLAMP(v, lo, hi) ZD_DRAW_MIN(ZD_DRAW_MAX((v), (lo)), (hi))
+
+/* ---- clip state (damage-driven rendering / strip painting) ---- */
+
+static struct zd_rect g_clip;
+static int g_clip_on;
+
+void zd_draw_clip(struct zd_bitmap *bm, struct zd_rect r) {
+    struct zd_rect b;
+    if (!bm || !bm->pixels) {
+        g_clip_on = 0;
+        return;
+    }
+    b.x = ZD_DRAW_MAX(r.x, 0);
+    b.y = ZD_DRAW_MAX(r.y, 0);
+    b.w = ZD_DRAW_MIN(r.x + r.w, bm->width) - b.x;
+    b.h = ZD_DRAW_MIN(r.y + r.h, bm->height) - b.y;
+    if (zd_rect_empty(b)) {
+        /* Empty clip: every op becomes a no-op. */
+        b.x = 0;
+        b.y = 0;
+        b.w = 0;
+        b.h = 0;
+    }
+    g_clip = b;
+    g_clip_on = 1;
+}
+
+void zd_draw_clip_off(void) {
+    g_clip_on = 0;
+}
+
+/* r clipped to bitmap bounds and the active clip. */
+static struct zd_rect eff(struct zd_bitmap *bm, struct zd_rect r) {
+    struct zd_rect b;
+    b.x = ZD_DRAW_MAX(r.x, 0);
+    b.y = ZD_DRAW_MAX(r.y, 0);
+    b.w = ZD_DRAW_MIN(r.x + r.w, bm->width) - b.x;
+    b.h = ZD_DRAW_MIN(r.y + r.h, bm->height) - b.y;
+    if (g_clip_on) {
+        int32_t x1 = ZD_DRAW_MIN(b.x + b.w, g_clip.x + g_clip.w);
+        int32_t y1 = ZD_DRAW_MIN(b.y + b.h, g_clip.y + g_clip.h);
+        b.x = ZD_DRAW_MAX(b.x, g_clip.x);
+        b.y = ZD_DRAW_MAX(b.y, g_clip.y);
+        b.w = x1 - b.x;
+        b.h = y1 - b.y;
+    }
+    return zd_rect_empty(b) ? (struct zd_rect){ 0, 0, 0, 0 } : b;
+}
+
+struct zd_rect zd_draw_active_bounds(struct zd_bitmap *bm) {
+    if (!bm || !bm->pixels)
+        return (struct zd_rect){ 0, 0, 0, 0 };
+    return eff(bm, (struct zd_rect){ 0, 0, bm->width, bm->height });
+}
 
 static int32_t rr_clamp_radius(struct zd_rect r, int32_t radius) {
     int32_t half = ZD_DRAW_MIN(r.w, r.h) / 2;
@@ -17,145 +81,197 @@ static int32_t rr_clamp_radius(struct zd_rect r, int32_t radius) {
 static void blend_px(struct zd_bitmap *bm, int32_t x, int32_t y,
                      uint32_t xrgb, uint8_t alpha) {
     uint32_t *p;
-    if (x < 0 || y < 0 || x >= bm->width || y >= bm->height || alpha == 0)
+    if (alpha == 0 || x < 0 || y < 0 || x >= bm->width || y >= bm->height)
+        return;
+    if (g_clip_on &&
+        (x < g_clip.x || y < g_clip.y ||
+         x >= g_clip.x + g_clip.w || y >= g_clip.y + g_clip.h))
         return;
     p = bm->pixels + (size_t)y * (size_t)bm->stride_px + (size_t)x;
     *p = (alpha == 255) ? xrgb : zd_color_blend(*p, xrgb, alpha);
 }
 
-/* Anti-aliased coverage of a rounded rect at pixel center (px, py).  No
- * sqrt: corner band interpolates between (r-0.5)^2 and (r+0.5)^2. */
-static double rr_cov(double px, double py, double x, double y,
-                     double w, double h, double r) {
-    double cx = x + w * 0.5, cy = y + h * 0.5;
-    double ax = __builtin_fabs(px - cx), ay = __builtin_fabs(py - cy);
-    double ex = ax - w * 0.5, ey = ay - h * 0.5;   /* >0 outside */
-    double qx = ax - (w * 0.5 - r), qy = ay - (h * 0.5 - r);
-    double cov;
+/* ---- Q8 coverage (pixel center = (x<<8)+128) ---- */
 
-    if (qx <= 0.0 || qy <= 0.0) {
-        double e = ex > ey ? ex : ey;
-        cov = 0.5 - e;
-    } else {
-        double d2 = qx * qx + qy * qy;
-        double ro = r + 0.5, ri = r - 0.5;
-        if (ri < 0.0)
-            ri = 0.0;
-        if (d2 >= ro * ro)
-            cov = 0.0;
-        else if (d2 <= ri * ri)
-            cov = 1.0;
-        else
-            cov = (ro * ro - d2) / (ro * ro - ri * ri);
+/* Anti-aliased rounded-rect coverage, 0..255.  Corner band interpolates
+ * between (r-0.5)^2 and (r+0.5)^2 — no sqrt needed. */
+static int32_t rr_cov_q8(int64_t px, int64_t py,
+                         int64_t x, int64_t y, int64_t w, int64_t h,
+                         int64_t r) {
+    int64_t cx = x + w / 2, cy = y + h / 2;
+    int64_t ax = px > cx ? px - cx : cx - px;
+    int64_t ay = py > cy ? py - cy : cy - py;
+    int64_t ex = ax - w / 2, ey = ay - h / 2;
+    int64_t qx = ax - (w / 2 - r), qy = ay - (h / 2 - r);
+
+    if (qx <= 0 || qy <= 0) {
+        int64_t e = ex > ey ? ex : ey;
+        int64_t cov = 128 - e;
+        return (int32_t)ZD_DRAW_CLAMP(cov, 0, 255);
     }
-    return ZD_DRAW_CLAMP(cov, 0.0, 1.0);
+    {
+        int64_t d2 = qx * qx + qy * qy;
+        int64_t ro = r + 128, ri = r > 128 ? r - 128 : 0;
+        int64_t ro2 = ro * ro, ri2 = ri * ri;
+        if (d2 >= ro2)
+            return 0;
+        if (d2 <= ri2)
+            return 255;
+        return (int32_t)(((ro2 - d2) * 255) / (ro2 - ri2));
+    }
 }
 
-/* Anti-aliased coverage of a full circle. */
-static double circ_cov(double px, double py, double cx, double cy, double r) {
-    double dx = px - cx, dy = py - cy;
-    double d2 = dx * dx + dy * dy;
-    double ro = r + 0.5, ri = r - 0.5;
-    if (ri < 0.0)
-        ri = 0.0;
-    if (d2 >= ro * ro)
-        return 0.0;
-    if (d2 <= ri * ri)
-        return 1.0;
-    return (ro * ro - d2) / (ro * ro - ri * ri);
+static int32_t circ_cov_q8(int64_t px, int64_t py, int64_t cx, int64_t cy,
+                           int64_t r) {
+    int64_t dx = px - cx, dy = py - cy;
+    int64_t d2 = dx * dx + dy * dy;
+    int64_t ro = r + 128, ri = r > 128 ? r - 128 : 0;
+    int64_t ro2 = ro * ro, ri2 = ri * ri;
+    if (d2 >= ro2)
+        return 0;
+    if (d2 <= ri2)
+        return 255;
+    return (int32_t)(((ro2 - d2) * 255) / (ro2 - ri2));
 }
+
+/* ---- basics ---- */
 
 void zd_draw_clear(struct zd_bitmap *bm, uint32_t xrgb) {
-    int32_t x, y;
+    struct zd_rect b;
     if (!bm || !bm->pixels)
         return;
-    for (y = 0; y < bm->height; ++y) {
-        uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = 0; x < bm->width; ++x)
-            row[x] = xrgb;
-    }
+    b = eff(bm, (struct zd_rect){ 0, 0, bm->width, bm->height });
+    zd_draw_fill_rect(bm, b, xrgb);
 }
 
 void zd_draw_pixel(struct zd_bitmap *bm, int32_t x, int32_t y, uint32_t xrgb) {
-    if (!bm || !bm->pixels || x < 0 || y < 0 || x >= bm->width || y >= bm->height)
+    if (!bm || !bm->pixels)
         return;
-    bm->pixels[(size_t)y * (size_t)bm->stride_px + (size_t)x] = xrgb;
+    blend_px(bm, x, y, xrgb, 255);
 }
 
 void zd_draw_fill_rect(struct zd_bitmap *bm, struct zd_rect r, uint32_t xrgb) {
-    int32_t x, y, x0, y0, x1, y1;
+    int32_t x, y;
+    struct zd_rect b;
     if (!bm || !bm->pixels || zd_rect_empty(r))
         return;
-    x0 = ZD_DRAW_MAX(r.x, 0);
-    y0 = ZD_DRAW_MAX(r.y, 0);
-    x1 = ZD_DRAW_MIN(r.x + r.w, bm->width);
-    y1 = ZD_DRAW_MIN(r.y + r.h, bm->height);
-    for (y = y0; y < y1; ++y) {
+    b = eff(bm, r);
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x)
+        for (x = b.x; x < b.x + b.w; ++x)
             row[x] = xrgb;
     }
 }
 
 void zd_draw_blend_rect(struct zd_bitmap *bm, struct zd_rect r,
                         uint32_t xrgb, uint8_t alpha) {
-    int32_t x, y, x0, y0, x1, y1;
+    int32_t x, y;
+    struct zd_rect b;
     if (!bm || !bm->pixels || zd_rect_empty(r) || alpha == 0)
         return;
-    x0 = ZD_DRAW_MAX(r.x, 0);
-    y0 = ZD_DRAW_MAX(r.y, 0);
-    x1 = ZD_DRAW_MIN(r.x + r.w, bm->width);
-    y1 = ZD_DRAW_MIN(r.y + r.h, bm->height);
-    for (y = y0; y < y1; ++y) {
+    b = eff(bm, r);
+    if (alpha == 255) {
+        zd_draw_fill_rect(bm, b, xrgb);
+        return;
+    }
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x)
+        for (x = b.x; x < b.x + b.w; ++x)
             row[x] = zd_color_blend(row[x], xrgb, alpha);
     }
 }
 
-/* Shared painter for rounded rects: solid c0==c1, gradient otherwise. */
+/* Solid/gradient rounded-rect painter with core fast path. */
 static void rr_paint(struct zd_bitmap *bm, struct zd_rect r, int32_t radius,
                      uint32_t c0, uint32_t c1, int32_t vertical,
                      uint8_t alpha) {
-    int32_t x, y, x0, y0, x1, y1;
-    double fx, fy, fw, fh, fr;
+    struct zd_rect b, core;
+    int32_t x, y;
 
     if (!bm || !bm->pixels || zd_rect_empty(r) || alpha == 0)
         return;
     radius = rr_clamp_radius(r, radius);
-    x0 = ZD_DRAW_MAX(r.x - 1, 0);
-    y0 = ZD_DRAW_MAX(r.y - 1, 0);
-    x1 = ZD_DRAW_MIN(r.x + r.w + 1, bm->width);
-    y1 = ZD_DRAW_MIN(r.y + r.h + 1, bm->height);
-    fx = (double)r.x;
-    fy = (double)r.y;
-    fw = (double)r.w;
-    fh = (double)r.h;
-    fr = (double)radius;
 
-    for (y = y0; y < y1; ++y) {
+    /* Fast path: radius 0 is a plain rect fill. */
+    if (radius == 0) {
+        if (c0 == c1) {
+            zd_draw_blend_rect(bm, r, c0, alpha);
+            return;
+        }
+        if (vertical) {
+            for (y = r.y; y < r.y + r.h; ++y) {
+                uint8_t t = (uint8_t)(((y - r.y) * 255) / r.h);
+                zd_draw_blend_rect(bm,
+                    (struct zd_rect){ r.x, y, r.w, 1 },
+                    zd_color_lerp(c0, c1, t), alpha);
+            }
+        } else {
+            for (x = r.x; x < r.x + r.w; ++x) {
+                uint8_t t = (uint8_t)(((x - r.x) * 255) / r.w);
+                zd_draw_blend_rect(bm,
+                    (struct zd_rect){ x, r.y, 1, r.h },
+                    zd_color_lerp(c0, c1, t), alpha);
+            }
+        }
+        return;
+    }
+
+    b = eff(bm, (struct zd_rect){ r.x - 1, r.y - 1, r.w + 2, r.h + 2 });
+    if (zd_rect_empty(b))
+        return;
+
+    /* Prefill the solid core (>=1px from every edge, clear of the corner
+     * arcs); the loop below then only computes AA on the edge/corner band. */
+    core.x = r.x + radius + 1;
+    core.y = r.y + 1;
+    core.w = r.w - 2 * radius - 2;
+    core.h = r.h - 2;
+    if (!zd_rect_empty(core)) {
+        if (c0 == c1) {
+            zd_draw_blend_rect(bm, core, c0, alpha);
+        } else if (vertical) {
+            for (y = core.y; y < core.y + core.h; ++y) {
+                uint8_t t = (uint8_t)(((y - r.y) * 255) / r.h);
+                zd_draw_blend_rect(bm,
+                    (struct zd_rect){ core.x, y, core.w, 1 },
+                    zd_color_lerp(c0, c1, t), alpha);
+            }
+        } else {
+            for (x = core.x; x < core.x + core.w; ++x) {
+                uint8_t t = (uint8_t)(((x - r.x) * 255) / r.w);
+                zd_draw_blend_rect(bm,
+                    (struct zd_rect){ x, core.y, 1, core.h },
+                    zd_color_lerp(c0, c1, t), alpha);
+            }
+        }
+    }
+
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x) {
-            double cov = rr_cov((double)x + 0.5, (double)y + 0.5,
-                                fx, fy, fw, fh, fr);
+        for (x = b.x; x < b.x + b.w; ++x) {
+            int32_t cov, a;
             uint32_t color = c0;
-            if (cov <= 0.0)
+            if (x >= core.x && x < core.x + core.w &&
+                y >= core.y && y < core.y + core.h)
+                continue; /* already prefilled */
+            cov = rr_cov_q8((int64_t)x * 256 + 128, (int64_t)y * 256 + 128,
+                            (int64_t)r.x * 256, (int64_t)r.y * 256,
+                            (int64_t)r.w * 256, (int64_t)r.h * 256,
+                            (int64_t)radius * 256);
+            if (cov <= 0)
                 continue;
             if (c0 != c1) {
                 uint8_t t;
                 if (vertical)
                     t = (uint8_t)ZD_DRAW_CLAMP(
-                        (int32_t)(((double)(y - r.y) * 255.0) / fh), 0, 255);
+                        ((y - r.y) * 255) / r.h, 0, 255);
                 else
                     t = (uint8_t)ZD_DRAW_CLAMP(
-                        (int32_t)(((double)(x - r.x) * 255.0) / fw), 0, 255);
+                        ((x - r.x) * 255) / r.w, 0, 255);
                 color = zd_color_lerp(c0, c1, t);
             }
-            if (cov >= 1.0)
-                row[x] = zd_color_blend(row[x], color, alpha);
-            else
-                row[x] = zd_color_blend(row[x], color,
-                                        (uint8_t)(cov * (double)alpha));
+            a = (alpha == 255) ? cov : (cov * alpha) / 255;
+            row[x] = zd_color_blend(row[x], color, (uint8_t)a);
         }
     }
 }
@@ -179,9 +295,8 @@ void zd_draw_gradient_round_rect(struct zd_bitmap *bm, struct zd_rect r,
 void zd_draw_stroke_round_rect(struct zd_bitmap *bm, struct zd_rect r,
                                int32_t radius, int32_t thickness,
                                uint32_t xrgb) {
-    int32_t x, y, x0, y0, x1, y1;
-    struct zd_rect in;
-    double fx, fy, fw, fh, fr, ix, iy, iw, ih, ir;
+    struct zd_rect b, in;
+    int32_t x, y;
 
     if (!bm || !bm->pixels || zd_rect_empty(r) || thickness <= 0)
         return;
@@ -194,29 +309,23 @@ void zd_draw_stroke_round_rect(struct zd_bitmap *bm, struct zd_rect r,
         zd_draw_fill_round_rect(bm, r, radius, xrgb);
         return;
     }
-    ir = rr_clamp_radius(in, radius - thickness);
-    x0 = ZD_DRAW_MAX(r.x - 1, 0);
-    y0 = ZD_DRAW_MAX(r.y - 1, 0);
-    x1 = ZD_DRAW_MIN(r.x + r.w + 1, bm->width);
-    y1 = ZD_DRAW_MIN(r.y + r.h + 1, bm->height);
-    fx = (double)r.x; fy = (double)r.y;
-    fw = (double)r.w; fh = (double)r.h; fr = (double)radius;
-    ix = (double)in.x; iy = (double)in.y;
-    iw = (double)in.w; ih = (double)in.h; ir = (double)ir;
-
-    for (y = y0; y < y1; ++y) {
+    b = eff(bm, (struct zd_rect){ r.x - 1, r.y - 1, r.w + 2, r.h + 2 });
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x) {
-            double px = (double)x + 0.5, py = (double)y + 0.5;
-            double cov = rr_cov(px, py, fx, fy, fw, fh, fr) -
-                         rr_cov(px, py, ix, iy, iw, ih, ir);
-            if (cov <= 0.0)
+        for (x = b.x; x < b.x + b.w; ++x) {
+            int64_t px = (int64_t)x * 256 + 128, py = (int64_t)y * 256 + 128;
+            int32_t cov = rr_cov_q8(px, py,
+                    (int64_t)r.x * 256, (int64_t)r.y * 256,
+                    (int64_t)r.w * 256, (int64_t)r.h * 256,
+                    (int64_t)radius * 256) -
+                rr_cov_q8(px, py,
+                    (int64_t)in.x * 256, (int64_t)in.y * 256,
+                    (int64_t)in.w * 256, (int64_t)in.h * 256,
+                    (int64_t)rr_clamp_radius(in, radius - thickness) * 256);
+            if (cov <= 0)
                 continue;
-            if (cov >= 1.0)
-                row[x] = xrgb;
-            else
-                row[x] = zd_color_blend(row[x], xrgb,
-                                        (uint8_t)(cov * 255.0));
+            row[x] = zd_color_blend(row[x], xrgb,
+                                    (uint8_t)ZD_DRAW_CLAMP(cov, 0, 255));
         }
     }
 }
@@ -230,80 +339,68 @@ void zd_draw_gradient_pill(struct zd_bitmap *bm, struct zd_rect r,
     zd_draw_gradient_round_rect(bm, r, r.h / 2, c0, c1, vertical, 255);
 }
 
-void zd_draw_fill_circle(struct zd_bitmap *bm, int32_t cx, int32_t cy,
-                         int32_t radius, uint32_t xrgb) {
-    int32_t x, y, x0, y0, x1, y1;
-    if (!bm || !bm->pixels || radius <= 0)
+/* ---- circles, shapes, glow, shadow ---- */
+
+static void circ_paint(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                       int32_t radius, uint32_t xrgb, uint8_t alpha) {
+    struct zd_rect b;
+    int32_t x, y;
+
+    if (!bm || !bm->pixels || radius <= 0 || alpha == 0)
         return;
-    x0 = ZD_DRAW_MAX(cx - radius - 1, 0);
-    y0 = ZD_DRAW_MAX(cy - radius - 1, 0);
-    x1 = ZD_DRAW_MIN(cx + radius + 2, bm->width);
-    y1 = ZD_DRAW_MIN(cy + radius + 2, bm->height);
-    for (y = y0; y < y1; ++y) {
+    b = eff(bm, (struct zd_rect){ cx - radius - 1, cy - radius - 1,
+                                  2 * radius + 3, 2 * radius + 3 });
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x) {
-            double cov = circ_cov((double)x + 0.5, (double)y + 0.5,
-                                  (double)cx, (double)cy, (double)radius);
-            if (cov <= 0.0)
+        for (x = b.x; x < b.x + b.w; ++x) {
+            int32_t cov = circ_cov_q8((int64_t)x * 256 + 128,
+                                      (int64_t)y * 256 + 128,
+                                      (int64_t)cx * 256, (int64_t)cy * 256,
+                                      (int64_t)radius * 256);
+            int32_t a;
+            if (cov <= 0)
                 continue;
-            if (cov >= 1.0)
-                row[x] = xrgb;
-            else
-                row[x] = zd_color_blend(row[x], xrgb,
-                                        (uint8_t)(cov * 255.0));
+            a = (alpha == 255) ? cov : (cov * alpha) / 255;
+            row[x] = zd_color_blend(row[x], xrgb, (uint8_t)a);
         }
     }
+}
+
+void zd_draw_fill_circle(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                         int32_t radius, uint32_t xrgb) {
+    circ_paint(bm, cx, cy, radius, xrgb, 255);
 }
 
 void zd_draw_blend_circle(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                           int32_t radius, uint32_t xrgb, uint8_t alpha) {
-    int32_t x, y, x0, y0, x1, y1;
-    if (!bm || !bm->pixels || radius <= 0 || alpha == 0)
-        return;
-    x0 = ZD_DRAW_MAX(cx - radius - 1, 0);
-    y0 = ZD_DRAW_MAX(cy - radius - 1, 0);
-    x1 = ZD_DRAW_MIN(cx + radius + 2, bm->width);
-    y1 = ZD_DRAW_MIN(cy + radius + 2, bm->height);
-    for (y = y0; y < y1; ++y) {
-        uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x) {
-            double cov = circ_cov((double)x + 0.5, (double)y + 0.5,
-                                  (double)cx, (double)cy, (double)radius);
-            if (cov <= 0.0)
-                continue;
-            row[x] = zd_color_blend(row[x], xrgb,
-                                    (uint8_t)(cov * (double)alpha));
-        }
-    }
+    circ_paint(bm, cx, cy, radius, xrgb, alpha);
 }
 
 void zd_draw_ring(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                   int32_t radius, int32_t thickness, uint32_t xrgb) {
-    int32_t x, y, x0, y0, x1, y1;
-    double r_in;
+    struct zd_rect b;
+    int32_t x, y, r_in;
+
     if (!bm || !bm->pixels || radius <= 0 || thickness <= 0)
         return;
-    r_in = (double)(radius - thickness);
-    if (r_in < 0.0)
-        r_in = 0.0;
-    x0 = ZD_DRAW_MAX(cx - radius - 1, 0);
-    y0 = ZD_DRAW_MAX(cy - radius - 1, 0);
-    x1 = ZD_DRAW_MIN(cx + radius + 2, bm->width);
-    y1 = ZD_DRAW_MIN(cy + radius + 2, bm->height);
-    for (y = y0; y < y1; ++y) {
+    r_in = radius - thickness;
+    if (r_in < 0)
+        r_in = 0;
+    b = eff(bm, (struct zd_rect){ cx - radius - 1, cy - radius - 1,
+                                  2 * radius + 3, 2 * radius + 3 });
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x) {
-            double px = (double)x + 0.5, py = (double)y + 0.5;
-            double cov = circ_cov(px, py, (double)cx, (double)cy,
-                                  (double)radius) -
-                         circ_cov(px, py, (double)cx, (double)cy, r_in);
-            if (cov <= 0.0)
+        for (x = b.x; x < b.x + b.w; ++x) {
+            int64_t px = (int64_t)x * 256 + 128, py = (int64_t)y * 256 + 128;
+            int32_t cov = circ_cov_q8(px, py, (int64_t)cx * 256,
+                                      (int64_t)cy * 256,
+                                      (int64_t)radius * 256) -
+                circ_cov_q8(px, py, (int64_t)cx * 256, (int64_t)cy * 256,
+                            (int64_t)r_in * 256);
+            if (cov <= 0)
                 continue;
-            if (cov >= 1.0)
-                row[x] = xrgb;
-            else
-                row[x] = zd_color_blend(row[x], xrgb,
-                                        (uint8_t)(cov * 255.0));
+            row[x] = zd_color_blend(row[x], xrgb,
+                                    (uint8_t)ZD_DRAW_CLAMP(cov, 0, 255));
         }
     }
 }
@@ -319,7 +416,7 @@ void zd_draw_fill_triangle(struct zd_bitmap *bm,
     area = (int64_t)(x1 - x0) * (y2 - y0) - (int64_t)(y1 - y0) * (x2 - x0);
     if (area == 0)
         return;
-    if (area < 0) { /* keep winding consistent */
+    if (area < 0) {
         int32_t tx = x1, ty = y1;
         x1 = x2; y1 = y2; x2 = tx; y2 = ty;
         area = -area;
@@ -328,6 +425,12 @@ void zd_draw_fill_triangle(struct zd_bitmap *bm,
     miny = ZD_DRAW_MAX(ZD_DRAW_MIN(y0, ZD_DRAW_MIN(y1, y2)), 0);
     maxx = ZD_DRAW_MIN(ZD_DRAW_MAX(x0, ZD_DRAW_MAX(x1, x2)) + 1, bm->width);
     maxy = ZD_DRAW_MIN(ZD_DRAW_MAX(y0, ZD_DRAW_MAX(y1, y2)) + 1, bm->height);
+    if (g_clip_on) {
+        minx = ZD_DRAW_MAX(minx, g_clip.x);
+        miny = ZD_DRAW_MAX(miny, g_clip.y);
+        maxx = ZD_DRAW_MIN(maxx, g_clip.x + g_clip.w);
+        maxy = ZD_DRAW_MIN(maxy, g_clip.y + g_clip.h);
+    }
 
     for (y = miny; y < maxy; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
@@ -347,26 +450,30 @@ void zd_draw_fill_triangle(struct zd_bitmap *bm,
 
 void zd_draw_radial_glow(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                          int32_t radius, uint32_t xrgb, uint8_t alpha) {
-    int32_t x, y, x0, y0, x1, y1;
+    struct zd_rect b;
+    int32_t x, y;
+    int64_t rad2;
+
     if (!bm || !bm->pixels || radius <= 0 || alpha == 0)
         return;
-    x0 = ZD_DRAW_MAX(cx - radius, 0);
-    y0 = ZD_DRAW_MAX(cy - radius, 0);
-    x1 = ZD_DRAW_MIN(cx + radius + 1, bm->width);
-    y1 = ZD_DRAW_MIN(cy + radius + 1, bm->height);
-    for (y = y0; y < y1; ++y) {
+    rad2 = (int64_t)radius * radius * 65536; /* Q16 */
+    b = eff(bm, (struct zd_rect){ cx - radius, cy - radius,
+                                  2 * radius + 1, 2 * radius + 1 });
+    for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
-        for (x = x0; x < x1; ++x) {
-            double dx = ((double)x + 0.5 - (double)cx) / (double)radius;
-            double dy = ((double)y + 0.5 - (double)cy) / (double)radius;
-            double t = 1.0 - (dx * dx + dy * dy);
-            double a;
-            if (t <= 0.0)
+        for (x = b.x; x < b.x + b.w; ++x) {
+            int64_t dx = (int64_t)(x - cx) * 256;
+            int64_t dy = (int64_t)(y - cy) * 256;
+            int64_t d2 = dx * dx + dy * dy;
+            int64_t t, a;
+            if (d2 >= rad2)
                 continue;
-            /* smoothstep falloff */
-            a = t * t * (3.0 - 2.0 * t);
+            t = ((rad2 - d2) * 256) / rad2;       /* Q8, 0..256 */
+            a = (t * t * (768 - 2 * t)) >> 16;    /* smoothstep, Q8 */
+            if (a <= 0)
+                continue;
             row[x] = zd_color_blend(row[x], xrgb,
-                                    (uint8_t)(a * (double)alpha));
+                                    (uint8_t)ZD_DRAW_MIN(a * alpha / 256, 255));
         }
     }
 }
@@ -380,7 +487,7 @@ void zd_draw_soft_shadow(struct zd_bitmap *bm, struct zd_rect r,
         return;
     layers = ZD_DRAW_MAX(blur / 2, 4);
     s = r;
-    s.y += blur / 3; /* light from above, like the mockups */
+    s.y += blur / 3;
     for (k = layers; k >= 1; --k) {
         int32_t grow = blur * k / layers;
         struct zd_rect g;
@@ -389,12 +496,13 @@ void zd_draw_soft_shadow(struct zd_bitmap *bm, struct zd_rect r,
         g.y = s.y - grow;
         g.w = s.w + 2 * grow;
         g.h = s.h + 2 * grow;
-        /* thin outer layers, denser near the core */
         a = (uint8_t)((uint32_t)alpha * (uint32_t)(layers - k + 1) /
                       (uint32_t)(layers * 2));
         zd_draw_blend_round_rect(bm, g, radius + grow, 0x000000u, a);
     }
 }
+
+/* ---- text (8x8 bitmap font, nearest-scaled) ---- */
 
 int32_t zd_draw_text_width(const char *s, int32_t scale) {
     int32_t n = 0;
@@ -438,6 +546,8 @@ void zd_draw_text(struct zd_bitmap *bm, int32_t x, int32_t y, const char *s,
     zd_draw_text_blend(bm, x, y, s, xrgb, scale, 255);
 }
 
+/* ---- icons ---- */
+
 /* Thick polyline segment (used by icons). */
 static void seg(struct zd_bitmap *bm, int32_t x0, int32_t y0,
                 int32_t x1, int32_t y1, int32_t rad, uint32_t xrgb) {
@@ -456,19 +566,23 @@ static void seg(struct zd_bitmap *bm, int32_t x0, int32_t y0,
 }
 
 /* Astroid (4-point sparkle) without sqrt:
- * sqrt(u)+sqrt(v) <= 1  <=>  u+v < 1 && (1-u-v)^2 >= 4uv, u=|dx|/a, v=|dy|/b. */
+ * sqrt(u)+sqrt(v) <= 1  <=>  u+v < 1 && (1-u-v)^2 >= 4uv. */
 static void sparkle(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                     int32_t a, int32_t b, uint32_t xrgb) {
     int32_t x, y;
     for (y = cy - b - 1; y <= cy + b + 1; ++y) {
         for (x = cx - a - 1; x <= cx + a + 1; ++x) {
-            double u = __builtin_fabs((double)(x - cx)) / (double)a;
-            double v = __builtin_fabs((double)(y - cy)) / (double)b;
-            double s;
-            if (u + v >= 1.0)
+            int64_t ax = x - cx < 0 ? (int64_t)(cx - x) * 256
+                                    : (int64_t)(x - cx) * 256;
+            int64_t ay = y - cy < 0 ? (int64_t)(cy - y) * 256
+                                    : (int64_t)(y - cy) * 256;
+            int64_t u = ax / (a > 0 ? a : 1);  /* Q8 */
+            int64_t v = ay / (b > 0 ? b : 1);
+            int64_t s;
+            if (u + v >= 256)
                 continue;
-            s = 1.0 - u - v;
-            if (s * s >= 4.0 * u * v)
+            s = 256 - u - v;
+            if (s * s >= 4 * u * v)
                 blend_px(bm, x, y, xrgb, 255);
         }
     }
@@ -477,7 +591,7 @@ static void sparkle(struct zd_bitmap *bm, int32_t cx, int32_t cy,
 void zd_draw_icon(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                   int32_t size, enum zd_draw_icon icon, uint32_t xrgb) {
     int32_t h = size / 2;
-    int32_t t = ZD_DRAW_MAX(size / 8, 2); /* stroke weight */
+    int32_t t = ZD_DRAW_MAX(size / 8, 2);
 
     if (!bm || size < 4 || icon < 0 || icon >= ZD_ICON_COUNT)
         return;
@@ -521,7 +635,6 @@ void zd_draw_icon(struct zd_bitmap *bm, int32_t cx, int32_t cy,
         break;
     }
     case ZD_ICON_WIFI: {
-        /* three upper half-rings above a dot */
         int32_t i;
         int32_t dot_y = cy + h * 3 / 4;
         for (i = 0; i < 3; ++i) {
@@ -529,13 +642,17 @@ void zd_draw_icon(struct zd_bitmap *bm, int32_t cx, int32_t cy,
             int32_t x, y;
             for (y = dot_y - rad - 1; y <= dot_y; ++y) {
                 for (x = cx - rad - 1; x <= cx + rad + 1; ++x) {
-                    double px = (double)x + 0.5, py = (double)y + 0.5;
-                    double cov = circ_cov(px, py, (double)cx,
-                                          (double)dot_y, (double)rad) -
-                                 circ_cov(px, py, (double)cx, (double)dot_y,
-                                          (double)(rad - t - 1));
-                    if (cov > 0.0)
-                        blend_px(bm, x, y, xrgb, (uint8_t)(cov * 255.0));
+                    int32_t cov =
+                        circ_cov_q8((int64_t)x * 256 + 128,
+                                    (int64_t)y * 256 + 128,
+                                    (int64_t)cx * 256, (int64_t)dot_y * 256,
+                                    (int64_t)rad * 256) -
+                        circ_cov_q8((int64_t)x * 256 + 128,
+                                    (int64_t)y * 256 + 128,
+                                    (int64_t)cx * 256, (int64_t)dot_y * 256,
+                                    (int64_t)(rad - t - 1) * 256);
+                    if (cov > 0)
+                        blend_px(bm, x, y, xrgb, (uint8_t)ZD_DRAW_MIN(cov, 255));
                 }
             }
         }
@@ -581,19 +698,23 @@ void zd_draw_icon(struct zd_bitmap *bm, int32_t cx, int32_t cy,
         zd_draw_fill_round_rect(bm,
             (struct zd_rect){ cx - h * 2 / 3, cy - h / 4,
                               h * 4 / 3, h * 5 / 4 }, t, xrgb);
-        /* shackle: upper half-ring */
         {
             int32_t x, y, rad = h / 2;
             for (y = cy - h / 4 - rad - 1; y <= cy - h / 4; ++y)
                 for (x = cx - rad - 1; x <= cx + rad + 1; ++x) {
-                    double px = (double)x + 0.5, py = (double)y + 0.5;
-                    double cov = circ_cov(px, py, (double)cx,
-                                          (double)(cy - h / 4), (double)rad) -
-                                 circ_cov(px, py, (double)cx,
-                                          (double)(cy - h / 4),
-                                          (double)(rad - t - 1));
-                    if (cov > 0.0)
-                        blend_px(bm, x, y, xrgb, (uint8_t)(cov * 255.0));
+                    int32_t cov =
+                        circ_cov_q8((int64_t)x * 256 + 128,
+                                    (int64_t)y * 256 + 128,
+                                    (int64_t)cx * 256,
+                                    (int64_t)(cy - h / 4) * 256,
+                                    (int64_t)rad * 256) -
+                        circ_cov_q8((int64_t)x * 256 + 128,
+                                    (int64_t)y * 256 + 128,
+                                    (int64_t)cx * 256,
+                                    (int64_t)(cy - h / 4) * 256,
+                                    (int64_t)(rad - t - 1) * 256);
+                    if (cov > 0)
+                        blend_px(bm, x, y, xrgb, (uint8_t)ZD_DRAW_MIN(cov, 255));
                 }
         }
         break;
@@ -617,7 +738,7 @@ void zd_draw_icon_tile(struct zd_bitmap *bm, struct zd_rect r,
     int32_t radius, size;
     if (!bm || zd_rect_empty(r))
         return;
-    radius = r.w * 28 / 100; /* squircle-ish: 28% of tile */
+    radius = r.w * 28 / 100;
     zd_draw_gradient_round_rect(bm, r, radius,
                                 zd_color_lerp(bg, ZD_COLOR_WHITE, 32),
                                 bg, 1, 255);
