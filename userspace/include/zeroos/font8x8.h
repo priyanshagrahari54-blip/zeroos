@@ -1,7 +1,7 @@
 /*
  * ZEROOS 8x8 bitmap font, printable ASCII 0x20..0x7E.
  *
- * Each glyph is 8 bytes, one byte per row, MSB = leftmost pixel. The table is
+ * Each glyph is 8 bytes, one byte per row, bit 0 = leftmost pixel. The table is
  * 95 * 8 = 760 bytes, which is what lets the Ring-3 session render real text
  * into the top bar inside the 2 MB image budget enforced by session.ld.
  *

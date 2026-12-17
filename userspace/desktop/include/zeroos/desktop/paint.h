@@ -1,0 +1,61 @@
+/* ZEROOS shell component painters — the visual vocabulary of the approved
+ * mockups (design/ui PNG suite) expressed as reusable code: flowing
+ * wallpaper, frosted glass panels, window chrome, ZERO Bar, Dynamic
+ * Capsule, pills, chips, toggles and sliders.  Composites sit on draw.h +
+ * theme.h.  Freestanding: no libc.
+ */
+#ifndef ZEROOS_DESKTOP_PAINT_H
+#define ZEROOS_DESKTOP_PAINT_H
+
+#include <zeroos/desktop/draw.h>
+#include <zeroos/desktop/theme.h>
+
+/* Flowing gradient wallpaper (light scheme vivid; dark scheme dimmed). */
+void zd_paint_wallpaper(struct zd_bitmap *bm, const struct zd_theme *t,
+                        uint32_t seed);
+
+/* Frosted glass panel with hairline border. */
+void zd_paint_glass(struct zd_bitmap *bm, struct zd_rect r,
+                    const struct zd_theme *t, int32_t radius);
+
+/* Window chrome: shadow, surface, title bar (traffic dots + icon + title +
+ * minimize/maximize/close marks). */
+void zd_paint_window(struct zd_bitmap *bm, struct zd_rect r,
+                     const struct zd_theme *t, const char *title,
+                     enum zd_draw_icon icon, uint32_t icon_bg);
+
+/* Pill button: gradient (accent -> accent_alt) or quiet surface variant. */
+void zd_paint_pill_button(struct zd_bitmap *bm, struct zd_rect r,
+                          const struct zd_theme *t, const char *label,
+                          int gradient);
+
+/* Category chip: active = gradient pill, inactive = glass pill. */
+void zd_paint_chip(struct zd_bitmap *bm, struct zd_rect r,
+                   const struct zd_theme *t, const char *label, int active);
+
+/* Toggle switch: on uses `color` fill, off uses muted surface. */
+void zd_paint_toggle(struct zd_bitmap *bm, int32_t x, int32_t y,
+                     const struct zd_theme *t, int on, uint32_t color);
+
+/* Slider: value256 = 0..255 fill along the track. */
+void zd_paint_slider(struct zd_bitmap *bm, struct zd_rect r,
+                     const struct zd_theme *t, int value256, uint32_t color);
+
+/* Universal search pill with magnifier glyph and placeholder text. */
+void zd_paint_search_pill(struct zd_bitmap *bm, struct zd_rect r,
+                          const struct zd_theme *t, const char *text);
+
+/* Dynamic Capsule — music event state: black pill, album chip, equalizer. */
+void zd_paint_capsule_music(struct zd_bitmap *bm, struct zd_rect r,
+                            const struct zd_theme *t);
+
+/* Dynamic Capsule — progress event state (downloads/tasks). */
+void zd_paint_capsule_progress(struct zd_bitmap *bm, struct zd_rect r,
+                               const struct zd_theme *t, int value256);
+
+/* ZERO Bar: floating bottom bar — start tile, search pill, pinned app
+ * tiles, Dynamic Capsule, status icons and clock. */
+void zd_paint_bar(struct zd_bitmap *bm, int32_t width,
+                  const struct zd_theme *t, const char *clock_text);
+
+#endif /* ZEROOS_DESKTOP_PAINT_H */

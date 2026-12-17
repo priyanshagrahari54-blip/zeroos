@@ -150,7 +150,8 @@ static void draw_text(uint32_t *dst, int32_t dst_w, int32_t dst_h, int32_t ox,
             if (y < 0 || y >= dst_h)
                 continue;
             for (int32_t col = 0; col < 8; ++col) {
-                if (glyph[row] & (0x80U >> col))
+                /* Glyph rows are LSB-leftmost (bit 0 = left pixel). */
+                if (glyph[row] & (1U << col))
                     dst[y * dst_w + cx + col] = colour;
             }
         }
