@@ -1458,3 +1458,10 @@ Do not count documentation, workflow, or test infrastructure as product feature 
 - Exact PR head `9c75617` failed: Build #2265 source-contract step `tools/test_gpt_unique_guid.py` expected the error-name bound to be `GPT_ERR_DISK_GUID_MISMATCH`, although the new final enum is `GPT_ERR_ENTRY_ARRAY_MISMATCH`; Stage 1 #669 native build failed because `size_t` was used under the freestanding `-nostdinc` build. The diagnostics are directly visible in [Build #2265](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654195) and [Stage 1 #669](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654172).
 - Follow-up candidate correction removes the unnecessary `size_t` cast (the byte count is already `uint64_t`, matching the x86-64 size type) and updates the source-contract assertion to the actual last enum. This is a candidate change only until exact-head Build, Stage 1, QEMU/storage persistence and ISO gates pass.
 - No merge, release, physical hardware certification, or overall completion percentage increase is claimed. Preserve all Stage 0–10 product requirements; documentation and tests are not feature completion.
+
+
+### 2026-12-17 — GPT integrity candidate exact-head validation
+
+- Main `668b82b` Build #2255 and Stage 1 #676 passed. Candidate PR #76 head `917d4719` Build #2275 and Stage 1 #696 passed; QEMU boot-test, AHCI/NVMe two-boot persistence, production ISO and production boot smoke steps all succeeded.
+- The GPT candidate detects CRC-valid but divergent primary/backup partition-entry arrays and retains the valid primary with a specific mismatch diagnostic. It remains unmerged and is not part of the main release. PR-event release publication was skipped.
+- After merge, run fresh Build/Stage 1 and verify the stable ISO digest on the exact main merge SHA. Keep physical G560/device matrix, power-loss recovery, scheduler soak, ACPI S5, installer/recovery, physical desktop and Stage 2 IPC as open acceptance gates. Later browser/media/AI/compatibility scope is preserved. No completion percentage increase.
