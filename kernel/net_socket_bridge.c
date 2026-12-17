@@ -42,17 +42,16 @@ static struct net_udp_socket_table socket_table;
 static struct net_stack network_stack;
 static int bridge_initialized;
 #ifndef ZEROOS_HOST_TEST
-/* Plain spinlock: the bridge is only entered from task context (syscalls,
- * the polled NIC task, process teardown), never from an interrupt handler,
- * so interrupts stay enabled across an rtl8139 transmit poll. */
+/* IRQ-saving spinlock, matching the kernel's shared-state convention: the
+ * scheduler preempts on timer ticks, so a plain spinlock could be held by a
+ * preempted task while another task spins on it. No IRQ handler takes this
+ * lock, so disabling interrupts across it cannot invert against RX. */
 static struct spinlock bridge_lock;
 static uint64_t bridge_lock_acquire(void) {
-    spin_lock(&bridge_lock);
-    return 0;
+    return spin_lock_irqsave(&bridge_lock);
 }
 static void bridge_lock_release(uint64_t flags) {
-    (void)flags;
-    spin_unlock(&bridge_lock);
+    spin_unlock_irqrestore(&bridge_lock, flags);
 }
 #else
 /* Host tests run in Ring 3 where interrupt-flag manipulation is illegal;
