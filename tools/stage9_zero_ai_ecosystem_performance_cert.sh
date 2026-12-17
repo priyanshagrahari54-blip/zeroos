@@ -10,6 +10,11 @@ required_patterns=(
   "zd_ai_broker_init"
   "zd_ai_submit"
   "zd_ai_drain"
+  "zd_ai_safety_init"
+  "zd_ai_safety_lock_immutable"
+  "zd_ai_safety_plan"
+  "zd_ai_safety_execute"
+  "zd_ai_safety_rollback"
   "zd_nlp_parse"
   "zd_nlp_command"
   "zd_nlp_drive_update"
@@ -46,7 +51,9 @@ for src in "$repo_root"/userspace/desktop/src/*.c; do
   fi
 done
 
-for symbol in zd_nlp_parse zd_nlp_plan zd_nlp_command zd_nlp_drive_update; do
+for symbol in zd_nlp_parse zd_nlp_plan zd_nlp_command zd_nlp_drive_update \
+              zd_ai_safety_init zd_ai_safety_plan zd_ai_safety_execute \
+              zd_ai_safety_rollback; do
   # No `grep -q` in a pipeline: it SIGPIPEs nm and `set -o pipefail` would
   # report that as a missing symbol.
   if ! nm "$desktop_tests" 2>/dev/null | grep -F " T $symbol" >/dev/null 2>&1; then

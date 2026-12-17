@@ -24,6 +24,7 @@
 #include <zeroos/desktop/automation.h>
 #include <zeroos/desktop/browser.h>
 #include <zeroos/desktop/ai.h>
+#include <zeroos/desktop/ai_safety.h>
 #include <zeroos/desktop/bar.h>
 #include <zeroos/desktop/launcher.h>
 #include <zeroos/desktop/capability.h>

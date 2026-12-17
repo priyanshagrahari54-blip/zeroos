@@ -267,7 +267,7 @@ SESSION_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector
 SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/window.c userspace/desktop/src/compositor.c \
 	userspace/desktop/src/input.c userspace/desktop/src/display.c \
-	userspace/desktop/src/metrics.c
+	userspace/desktop/src/metrics.c userspace/desktop/src/ai_safety.c
 SESSION_DESKTOP_OBJS := $(patsubst userspace/desktop/src/%.c,$(BUILD)/session_desktop_%.o,$(SESSION_DESKTOP_SRCS))
 SESSION_DEPS := userspace/session/session.c userspace/session/session_start.S \
 	userspace/include/zeroos/font8x8.h \
@@ -283,6 +283,7 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/input.c -o $(BUILD)/session_desktop_input.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/display.c -o $(BUILD)/session_desktop_display.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/metrics.c -o $(BUILD)/session_desktop_metrics.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/ai_safety.c -o $(BUILD)/session_desktop_ai_safety.o
 	$(LD) -m elf_x86_64 -T userspace/session/session.ld -nostdlib -o $@ \
 		$(BUILD)/session_start.o $(BUILD)/session_probe_user.o $(SESSION_DESKTOP_OBJS)
 

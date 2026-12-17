@@ -50,7 +50,7 @@ result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
 | Security | QEMU_CERTIFIED | source: 9/9; linked: access_session_, sandbox_, shutdown_prepare, zeroos_access_, zeroos_random_, zeroos_verify_; reached from the boot path: access_system_init, random_init; host-tested by crypto-core-test, verify-core-test, access-core-test, access-kernel-policy-test, desktop-tests; boot gate asserts 2 milestone(s) |
 | Recovery | TESTED | source: 1/1; host-tested by desktop-tests |
 | Updates | TESTED | source: 2/2; host-tested by desktop-tests |
-| ZERO AI | TESTED | source: 2/2; host-tested by desktop-tests |
+| ZERO AI | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Control Center | TESTED | source: 1/1; host-tested by desktop-tests |
 | Search | TESTED | source: 1/1; host-tested by desktop-tests |
 | Gaming | TESTED | source: 2/2; host-tested by desktop-tests |
