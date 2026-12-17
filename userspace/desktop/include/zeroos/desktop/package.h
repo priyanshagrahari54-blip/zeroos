@@ -42,6 +42,7 @@
 #define ZEROOS_DESKTOP_PACKAGE_H
 
 #include <stdint.h>
+#include <zeroos/desktop/trust.h>
 
 #define ZD_PKG_MAX 32
 #define ZD_PKG_NAME_MAX 32
@@ -102,6 +103,11 @@ struct zd_pkg_manager {
     struct zd_pkg_record installed[ZD_PKG_MAX];
     struct zd_pkg_cache_entry cache[ZD_PKG_MAX * ZD_PKG_CACHE_DEPTH];
     struct zd_pkg_transaction tx;
+    /* When bound, every install/upgrade must carry a manifest signature that
+     * verifies against this trust store (trusted root, anti-rollback
+     * sequence, artifact digest). The digest-only entry points then fail
+     * closed instead of bypassing signature verification. */
+    struct zd_trust *trust;   /* mutated: floor and audit advance */
     uint32_t total_installed_bytes;
     uint32_t offline_cache_bytes;
     uint32_t cache_generation;
@@ -132,6 +138,24 @@ int zd_pkg_repo_add(struct zd_pkg_manager *pm, const struct zd_pkg_record *pkg);
 /* Dependency verification against the currently installed set; 0 when every
  * dependency is installed at or above min_version_code. */
 int zd_pkg_resolve_deps(const struct zd_pkg_manager *pm, const struct zd_pkg_record *pkg);
+
+/* Bind a trust store for signed package enforcement. After this call the
+ * digest-only entry points refuse to stage anything (EVERIFY) and only the
+ * *_signed entry points can install or upgrade. Passing NULL unbinds and
+ * returns the manager to digest-only verification. */
+int zd_pkg_bind_trust(struct zd_pkg_manager *pm, struct zd_trust *trust);
+
+/* Signed install primitives. The manifest must be signed by a trusted root
+ * in the bound trust store, carry a sequence above the accepted floor and
+ * bind the record's identity descriptor and the artifact digest. `tx_id` is
+ * non-zero on success. */
+int zd_pkg_stage_signed(struct zd_pkg_manager *pm, const char *name,
+                        const struct zeroos_verify_manifest_ref *manifest,
+                        uint32_t *tx_id);
+int zd_pkg_install_signed(struct zd_pkg_manager *pm, const char *name,
+                          const struct zeroos_verify_manifest_ref *manifest);
+int zd_pkg_upgrade_signed(struct zd_pkg_manager *pm, const char *name,
+                          const struct zeroos_verify_manifest_ref *manifest);
 
 /* Transactional install primitives. stage verifies + resolves deps + reserves
  * the target slot; commit activates; abort discards. tx_id is non-zero. */

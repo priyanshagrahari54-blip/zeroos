@@ -111,6 +111,22 @@ static int zp_repo_record_quarantined(const struct zd_pkg_record *record) {
     return record->quarantined != 0 || record->state == ZD_PKG_QUARANTINED;
 }
 
+/* Record a package lifecycle decision in the bound trust audit chain. A
+ * full audit table never reverses the decision (the decision already
+ * happened), but the absence of a record is visible in
+ * trust->stats.audit_rejects; callers that care can check the chain length.
+ * When no trust store is bound this is a no-op. */
+static void zp_audit(struct zd_pkg_manager *pm, int event,
+                     uint32_t sequence, const struct zd_pkg_record *pkg) {
+    if (!pm->trust || !pkg)
+        return;
+    uint8_t kid[ZD_TRUST_KEY_ID_LEN];
+    for (uint32_t i = 0; i < ZD_TRUST_KEY_ID_LEN; ++i)
+        kid[i] = 0;
+    (void)zd_trust_audit_append_event(pm->trust, event, kid, sequence,
+                                      pkg->hash);
+}
+
 /* Move a repository record into quarantine. verification_failures counts
  * every rejected verification; quarantined_count counts records transitioned
  * into quarantine so a blocked repeat attempt cannot inflate it. */
@@ -121,6 +137,7 @@ static void zp_quarantine(struct zd_pkg_manager *pm, uint32_t repo_slot) {
         record->state = ZD_PKG_QUARANTINED;
         record->verified = 0;
         pm->stats.quarantined_count++;
+        zp_audit(pm, ZD_TRUST_EV_QUARANTINE, record->version_code, record);
     }
     pm->stats.verification_failures++;
 }
@@ -284,18 +301,91 @@ int zd_pkg_resolve_deps(const struct zd_pkg_manager *pm,
     return 0;
 }
 
+/* Verify a signed manifest against the bound trust store for the repository
+ * record `repo_pkg`. The signed descriptor must be the canonical identity
+ * descriptor for this record's name/version/version_code and the manifest
+ * digest must equal the record's artifact digest. Returns 0 on success, or:
+ *   ZP_EINVAL  malformed manifest / descriptor mismatch (fail closed),
+ *   -4         anti-rollback rejection (stale sequence),
+ *   -5         unknown or revoked signing key,
+ *   ZP_EVERIFY signature or digest failure (quarantines the record). */
+static int zp_verify_signed(struct zd_pkg_manager *pm, uint32_t repo_slot,
+                            const struct zd_pkg_record *repo_pkg,
+                            const struct zeroos_verify_manifest_ref *manifest) {
+    if (!manifest || !manifest->payload || manifest->payload_len == 0U)
+        return ZP_EINVAL;
+    uint8_t descriptor[ZEROOS_VERIFY_PAYLOAD_MAX];
+    uint32_t descriptor_len = zd_trust_package_descriptor(
+        repo_pkg->name, repo_pkg->version, repo_pkg->version_code,
+        descriptor, (uint32_t)sizeof(descriptor));
+    int descriptor_ok = descriptor_len != 0 &&
+                        descriptor_len == manifest->payload_len &&
+                        manifest->version_code == repo_pkg->version_code;
+    for (uint32_t i = 0; descriptor_ok && i < descriptor_len; ++i)
+        if (descriptor[i] != manifest->payload[i])
+            descriptor_ok = 0;
+    if (!descriptor_ok) {
+        /* The manifest does not describe this record: record the refusal in
+         * the audit trail and count it, but do not quarantine (the record
+         * itself is not shown to be tampered, the caller supplied the wrong
+         * manifest). */
+        (void)zd_trust_audit_append_event(pm->trust, ZD_TRUST_EV_PKG_REJECTED,
+                                          manifest->key_id, manifest->sequence,
+                                          repo_pkg->hash);
+        pm->stats.verification_failures++;
+        return ZP_EINVAL;
+    }
+
+    /* A signed manifest that names a different artifact than the repository
+     * record is tamper evidence against the record: quarantine, like the
+     * digest-only path does. The check is done before signature verification
+     * so an unsigned mismatch cannot be laundered into an install. */
+    int digest_matches = 1;
+    for (uint32_t i = 0; i < ZEROOS_SHA256_LEN; ++i)
+        if (manifest->digest[i] != repo_pkg->hash[i])
+            digest_matches = 0;
+    if (!digest_matches) {
+        (void)zd_trust_audit_append_event(pm->trust, ZD_TRUST_EV_QUARANTINE,
+                                          manifest->key_id, manifest->sequence,
+                                          repo_pkg->hash);
+        zp_quarantine(pm, repo_slot);
+        return ZP_EVERIFY;
+    }
+
+    int rc = zd_trust_verify_package_ref(pm->trust, manifest, repo_pkg->hash);
+    if (rc == ZD_TRUST_EROLLBACK)
+        return -4;
+    if (rc == ZD_TRUST_ENOKEY)
+        return -5;
+    if (rc == 0)
+        return 0;
+    /* Signature failure on a record whose digest matches is not evidence
+     * that the record is tampered — it is a forged or mis-signed manifest —
+     * so count and reject without quarantining the honest record. */
+    if (rc == ZD_TRUST_EVERIFY)
+        return ZP_EVERIFY;
+    return rc < 0 ? rc : ZP_EINVAL;
+}
+
 /* Shared stage path: verify the repository record against the mandatory
- * trusted digest, check quarantine, resolve dependencies, reserve the target
- * slot and compute the post-commit byte totals so commit cannot fail on
- * accounting. Nothing is activated or counted here. */
+ * trusted digest (or a signed manifest when a trust store is bound), check
+ * quarantine, resolve dependencies, reserve the target slot and compute the
+ * post-commit byte totals so commit cannot fail on accounting. Nothing is
+ * activated or counted here. */
 static int zp_stage_common(struct zd_pkg_manager *pm, const char *name,
-                           const uint8_t *expected_hash, uint32_t *tx_id_out) {
+                           const uint8_t *expected_hash,
+                           const struct zeroos_verify_manifest_ref *manifest,
+                           uint32_t *tx_id_out) {
     if (!pm || !name || !name[0])
         return ZP_EINVAL;
-    /* Fail closed before any lookup: without a trusted digest nothing may be
-     * staged, even for a package the repository does not know. */
-    if (!expected_hash)
+    if (!expected_hash && !manifest)
         return ZP_EINVAL;
+    /* With a trust store bound, unsigned (digest-only) staging is refused:
+     * signature verification is mandatory, not optional. */
+    if (pm->trust && !manifest) {
+        pm->stats.verification_failures++;
+        return ZP_EVERIFY;
+    }
     if (pm->tx.kind != ZD_PKG_TX_NONE)
         return ZP_EBUSY;
 
@@ -310,9 +400,16 @@ static int zp_stage_common(struct zd_pkg_manager *pm, const char *name,
     }
     if (!zp_hash_nonzero(repo_pkg->hash))
         return ZP_EINVAL;
-    if (!zp_hash_eq(repo_pkg->hash, expected_hash)) {
+    if (expected_hash && !zp_hash_eq(repo_pkg->hash, expected_hash)) {
         zp_quarantine(pm, (uint32_t)repo_slot);
         return ZP_EVERIFY;
+    }
+    if (manifest) {
+        if (!pm->trust)
+            return ZP_EINVAL;
+        int vrc = zp_verify_signed(pm, (uint32_t)repo_slot, repo_pkg, manifest);
+        if (vrc != 0)
+            return vrc;
     }
 
     int installed_slot = zp_installed_index(pm, name);
@@ -365,11 +462,66 @@ int zd_pkg_stage(struct zd_pkg_manager *pm, const char *name,
     if (!pm || !name || !name[0] || !tx_id)
         return ZP_EINVAL;
     uint32_t id = 0;
-    int rc = zp_stage_common(pm, name, expected_hash, &id);
+    int rc = zp_stage_common(pm, name, expected_hash, 0, &id);
     if (rc != 0)
         return rc;
     *tx_id = id;
     return 0;
+}
+
+int zd_pkg_bind_trust(struct zd_pkg_manager *pm, struct zd_trust *trust) {
+    if (!pm)
+        return ZP_EINVAL;
+    pm->trust = trust;
+    return 0;
+}
+
+int zd_pkg_stage_signed(struct zd_pkg_manager *pm, const char *name,
+                        const struct zeroos_verify_manifest_ref *manifest,
+                        uint32_t *tx_id) {
+    if (!pm || !name || !name[0] || !manifest || !tx_id)
+        return ZP_EINVAL;
+    uint32_t id = 0;
+    int rc = zp_stage_common(pm, name, 0, manifest, &id);
+    if (rc != 0)
+        return rc;
+    *tx_id = id;
+    return 0;
+}
+
+int zd_pkg_install_signed(struct zd_pkg_manager *pm, const char *name,
+                          const struct zeroos_verify_manifest_ref *manifest) {
+    if (!pm || !name || !name[0] || !manifest)
+        return ZP_EINVAL;
+    uint32_t tx_id = 0;
+    int rc = zd_pkg_stage_signed(pm, name, manifest, &tx_id);
+    if (rc != 0)
+        return rc;
+    return zd_pkg_commit(pm, tx_id);
+}
+
+int zd_pkg_upgrade_signed(struct zd_pkg_manager *pm, const char *name,
+                          const struct zeroos_verify_manifest_ref *manifest) {
+    if (!pm || !name || !name[0] || !manifest)
+        return ZP_EINVAL;
+    int installed_slot = zp_installed_index(pm, name);
+    if (installed_slot < 0)
+        return ZP_ENOENT;
+    int repo_slot = zp_repo_index(pm, name);
+    if (repo_slot < 0)
+        return ZP_ENOENT;
+    const struct zd_pkg_record *repo_pkg = &pm->repo[repo_slot];
+    if (zp_repo_record_quarantined(repo_pkg)) {
+        pm->stats.quarantine_blocks++;
+        return ZP_EVERIFY;
+    }
+    if (repo_pkg->version_code <= pm->installed[installed_slot].version_code)
+        return -1; /* not an upgrade */
+    uint32_t tx_id = 0;
+    int rc = zd_pkg_stage_signed(pm, name, manifest, &tx_id);
+    if (rc != 0)
+        return rc;
+    return zd_pkg_commit(pm, tx_id);
 }
 
 int zd_pkg_tx_active(const struct zd_pkg_manager *pm, uint32_t *tx_id) {
@@ -390,6 +542,8 @@ int zd_pkg_commit(struct zd_pkg_manager *pm, uint32_t tx_id) {
     if (pm->tx.id != tx_id)
         return ZP_EINVAL;
 
+    zp_audit(pm, ZD_TRUST_EV_PKG_COMMITTED, pm->tx.candidate.version_code,
+             &pm->tx.candidate);
     uint32_t slot = pm->tx.slot;
     uint32_t kind = (uint32_t)pm->tx.kind;
     struct zd_pkg_record staged = pm->tx.candidate;
@@ -461,6 +615,8 @@ int zd_pkg_abort(struct zd_pkg_manager *pm, uint32_t tx_id) {
         return ZP_ENOENT;
     if (pm->tx.id != tx_id)
         return ZP_EINVAL;
+    zp_audit(pm, ZD_TRUST_EV_PKG_ABORTED, pm->tx.candidate.version_code,
+             &pm->tx.candidate);
     zp_tx_clear(pm);
     pm->stats.tx_aborted++;
     return 0;
@@ -593,6 +749,8 @@ int zd_pkg_rollback(struct zd_pkg_manager *pm, const char *name) {
     pm->total_installed_bytes = (uint32_t)projected;
     zp_cache_release(pm, (uint32_t)newest);
     pm->stats.rollbacks++;
+    zp_audit(pm, ZD_TRUST_EV_ROLLBACK, pm->installed[slot].version_code,
+             &pm->installed[slot]);
     return 0;
 }
 
@@ -614,5 +772,6 @@ int zd_pkg_quarantine_lift(struct zd_pkg_manager *pm, const char *name,
     record->state = ZD_PKG_AVAILABLE;
     record->verified = 0;
     pm->stats.quarantine_lifts++;
+    zp_audit(pm, ZD_TRUST_EV_QUARANTINE_LIFT, record->version_code, record);
     return 0;
 }

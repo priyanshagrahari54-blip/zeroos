@@ -58,13 +58,33 @@ for field in ("struct zd_pkg_cache_entry cache[",
 stage = body(SOURCE,
              "static int zp_stage_common(struct zd_pkg_manager *pm, const char *name,",
              "int zd_pkg_stage(struct zd_pkg_manager *pm, const char *name,")
-missing_hash = stage.index("if (!expected_hash)")
+missing_hash = stage.index("if (!expected_hash && !manifest)")
 repo_lookup = stage.index("zp_repo_index(pm, name)")
 assert missing_hash < repo_lookup, (
     "missing trusted digest must fail before repository lookup"
 )
 assert "return ZP_EINVAL;" in stage[missing_hash:missing_hash + 200], (
     "missing trusted digest must return EINVAL"
+)
+# With a trust store bound, the digest-only path may not stage: signature
+# verification is mandatory once trust is bound.
+bound_check = stage.index("if (pm->trust && !manifest)")
+assert bound_check < repo_lookup, (
+    "a bound trust store must refuse unsigned staging before any lookup"
+)
+assert "return ZP_EVERIFY;" in stage[bound_check:bound_check + 200], (
+    "unsigned staging under a bound trust store must fail closed"
+)
+# Signed staging must verify against the bound store through the trust layer
+# (the call lives in zp_verify_signed, reached from the stage path).
+signed_stage = body(SOURCE,
+                    "static int zp_verify_signed(struct zd_pkg_manager *pm,",
+                    "/* Shared stage path:")
+assert "zd_trust_verify_package_ref(pm->trust, manifest, repo_pkg->hash)" in signed_stage, (
+    "signed staging must verify the manifest through the trust layer"
+)
+assert "zp_verify_signed(pm, (uint32_t)repo_slot, repo_pkg, manifest)" in stage, (
+    "stage path must call the signed verification helper"
 )
 
 install = body(SOURCE,
@@ -116,6 +136,27 @@ assert "return ZP_EVERIFY;" in blocked[blocked.index("zp_repo_record_quarantined
 mismatch = blocked.index("!zp_hash_eq(repo_pkg->hash, expected_hash)")
 quarantine_call = blocked.index("zp_quarantine(pm, (uint32_t)repo_slot)")
 assert mismatch < quarantine_call, "digest mismatch must quarantine the record"
+# A signed manifest that names a different artifact digests the same way:
+# the mismatch is checked before signature verification and quarantines.
+assert "if (!digest_matches)" in signed_stage, (
+    "signed digest mismatch must be detected in the verification helper"
+)
+signed_mismatch = signed_stage.index("if (!digest_matches)")
+signed_verify = signed_stage.index("zd_trust_verify_package_ref(")
+assert signed_mismatch < signed_verify, (
+    "digest mismatch must be rejected before signature verification"
+)
+assert "zp_quarantine(pm, repo_slot);" in signed_stage[signed_mismatch:], (
+    "signed digest mismatch must quarantine the record"
+)
+
+# Package lifecycle decisions must be recorded in the trust audit chain.
+for audit_event in ("ZD_TRUST_EV_QUARANTINE", "ZD_TRUST_EV_PKG_COMMITTED",
+                    "ZD_TRUST_EV_PKG_ABORTED", "ZD_TRUST_EV_ROLLBACK",
+                    "ZD_TRUST_EV_QUARANTINE_LIFT"):
+    assert audit_event in SOURCE, (
+        f"package.c must audit {audit_event} in the trust chain"
+    )
 
 lift = SOURCE[SOURCE.index("int zd_pkg_quarantine_lift"):]
 assert "if (!zp_hash_eq(record->hash, trusted_hash))" in lift, (

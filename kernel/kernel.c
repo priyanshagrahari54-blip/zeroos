@@ -22,6 +22,7 @@
 #include "fb.h"
 #include "input.h"
 #include "power.h"
+#include "verify_core.h"
 #include "elf_dynload.h"
 
 #define COM1 0x3F8
@@ -1562,6 +1563,14 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
      * and the platform keeps running without ACPI shutdown. */
     if (power_init()!=0)
         kernel_panic("ACPI power core self-test failed");
+
+    /* Stage 6 signed package/update trust: the verification core carries its
+     * own published-vector self-test (FIPS 180-4 SHA-2, RFC 8032 Ed25519).
+     * A mismatch means the image cannot be trusted to verify updates, so it
+     * is fatal before any storage or userspace starts. */
+    if (zeroos_verify_core_self_test()!=0)
+        kernel_panic("Stage 6 verification core self-test failed");
+    serial_write_public("ZEROOS: verification core self-test passed.\n");
 
     if (smp_init()!=0)
         kernel_panic("SMP startup boundary failed its internal contract");
