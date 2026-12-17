@@ -344,9 +344,9 @@ static int tf_enospc(struct block_device *device, uint8_t *a, uint8_t *b) {
  * out scattered single blocks, then write a new file into those holes and
  * prove every byte survives a remount and a full consistency check. */
 static int tf_fragmented(struct block_device *device, uint8_t *a, uint8_t *b) {
+    uint64_t before=tf_free_blocks("/t");
     TF_CHECK(vfs_mkdir(&tf_root,"/t/frag",0755)==0,"frag mkdir");
     char path[64];
-    uint64_t before=tf_free_blocks("/t");
     for (uint32_t i=0; i<96; ++i) {
         ksnprintf(path,sizeof(path),"/t/frag/f%u",i);
         tf_fill(a,12288,100U+i);
