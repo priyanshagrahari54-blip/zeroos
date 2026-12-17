@@ -64,17 +64,21 @@ void zd_paint_wallpaper(struct zd_bitmap *bm, const struct zd_theme *t,
                         uint32_t seed) {
     struct zd_rect b;
     int32_t x, y;
-    uint32_t span;
 
     if (!bm || !bm->pixels || !t)
         return;
     b = zd_draw_active_bounds(bm);
-    span = (uint32_t)(bm->width + bm->height);
     for (y = b.y; y < b.y + b.h; ++y) {
         uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
         for (x = b.x; x < b.x + b.w; ++x) {
-            uint32_t d = (uint32_t)(x + y) + seed;
-            row[x] = wall_grad((uint8_t)((d % span) * 255u / span));
+            /* Smooth two-axis diagonal ramp (0..255).  No wraparound, so
+             * no seam streaks across the wallpaper. */
+            uint32_t u = bm->width > 1
+                ? (uint32_t)x * 255u / (uint32_t)(bm->width - 1) : 0u;
+            uint32_t v = bm->height > 1
+                ? (uint32_t)y * 255u / (uint32_t)(bm->height - 1) : 0u;
+            uint32_t tt = (u + v + (seed & 0x3Fu)) >> 1;
+            row[x] = wall_grad((uint8_t)(tt > 255u ? 255u : tt));
         }
     }
     /* Flow blobs — big, soft, overlapping (aurora-like waves). */

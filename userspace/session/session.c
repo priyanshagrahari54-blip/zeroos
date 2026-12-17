@@ -394,6 +394,10 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
     for (i = 0; i < 4; ++i)
         zd_draw_text(panel, w1.x + 18, w1.y + 50 + i * 13, term_rows[i],
                      i == 3 ? ZD_COLOR_MINT : ZD_XRGB(0xCB, 0xD5, 0xE1), 1);
+    /* block cursor after the live prompt */
+    zd_draw_fill_rect(panel,
+        (struct zd_rect){ w1.x + 18 + 19 * 8, w1.y + 50 + 3 * 13, 6, 8 },
+        ZD_COLOR_MINT);
     zd_draw_stroke_round_rect(panel, w1, 14, 2, theme->accent);
 
     /* Window 2: Files - light frosted with sidebar */
@@ -414,12 +418,13 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
                      light.text_muted, 1);
         for (i = 0; i < 3; ++i) {
             int32_t ry = w2.y + 68 + i * 22;
-            zd_draw_fill_round_rect(panel,
-                (struct zd_rect){ w2.x + 12, ry, 66, 16 }, 5,
-                i == 0 ? light.accent : light.hairline);
-            zd_draw_text(panel, w2.x + 32, ry + 4,
+            if (i == 0)
+                zd_draw_fill_round_rect(panel,
+                    (struct zd_rect){ w2.x + 10, ry - 2, 74, 18 }, 5,
+                    light.accent);
+            zd_draw_text(panel, w2.x + 32, ry + 3,
                          i == 0 ? "Desk" : (i == 1 ? "Share" : "Arch"),
-                         light.text_secondary, 1);
+                         i == 0 ? ZD_COLOR_WHITE : light.text_secondary, 1);
         }
         for (i = 0; i < 4; ++i) {
             int32_t ry = w2.y + 48 + i * 24;

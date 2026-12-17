@@ -13,6 +13,9 @@
 #include <stdarg.h>
 #include <zeroos/desktop/paint.h>
 
+#ifndef ZD_MIN
+#define ZD_MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
 #define W 1280
 #define H 720
 
@@ -1780,6 +1783,87 @@ static void screen_ai(const char *dir) {
     free(bm.pixels);
 }
 
+
+/* --------------------------------------------- session boot desktop ---- */
+/* Faithful preview of what session_paint_desktop_composition() puts on the
+ * panel at boot (userspace/session/session.c).  Kept in sync by hand. */
+
+static void screen_session_boot(const char *dir) {
+    struct zd_bitmap bm = make_bm(W, H);
+    struct zd_theme dark = zd_theme_make(ZD_THEME_DARK);
+    struct zd_theme light = zd_theme_make(ZD_THEME_LIGHT);
+    struct zd_rect w1, w2;
+    char path[512];
+    int32_t i;
+    static const char *const term_rows[4] = {
+        "zeroos:~ $ make elf",
+        "  LD  build/zeroos.elf",
+        "boot: kernel ready",
+        "zeroos:~ $ session &"
+    };
+    static const char *const file_rows[4] = {
+        "readme.md", "zeroos.elf", "notes.txt", "wall.png"
+    };
+
+    zd_paint_wallpaper(&bm, &dark, 0x5A0);
+
+    zd_paint_capsule_music(&bm, (struct zd_rect){ W / 2 - 85, 8, 170, 30 },
+                           &dark);
+
+    w1.w = ZD_MIN(440, W * 3 / 5);
+    w1.h = ZD_MIN(300, H * 3 / 5);
+    w1.x = W / 10;
+    w1.y = 62;
+    if (w1.y + w1.h > H - 44)
+        w1.h = H - 44 - w1.y;
+    zd_paint_window(&bm, w1, &dark, "Terminal.app", ZD_ICON_GEAR,
+                    ZD_COLOR_ELECTRIC_BLUE);
+    for (i = 0; i < 4; ++i)
+        zd_draw_text(&bm, w1.x + 18, w1.y + 50 + i * 13, term_rows[i],
+                     i == 3 ? ZD_COLOR_MINT : ZD_XRGB(0xCB, 0xD5, 0xE1), 1);
+    /* block cursor after the live prompt */
+    zd_draw_fill_rect(&bm,
+        (struct zd_rect){ w1.x + 18 + 19 * 8, w1.y + 50 + 3 * 13, 6, 8 },
+        ZD_COLOR_MINT);
+    zd_draw_stroke_round_rect(&bm, w1, 14, 2, dark.accent);
+
+    w2.w = ZD_MIN(360, W / 2);
+    w2.h = ZD_MIN(240, H / 2);
+    w2.x = W - w2.w - W / 12;
+    w2.y = H / 2 - w2.h / 2 + 30;
+    if (w2.y + w2.h > H - 44)
+        w2.y = H - 44 - w2.h;
+    zd_paint_window(&bm, w2, &light, "Files", ZD_ICON_FOLDER, ZD_COLOR_SKY);
+    zd_draw_blend_rect(&bm,
+        (struct zd_rect){ w2.x + 1, w2.y + 33, 92, w2.h - 34 },
+        light.surface_glass, 150);
+    zd_draw_text(&bm, w2.x + 12, w2.y + 48, "Favorites", light.text_muted, 1);
+    for (i = 0; i < 3; ++i) {
+        int32_t ry = w2.y + 68 + i * 22;
+        if (i == 0)
+            zd_draw_fill_round_rect(&bm,
+                (struct zd_rect){ w2.x + 10, ry - 2, 74, 18 }, 5,
+                light.accent);
+        zd_draw_text(&bm, w2.x + 32, ry + 3,
+                     i == 0 ? "Desk" : (i == 1 ? "Share" : "Arch"),
+                     i == 0 ? ZD_COLOR_WHITE : light.text_secondary, 1);
+    }
+    for (i = 0; i < 4; ++i) {
+        int32_t ry = w2.y + 48 + i * 24;
+        zd_draw_fill_round_rect(&bm,
+            (struct zd_rect){ w2.x + 106, ry, 18, 15 }, 4,
+            i % 2 ? ZD_COLOR_SKY : ZD_COLOR_ELECTRIC_BLUE);
+        zd_draw_text(&bm, w2.x + 132, ry + 4, file_rows[i],
+                     light.text_primary, 1);
+    }
+
+    zd_paint_bar_strip(&bm, &dark, "ZEROOS  build e7f9c68", "1280x800", H);
+
+    snprintf(path, sizeof(path), "%s/16-session-boot.ppm", dir);
+    write_ppm(path, &bm);
+    free(bm.pixels);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "design/ui/rendered";
     screen_desktop(dir);
@@ -1797,6 +1881,7 @@ int main(int argc, char **argv) {
     screen_game(dir);
     screen_music_capsule(dir);
     screen_ai(dir);
-    printf("ui_render: wrote 15 frames to %s\n", dir);
+    screen_session_boot(dir);
+    printf("ui_render: wrote 16 frames to %s\n", dir);
     return 0;
 }
