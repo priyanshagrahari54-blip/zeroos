@@ -73,7 +73,7 @@ def _qemu_version(binary: Path) -> str:
 def _qemu_args(base: Path, run_dir: Path, smp: int) -> list[str]:
     return [
         "-smp", str(smp),
-        "-m", "2048",
+        "-m", "512",
         "-cdrom", str((base / "zeroos.iso").resolve()),
         "-netdev", "user,id=net0",
         "-device", "rtl8139,netdev=net0",

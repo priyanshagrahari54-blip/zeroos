@@ -105,6 +105,9 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
         runner = (ROOT / "tools/scheduler_race_stress_test.sh").read_text(encoding="utf-8")
         self.assertIn("isa-debug-exit,iobase=0xf4,iosize=0x04", runner)
         self.assertIn("-smp \"$smp\"", runner)
+        self.assertIn("-m 512", runner)
+        manifest = (ROOT / "tools/create_scheduler_race_manifest.py").read_text(encoding="utf-8")
+        self.assertIn('"-m", "512"', manifest)
         self.assertIn("for smp in 2 4; do", runner)
 
     def test_ci_attests_and_retains_the_dedicated_guest_manifest(self) -> None:

@@ -41,9 +41,11 @@ for smp in 2 4; do
   timeout_log="$run_dir/timeout.log"
   stdout_log="$run_dir/stdout.log"
 
+  # The bootstrap ACPI reader can identity-map only the first GiB; at 2 GiB
+  # QEMU places its XSDT above that bound and the guest falls back to BSP-only.
   qemu_args=(
     -smp "$smp"
-    -m 2048
+    -m 512
     -cdrom "$build_root/zeroos.iso"
     -netdev user,id=net0
     -device rtl8139,netdev=net0
