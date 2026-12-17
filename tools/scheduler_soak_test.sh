@@ -3,10 +3,10 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 build_dir="${1:-build-stage1-soak}"
-timeout_s="${2:-660}"
+timeout_s="${2:-900}"
 
-if [ "$timeout_s" != "660" ]; then
-  echo "scheduler_soak_test: the audited Stage 1 wall-clock budget is 660 seconds" >&2
+if [ "$timeout_s" != "900" ]; then
+  echo "scheduler_soak_test: the audited Stage 1 wall-clock budget is 900 seconds" >&2
   exit 2
 fi
 

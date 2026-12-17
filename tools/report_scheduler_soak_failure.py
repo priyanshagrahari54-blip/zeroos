@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Expose bounded Stage 1 scheduler-soak guest diagnostics in CI annotations."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_ANNOTATION_CHARS = 8_000
+
+
+def _read_tail(path: Path, line_count: int) -> str:
+    try:
+        with path.open("rb") as stream:
+            stream.seek(0, 2)
+            size = stream.tell()
+            stream.seek(max(0, size - 64 * 1024))
+            text = stream.read(64 * 1024).decode("utf-8", errors="replace")
+        return "\n".join(text.splitlines()[-line_count:]) or "<empty>"
+    except OSError:
+        return "<missing>"
+
+
+def _escape_command_data(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def report_failure(build_dir: Path) -> int:
+    base = build_dir.resolve() if build_dir.is_absolute() else (ROOT / build_dir).resolve()
+    evidence_ids = sorted({
+        path.name.removeprefix(prefix).removesuffix(".log")
+        for prefix in ("serial-iteration-", "timeout-iteration-", "qemu-iteration-")
+        for path in base.glob(f"{prefix}*.log")
+    })
+    if not evidence_ids and any((base / name).exists()
+                                for name in ("serial.log", "timeout.log", "qemu.log")):
+        evidence_ids = ["latest"]
+
+    if not evidence_ids:
+        message = (
+            "Stage 1 soak failed before a serial guest log was retained. "
+            f"build_dir={base} timeout_log_tail:\n"
+            f"{_read_tail(base / 'timeout.log', 20)}\n"
+            f"qemu_log_tail:\n{_read_tail(base / 'qemu.log', 20)}"
+        )
+        print(f"::error title=Stage 1 soak diagnostics::{_escape_command_data(message)}")
+        return 0
+
+    for suffix in evidence_ids:
+        if suffix == "latest":
+            serial_log = base / "serial.log"
+            timeout_log = base / "timeout.log"
+            qemu_log = base / "qemu.log"
+        else:
+            serial_log = base / f"serial-iteration-{suffix}.log"
+            timeout_log = base / f"timeout-iteration-{suffix}.log"
+            qemu_log = base / f"qemu-iteration-{suffix}.log"
+        message = (
+            f"iteration={suffix}\n"
+            f"serial_log_tail:\n{_read_tail(serial_log, 70)}\n"
+            f"timeout_log_tail:\n{_read_tail(timeout_log, 14)}\n"
+            f"qemu_log_tail:\n{_read_tail(qemu_log, 14)}"
+        )[-MAX_ANNOTATION_CHARS:]
+        print(f"::error title=Stage 1 soak guest diagnostics::{_escape_command_data(message)}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, default=Path("build-stage1-soak"))
+    args = parser.parse_args()
+    return report_failure(args.build_dir)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

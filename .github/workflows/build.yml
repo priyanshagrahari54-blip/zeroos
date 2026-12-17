@@ -58,6 +58,8 @@ jobs:
 
       - name: Verify bounded Stage 1 scheduler soak gate
         run: python3 tools/test_scheduler_soak_contract.py
+      - name: Verify scheduler-soak failure diagnostics
+        run: python3 tools/test_scheduler_soak_failure_report.py
 
       - name: Verify Ring-3 interrupt GS ownership
         run: python3 tools/test_interrupt_gs_entry.py

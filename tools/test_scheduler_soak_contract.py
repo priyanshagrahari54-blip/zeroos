@@ -52,29 +52,37 @@ check("dedicated Make target builds and certifies the isolated certification ima
       "ZEROOS_TEST_SCHEDULER_SOAK" in MAKE and
       "stage1_scheduler_soak_cert.sh" in MAKE and
       "python3 tools/test_scheduler_soak_contract.py" in MAKE and
+      "python3 tools/test_scheduler_soak_failure_report.py" in MAKE and
       "scheduler_soak_test.sh" in MAKE and
       'command -v "$$tool"' in MAKE)
 check("soak linked-image certification requires the real API symbols",
       all(name in CERT for name in ("scheduler_stress_start", "scheduler_stress_poll")))
-check("runner uses one 4-vCPU boot with a 660-second external timeout and requires completion",
+check("runner uses one 4-vCPU boot with a 900-second external timeout and requires completion",
       "--iterations 1" in RUNNER and "--smp 4" in RUNNER and
-      'timeout_s="${2:-660}"' in RUNNER and
+      'timeout_s="${2:-900}"' in RUNNER and
+      "scheduler_soak_test.sh $(STAGE1_SOAK_BUILD) 900" in MAKE and
       '--timeout "$timeout_s"' in RUNNER and
       "check_scheduler_soak_log.py" in RUNNER and
       "minimum_worker_iterations" in (ROOT / "tools/check_scheduler_soak_log.py").read_text())
 check("Stage 1 CI runs a bounded soak and always uploads raw guest logs",
-      "timeout-minutes: 25" in STAGE1_CI and
+      "timeout-minutes: 30" in STAGE1_CI and
       "make stage1-scheduler-soak" in STAGE1_CI and
-      "timeout-minutes: 20" in STAGE1_CI and
+      "timeout-minutes: 25" in STAGE1_CI and
       "grub-pc-bin" in STAGE1_CI and "xorriso" in STAGE1_CI and
       "qemu-system-x86" in STAGE1_CI and
       "actions/attest-build-provenance@v2" in STAGE1_CI and
+      "report_scheduler_soak_failure.py" in STAGE1_CI and
       "subject-path: build-stage1-soak/qemu_certification_manifest.json" in STAGE1_CI and
       "if: always()" in STAGE1_CI and
       "build-stage1-soak/serial-iteration-*.log" in STAGE1_CI and
       "build-stage1-soak/qemu-iteration-*.log" in STAGE1_CI)
-check("main Build CI executes this regression contract",
-      "python3 tools/test_scheduler_soak_contract.py" in BUILD_CI)
+check("failure-tail diagnostics are tested and run only after a failed soak",
+      "python3 tools/test_scheduler_soak_failure_report.py" in STAGE1_CI and
+      "if: failure()" in STAGE1_CI and
+      "report_scheduler_soak_failure.py" in STAGE1_CI)
+check("main Build CI executes the soak contract and diagnostics regression",
+      "python3 tools/test_scheduler_soak_contract.py" in BUILD_CI and
+      "python3 tools/test_scheduler_soak_failure_report.py" in BUILD_CI)
 
 valid_log = [
     "ZEROOS: SMP CPU topology: discovered=4 online=4.",

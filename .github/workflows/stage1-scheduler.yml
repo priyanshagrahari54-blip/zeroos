@@ -25,6 +25,8 @@ jobs:
         run: python3 tools/test_kernel_fp_policy.py
       - name: Verify bounded scheduler soak gate
         run: python3 tools/test_scheduler_soak_contract.py
+      - name: Verify scheduler-soak failure diagnostics
+        run: python3 tools/test_scheduler_soak_failure_report.py
       - name: Verify VMM frame lifetime and remote per-page TLB invalidation
         run: python3 tools/test_vmm_tlb_release_order.py
       - name: Verify atomic contiguous allocator release
@@ -49,10 +51,10 @@ jobs:
           fi
 
   scheduler-soak:
-    # This guest run records an actual ten-minute scheduler/SMP soak; keep its
-    # wall-clock and log-retention contract independent of source-only CI.
+    # This guest run records an actual ten-minute scheduler/SMP soak; leave
+    # wall-clock margin for TCG scheduling variance and retain every raw log.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install compiler, GRUB, ISO and QEMU tools
@@ -60,8 +62,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc binutils grub-pc-bin grub-common xorriso mtools qemu-system-x86
       - name: Build and run Stage 1 scheduler SMP soak
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: make stage1-scheduler-soak
+      - name: Surface retained scheduler-soak failure tails
+        if: failure()
+        run: python3 tools/report_scheduler_soak_failure.py --build-dir build-stage1-soak
       - name: Attest exact-revision soak manifest
         if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2

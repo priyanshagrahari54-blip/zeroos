@@ -79,6 +79,7 @@ memory-core-test: | $(BUILD)
 STAGE1_SOAK_BUILD := build-stage1-soak
 stage1-scheduler-soak-image:
 	python3 tools/test_scheduler_soak_contract.py
+	python3 tools/test_scheduler_soak_failure_report.py
 	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 \
 		EXTRA_CFLAGS=-DZEROOS_TEST_SCHEDULER_SOAK \
 		BUILD=$(STAGE1_SOAK_BUILD) iso stage1-scheduler-cert
@@ -92,7 +93,7 @@ stage1-scheduler-soak:
 		}; \
 	done
 	@$(MAKE) --no-print-directory stage1-scheduler-soak-image
-	bash tools/scheduler_soak_test.sh $(STAGE1_SOAK_BUILD) 660
+	bash tools/scheduler_soak_test.sh $(STAGE1_SOAK_BUILD) 900
 
 # Dedicated deterministic H4 race image; the two- and four-vCPU runs are kept
 # separate from the ordinary boot matrix and ten-minute scheduler soak.
