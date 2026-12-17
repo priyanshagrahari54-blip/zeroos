@@ -48,6 +48,17 @@ def _summarize_soak_log(path: Path) -> str:
                                    for values in result_records[:3]) or "<none>"
         if len(result_records)>3:
             result_summary+=f",...(+{len(result_records)-3})"
+        hot_offline_stages = ",".join((
+            f"begin={text.count('ZEROOS: scheduler soak hot-offline call started')}",
+            f"request={text.count('ZEROOS: scheduler soak hot-offline phase=request-published')}",
+            f"ipi={text.count('ZEROOS: scheduler soak hot-offline phase=ipi-sent')}",
+            f"ap_ack={text.count('ZEROOS: AP scheduler CPU quiesced and parked')}",
+            f"ack={text.count('ZEROOS: scheduler soak hot-offline phase=ack-observed')}",
+            f"return={text.count('ZEROOS: scheduler soak hot-offline call returned result=')}",
+            f"ack_timeout={text.count('ZEROOS: AP CPU-offline acknowledgement timed out.')}",
+            f"pass={text.count('ZEROOS: CPU hot-offline queue evacuation and parking passed.')}",
+            f"panic={text.count('ZEROOS PANIC:')}",
+        ))
         return (
             f"soak_gate=FAIL reason={error}; "
             f"start_markers={text.count('ZEROOS: scheduler SMP soak started ')}; "
@@ -55,6 +66,7 @@ def _summarize_soak_log(path: Path) -> str:
             f"progress_records={len(progress_ticks)}; "
             f"progress_ticks={progress_summary}; "
             f"result_records={result_summary}; "
+            f"hot_offline_stages={hot_offline_stages}; "
             f"failure_markers={text.count('ZEROOS: scheduler SMP soak failure')}"
         )
     return (

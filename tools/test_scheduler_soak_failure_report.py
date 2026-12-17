@@ -87,6 +87,35 @@ class SchedulerSoakFailureReportTests(unittest.TestCase):
             )
             self.assertIn("result_records=60000/400000/100000/15/0", report)
 
+    def test_failure_summary_surfaces_a_stalled_hot_offline_transition(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            serial = build_dir / "serial-iteration-1.log"
+            text = _valid_soak_log().replace(
+                "ZEROOS: CPU hot-offline queue evacuation and parking passed.\n", ""
+            )
+            text += (
+                "ZEROOS: scheduler soak hot-offline call started cpu=1.\n"
+                "ZEROOS: scheduler soak hot-offline phase=request-published cpu=1.\n"
+                "ZEROOS: scheduler soak hot-offline phase=ipi-sent cpu=1.\n"
+            )
+            serial.write_text(text, encoding="utf-8")
+            (build_dir / "timeout-iteration-1.log").write_text(
+                "timeout: sending signal TERM to command\n", encoding="utf-8"
+            )
+            output = StringIO()
+            with redirect_stdout(output):
+                status = report_failure(build_dir)
+
+            report = output.getvalue()
+            self.assertEqual(status, 0)
+            self.assertIn("required Stage 1 marker is missing", report)
+            self.assertIn(
+                "hot_offline_stages=begin=1,request=1,ipi=1,ap_ack=0,ack=0,"
+                "return=0,ack_timeout=0,pass=0,panic=0",
+                report,
+            )
+
     def test_reports_bounded_log_tails_and_escapes_workflow_commands(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)

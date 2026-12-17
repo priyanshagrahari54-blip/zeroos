@@ -121,6 +121,13 @@ check("kernel and task-invariant panics fail the QEMU guest immediately instead 
       "task_test_qemu_failure_exit();" in TASK and
       "task-table invariant dump" in TASK and
       "isa-debug-exit,iobase=0xf4,iosize=0x04" in BOOT_TEST)
+check("post-soak hot-offline diagnostics identify each request/ack stage",
+      "ZEROOS: scheduler soak hot-offline call started" in KERNEL and
+      "ZEROOS: scheduler soak hot-offline call returned result=" in KERNEL and
+      all(marker in TASK for marker in (
+          "phase=request-published", "phase=ipi-sent", "phase=ack-observed",
+          "AP CPU-offline acknowledgement timed out.",
+          "AP scheduler CPU quiesced and parked")))
 check("failure-tail diagnostics are tested and run only after a failed soak",
       "python3 tools/test_scheduler_soak_failure_report.py" in STAGE1_CI and
       "if: failure()" in STAGE1_CI and

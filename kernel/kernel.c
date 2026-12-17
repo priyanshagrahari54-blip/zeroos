@@ -1471,7 +1471,18 @@ static void scheduler_probe_monitor(void *argument) {
             scheduler_soak_ready &&
             atomic_u64_load(&process_thread_probe_phase)==3) {
             if (smp_online_count()>1) {
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+                serial_write_public("ZEROOS: scheduler soak hot-offline call started cpu=1.\n");
+#endif
                 int hotplug_result=task_cpu_offline(1);
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+                serial_write_public("ZEROOS: scheduler soak hot-offline call returned result=");
+                if (hotplug_result<0)
+                    serial_write_public("-");
+                serial_write_u64((uint64_t)(hotplug_result<0 ?
+                                           -hotplug_result : hotplug_result));
+                serial_write_public(".\n");
+#endif
                 if (hotplug_result!=0) {
                     serial_write_public("ZEROOS: CPU hot-offline evacuation failed (stage=");
                     serial_write_u64((uint64_t)(-hotplug_result));

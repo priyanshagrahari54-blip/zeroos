@@ -2271,6 +2271,11 @@ int task_cpu_offline(uint32_t cpu_id) {
         return -4;
     }
     spin_unlock_irqrestore(&task_lock,flags);
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    serial_write_public("ZEROOS: scheduler soak hot-offline phase=request-published cpu=");
+    task_write_u64(cpu_id);
+    serial_write_public(".\n");
+#endif
 
     record=smp_cpu_record(cpu_id);
     if (!record || apic_send_ipi(record->apic_id,
@@ -2278,6 +2283,11 @@ int task_cpu_offline(uint32_t cpu_id) {
         __atomic_store_n(&cpu_offline_requested[cpu_id],0,__ATOMIC_RELEASE);
         return -5;
     }
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    serial_write_public("ZEROOS: scheduler soak hot-offline phase=ipi-sent cpu=");
+    task_write_u64(cpu_id);
+    serial_write_public(".\n");
+#endif
 
     start=timer_ticks();
     for (;;) {
@@ -2297,6 +2307,11 @@ int task_cpu_offline(uint32_t cpu_id) {
         }
         cpu_relax();
     }
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    serial_write_public("ZEROOS: scheduler soak hot-offline phase=ack-observed cpu=");
+    task_write_u64(cpu_id);
+    serial_write_public(".\n");
+#endif
 
     if (__atomic_load_n(&cpu_local_for_id(cpu_id)->online,__ATOMIC_ACQUIRE) ||
         tlb_cpu_is_online(cpu_id) || smp_online_count()!=online_before-1)
