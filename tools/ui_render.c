@@ -813,7 +813,7 @@ static void screen_theme_studio(const char *dir) {
         };
         dtext(&bm, win.x + 176, win.y + 330, "Dynamic Colors",
                      t.text_primary, 2);
-        dtext(&bm, win.x + 176, win.y + 354,
+        dtext(&bm, win.x + 176, win.y + 348,
                      "Wallpaper derived - Material You style", t.text_muted, 1);
         zd_draw_gradient_pill(&bm,
             (struct zd_rect){ win.x + 176, win.y + 372, 420, 12 },
