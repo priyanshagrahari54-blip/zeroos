@@ -428,170 +428,160 @@ static void screen_desktop(const char *dir) {
 static void screen_control_center(const char *dir) {
     struct zd_bitmap bm = make_bm(W, H);
     struct zd_theme t = zd_theme_make(ZD_THEME_LIGHT);
-    struct zd_rect panel = { 762, 20, 484, 684 };
+    struct zd_rect panel = { 788, 18, 472, 684 };
     char path[512];
     int i;
 
-    zd_paint_wallpaper(&bm, &t, 96);
-    zd_draw_soft_shadow(&bm, panel, 26, 10, 55);
-    zd_draw_blend_round_rect(&bm, panel, 24, t.surface_glass, 234);
+    zd_paint_wallpaper(&bm, &t, 41);
+    zd_draw_soft_shadow(&bm, panel, 24, 12, 90);
+    zd_draw_blend_round_rect(&bm, panel, 24, ZD_COLOR_WHITE, 232);
     zd_draw_stroke_round_rect(&bm, panel, 24, 1, t.hairline);
 
-    /* now playing card (dark) */
+    /* now playing dark card */
     {
-        struct zd_rect np = { panel.x + 16, panel.y + 16, panel.w - 32, 148 };
-        zd_draw_soft_shadow(&bm, np, 14, 5, 45);
-        zd_draw_fill_round_rect(&bm, np, 16, ZD_XRGB(0x14, 0x18, 0x22));
-        /* album art */
+        struct zd_rect np = { panel.x + 18, panel.y + 18, panel.w - 36, 132 };
+        zd_draw_fill_round_rect(&bm, np, 18, ZD_XRGB(0x14, 0x1B, 0x2E));
         zd_draw_gradient_round_rect(&bm,
-            (struct zd_rect){ np.x + 14, np.y + 14, 64, 64 }, 10,
-            ZD_XRGB(0xFB, 0xBF, 0x24), ZD_XRGB(0xF4, 0x3F, 0x5E), 1, 255);
-        zd_icon_draw(&bm, np.x + 46, np.y + 46, 24, ZD_ICON_MUSIC, ZD_COLOR_WHITE);
-        dtext(&bm, np.x + 92, np.y + 22, "Ethereal Drift", ZD_COLOR_WHITE, 2);
-        dtext(&bm, np.x + 92, np.y + 50, "Solaris",
-              ZD_XRGB(0x94, 0xA3, 0xB8), 1);
-        zd_icon_draw(&bm, np.x + np.w - 30, np.y + 30, 16, ZD_ICON_SPARKLE,
+            (struct zd_rect){ np.x + 14, np.y + 14, 104, 104 }, 14,
+            ZD_XRGB(0x3B, 0x2E, 0x78), ZD_XRGB(0x1E, 0x29, 0x3B), 1, 255);
+        zd_icon_draw(&bm, np.x + 66, np.y + 52, 18, ZD_ICON_SPARKLE,
                      ZD_COLOR_WHITE);
-        /* waveform */
-        for (i = 0; i < 18; ++i) {
-            int32_t bh = 5 + ((i * 9 + i * i * 5) % 30);
-            uint32_t wc = zd_color_lerp(ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_CORAL,
-                                        (uint8_t)(i * 255 / 17));
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ np.x + 92 + i * 8, np.y + 78 + (34 - bh) / 2,
-                                  4, bh }, 2, wc);
-        }
-        /* times + progress */
-        dtext(&bm, np.x + 248, np.y + 74, "1:24", ZD_XRGB(0x94, 0xA3, 0xB8), 1);
-        dtext(&bm, np.x + np.w - 58, np.y + 74, "3:58",
-              ZD_XRGB(0x94, 0xA3, 0xB8), 1);
-        zd_paint_slider(&bm,
-            (struct zd_rect){ np.x + 288, np.y + 76, np.w - 356, 12 },
-            &t, 36, ZD_COLOR_VIOLET);
-        /* transport controls */
-        zd_icon_draw(&bm, np.x + 288, np.y + 118, 18, ZD_ICON_PLAY, ZD_COLOR_WHITE);
-        zd_draw_fill_circle(&bm, np.x + 336, np.y + 118, 21, ZD_COLOR_WHITE);
-        zd_draw_fill_circle(&bm, np.x + 336, np.y + 118, 17, ZD_XRGB(0x14, 0x18, 0x22));
+        zd_icon_draw(&bm, np.x + 52, np.y + 78, 12, ZD_ICON_SPARKLE,
+                     ZD_COLOR_WHITE);
+        dtext(&bm, np.x + 134, np.y + 16, "Ethereal Drift", ZD_COLOR_WHITE, 2);
+        dtext(&bm, np.x + 134, np.y + 42, "Solaris", t.text_muted, 1);
+        waveform(&bm, np.x + 134, np.y + 62, 170, 26, ZD_COLOR_CORAL);
+        waveform(&bm, np.x + 220, np.y + 62, 96, 26, ZD_COLOR_VIOLET);
+        dtext(&bm, np.x + 330, np.y + 62, "1:24 / 3:58", t.text_muted, 1);
+        zd_icon_draw(&bm, np.x + 28, np.y + 108, 14, ZD_ICON_CHART,
+                     ZD_COLOR_WHITE);
+        zd_draw_fill_circle(&bm, np.x + 62, np.y + 106, 16,
+                            zd_color_lerp(t.accent, 0xFFFFFF, 60));
         zd_draw_fill_round_rect(&bm,
-            (struct zd_rect){ np.x + 330, np.y + 110, 5, 16 }, 1, ZD_COLOR_WHITE);
+            (struct zd_rect){ np.x + 56, np.y + 100, 4, 12 }, 1,
+            ZD_XRGB(0x14, 0x1B, 0x2E));
         zd_draw_fill_round_rect(&bm,
-            (struct zd_rect){ np.x + 339, np.y + 110, 5, 16 }, 1, ZD_COLOR_WHITE);
-        zd_icon_draw(&bm, np.x + 384, np.y + 118, 18, ZD_ICON_PLAY, ZD_COLOR_WHITE);
+            (struct zd_rect){ np.x + 64, np.y + 100, 4, 12 }, 1,
+            ZD_XRGB(0x14, 0x1B, 0x2E));
+        zd_draw_fill_triangle(&bm, np.x + 92, np.y + 98, np.x + 92,
+            np.y + 114, np.x + 106, np.y + 106, ZD_COLOR_WHITE);
+        dtext(&bm, np.x + np.w - 34, np.y + 16, "...", t.text_muted, 1);
     }
 
-    /* toggle tiles (tinted) */
+    /* toggle tiles 2x3 */
     {
         static const char *labels[6] = {
-            "WiFi", "Bluetooth", "Do Not Disturb", "Night Light",
-            "Focus", "Airplane Mode"
+            "Wi-Fi", "Bluetooth", "Do Not Disturb",
+            "Night Light", "Focus", "Airplane Mode"
         };
-        static const uint32_t tint[6] = {
-            0xFFDBEAFE, 0xFFE0E7FF, 0xFFEDE9FE,
-            0xFFFED7AA, 0xFFCCFBF1, 0xFFFECACA
+        static const uint32_t cols[6] = {
+            ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_SKY, ZD_COLOR_VIOLET,
+            ZD_XRGB(0xFB, 0xBF, 0x73), ZD_COLOR_CORAL, ZD_COLOR_SKY
         };
-        static const uint32_t icol[6] = {
-            ZD_COLOR_ELECTRIC_BLUE, ZD_XRGB(0x63, 0x66, 0xF1), ZD_COLOR_VIOLET,
-            ZD_XRGB(0xF5, 0x9E, 0x0B), ZD_COLOR_MINT, ZD_COLOR_CORAL
-        };
-        static const enum zd_draw_icon icons[6] = {
+        static const enum zd_draw_icon ico[6] = {
             ZD_ICON_WIFI, ZD_ICON_SPARKLE, ZD_ICON_LOCK,
             ZD_ICON_CLOUD_SUN, ZD_ICON_CHECK, ZD_ICON_DOWNLOAD
         };
-        int32_t tw = (panel.w - 48) / 2;
         for (i = 0; i < 6; ++i) {
-            int32_t tx = panel.x + 16 + (i % 2) * (tw + 16);
-            int32_t ty = panel.y + 178 + (i / 2) * 72;
-            zd_draw_fill_round_rect(&bm, (struct zd_rect){ tx, ty, tw, 62 },
-                                    14, tint[i]);
+            int32_t tx = panel.x + 18 + (i % 2) * 222;
+            int32_t ty = panel.y + 164 + (i / 2) * 78;
             zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ tx + 12, ty + 15, 32, 32 }, 9, icol[i]);
-            zd_icon_draw(&bm, tx + 28, ty + 31, 16, icons[i], ZD_COLOR_WHITE);
-            dtext(&bm, tx + 54, ty + 26, labels[i], ZD_XRGB(0x1E, 0x29, 0x3B), 1);
-            zd_paint_toggle(&bm, tx + tw - 56, ty + 18, &t,
-                            i != 3 && i != 5, icol[i]);
+                (struct zd_rect){ tx, ty, 212, 68 }, 16,
+                zd_color_lerp(cols[i], 0xFFFFFF, 84));
+            zd_paint_app_tile_icon(&bm,
+                (struct zd_rect){ tx + 12, ty + 16, 36, 36 },
+                cols[i], zd_color_lerp(cols[i], 0xFFFFFF, 62), ico[i]);
+            dtext(&bm, tx + 60, ty + 26, labels[i], t.text_primary, 1);
+            zd_paint_toggle(&bm, tx + 152, ty + 24, &t,
+                            (i == 0 || i == 1 || i == 2 || i == 4),
+                            cols[i]);
         }
     }
 
-    /* brightness + volume */
+    /* brightness / volume sliders */
     {
-        int32_t sx = panel.x + 16;
-        int32_t sw = panel.w - 32;
-        zd_icon_draw(&bm, sx + 14, panel.y + 406, 15, ZD_ICON_CLOUD_SUN,
-                     t.text_secondary);
-        dtext(&bm, sx + 34, panel.y + 400, "Brightness", t.text_secondary, 1);
-        zd_paint_slider(&bm, (struct zd_rect){ sx + 130, panel.y + 400, sw - 130, 12 },
-                        &t, 180, ZD_COLOR_ELECTRIC_BLUE);
-        zd_icon_draw(&bm, sx + 14, panel.y + 442, 15, ZD_ICON_MUSIC,
-                     t.text_secondary);
-        dtext(&bm, sx + 34, panel.y + 436, "Volume", t.text_secondary, 1);
-        zd_paint_slider(&bm, (struct zd_rect){ sx + 130, panel.y + 436, sw - 176, 12 },
-                        &t, 163, ZD_COLOR_VIOLET);
-        dtext(&bm, sx + sw - 38, panel.y + 436, "65%", t.text_secondary, 1);
+        int32_t sy = panel.y + 398;
+        zd_icon_draw(&bm, panel.x + 34, sy + 10, 15, ZD_ICON_CLOUD_SUN,
+                     t.text_primary);
+        dtext(&bm, panel.x + 56, sy + 5, "Brightness", t.text_primary, 1);
+        zd_paint_slider(&bm,
+            (struct zd_rect){ panel.x + 170, sy + 6, 190, 10 }, &t, 195,
+            ZD_COLOR_ELECTRIC_BLUE);
+        dtext(&bm, panel.x + 384, sy + 5, "76%", t.text_secondary, 1);
+        sy += 44;
+        zd_icon_draw(&bm, panel.x + 34, sy + 10, 15, ZD_ICON_MUSIC,
+                     t.text_primary);
+        dtext(&bm, panel.x + 56, sy + 5, "Volume", t.text_primary, 1);
+        zd_paint_slider(&bm,
+            (struct zd_rect){ panel.x + 170, sy + 6, 190, 10 }, &t, 164,
+            ZD_COLOR_VIOLET);
+        dtext(&bm, panel.x + 384, sy + 5, "64%", t.text_secondary, 1);
     }
 
     /* battery + performance */
     {
-        struct zd_rect b = { panel.x + 16, panel.y + 466, panel.w - 32, 72 };
-        zd_draw_fill_round_rect(&bm, b, 14, ZD_COLOR_WHITE);
-        zd_draw_fill_round_rect(&bm, (struct zd_rect){ b.x + 14, b.y + 18, 38, 38 },
-                                11, ZD_XRGB(0xDC, 0xFC, 0xE7));
-        zd_icon_draw(&bm, b.x + 33, b.y + 37, 17, ZD_ICON_BATTERY, ZD_COLOR_MINT);
-        dtext(&bm, b.x + 64, b.y + 14, "Battery", t.text_secondary, 1);
-        dtext(&bm, b.x + 64, b.y + 30, "82%", t.text_primary, 2);
-        dtext(&bm, b.x + 64, b.y + 54, "2h 45m remaining", t.text_muted, 1);
-        dtext(&bm, b.x + 196, b.y + 14, "Performance", t.text_secondary, 1);
-        zd_draw_fill_circle(&bm, b.x + 296, b.y + 18, 4, ZD_COLOR_MINT);
-        dtext(&bm, b.x + 196, b.y + 34, "CPU 18%   RAM 32%", t.text_primary, 1);
-        zd_paint_sparkline(&bm, (struct zd_rect){ b.x + 196, b.y + 52, 130, 16 },
-                           ZD_COLOR_VIOLET, 27);
+        struct zd_rect b = { panel.x + 18, panel.y + 490, panel.w - 36, 84 };
+        zd_draw_fill_round_rect(&bm, b, 16, zd_color_lerp(t.surface,
+            ZD_COLOR_WHITE, 60));
+        zd_draw_stroke_round_rect(&bm, b, 16, 1, t.hairline);
+        zd_paint_ring(&bm, b.x + 48, b.y + 42, 28, 9, 209,
+                      ZD_COLOR_MINT, ZD_COLOR_WHITE);
+        dtext(&bm, b.x + 28, b.y + 36, "82%", t.text_primary, 1);
+        dtext(&bm, b.x + 108, b.y + 10, "Performance", t.text_primary, 1);
+        dtext(&bm, b.x + 108, b.y + 32, "CPU 18%   RAM 32%",
+              t.text_secondary, 1);
+        zd_paint_sparkline(&bm, (struct zd_rect){ b.x + 108, b.y + 52,
+            170, 22 }, ZD_COLOR_VIOLET, 27);
     }
 
     /* notifications */
     {
-        struct {
-            const char *app, *title, *body, *time, *action;
-            enum zd_draw_icon icon;
-            uint32_t bg, ac;
-        } notes[2] = {
-            { "Aether", "Mail",
-              "The latest build includes performance fixes.", "2m ago",
-              "View message", ZD_ICON_ENVELOPE,
-              ZD_COLOR_ELECTRIC_BLUE, 0xFFDBEAFE },
-            { "Calendar", "Team Sync",
-              "Daily stand-up in 15 minutes.", "15m ago",
-              "Join meeting", ZD_ICON_CALENDAR, ZD_COLOR_MINT, 0xFFCCFBF1 },
-        };
-        int32_t ny = panel.y + 542;
-        dtext(&bm, panel.x + 16, ny, "Notifications  3", t.text_primary, 1);
-        dtext(&bm, panel.x + panel.w - 80, ny, "Clear all",
-              t.text_secondary, 1);
-        for (i = 0; i < 2; ++i) {
-            int32_t ry = ny + 26 + i * 60;
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ panel.x + 16, ry, panel.w - 32, 54 },
-                12, ZD_COLOR_WHITE);
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ panel.x + 28, ry + 13, 30, 30 }, 9,
-                notes[i].bg);
-            zd_icon_draw(&bm, panel.x + 43, ry + 28, 15, notes[i].icon,
-                         ZD_COLOR_WHITE);
-            dtext(&bm, panel.x + 68, ry + 7, notes[i].app, t.text_primary, 1);
-            dtext(&bm, panel.x + 68 + 62, ry + 7, notes[i].title,
-                  t.text_muted, 1);
-            dtext(&bm, panel.x + 68, ry + 27, notes[i].body, t.text_muted, 1);
-            dtext(&bm, panel.x + panel.w - 78, ry + 8, notes[i].time,
-                  t.text_muted, 1);
-            zd_paint_chip(&bm,
-                (struct zd_rect){ panel.x + panel.w - 150, ry + 28, 122, 22 },
-                &t, notes[i].action, 0);
+        int32_t ny = panel.y + 584;
+        dtext(&bm, panel.x + 18, ny, "Notifications", t.text_primary, 1);
+        dtext(&bm, panel.x + 118, ny, "3", t.text_muted, 1);
+        dtext(&bm, panel.x + panel.w - 92, ny, "Clear all", t.accent, 1);
+        {
+            static const char *apps[2] = { "Messages", "Calendar" };
+            static const char *bodies[2] = {
+                "New message from Maya: Are we still on for 4?",
+                "Design review starts in 5 minutes."
+            };
+            static const char *acts[2] = {
+                "View message", "Join meeting"
+            };
+            static const uint32_t ac[2] = {
+                ZD_COLOR_CORAL, ZD_COLOR_ELECTRIC_BLUE
+            };
+            for (i = 0; i < 2; ++i) {
+                int32_t ry = ny + 18 + i * 33;
+                zd_draw_fill_round_rect(&bm,
+                    (struct zd_rect){ panel.x + 18, ry, panel.w - 36, 30 },
+                    10, ZD_COLOR_WHITE);
+                zd_paint_app_tile_icon(&bm,
+                    (struct zd_rect){ panel.x + 24, ry + 5, 24, 24 },
+                    ac[i], ZD_COLOR_WHITE,
+                    i == 0 ? ZD_ICON_ENVELOPE : ZD_ICON_CALENDAR);
+                dtext(&bm, panel.x + 56, ry + 1, apps[i], t.text_primary, 1);
+                dtext(&bm, panel.x + 56, ry + 15, bodies[i],
+                      t.text_muted, 1);
+                zd_paint_pill_button(&bm,
+                    (struct zd_rect){ panel.x + panel.w - 126, ry + 3,
+                        104, 24 }, &t, acts[i], 0);
+            }
         }
     }
 
-    /* UX: hovered toggle tile + cursor */
+    /* all settings */
+    zd_paint_pill_button(&bm,
+        (struct zd_rect){ panel.x + 18, panel.y + 666, panel.w - 36, 32 },
+        &t, "All Settings", 1);
+
+    /* UX: hover ring + cursor */
     zd_draw_stroke_round_rect(&bm,
-        (struct zd_rect){ 782, 212, 206, 50 }, 14, 2,
-        zd_color_blend(t.accent, 0xFFFFFF, 0x70));
-    cursor_arrow(&bm, 955, 238, t.accent);
+        (struct zd_rect){ panel.x + 18, panel.y + 164, 212, 68 }, 16, 2,
+        zd_color_blend(t.accent, 0xFFFFFF, 0x60));
+    cursor_arrow(&bm, panel.x + 172, panel.y + 196, t.accent);
+
     snprintf(path, sizeof(path), "%s/04-control-center.ppm", dir);
     write_ppm(path, &bm);
     free(bm.pixels);
@@ -1118,95 +1108,206 @@ static void screen_theme_studio(const char *dir) {
 static void screen_task_view(const char *dir) {
     struct zd_bitmap bm = make_bm(W, H);
     struct zd_theme t = zd_theme_make(ZD_THEME_LIGHT);
+    struct zd_rect win = { 30, 18, 1220, 664 };
     char path[512];
     int i;
 
-    zd_paint_wallpaper(&bm, &t, 41);
-    zd_draw_blend_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0x1A1038u, 120);
+    zd_paint_wallpaper(&bm, &t, 54);
+    zd_draw_soft_shadow(&bm, win, 26, 12, 80);
+    zd_draw_blend_round_rect(&bm, win, 22, ZD_COLOR_WHITE, 242);
+    zd_draw_stroke_round_rect(&bm, win, 22, 1, t.hairline);
 
-    /* workspace pills */
+    /* dots + tab pills */
     {
-        static const char *names[4] = { "Desktop 1", "Desktop 2", "Desktop 3", "+" };
-        for (i = 0; i < 4; ++i)
-            zd_paint_chip(&bm,
-                (struct zd_rect){ 420 + i * 118, 36, 108, 32 },
-                &t, names[i], i == 0);
-    }
-
-    /* window thumbnails */
-    {
-        static const char *names[6] = {
-            "Files", "Nova Browser", "Music", "Terminal", "Notes", "Settings"
-        };
-        static const uint32_t bgs[6] = {
-            ZD_COLOR_SKY, ZD_COLOR_VIOLET, ZD_COLOR_CORAL,
-            ZD_XRGB(0x64, 0x74, 0x8B), ZD_XRGB(0xFB, 0xBF, 0x73),
-            ZD_COLOR_ELECTRIC_BLUE
-        };
-        for (i = 0; i < 6; ++i) {
-            int32_t gx = 64 + (i % 3) * 356;
-            int32_t gy = 104 + (i / 3) * 250;
-            struct zd_rect card = { gx, gy, 332, 218 };
-            zd_paint_glass(&bm, card, &t, t.radius_card);
-            /* mini window preview */
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ gx + 16, gy + 16, 300, 148 }, 8,
-                ZD_COLOR_WHITE);
-            zd_draw_fill_rect(&bm,
-                (struct zd_rect){ gx + 16, gy + 16, 300, 22 },
-                zd_color_lerp(bgs[i], ZD_COLOR_WHITE, 70));
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ gx + 28, gy + 52, 90, 96 }, 4,
-                zd_color_lerp(t.hairline, t.surface, 50));
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ gx + 130, gy + 52, 170, 14 }, 3,
-                zd_color_lerp(t.hairline, t.surface, 20));
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ gx + 130, gy + 76, 170, 14 }, 3,
-                zd_color_lerp(t.hairline, t.surface, 20));
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ gx + 130, gy + 100, 110, 14 }, 3,
-                zd_color_lerp(t.hairline, t.surface, 20));
-            /* label */
-            zd_draw_icon_tile(&bm, (struct zd_rect){ gx + 16, gy + 172, 32, 32 },
-                              bgs[i], ZD_ICON_FOLDER, ZD_COLOR_WHITE);
-            dtext(&bm, gx + 58, gy + 182, names[i], t.text_primary, 1);
-        }
-    }
-
-    /* snap layout flyout */
-    {
-        struct zd_rect fly = { 1044, 104, 188, 260 };
-        zd_paint_glass(&bm, fly, &t, t.radius_card);
-        dtext(&bm, fly.x + 16, fly.y + 14, "Snap layouts", t.text_primary, 1);
-        for (i = 0; i < 4; ++i) {
-            int32_t yy = fly.y + 36 + i * 54;
-            uint32_t cell = i == 1 ? t.accent :
-                zd_color_lerp(t.hairline, t.surface, 30);
-            if (i == 0) { /* two columns */
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 16, yy, 74, 42 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 98, yy, 74, 42 }, 4, cell);
-            } else if (i == 1) { /* 2x2 */
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 16, yy, 74, 19 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 98, yy, 74, 19 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 16, yy + 23, 74, 19 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 98, yy + 23, 74, 19 }, 4, cell);
-            } else if (i == 2) { /* big + two */
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 16, yy, 74, 42 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 98, yy, 74, 19 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 98, yy + 23, 74, 19 }, 4, cell);
-            } else { /* three columns */
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 16, yy, 46, 42 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 68, yy, 46, 42 }, 4, cell);
-                zd_draw_fill_round_rect(&bm, (struct zd_rect){ fly.x + 120, yy, 52, 42 }, 4, cell);
+        zd_draw_fill_circle(&bm, win.x + 24, win.y + 24, 6, ZD_COLOR_CORAL);
+        zd_draw_fill_circle(&bm, win.x + 46, win.y + 24, 6,
+                            ZD_XRGB(0xFB, 0xBF, 0x73));
+        zd_draw_fill_circle(&bm, win.x + 68, win.y + 24, 6, ZD_COLOR_MINT);
+        {
+            static const char *tabs[3] = { "Terminal", "Build", "Logs" };
+            for (i = 0; i < 3; ++i) {
+                struct zd_rect tab = { win.x + 160 + i * 180, win.y + 8,
+                                       168, 44 };
+                if (i == 0) {
+                    zd_draw_soft_shadow(&bm, tab, 10, 3, 30);
+                    zd_draw_fill_round_rect(&bm, tab, 14, ZD_COLOR_WHITE);
+                    zd_draw_fill_round_rect(&bm,
+                        (struct zd_rect){ tab.x + 20, tab.y + 40,
+                            tab.w - 40, 3 }, 2, ZD_COLOR_VIOLET);
+                }
+                zd_icon_draw(&bm, tab.x + 34, tab.y + 22, 13,
+                    i == 0 ? ZD_ICON_TERMINAL : i == 1 ? ZD_ICON_CHIP :
+                    ZD_ICON_FOLDER,
+                    i == 0 ? t.accent : t.text_muted);
+                dtext(&bm, tab.x + 54, tab.y + 15, tabs[i],
+                      i == 0 ? t.accent : t.text_secondary, 1);
             }
         }
+        zd_icon_draw(&bm, win.x + win.w - 32, win.y + 28, 15, ZD_ICON_CHART,
+                     t.text_secondary);
     }
 
-    zd_paint_bar(&bm, W, &t, "10:24");
-    /* UX: terminal block caret */
-    zd_draw_fill_round_rect(&bm, (struct zd_rect){ 570, 330, 8, 16 }, 1,
-        ZD_COLOR_MINT);
+    /* project sidebar */
+    {
+        struct zd_rect sb = { win.x + 16, win.y + 68, 228, win.h - 108 };
+        zd_draw_fill_round_rect(&bm, sb, 16,
+            zd_color_lerp(t.surface, ZD_COLOR_WHITE, 40));
+        dtext(&bm, sb.x + 14, sb.y + 12, "PROJECT", t.text_muted, 1);
+        zd_icon_draw(&bm, sb.x + sb.w - 22, sb.y + 16, 11, ZD_ICON_CHECK,
+                     t.accent);
+        {
+            static const char *items[10] = {
+                "zeroos-kernel", "arch", "x86_64", "drivers",
+                "kernel", "session.zig", "terminal.zig",
+                "Makefile", "README.md", "build.zig"
+            };
+            for (i = 0; i < 10; ++i) {
+                int32_t iy = sb.y + 38 + i * 26;
+                if (i == 5)
+                    zd_draw_fill_round_rect(&bm, (struct zd_rect){ sb.x + 6,
+                        iy - 4, sb.w - 12, 24 }, 8,
+                        zd_color_lerp(t.accent, ZD_COLOR_WHITE, 78));
+                zd_draw_folder3d(&bm,
+                    (struct zd_rect){ sb.x + 14 + (i > 0 ? 10 : 0), iy,
+                        18, 13 },
+                    i == 5 ? t.accent :
+                    zd_color_lerp(t.accent, ZD_COLOR_WHITE, 40));
+                dtext(&bm, sb.x + 42 + (i > 0 ? 10 : 0), iy, items[i],
+                      i == 5 ? t.accent : t.text_secondary, 1);
+                if (i == 1 || i == 4 || i == 0)
+                    zd_draw_fill_circle(&bm, sb.x + sb.w - 18, iy + 6, 4,
+                        i == 4 ? ZD_COLOR_MINT : t.success);
+            }
+        }
+        dtext(&bm, sb.x + 14, sb.y + 316, "SESSIONS", t.text_muted, 1);
+        {
+            static const char *sess[3] = {
+                "kernel-build", "driver-test", "release-build"
+            };
+            for (i = 0; i < 3; ++i) {
+                int32_t iy = sb.y + 342 + i * 28;
+                zd_draw_fill_circle(&bm, sb.x + 22, iy + 8, 5,
+                    i == 0 ? ZD_COLOR_MINT :
+                    zd_color_lerp(t.text_muted, ZD_COLOR_WHITE, 50));
+                dtext(&bm, sb.x + 38, iy + 2, sess[i], t.text_secondary, 1);
+                if (i == 0)
+                    zd_paint_chip(&bm, (struct zd_rect){ sb.x + sb.w - 82,
+                        iy - 4, 66, 22 }, &t, "ACTIVE", 1);
+            }
+        }
+        zd_paint_pill_button(&bm, (struct zd_rect){ sb.x + 12,
+            sb.y + sb.h - 52, sb.w - 24, 40 }, &t, "New Session", 1);
+    }
+
+    /* terminal card */
+    {
+        struct zd_rect tm = { win.x + 258, win.y + 68, 620, win.h - 108 };
+        zd_draw_soft_shadow(&bm, tm, 16, 6, 60);
+        zd_draw_fill_round_rect(&bm, tm, 16, ZD_XRGB(0x11, 0x18, 0x2C));
+        zd_paint_pill_button(&bm, (struct zd_rect){ tm.x + tm.w - 118,
+            tm.y + 12, 100, 30 }, &t, "CLEAR", 0);
+        {
+            static const char *lines[9] = {
+                "ae@zeroos:~/kernel $",
+                "make session-font-check",
+                "> make session-font-check",
+                "Checking session font configuration...  [PASS]",
+                "Verifying font files...  [PASS]",
+                "Validating glyph coverage (1285 glyphs)...  [PASS]",
+                "Testing font rendering pipeline...  [PASS]",
+                "Comparing against baseline...  [PASS]",
+                "All 5 checks passed."
+            };
+            int32_t ly = tm.y + 22;
+            for (i = 0; i < 9; ++i) {
+                uint32_t col = i == 0 || i == 2 ? ZD_COLOR_MINT :
+                    i == 8 ? ZD_COLOR_SKY :
+                    i == 1 ? ZD_COLOR_WHITE : ZD_COLOR_MINT;
+                if (i == 1 || i == 2) {
+                    ly += 6;
+                    col = i == 1 ? ZD_COLOR_WHITE : ZD_COLOR_MINT;
+                }
+                if (i >= 3 && i <= 7)
+                    zd_icon_draw(&bm, tm.x + 26, ly + 7, 10, ZD_ICON_CHECK,
+                                 ZD_COLOR_MINT);
+                dtext(&bm, tm.x + (i >= 3 && i <= 7 ? 44 : 16), ly,
+                      lines[i], col, 1);
+                ly += 28;
+            }
+            dtext(&bm, tm.x + 16, ly + 6, "Session font is ready for use.",
+                  ZD_COLOR_SKY, 1);
+            dtext(&bm, tm.x + 16, ly + 32, "Build artifacts up to date.",
+                  ZD_COLOR_SKY, 1);
+            dtext(&bm, tm.x + 16, ly + 66, "ae@zeroos:~/kernel $",
+                  ZD_COLOR_MINT, 1);
+            zd_draw_fill_round_rect(&bm, (struct zd_rect){ tm.x + 172,
+                ly + 62, 8, 16 }, 1, ZD_COLOR_WHITE);
+        }
+    }
+
+    /* system panel */
+    {
+        struct zd_rect sp = { win.x + 892, win.y + 68, 312, win.h - 108 };
+        zd_draw_fill_round_rect(&bm, sp, 16,
+            zd_color_lerp(t.surface, ZD_COLOR_WHITE, 40));
+        zd_icon_draw(&bm, sp.x + 26, sp.y + 24, 15, ZD_ICON_CHART, t.accent);
+        dtext(&bm, sp.x + 48, sp.y + 18, "System", t.text_primary, 2);
+        {
+            static const char *lab[3] = { "CPU", "Memory", "Disk" };
+            static const char *val[3] = { "18%", "54%", "41%" };
+            static const uint32_t col[3] = {
+                ZD_COLOR_MINT, ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_VIOLET
+            };
+            for (i = 0; i < 3; ++i) {
+                int32_t ry = sp.y + 58 + i * 84;
+                dtext(&bm, sp.x + 20, ry, lab[i], t.text_primary, 1);
+                dtext(&bm, sp.x + sp.w - 58, ry, val[i], col[i], 2);
+                zd_draw_fill_round_rect(&bm, (struct zd_rect){ sp.x + 20,
+                    ry + 26, sp.w - 40, 8 }, 4,
+                    zd_color_lerp(col[i], ZD_COLOR_WHITE, 80));
+                zd_draw_fill_round_rect(&bm, (struct zd_rect){ sp.x + 20,
+                    ry + 26, (sp.w - 40) * (20 + i * 17) / 60, 8 }, 4,
+                    col[i]);
+                zd_paint_sparkline(&bm, (struct zd_rect){ sp.x + 20,
+                    ry + 44, sp.w - 40, 22 }, col[i], 31 + i * 7);
+            }
+        }
+        dtext(&bm, sp.x + 20, sp.y + 318, "Quick Actions", t.text_primary, 1);
+        {
+            static const char *qa[4] = {
+                "Clean Build Cache", "Run Font Check",
+                "Build Kernel", "View Logs"
+            };
+            static const char *kb[4] = { "K", "F", "B", "L" };
+            for (i = 0; i < 4; ++i) {
+                int32_t ry = sp.y + 344 + i * 30;
+                dtext(&bm, sp.x + 20, ry, qa[i], t.text_secondary, 1);
+                zd_paint_chip(&bm, (struct zd_rect){ sp.x + sp.w - 52,
+                    ry - 8, 34, 22 }, &t, kb[i], 0);
+            }
+        }
+        zd_draw_fill_circle(&bm, sp.x + 24, sp.y + sp.h - 20, 5,
+                            ZD_COLOR_MINT);
+        dtext(&bm, sp.x + 38, sp.y + sp.h - 26,
+              "System Monitor Active", t.text_secondary, 1);
+    }
+
+    /* bottom status chips */
+    {
+        int32_t by = win.y + win.h - 44;
+        zd_paint_chip(&bm, (struct zd_rect){ win.x + 258, by, 92, 30 }, &t,
+                      "main", 1);
+        zd_paint_chip(&bm, (struct zd_rect){ win.x + 362, by, 92, 30 }, &t,
+                      "UTF-8", 0);
+        zd_paint_chip(&bm, (struct zd_rect){ win.x + 466, by, 130, 30 }, &t,
+                      "Ln 23, Col 1", 0);
+        dtext(&bm, win.x + win.w - 240, by + 8, "zeroOS Terminal 1.0.0",
+              t.text_secondary, 1);
+    }
+
+    /* UX: terminal caret cursor + tooltip */
+    cursor_arrow(&bm, win.x + 700, win.y + 606, t.accent);
+
     snprintf(path, sizeof(path), "%s/05-task-view.ppm", dir);
     write_ppm(path, &bm);
     free(bm.pixels);
@@ -1214,124 +1315,251 @@ static void screen_task_view(const char *dir) {
 
 static void screen_perf_terminal(const char *dir) {
     struct zd_bitmap bm = make_bm(W, H);
-    struct zd_theme t = zd_theme_make(ZD_THEME_LIGHT);
-    struct zd_rect perf = { 48, 48, 700, 560 };
-    struct zd_rect term = { 772, 96, 460, 464 };
+    struct zd_theme t = zd_theme_make(ZD_THEME_DARK);
     char path[512];
     int i;
 
-    zd_paint_wallpaper(&bm, &t, 61);
+    zd_paint_wallpaper(&bm, &t, 66);
+    zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
+                             ZD_XRGB(0x04, 0x08, 0x12), 168);
 
-    /* performance dashboard */
-    zd_paint_window(&bm, perf, &t, "Performance Center", ZD_ICON_BATTERY,
-                    ZD_COLOR_MINT);
+    /* left icon rail */
     {
-        static const char *names[4] = { "CPU", "Memory", "GPU", "Network" };
-        static const int vals[4] = { 24, 62, 41, 18 };
-        static const uint32_t cols[4] = {
-            ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_VIOLET, ZD_COLOR_CORAL,
-            ZD_COLOR_MINT
-        };
-        for (i = 0; i < 4; ++i) {
-            int32_t gx = perf.x + 16 + i * 168;
-            struct zd_rect card = { gx, perf.y + 48, 156, 86 };
-            zd_draw_fill_round_rect(&bm, card, t.radius_card, t.surface);
-            zd_draw_stroke_round_rect(&bm, card, t.radius_card, 1, t.hairline);
-            dtext(&bm, card.x + 12, card.y + 12, names[i],
-                         t.text_secondary, 1);
-            textf(&bm, card.x + 12, card.y + 28, t.text_primary, 2,
-                  "%d%%", vals[i]);
-            sparkline2(&bm, card.x + 12, card.y + 52, 132, 26, cols[i], i);
-        }
-    }
-    /* frame-time chart */
-    {
-        struct zd_rect chart = { perf.x + 16, perf.y + 152, perf.w - 32, 180 };
-        zd_draw_fill_round_rect(&bm, chart, t.radius_card, t.surface);
-        zd_draw_stroke_round_rect(&bm, chart, t.radius_card, 1, t.hairline);
-        dtext(&bm, chart.x + 12, chart.y + 10, "Frame time",
-                     t.text_secondary, 1);
-        for (i = 1; i < 5; ++i)
-            zd_draw_fill_rect(&bm,
-                (struct zd_rect){ chart.x + 12, chart.y + 30 + i * 28,
-                                  chart.w - 24, 1 },
-                zd_color_lerp(t.hairline, t.surface, 40));
-        waveform(&bm, chart.x + 12, chart.y + 30, chart.w - 24, 60, ZD_COLOR_MINT);
-        waveform(&bm, chart.x + 12, chart.y + 104, chart.w - 24, 50,
-                 ZD_COLOR_CORAL);
-    }
-    /* process list */
-    {
-        static const char *names[5] = {
-            "compositor", "nova-browser", "music-player", "indexer", "shell"
-        };
-        dtext(&bm, perf.x + 16, perf.y + 352, "Processes",
-                     t.text_primary, 2);
-        for (i = 0; i < 5; ++i) {
-            int32_t yy = perf.y + 382 + i * 30;
-            zd_draw_fill_round_rect(&bm,
-                (struct zd_rect){ perf.x + 16, yy, perf.w - 32, 26 }, 6,
-                zd_color_lerp(t.surface, t.hairline, 30));
-            zd_draw_fill_circle(&bm, perf.x + 32, yy + 13, 5,
-                i < 2 ? ZD_COLOR_MINT : t.text_muted);
-            dtext(&bm, perf.x + 48, yy + 8, names[i],
-                         t.text_secondary, 1);
-            textf(&bm, perf.x + 400, yy + 8, t.text_muted, 1,
-                  "%d.%d MB", 20 + i * 17, i * 3);
-            textf(&bm, perf.x + 520, yy + 8, t.text_muted, 1, "%d%%", 2 + i);
-        }
-    }
-
-    /* terminal */
-    zd_paint_window(&bm, term, &t, "Terminal", ZD_ICON_SPARKLE,
-                    ZD_XRGB(0x64, 0x74, 0x8B));
-    {
-        int32_t y = term.y + 52;
-        zd_draw_fill_round_rect(&bm,
-            (struct zd_rect){ term.x + 12, y, term.w - 24, term.h - 68 },
-            t.radius_control, ZD_XRGB(0xFC, 0xFC, 0xFD));
-        dtext(&bm, term.x + 28, y + 14, "$ zeroos-sys --fetch",
-                     ZD_COLOR_MINT, 1);
-        y += 34;
+        struct zd_rect rail = { 0, 0, 108, H - 64 };
+        zd_draw_blend_round_rect(&bm, rail, 0, ZD_XRGB(0x08, 0x0D, 0x18), 230);
+        zd_draw_fill_triangle(&bm, 54, 18, 72, 44, 54, 66, t.accent);
+        zd_draw_fill_triangle(&bm, 72, 44, 54, 66, 36, 44, t.accent_alt);
         {
-            static const char *rows[6] = {
-                "OS       ZEROOS 2.0 stage-9",
-                "Kernel   x86-64  monolithic",
-                "Shell    ZERO Bar + Capsule",
-                "Uptime   3h 24m",
-                "Memory   1.2G / 8.0G",
-                "Theme    Aurora Light"
+            static const char *nav[7] = {
+                "Performance", "Sensors", "Processes", "Games",
+                "Network", "Storage", "Settings"
             };
-            static const uint32_t sw[6] = {
-                ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_VIOLET, ZD_COLOR_CORAL,
-                ZD_COLOR_MINT, ZD_COLOR_SKY, ZD_XRGB(0xFB, 0xBF, 0x73)
-            };
-            for (i = 0; i < 6; ++i) {
-                zd_draw_fill_round_rect(&bm,
-                    (struct zd_rect){ term.x + 28, y + 1, 10, 10 }, 2, sw[i]);
-                dtext(&bm, term.x + 48, y, rows[i], t.text_secondary, 1);
-                y += 18;
+            for (i = 0; i < 7; ++i) {
+                int32_t ny = 110 + i * 72;
+                if (i == 0) {
+                    zd_draw_blend_round_rect(&bm, (struct zd_rect){ 10,
+                        ny - 12, 88, 56 }, 12, t.accent, 40);
+                    zd_draw_fill_round_rect(&bm, (struct zd_rect){ 10,
+                        ny - 12, 4, 56 }, 2, t.accent);
+                }
+                zd_icon_draw(&bm, 54, ny + 6, 16,
+                    i == 0 ? ZD_ICON_CHART : i == 1 ? ZD_ICON_CHIP :
+                    i == 2 ? ZD_ICON_HOME : i == 3 ? ZD_ICON_PLAY :
+                    i == 4 ? ZD_ICON_WIFI : i == 5 ? ZD_ICON_FOLDER :
+                    ZD_ICON_GEAR,
+                    i == 0 ? t.accent : ZD_XRGB(0x94, 0xA3, 0xB8));
+                {
+                    int32_t lw = (int32_t)(strlen(nav[i]) * 7) / 2;
+                    dtext(&bm, 54 - lw, ny + 28, nav[i],
+                          i == 0 ? t.accent : ZD_XRGB(0x94, 0xA3, 0xB8), 1);
+                }
             }
         }
-        y += 10;
-        dtext(&bm, term.x + 28, y, "$ make check",
-                     ZD_COLOR_MINT, 1);
-        y += 20;
-        zd_draw_gradient_pill(&bm,
-            (struct zd_rect){ term.x + 28, y, 300, 10 },
-            ZD_COLOR_MINT, ZD_COLOR_SKY, 0);
-        y += 18;
-        dtext(&bm, term.x + 28, y, "desktop-check: PASS",
-                     t.text_primary, 1);
-        y += 22;
-        dtext(&bm, term.x + 28, y, "$ _", t.text_muted, 1);
     }
 
-    zd_paint_bar(&bm, W, &t, "10:24");
-    /* UX: hovered sidebar row + cursor */
-    zd_draw_stroke_round_rect(&bm, (struct zd_rect){ 104, 172, 172, 30 },
-        8, 2, zd_color_blend(t.accent, 0xFFFFFF, 0x60));
-    cursor_arrow(&bm, 205, 240, t.accent);
+    /* top status */
+    dtext(&bm, W - 250, 18, "Mon, Apr 28   14:37", t.text_secondary, 1);
+    zd_icon_draw(&bm, W - 300, 26, 15, ZD_ICON_SEARCH, t.text_secondary);
+    zd_icon_draw(&bm, W - 344, 26, 15, ZD_ICON_ENVELOPE, t.text_secondary);
+    zd_draw_fill_circle(&bm, W - 337, 18, 4, ZD_COLOR_MINT);
+
+    /* 4 stat cards */
+    {
+        static const char *titles[4] = {
+            "CPU", "Memory", "Network", "GPU"
+        };
+        static const char *subs[4] = {
+            "32 cores", "32 GB", "1 Gbps", "RTX 4080"
+        };
+        for (i = 0; i < 4; ++i) {
+            struct zd_rect c = { 132 + i * 284, 52, 264, 178 };
+            zd_draw_blend_round_rect(&bm, c, 18,
+                ZD_XRGB(0x0D, 0x14, 0x22), 225);
+            zd_draw_stroke_round_rect(&bm, c, 18, 1,
+                ZD_XRGB(0x2A, 0x36, 0x4E));
+            zd_icon_draw(&bm, c.x + 32, c.y + 30, 16,
+                i == 0 ? ZD_ICON_CHIP : i == 1 ? ZD_ICON_HOME :
+                i == 2 ? ZD_ICON_WIFI : ZD_ICON_CHART,
+                i == 3 ? ZD_COLOR_MINT : t.accent);
+            dtext(&bm, c.x + 58, c.y + 22, titles[i], ZD_COLOR_WHITE, 2);
+            dtext(&bm, c.x + c.w - 88, c.y + 26, subs[i], t.text_muted, 1);
+            if (i == 0) {
+                dtext(&bm, c.x + 24, c.y + 62, "18%", ZD_COLOR_WHITE, 4);
+                dtext(&bm, c.x + 24, c.y + 118, "3.6 GHz", t.text_muted, 1);
+                zd_paint_sparkline(&bm,
+                    (struct zd_rect){ c.x + 120, c.y + 70, 128, 44 },
+                    ZD_COLOR_SKY, 27);
+                dtext(&bm, c.x + 24, c.y + 146,
+                      "Low load - Stable", t.text_secondary, 1);
+            } else if (i == 1) {
+                zd_paint_ring(&bm, c.x + 76, c.y + 108, 40, 12, 138,
+                              ZD_COLOR_VIOLET, ZD_XRGB(0x22, 0x2C, 0x42));
+                dtext(&bm, c.x + 52, c.y + 100, "54%", ZD_COLOR_WHITE, 2);
+                dtext(&bm, c.x + 142, c.y + 66, "17.3 GB",
+                      ZD_COLOR_WHITE, 1);
+                dtext(&bm, c.x + 142, c.y + 86, "in use", t.text_muted, 1);
+                dtext(&bm, c.x + 142, c.y + 112, "14.7 GB",
+                      ZD_COLOR_WHITE, 1);
+                dtext(&bm, c.x + 142, c.y + 132, "available",
+                      t.text_muted, 1);
+            } else if (i == 2) {
+                dtext(&bm, c.x + 24, c.y + 66, "312 Mbps",
+                      ZD_COLOR_WHITE, 2);
+                dtext(&bm, c.x + 160, c.y + 66, "96 Mbps",
+                      ZD_COLOR_WHITE, 2);
+                waveform(&bm, c.x + 24, c.y + 100, 216, 36,
+                         ZD_COLOR_SKY);
+                waveform(&bm, c.x + 120, c.y + 100, 120, 36,
+                         ZD_COLOR_VIOLET);
+                dtext(&bm, c.x + 24, c.y + 146,
+                      "Latency 12 ms - Jitter 1 ms", t.text_secondary, 1);
+            } else {
+                dtext(&bm, c.x + 24, c.y + 62, "41%", ZD_COLOR_WHITE, 4);
+                dtext(&bm, c.x + 24, c.y + 118, "2.1 GHz", t.text_muted, 1);
+                zd_paint_sparkline(&bm,
+                    (struct zd_rect){ c.x + 120, c.y + 70, 128, 44 },
+                    ZD_COLOR_MINT, 42);
+                dtext(&bm, c.x + 24, c.y + 146,
+                      "VRAM  6.1 / 16 GB", t.text_secondary, 1);
+            }
+        }
+    }
+
+    /* frame time chart */
+    {
+        struct zd_rect g = { 132, 236, 972, 400 };
+        zd_draw_blend_round_rect(&bm, g, 18, ZD_XRGB(0x0D, 0x14, 0x22), 225);
+        zd_draw_stroke_round_rect(&bm, g, 18, 1, ZD_XRGB(0x2A, 0x36, 0x4E));
+        zd_icon_draw(&bm, g.x + 32, g.y + 30, 16, ZD_ICON_CHART,
+                     ZD_COLOR_MINT);
+        dtext(&bm, g.x + 58, g.y + 22, "Frame time", ZD_COLOR_WHITE, 2);
+        dtext(&bm, g.x + g.w - 250, g.y + 26, "16.7 ms (60 FPS)",
+              t.text_secondary, 1);
+        zd_paint_chip(&bm, (struct zd_rect){ g.x + g.w - 88, g.y + 16,
+            72, 28 }, &t, "Live", 1);
+        dtext(&bm, g.x + 24, g.y + 62, "Frame time (ms)", t.text_muted, 1);
+        /* gridlines */
+        for (i = 0; i < 5; ++i) {
+            int32_t gy = g.y + 92 + i * 56;
+            zd_draw_fill_round_rect(&bm, (struct zd_rect){ g.x + 70, gy,
+                g.w - 100, 1 }, 0,
+                zd_color_lerp(ZD_XRGB(0x2A, 0x36, 0x4E), 0xFFFFFF, 12));
+            {
+                static const char *yl[5] = {
+                    "50", "33", "16.7", "8", "0"
+                };
+                dtext(&bm, g.x + 30, gy - 6, yl[i], t.text_muted, 1);
+            }
+        }
+        /* layered area chart (3 stacked sparklines) */
+        zd_paint_sparkline(&bm, (struct zd_rect){ g.x + 74, g.y + 172,
+            g.w - 110, 148 }, ZD_COLOR_VIOLET, 88);
+        zd_paint_sparkline(&bm, (struct zd_rect){ g.x + 74, g.y + 216,
+            g.w - 110, 104 }, ZD_COLOR_SKY, 51);
+        zd_paint_sparkline(&bm, (struct zd_rect){ g.x + 74, g.y + 252,
+            g.w - 110, 68 }, ZD_XRGB(0xE2, 0xE8, 0xF0), 33);
+        {
+            static const char *xl[6] = {
+                "60s", "50s", "40s", "30s", "20s", "Now"
+            };
+            for (i = 0; i < 6; ++i)
+                dtext(&bm, g.x + 74 + i * 168, g.y + 330, xl[i],
+                      t.text_muted, 1);
+        }
+        /* legend chips */
+        {
+            static const char *lg[4] = {
+                "Total frame  12.8 ms", "CPU time  6.1 ms",
+                "GPU time  9.4 ms", "Render queue  2.3 ms"
+            };
+            static const uint32_t lc[4] = {
+                ZD_COLOR_VIOLET, ZD_COLOR_SKY, ZD_COLOR_ELECTRIC_BLUE,
+                ZD_XRGB(0xE2, 0xE8, 0xF0)
+            };
+            for (i = 0; i < 4; ++i) {
+                struct zd_rect c = { g.x + 24 + i * 236, g.y + 354,
+                                     224, 32 };
+                zd_draw_fill_round_rect(&bm, c, 16,
+                    ZD_XRGB(0x15, 0x1E, 0x2E));
+                zd_draw_fill_circle(&bm, c.x + 18, c.y + 16, 5, lc[i]);
+                dtext(&bm, c.x + 32, c.y + 10, lg[i], t.text_secondary, 1);
+            }
+        }
+    }
+
+    /* right column: temperature + power + console */
+    {
+        struct zd_rect tp = { 1124, 236, 156, 128 };
+        zd_draw_blend_round_rect(&bm, tp, 16, ZD_XRGB(0x0D, 0x14, 0x22), 225);
+        zd_draw_stroke_round_rect(&bm, tp, 16, 1, ZD_XRGB(0x2A, 0x36, 0x4E));
+        dtext(&bm, tp.x + 14, tp.y + 12, "Temp", ZD_COLOR_WHITE, 2);
+        zd_paint_ring(&bm, tp.x + 78, tp.y + 78, 34, 10, 200,
+                      ZD_COLOR_MINT, ZD_XRGB(0x22, 0x2C, 0x42));
+        dtext(&bm, tp.x + 54, tp.y + 70, "62C", ZD_COLOR_WHITE, 2);
+
+        struct zd_rect pw = { 1124, 380, 156, 122 };
+        zd_draw_blend_round_rect(&bm, pw, 16, ZD_XRGB(0x0D, 0x14, 0x22), 225);
+        zd_draw_stroke_round_rect(&bm, pw, 16, 1, ZD_XRGB(0x2A, 0x36, 0x4E));
+        dtext(&bm, pw.x + 14, pw.y + 12, "Power", ZD_COLOR_WHITE, 1);
+        dtext(&bm, pw.x + 14, pw.y + 38, "287 W", ZD_COLOR_WHITE, 2);
+        zd_draw_fill_round_rect(&bm, (struct zd_rect){ pw.x + 14,
+            pw.y + 76, 128, 10 }, 5, ZD_XRGB(0x22, 0x2C, 0x42));
+        zd_draw_fill_round_rect(&bm, (struct zd_rect){ pw.x + 14,
+            pw.y + 76, 88, 10 }, 5, ZD_COLOR_MINT);
+        dtext(&bm, pw.x + 14, pw.y + 96, "68% of 420 W", t.text_muted, 1);
+
+        struct zd_rect cs = { 1124, 518, 156, 118 };
+        zd_draw_blend_round_rect(&bm, cs, 16, ZD_XRGB(0x08, 0x0D, 0x16), 235);
+        zd_draw_stroke_round_rect(&bm, cs, 16, 1, ZD_XRGB(0x2A, 0x36, 0x4E));
+        dtext(&bm, cs.x + 12, cs.y + 10, "Console", ZD_COLOR_WHITE, 1);
+        dtext(&bm, cs.x + 12, cs.y + 34, "> capture mode", ZD_COLOR_MINT, 1);
+        dtext(&bm, cs.x + 12, cs.y + 54, "video 1440 @ 60",
+              ZD_COLOR_MINT, 1);
+        dtext(&bm, cs.x + 12, cs.y + 74, "recording started.",
+              ZD_COLOR_MINT, 1);
+        zd_draw_fill_round_rect(&bm, (struct zd_rect){ cs.x + 12,
+            cs.y + 92, 7, 13 }, 1, ZD_COLOR_MINT);
+    }
+
+    /* bottom bar: presets + recording */
+    {
+        struct zd_rect bar = { 132, H - 56, W - 152, 42 };
+        zd_draw_blend_round_rect(&bm, bar, 18, ZD_XRGB(0x0D, 0x14, 0x22), 235);
+        dtext(&bm, bar.x + 20, bar.y + 14, "Performance Preset",
+              t.text_secondary, 1);
+        {
+            static const char *pr[3] = { "Eco", "Balanced", "Turbo" };
+            for (i = 0; i < 3; ++i) {
+                struct zd_rect s = { bar.x + 190 + i * 118, bar.y + 5,
+                                     110, 32 };
+                if (i == 1) {
+                    zd_draw_fill_round_rect(&bm, s, 16,
+                        zd_color_lerp(t.accent, 0x000000, 45));
+                    zd_draw_stroke_round_rect(&bm, s, 16, 1, t.accent);
+                }
+                dtext(&bm, s.x + 22, s.y + 10, pr[i],
+                      i == 1 ? ZD_COLOR_WHITE : t.text_secondary, 1);
+            }
+        }
+        {
+            struct zd_rect rec = { bar.x + 556, bar.y + 5, 232, 32 };
+            zd_draw_stroke_round_rect(&bm, rec, 16, 1, ZD_COLOR_MINT);
+            zd_draw_fill_circle(&bm, rec.x + 22, rec.y + 16, 6,
+                                ZD_COLOR_MINT);
+            dtext(&bm, rec.x + 38, rec.y + 10, "Recording  00:12:36",
+                  ZD_COLOR_MINT, 1);
+        }
+        zd_icon_draw(&bm, bar.x + 790, bar.y + 21, 15, ZD_ICON_IMAGE,
+                     t.text_secondary);
+        zd_icon_draw(&bm, bar.x + 840, bar.y + 21, 15, ZD_ICON_CHART,
+                     t.text_secondary);
+        dtext(&bm, bar.x + bar.w - 130, bar.y + 14, "Overlay",
+              t.text_secondary, 1);
+    }
+
+    /* UX: cursor + hovered preset */
+    cursor_arrow(&bm, 700, H - 44, t.accent);
+
     snprintf(path, sizeof(path), "%s/06-performance-terminal.ppm", dir);
     write_ppm(path, &bm);
     free(bm.pixels);
