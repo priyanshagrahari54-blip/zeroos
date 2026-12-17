@@ -10,6 +10,30 @@ RESULT_PATTERN = re.compile(
     r"worker_cpu_mask=(\d+) failures=(\d+)\."
 )
 PROGRESS_PATTERN = re.compile(r"ZEROOS: scheduler SMP soak progress elapsed_ticks=(\d+)")
+SOAK_START_MARKER = "ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000)."
+SOAK_START_PREFIX = "ZEROOS: scheduler SMP soak started "
+SOAK_PASS_MARKER = "ZEROOS: scheduler SMP soak passed."
+MAX_MARKER_CANDIDATES = 3
+MAX_MARKER_LINE_CHARS = 512
+
+
+def _marker_candidates(lines: list[str], marker: str) -> str:
+    """Return bounded, escaped line excerpts containing a marker substring."""
+    candidates = []
+    total = 0
+    for index, line in enumerate(lines, start=1):
+        if marker not in line:
+            continue
+        total += 1
+        if len(candidates) < MAX_MARKER_CANDIDATES:
+            excerpt = line
+            if len(excerpt) > MAX_MARKER_LINE_CHARS:
+                excerpt = excerpt[:MAX_MARKER_LINE_CHARS - 3] + "..."
+            candidates.append(f"{index}:{excerpt!r}")
+    if total == 0:
+        return "<none>"
+    omitted = f", ... (+{total - len(candidates)} more)" if total > len(candidates) else ""
+    return "[" + ", ".join(candidates) + omitted + "]"
 
 
 def validate_log(text: str) -> dict[str, int]:
@@ -18,10 +42,17 @@ def validate_log(text: str) -> dict[str, int]:
 
     if "ZEROOS: SMP CPU topology: discovered=4 online=4." not in lines:
         raise ValueError("expected four online guest CPUs")
-    soak_start = "ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000)."
-    soak_pass = "ZEROOS: scheduler SMP soak passed."
-    if lines.count(soak_start) != 1 or lines.count(soak_pass) != 1:
-        raise ValueError("expected exactly one soak start and completion marker")
+    start_count = lines.count(SOAK_START_MARKER)
+    pass_count = lines.count(SOAK_PASS_MARKER)
+    if start_count != 1 or pass_count != 1:
+        raise ValueError(
+            "expected exactly one soak start and completion marker "
+            f"(exact_start={start_count}, exact_pass={pass_count}; "
+            f"start_lines={_marker_candidates(lines, SOAK_START_PREFIX)}; "
+            f"pass_lines={_marker_candidates(lines, SOAK_PASS_MARKER)})"
+        )
+    soak_start = SOAK_START_MARKER
+    soak_pass = SOAK_PASS_MARKER
     for marker in (
         "ZEROOS: scheduler certification passed.",
         "ZEROOS: per-CPU scheduler ownership verified.",

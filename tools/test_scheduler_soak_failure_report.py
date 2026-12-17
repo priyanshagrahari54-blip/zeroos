@@ -56,6 +56,44 @@ class SchedulerSoakFailureReportTests(unittest.TestCase):
             self.assertIn("ZEROOS: timer tick 100.", report)
             self.assertNotIn("serial_log_tail:%0AZEROOS: scheduler SMP soak passed.", report)
 
+    def test_failure_summary_exposes_non_exact_soak_marker_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            serial = build_dir / "serial-iteration-1.log"
+            start = "ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000)."
+            passed = "ZEROOS: scheduler SMP soak passed."
+            serial.write_text(
+                _valid_soak_log().replace(start, "prefix " + start).replace(
+                    passed, passed + " suffix"
+                ),
+                encoding="utf-8",
+            )
+            (build_dir / "timeout-iteration-1.log").write_text(
+                "timeout: sending signal TERM to command\n", encoding="utf-8"
+            )
+
+            output = StringIO()
+            with redirect_stdout(output):
+                status = report_failure(build_dir)
+
+            report = output.getvalue()
+            self.assertEqual(status, 0)
+            self.assertIn("soak_gate=FAIL reason=expected exactly one soak start", report)
+            self.assertIn(
+                "start_markers=1; start_exact_lines=0; "
+                "pass_markers=1; pass_exact_lines=0",
+                report,
+            )
+            self.assertIn(
+                "start_lines=[4:'prefix ZEROOS: scheduler SMP soak started "
+                "(workers=4, target_ticks=60000).']",
+                report,
+            )
+            self.assertIn(
+                "pass_lines=[14:'ZEROOS: scheduler SMP soak passed. suffix']",
+                report,
+            )
+
     def test_failure_summary_includes_out_of_window_ticks_and_final_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             build_dir = Path(directory)

@@ -6,7 +6,12 @@ import argparse
 from pathlib import Path
 import re
 
-from check_scheduler_soak_log import validate_log
+from check_scheduler_soak_log import (
+    SOAK_PASS_MARKER,
+    SOAK_START_MARKER,
+    SOAK_START_PREFIX,
+    validate_log,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_ANNOTATION_CHARS = 8_000
@@ -48,6 +53,9 @@ def _summarize_soak_log(path: Path) -> str:
                                    for values in result_records[:3]) or "<none>"
         if len(result_records)>3:
             result_summary+=f",...(+{len(result_records)-3})"
+        lines = text.splitlines()
+        start_exact_lines = lines.count(SOAK_START_MARKER)
+        pass_exact_lines = lines.count(SOAK_PASS_MARKER)
         hot_offline_stages = ",".join((
             f"begin={text.count('ZEROOS: scheduler soak hot-offline call started')}",
             f"request={text.count('ZEROOS: scheduler soak hot-offline phase=request-published')}",
@@ -61,8 +69,10 @@ def _summarize_soak_log(path: Path) -> str:
         ))
         return (
             f"soak_gate=FAIL reason={error}; "
-            f"start_markers={text.count('ZEROOS: scheduler SMP soak started ')}; "
-            f"pass_markers={text.count('ZEROOS: scheduler SMP soak passed.')}; "
+            f"start_markers={text.count(SOAK_START_PREFIX)}; "
+            f"start_exact_lines={start_exact_lines}; "
+            f"pass_markers={text.count(SOAK_PASS_MARKER)}; "
+            f"pass_exact_lines={pass_exact_lines}; "
             f"progress_records={len(progress_ticks)}; "
             f"progress_ticks={progress_summary}; "
             f"result_records={result_summary}; "
