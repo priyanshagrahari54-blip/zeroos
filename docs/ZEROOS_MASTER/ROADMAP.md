@@ -148,3 +148,11 @@ No Stage 0–10 requirement is removed or declared complete from documentation o
 - Exact PR head `9c75617` failed: Build #2265 source-contract step `tools/test_gpt_unique_guid.py` expected the error-name bound to be `GPT_ERR_DISK_GUID_MISMATCH`, although the new final enum is `GPT_ERR_ENTRY_ARRAY_MISMATCH`; Stage 1 #669 native build failed because `size_t` was used under the freestanding `-nostdinc` build. The diagnostics are directly visible in [Build #2265](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654195) and [Stage 1 #669](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/49449654172).
 - Follow-up candidate correction removes the unnecessary `size_t` cast (the byte count is already `uint64_t`, matching the x86-64 size type) and updates the source-contract assertion to the actual last enum. This is a candidate change only until exact-head Build, Stage 1, QEMU/storage persistence and ISO gates pass.
 - No merge, release, physical hardware certification, or overall completion percentage increase is claimed. Preserve all Stage 0–10 product requirements; documentation and tests are not feature completion.
+
+
+## 2026-12-17 execution checkpoint — candidate validation passed
+
+- Main `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`: Build #2255 and Stage 1 #676 SUCCESS.
+- GPT backup-entry-array consistency candidate PR #76, exact head `917d4719cd2007b6912195129ab927d718ddc960`: Build #2275 and Stage 1 #696 SUCCESS. Build steps include native build, reproducible gate, kernel verification, QEMU boot test, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and production boot smoke. Candidate remains unmerged; PR release publication was skipped.
+- Next: review/merge PR #76 only under repository policy; then require fresh exact-main Build, Stage 1, QEMU/storage and stable-release digest verification. Enable branch protection/required checks. Continue 600-second/four-vCPU scheduler soak, physical G560/device matrix, interrupted-write/power-loss recovery, ACPI S5, installer/recovery and physical desktop certification; then Stage 2 IPC pipe lifecycle/concurrency. Browser/media/AI/compatibility remain later stages.
+- No hardware certification or overall completion percentage increase. Preserve all Stage 0–10 requirements.
