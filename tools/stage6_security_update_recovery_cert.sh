@@ -87,7 +87,18 @@ require_marker "stage6-security-cert" \
 # ---- 3. Linked-image evidence ----------------------------------------------
 # The verification core is linked into the actual kernel image and its
 # exported entry points resolve there (proves it is not dead source).
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/random.c" "$repo_root/kernel/random_core.c" \
+  "$repo_root/kernel/kernel.c" -- \
+  "random_init" \
+  "random_self_test" \
+  "ZEROOS: entropy core self-test passed" \
+  "zeroos_random_generate"
+
 require_symbols "stage6-security-cert" "$kernel_elf" \
+  random_init \
+  zeroos_random_generate \
+  net_socket_bridge_init \
   zeroos_verify_core_self_test \
   zeroos_ed25519_verify \
   zeroos_verify_manifest \
@@ -103,5 +114,7 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
 require_binary "stage6-security-cert" "$build_dir" verify-core-test
 require_binary "stage6-security-cert" "$build_dir" desktop-tests
 require_binary "stage6-security-cert" "$build_dir" crypto-core-test
+require_binary "stage6-security-cert" "$build_dir" random-core-test
+require_binary "stage6-security-cert" "$build_dir" net-socket-bridge-test
 
 echo "stage6-security-update-recovery-cert: PASS"

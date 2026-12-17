@@ -70,6 +70,12 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
     ZEROOS_SYS_POWER = 56,
+    ZEROOS_SYS_RANDOM = 57,
+    ZEROOS_SYS_CLOCK = 58,
+    ZEROOS_SYS_SOCKET_BIND = 59,
+    ZEROOS_SYS_SOCKET_SEND = 60,
+    ZEROOS_SYS_SOCKET_RECEIVE = 61,
+    ZEROOS_SYS_SOCKET_CLOSE = 62,
     ZEROOS_SYS_MAX
 };
 
@@ -116,7 +122,11 @@ enum zeroos_error {
     ZEROOS_ENOTSUP = 95,
     ZEROOS_ESTALE = 116,
     ZEROOS_EUCLEAN = 117,
-    ZEROOS_ECANCELED = 125
+    ZEROOS_ECANCELED = 125,
+    ZEROOS_EADDRINUSE = 98,
+    ZEROOS_ENETUNREACH = 101,
+    ZEROOS_EMSGSIZE = 90,
+    ZEROOS_ENOBUFS = 105
 };
 
 #define ZEROOS_WAIT_FLAG_NONBLOCK (1ULL << 0)
@@ -153,6 +163,9 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
 #define ZEROOS_ABI_FEATURE_POWER (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_RANDOM (1ULL << 13)
+#define ZEROOS_ABI_FEATURE_TIME (1ULL << 14)
+#define ZEROOS_ABI_FEATURE_NET (1ULL << 15)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -275,6 +288,22 @@ struct zeroos_input_event {
     int32_t x, y, value;
     uint16_t code;
     uint8_t kind, flags;
+};
+
+/* Time (ZEROOS_SYS_CLOCK). Must match kernel/syscall.h byte for byte. */
+struct zeroos_clock_info {
+    uint64_t monotonic_ns;
+    uint64_t wallclock_seconds;
+    uint32_t tick_hz;
+    uint32_t padding;
+};
+
+/* Socket metadata (ZEROOS_SYS_SOCKET_RECEIVE): IPv4 addresses are host
+ * integers holding network-order bytes (192.0.2.1 = 0xc0000201U). */
+struct zeroos_socket_receive_info {
+    uint32_t source_address;
+    uint16_t source_port;
+    uint16_t length;
 };
 
 typedef uint64_t zeroos_handle_t;
@@ -577,6 +606,69 @@ static inline int64_t zeroos_pci_list(struct zeroos_pci_device_info *devices,
 static inline int64_t zeroos_power(uint64_t action) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_POWER,action,0,0,0,0,0));
+}
+
+/* ---- time / clock (ZEROOS_SYS_CLOCK) ---- */
+
+static inline int64_t zeroos_clock_info_get(struct zeroos_clock_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_CLOCK,(uint64_t)(uintptr_t)info,sizeof(*info),0,0,0,0));
+}
+
+static inline int64_t zeroos_clock_monotonic_ns(void) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_CLOCK,0,0,0,0,0,0));
+}
+
+static inline int64_t zeroos_clock_wallclock_seconds(void) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_CLOCK,0,0,0,1,0,0));
+}
+
+/* ---- entropy (ZEROOS_SYS_RANDOM) ---- */
+
+static inline int64_t zeroos_random(void *buffer, uint64_t length) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_RANDOM,(uint64_t)(uintptr_t)buffer,length,0,0,0,0));
+}
+
+/* ---- UDP sockets (ZEROOS_SYS_SOCKET_*) ----
+ * bind: local_port 0 asks for an ephemeral port; returns a generation-tagged
+ * handle (positive) or a negative errno. Handles are owner-bound: another
+ * process cannot use them.
+ * send: destination_address is the host-integer network-order IPv4 form
+ * (192.0.2.1 = 0xc0000201U). Returns bytes queued, or negative errno.
+ * receive: returns the datagram length, -EAGAIN when empty, -EMSGSIZE when
+ * `capacity` is too small (the datagram stays queued), -EBADF for a stale or
+ * foreign handle.
+ * close: releases the handle; a second close is -EBADF. */
+
+static inline int64_t zeroos_socket_bind(uint16_t local_port) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_BIND,local_port,0,0,0,0,0));
+}
+
+static inline int64_t zeroos_socket_send(uint64_t handle,
+                                         uint32_t destination_address,
+                                         uint16_t destination_port,
+                                         const void *payload,
+                                         uint16_t length) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_SEND,handle,destination_address,destination_port,
+        (uint64_t)(uintptr_t)payload,length,0));
+}
+
+static inline int64_t zeroos_socket_receive(
+    uint64_t handle, void *buffer, uint16_t capacity,
+    struct zeroos_socket_receive_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_RECEIVE,handle,(uint64_t)(uintptr_t)buffer,capacity,
+        (uint64_t)(uintptr_t)info,0,0));
+}
+
+static inline int64_t zeroos_socket_close(uint64_t handle) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_CLOSE,handle,0,0,0,0,0));
 }
 
 #endif

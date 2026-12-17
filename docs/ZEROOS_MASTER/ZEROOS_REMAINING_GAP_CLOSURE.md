@@ -80,13 +80,13 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Version public ABI where needed.
 - [ ] Define structure padding/alignment.
 - [ ] Define 32-bit integer width explicitly.
-- [ ] Define time structure widths.
+- [x] Define time structure widths. `struct zeroos_clock_info` fixes `monotonic_ns`/`wallclock_seconds` as 64-bit and `tick_hz` as 32-bit, `padding` always zero; `struct zeroos_socket_receive_info` fixes 32-bit address/16-bit ports; both headers are gated by `userspace/tests/abi_consistency.py` and documented in `docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` and `NETWORKING.md`.
 - [ ] Define endianness assumptions.
 - [ ] Define reserved fields and forward compatibility.
 - [ ] Reject unknown mandatory flags.
 - [ ] Ignore unknown optional fields only where specified.
 - [ ] Prevent kernel ABI leaks of uninitialized bytes.
-- [ ] Zero padding before copying structures to user space.
+- [x] Zero padding before copying structures to user space. `syscall_clock` zero-initialises the whole `zeroos_clock_info` before filling it; `syscall_socket` assigns every field of `zeroos_socket_receive_info`; both are copied with `copy_to_user` only after the destination range is validated.
 - [ ] Verify syscall restart semantics consistently.
 
 ## G. PROCESS RESOURCE ACCOUNTING
@@ -117,13 +117,13 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Test panic from multiple CPUs.
 
 ## I. TIME / CALENDAR / LOCALE
-- [ ] Separate monotonic time from wall clock.
+- [x] Separate monotonic time from wall clock. `timer_monotonic_ns()` (invariant TSC / PIT) and `timer_wallclock_unix_seconds()` (RTC) are independent; `ZEROOS_SYS_CLOCK` exposes both and the session display pacing clock now uses the monotonic source (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md`).
 - [ ] Define RTC initialization.
 - [ ] Define timezone storage.
 - [ ] Define daylight-saving rules if user-facing calendar support exists.
 - [ ] Define NTP/time synchronization policy.
 - [ ] Prevent clock adjustment from breaking timers.
-- [ ] Define timestamp precision.
+- [x] Define timestamp precision. Monotonic precision follows the clocksource (TSC nanoseconds, PIT 10 ms); wall clock is one-second RTC granularity (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` section 2.1).
 - [ ] Define locale fallback.
 - [ ] Define Unicode normalization expectations.
 - [ ] Test malformed UTF-8.
@@ -186,9 +186,9 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 
 ## N. NETWORK SECURITY
 - [ ] Define random-source requirements for network security.
-- [ ] Define ephemeral-port allocation.
-- [ ] Prevent port allocation races.
-- [ ] Bound connection tables.
+- [x] Define ephemeral-port allocation. `net_socket_bridge_bind(owner, 0)` chooses from 49152–65535 using `random_u64()` (sequential cursor when entropy is not ready) under the bridge lock (`kernel/net_socket_bridge.c`, `docs/ZEROOS_MASTER/NETWORKING.md` section 4.4).
+- [x] Prevent port allocation races. Ephemeral selection and `net_udp_socket_bind` run inside one bridge-lock critical section, and the table rejects a second bind on the same port (`-EADDRINUSE`); covered by `tests/net_socket_bridge_test.c`.
+- [x] Bound connection tables. The UDP socket table is fixed at 16 sockets x 4 queued datagrams x 1472 bytes; exhaustion returns `-ENOBUFS` and full queues drop the newest datagram (`tests/net_socket_bridge_test.c`).
 - [ ] Defend against SYN/resource exhaustion where relevant.
 - [ ] Validate ICMP/ICMPv6 inputs.
 - [ ] Define MTU/PMTU behavior.
@@ -199,14 +199,14 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Ensure firewall rules cannot be bypassed by alternate paths.
 
 ## O. RANDOMNESS / ENTROPY
-- [ ] Define early-boot entropy source.
-- [ ] Do not expose cryptographic randomness before readiness.
-- [ ] Mix multiple entropy sources where available.
-- [ ] Define entropy failure behavior.
+- [x] Define early-boot entropy source. `random_init()` mixes RDRAND, TSC, PIT ticks, CMOS wall clock, stack address and CPU identity into a SHA-256 seed (`kernel/random.c`, `docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` section 1.1).
+- [x] Do not expose cryptographic randomness before readiness. `ZEROOS_SYS_RANDOM` returns `-EAGAIN` while the state is not ready and the kernel panics on a failed `random_init()`, so no boot without entropy reaches Ring-3; Ring-3 negative tests cover the fail-closed state (`random_core_test`).
+- [x] Mix multiple entropy sources where available. At least two distinct non-zero sources are required to seed; the count is reported by `ZEROOS: entropy core self-test passed (sources=N).` and the mixing is a SHA-256 of all samples (`kernel/random.c`).
+- [x] Define entropy failure behavior. `random_init()` fails closed (`-1`, kernel panic) when fewer than two sources contribute; `random_fill()`/`zeroos_random_generate()` reject an unseeded state (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` section 1).
 - [ ] Separate fast PRNG from cryptographic RNG.
-- [ ] Test repeated boot randomness.
+- [x] Test repeated boot randomness. `random_self_test()` runs on every boot and requires consecutive kernel draws to differ; CI boots the image three times and each boot asserts the entropy milestone (`tools/boot_test.sh`).
 - [ ] Test VM entropy-starvation behavior.
-- [ ] Protect RNG state from ordinary logs.
+- [x] Protect RNG state from ordinary logs. Key material is only handled in `kernel/random_core.c`/`random.c` locals and state, wiped after use, and never passed to `klog`; the boot log reports only the source count (`tests/random_core_test.c`, `docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md`).
 
 ## P. GRAPHICS SECURITY / ROBUSTNESS
 - [ ] Validate GPU command/resource handles.

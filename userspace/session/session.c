@@ -380,12 +380,13 @@ static int session_present(void *context, uint32_t x, uint32_t y,
                                        pixels);
 }
 
-/* No wall-clock syscall exists in ABI v1; pacing is disabled on-target
- * (min_present_interval_ticks stays 0) and the tick source is only a
- * required hook — host tests own the pacing behavior. */
+/* Real monotonic pacing clock from ZEROOS_SYS_CLOCK. On a platform with a
+ * clocksource this is non-zero and strictly advances; a zero result (clock
+ * unavailable) leaves the display service unpaced, which is still correct. */
 static uint64_t session_ticks(void *context) {
+    int64_t ns = zeroos_clock_monotonic_ns();
     (void)context;
-    return 0;
+    return ns > 0 ? (uint64_t)ns : 0;
 }
 
 static const uint32_t *session_pixel_source(void *context,
@@ -767,6 +768,113 @@ int session_main(void) {
         pos = append_str(line_buf, sizeof(line_buf), pos, ").\n");
         line_buf[pos < sizeof(line_buf) ? pos : sizeof(line_buf) - 1] = 0;
         say(line_buf);
+    }
+
+    /* 10. Time, entropy and UDP socket syscalls from Ring 3. Each is a real
+     * syscall with a negative-input path and a positive contract. */
+    {
+        struct zeroos_clock_info clock;
+        uint8_t random_a[16], random_b[16], random_bad[8];
+        uint64_t handle_a = 0, handle_b = 0;
+        struct zeroos_socket_receive_info sinfo;
+        uint8_t payload[5] = { 'h', 'e', 'l', 'l', 'o' };
+        uint8_t received[16];
+        int64_t rc;
+
+        /* Clock: structure + scalars, monotonic must advance between reads. */
+        if (zeroos_clock_info_get(&clock) != 0)
+            return fail("clock info", 0);
+        if (clock.monotonic_ns == 0 || clock.wallclock_seconds < 1700000000ULL ||
+            clock.tick_hz == 0 || clock.padding != 0)
+            return fail("clock fields", 0);
+        {
+            int64_t first = zeroos_clock_monotonic_ns();
+            int64_t second;
+
+            for (int spin = 0; spin < 100000 && zeroos_clock_monotonic_ns() ==
+                                                     first; ++spin)
+                zeroos_yield();
+            second = zeroos_clock_monotonic_ns();
+            if (first <= 0 || second < first)
+                return fail("monotonic clock advance", second);
+            if (zeroos_clock_wallclock_seconds() < 1700000000LL)
+                return fail("wallclock seconds", 0);
+        }
+        /* A NULL destination is a faulted user pointer, not a scalar. */
+        if (zeroos_clock_info_get(0) != -ZEROOS_EFAULT)
+            return fail("clock NULL destination", 0);
+        if (zeroos_clock_monotonic_ns() <= 0)
+            return fail("clock scalar destination", 0);
+        /* Random: distinct consecutive draws; rejects a bad length. */
+        if (zeroos_random(random_a, sizeof(random_a)) !=
+            (int64_t)sizeof(random_a))
+            return fail("random fill a", 0);
+        if (zeroos_random(random_b, sizeof(random_b)) !=
+            (int64_t)sizeof(random_b))
+            return fail("random fill b", 0);
+        {
+            int equal = 1;
+            for (uint64_t i = 0; i < sizeof(random_a); ++i) {
+                if (random_a[i] != random_b[i])
+                    equal = 0;
+            }
+            if (equal)
+                return fail("random draws identical", 0);
+        }
+        if (zeroos_random(random_bad, ZEROOS_SYSCALL_MAX_TRANSFER + 1U) !=
+            -ZEROOS_EOVERFLOW)
+            return fail("random oversized", 0);
+        if (zeroos_random(0, 8) != -ZEROOS_EFAULT)
+            return fail("random null buffer", 0);
+
+        /* UDP sockets: loopback delivery, queue semantics, owner checks. */
+        handle_a = zeroos_socket_bind(0);
+        if (handle_a <= 0)
+            return fail("socket bind a", handle_a);
+        handle_b = zeroos_socket_bind(0);
+        if (handle_b <= 0 || handle_b == handle_a)
+            return fail("socket bind b", handle_b);
+        /* A zero destination port is rejected before any lookup. */
+        rc = zeroos_socket_send(handle_a, 0x7f000001U, 0, payload,
+                                sizeof(payload));
+        if (rc != -ZEROOS_EINVAL)
+            return fail("socket send zero port", rc);
+        if (zeroos_socket_close(handle_b) != 0)
+            return fail("socket close b", 0);
+        if (zeroos_socket_close(handle_b) != -ZEROOS_EBADF)
+            return fail("socket double close", 0);
+        handle_b = zeroos_socket_bind(5353);
+        if (handle_b <= 0)
+            return fail("socket bind fixed port", handle_b);
+        rc = zeroos_socket_send(handle_a, 0x7f000001U, 5353, payload,
+                                sizeof(payload));
+        if (rc != (int64_t)sizeof(payload))
+            return fail("socket loopback send", rc);
+        rc = zeroos_socket_receive(handle_b, received, 2, &sinfo);
+        if (rc != -ZEROOS_EMSGSIZE)
+            return fail("socket small buffer", rc);
+        rc = zeroos_socket_receive(handle_b, received, sizeof(received),
+                                   &sinfo);
+        if (rc != (int64_t)sizeof(payload))
+            return fail("socket loopback receive", rc);
+        for (uint64_t i = 0; i < sizeof(payload); ++i) {
+            if (received[i] != payload[i])
+                return fail("socket payload", (int64_t)i);
+        }
+        if (sinfo.source_port < 49152U || sinfo.length != sizeof(payload))
+            return fail("socket source metadata", sinfo.source_port);
+        if (zeroos_socket_receive(handle_b, received, sizeof(received),
+                                  &sinfo) != -ZEROOS_EAGAIN)
+            return fail("socket empty queue", 0);
+        if (zeroos_socket_bind(5353) != -ZEROOS_EADDRINUSE)
+            return fail("socket duplicate port", 0);
+        if (zeroos_socket_receive(999999ULL, received, sizeof(received),
+                                  &sinfo) != -ZEROOS_EBADF)
+            return fail("socket stale handle", 0);
+        if (zeroos_socket_close(handle_a) != 0 ||
+            zeroos_socket_close(handle_b) != 0)
+            return fail("socket close", 0);
+        say("ZEROOS: session clock, entropy and UDP socket syscalls passed.\n");
     }
 
 #ifdef ZEROOS_BOOT_CERTIFICATION

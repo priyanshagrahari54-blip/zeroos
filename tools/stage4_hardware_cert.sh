@@ -12,7 +12,8 @@ kernel_elf="$(cert_resolve_build "$build_dir")/zeroos.elf"
 require_marker "stage4-hardware-cert" \
   "$repo_root/kernel/kernel.c" "$repo_root/kernel/input.c" \
   "$repo_root/kernel/interrupts.c" "$repo_root/kernel/smp.c" \
-  "$repo_root/kernel/power.c" "$repo_root/kernel/acpi.c" -- \
+  "$repo_root/kernel/power.c" "$repo_root/kernel/acpi.c" \
+  "$repo_root/kernel/net_nic.c" -- \
   "ZEROOS: ACPI routing discovery:" \
   "ZEROOS: ACPI power core self-test passed." \
   "ZEROOS: ACPI power management initialized" \
@@ -22,6 +23,7 @@ require_marker "stage4-hardware-cert" \
   "ZEROOS: user fault containment policy armed." \
   "ZEROOS: PS/2 keyboard input stack ready." \
   "ZEROOS: PS/2 mouse pointer ready." \
+  "ZEROOS: net0: rtl8139 attached at " \
   "ZEROOS: SMP CPU topology:" \
   "ZEROOS: foundation milestone reached."
 
@@ -36,6 +38,6 @@ require_symbols "stage4-hardware-cert" "$kernel_elf" \
 # Real executable checks over the hardware core suites.
 require_binary "stage4-hardware-cert" "$build_dir" \
   display-core-test input-core-test usb-core-test driver-core-test dma-test \
-  power-core-test
+  power-core-test net-socket-bridge-test
 
 echo "stage4-hardware-cert: PASS"

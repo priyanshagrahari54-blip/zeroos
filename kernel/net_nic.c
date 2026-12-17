@@ -10,6 +10,7 @@
 #include "kstring.h"
 #include "memory.h"
 #include "net_arp.h"
+#include "net_socket_bridge.h"
 #include "netif.h"
 #include "pci.h"
 #include "sync.h"
@@ -407,6 +408,7 @@ static void net_apply_lease(void) {
     uint32_t mask = 0xFFFFFF00U;
 
     net_local_ipv4 = dhcp.address;
+    net_socket_bridge_set_ipv4(net_local_ipv4);
     klog("ZEROOS: net0: dhcp bound address=%u.%u.%u.%u lease=%us.",
          (net_local_ipv4 >> 24) & 0xFFU, (net_local_ipv4 >> 16) & 0xFFU,
          (net_local_ipv4 >> 8) & 0xFFU, net_local_ipv4 & 0xFFU,
@@ -480,8 +482,13 @@ static void net_handle_ipv4(const uint8_t *frame, uint32_t length) {
         return;
     dport = get_be16(udp + 2U);
     udp_length = get_be16(udp + 4U);
-    if (dport != NET_DHCP_PORT_CLIENT || udp_length < 8U ||
-        14U + header_length + udp_length > length)
+    if (dport != NET_DHCP_PORT_CLIENT) {
+        /* Everything else flows through the shared net_stack: the firewall,
+         * the UDP parser and the owner-bound Ring-3 socket table. */
+        net_socket_bridge_frame(frame, (uint16_t)length);
+        return;
+    }
+    if (udp_length < 8U || 14U + header_length + udp_length > length)
         return;
     if (dhcp_client_receive(&dhcp, udp + 8U, (uint32_t)udp_length - 8U,
                             (uint32_t)timer_ticks()) == 3)
@@ -676,6 +683,48 @@ int net_nic_attached(void) {
     return rtl_device.present;
 }
 
+/* The live interface, or NULL when no supported NIC is attached. The socket
+ * bridge uses this to feed net_stack_input and to transmit. */
+struct netif *net_nic_interface(void) {
+    return rtl_device.present ? &net_interface : 0;
+}
+
+/* Resolve the next-hop MAC for `destination_ipv4`: direct when on-link,
+ * otherwise the gateway. Returns 0 with the MAC populated, or -1 when the
+ * next hop is not in the ARP cache yet (a resolution request is sent as a
+ * side effect, so a retry after the reply lands succeeds). */
+#define NET_NIC_SUBNET_MASK 0xFFFFFF00U
+int net_nic_route_mac(uint32_t destination_ipv4, uint8_t mac_out[6]) {
+    uint32_t next_hop;
+
+    if (!rtl_device.present || !net_local_ipv4 || !mac_out ||
+        destination_ipv4 == 0 || destination_ipv4 == 0xFFFFFFFFU)
+        return -1;
+    if ((destination_ipv4 & NET_NIC_SUBNET_MASK) ==
+        (net_local_ipv4 & NET_NIC_SUBNET_MASK))
+        next_hop = destination_ipv4;
+    else if (net_gateway_ipv4)
+        next_hop = net_gateway_ipv4;
+    else
+        return -1;
+    if (next_hop == net_local_ipv4)
+        return -1;
+    if (net_arp_cache_lookup(&arp_cache, next_hop, timer_ticks(), mac_out) == 0)
+        return 0;
+    if (next_hop != net_gateway_ipv4 &&
+        net_arp_cache_begin_resolution(&arp_cache, net_local_ipv4,
+                                       net_interface.address, next_hop,
+                                       timer_ticks(),
+                                       timer_ticks() + 300U) == 0) {
+        uint8_t request[NET_ARP_ETHERNET_FRAME_SIZE];
+        int built = net_arp_build_request(net_interface.address,
+                                          net_local_ipv4, next_hop, request);
+        if (built > 0)
+            (void)netif_send(&net_interface, request, (uint32_t)built);
+    }
+    return -1;
+}
+
 uint32_t net_nic_ipv4_address(void) {
     return net_local_ipv4;
 }
@@ -730,6 +779,7 @@ static void net_task(void *argument) {
             break;
         case DHCP_ACTION_EXPIRED:
             net_local_ipv4 = 0;
+            net_socket_bridge_set_ipv4(0);
             net_gateway_resolved = 0;
             dhcp_client_start(&dhcp, dhcp.xid, (uint32_t)now);
             break;
@@ -750,6 +800,7 @@ void net_start(void) {
     if (net_started)
         return;
     net_started = 1;
+    (void)net_socket_bridge_init();
     if (task_create(net_task, 0, &net_task_id) != 0)
         klog("ZEROOS: net0: driver task creation failed; network unavailable.");
 }

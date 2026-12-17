@@ -65,6 +65,12 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
     ZEROOS_SYS_POWER = 56,
+    ZEROOS_SYS_RANDOM = 57,
+    ZEROOS_SYS_CLOCK = 58,
+    ZEROOS_SYS_SOCKET_BIND = 59,
+    ZEROOS_SYS_SOCKET_SEND = 60,
+    ZEROOS_SYS_SOCKET_RECEIVE = 61,
+    ZEROOS_SYS_SOCKET_CLOSE = 62,
     ZEROOS_SYS_MAX
 };
 
@@ -107,7 +113,11 @@ enum zeroos_syscall_error {
     ZEROOS_ENOTSUP = 95,
     ZEROOS_ESTALE = 116,
     ZEROOS_EUCLEAN = 117,
-    ZEROOS_ECANCELED = 125
+    ZEROOS_ECANCELED = 125,
+    ZEROOS_EADDRINUSE = 98,
+    ZEROOS_ENETUNREACH = 101,
+    ZEROOS_EMSGSIZE = 90,
+    ZEROOS_ENOBUFS = 105
 };
 
 #define ZEROOS_ABI_FEATURE_PROCESS  (1ULL << 0)
@@ -122,6 +132,9 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_INPUT    (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI      (1ULL << 11)
 #define ZEROOS_ABI_FEATURE_POWER    (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_RANDOM   (1ULL << 13)
+#define ZEROOS_ABI_FEATURE_TIME     (1ULL << 14)
+#define ZEROOS_ABI_FEATURE_NET      (1ULL << 15)
 
 /* ACPI power control (ZEROOS_SYS_POWER) action and capability bits. ABI copy
  * of the public header; userspace/tests/abi_consistency.py gates them. */
@@ -304,6 +317,26 @@ struct zeroos_pci_device_info {
     uint8_t header_type;
     uint64_t bar_base[6];
     uint64_t bar_size[6];
+};
+
+/* Time: ZEROOS_SYS_CLOCK fills this. Monotonic nanoseconds are the kernel
+ * clocksource (invariant TSC where available, PIT otherwise); wall clock is
+ * the RTC-derived Unix second count. padding is always zero. Must stay
+ * byte-identical to the public header (abi_consistency.py gates it). */
+struct zeroos_clock_info {
+    uint64_t monotonic_ns;
+    uint64_t wallclock_seconds;
+    uint32_t tick_hz;
+    uint32_t padding;
+};
+
+/* Socket receive metadata (ZEROOS_SYS_SOCKET_RECEIVE). IPv4 addresses are
+ * host integers holding network-order bytes (e.g. 0xc0000201 for 192.0.2.1),
+ * the same encoding used by the kernel net stack. */
+struct zeroos_socket_receive_info {
+    uint32_t source_address;
+    uint16_t source_port;
+    uint16_t length;
 };
 
 struct zeroos_syscall_abi_info {

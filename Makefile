@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic power_core elf_dynamic verify_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket net_socket_bridge firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto random_core random net_nic power_core elf_dynamic verify_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -215,6 +215,10 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/elf-dynamic-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/verify_core_test.c kernel/verify_core.c -o $(BUILD)/verify-core-test
 	$(BUILD)/verify-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/random_core_test.c kernel/random_core.c kernel/crypto.c kernel/verify_core.c -o $(BUILD)/random-core-test
+	$(BUILD)/random-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel -DZEROOS_HOST_TEST tests/net_socket_bridge_test.c kernel/net_socket_bridge.c kernel/net_socket.c kernel/net_stack.c kernel/netif.c kernel/net_l2.c kernel/net_core.c kernel/firewall.c kernel/net_ipv6.c kernel/net_transport.c kernel/sandbox.c -o $(BUILD)/net-socket-bridge-test
+	$(BUILD)/net-socket-bridge-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
@@ -446,7 +450,12 @@ completion-matrix: elf hardware-core-test desktop-check
 		--strict Display=QEMU_CERTIFIED \
 		--strict IPC=QEMU_CERTIFIED \
 		--strict Power=QEMU_CERTIFIED \
-		--strict Scheduler=QEMU_CERTIFIED
+		--strict Scheduler=QEMU_CERTIFIED \
+		--strict Filesystem=QEMU_CERTIFIED \
+		--strict VFS=QEMU_CERTIFIED \
+		--strict PCI=QEMU_CERTIFIED \
+		--strict Networking=QEMU_CERTIFIED \
+		--strict Entropy=QEMU_CERTIFIED
 
 verify-multiboot2:
 	@test -f $(KERNEL) || { echo "verify-multiboot2: $(KERNEL) missing"; exit 1; }

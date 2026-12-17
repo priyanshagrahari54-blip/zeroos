@@ -4,6 +4,7 @@
 #include "ipc.h"
 #include "shmem.h"
 #include "syscall.h"
+#include "net_socket_bridge.h"
 #include "storage/fsyscall.h"
 
 #define ZEROOS_MAX_PROCESSES 16U
@@ -842,6 +843,9 @@ int process_reap(struct process *process, uint64_t *exit_status_out) {
     spin_unlock_irqrestore(&process_lock,flags);
     if (parent_to_wake)
         (void)wait_queue_wake_all(&parent_to_wake->child_waiters);
+    /* Outside process_lock: release any UDP sockets the process still owned
+     * so the owner-bound handles can never outlive the process. */
+    (void)net_socket_bridge_close_owner((uint32_t)(exited_pid & 0xffffffffULL));
     /* Outside process_lock: queue descriptor/mapping teardown for the
      * storage worker (non-blocking). */
     storage_process_exit(exited_pid,exited_generation);
@@ -873,15 +877,20 @@ int process_abort_new(struct process *process) {
         spin_unlock_irqrestore(&process_lock,flags);
         return -1;
     }
-    if (parent) {
-        *parent_link=process->next_sibling;
-        --parent->child_count;
-        parent_to_wake=parent;
+    {
+        process_id_t aborted_pid=process->pid;
+        if (parent) {
+            *parent_link=process->next_sibling;
+            --parent->child_count;
+            parent_to_wake=parent;
+        }
+        process_reset_locked(process);
+        spin_unlock_irqrestore(&process_lock,flags);
+        if (parent_to_wake)
+            (void)wait_queue_wake_all(&parent_to_wake->child_waiters);
+        (void)net_socket_bridge_close_owner(
+            (uint32_t)(aborted_pid & 0xffffffffULL));
     }
-    process_reset_locked(process);
-    spin_unlock_irqrestore(&process_lock,flags);
-    if (parent_to_wake)
-        (void)wait_queue_wake_all(&parent_to_wake->child_waiters);
     return 0;
 }
 

@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "kstring.h"
 #include "interrupts.h"
 #include "process.h"
 #include "thread.h"
@@ -15,6 +16,8 @@
 #include "input.h"
 #include "pci.h"
 #include "power.h"
+#include "random.h"
+#include "net_socket_bridge.h"
 
 extern void serial_write_public(const char *text);
 
@@ -174,6 +177,146 @@ static void syscall_create_channel(struct interrupt_frame *frame,
     frame->rax=0;
 }
 
+
+static uint32_t syscall_socket_owner(const struct process *process) {
+    /* Socket handles are bound to the owning process id. The low 32 bits
+     * carry the slot+1 and low generation bits, which are unique among live
+     * processes and never zero. */
+    return (uint32_t)(process->pid & 0xffffffffULL);
+}
+
+static uint64_t syscall_random(struct interrupt_frame *frame,
+                               struct process *process) {
+    uint8_t buffer[ZEROOS_SYSCALL_MAX_TRANSFER];
+    uint64_t length=frame->rsi;
+
+    if (!random_ready())
+        return syscall_error(ZEROOS_EAGAIN);
+    if (length==0)
+        return 0;
+    if (length>ZEROOS_SYSCALL_MAX_TRANSFER)
+        return syscall_error(ZEROOS_EOVERFLOW);
+    if (frame->rdi==0 ||
+        !process_address_space_is_user_range(process,frame->rdi,length,1))
+        return syscall_error(ZEROOS_EFAULT);
+    if (random_fill(buffer,length)!=0)
+        return syscall_error(ZEROOS_ENODEV);
+    if (copy_to_user(frame->rdi,buffer,length)!=0) {
+        for (uint64_t i=0; i<length; ++i)
+            buffer[i]=0;
+        return syscall_error(ZEROOS_EFAULT);
+    }
+    for (uint64_t i=0; i<length; ++i)
+        buffer[i]=0;
+    return length;
+}
+
+static uint64_t syscall_clock(struct interrupt_frame *frame,
+                              struct process *process) {
+    /* Scalar form: rdi==0 and rsi==0, selected by r10 (0 monotonic_ns,
+     * 1 wallclock_seconds). Structure form: rdi = destination,
+     * rsi = sizeof(struct zeroos_clock_info). rdi==0 with a non-zero rsi is
+     * a faulted destination, not a scalar request. */
+    if (frame->rdi==0 && frame->rsi==0) {
+        if (frame->r10==0)
+            return timer_monotonic_ns();
+        if (frame->r10==1)
+            return timer_wallclock_unix_seconds();
+        return syscall_error(ZEROOS_EINVAL);
+    }
+    {
+        struct zeroos_clock_info info;
+        if (frame->rdi==0)
+            return syscall_error(ZEROOS_EFAULT);
+        memset(&info,0,sizeof(info));
+        info.monotonic_ns=timer_monotonic_ns();
+        info.wallclock_seconds=timer_wallclock_unix_seconds();
+        info.tick_hz=timer_frequency_hz();
+        if (frame->rsi<sizeof(info) ||
+            !process_address_space_is_user_range(process,frame->rdi,
+                                                 sizeof(info),1))
+            return syscall_error(ZEROOS_EFAULT);
+        if (copy_to_user(frame->rdi,&info,sizeof(info))!=0)
+            return syscall_error(ZEROOS_EFAULT);
+    }
+    return 0;
+}
+
+static uint64_t syscall_socket(struct interrupt_frame *frame,
+                               struct process *process) {
+    uint32_t owner=syscall_socket_owner(process);
+
+    switch (frame->rax) {
+    case ZEROOS_SYS_SOCKET_BIND: {
+        uint64_t handle=0;
+        int result;
+        if (frame->rdi>0xffffU)
+            return syscall_error(ZEROOS_EINVAL);
+        result=net_socket_bridge_bind(owner,(uint16_t)frame->rdi,&handle);
+        if (result!=0)
+            return syscall_error((uint64_t)(-result));
+        return handle;
+    }
+    case ZEROOS_SYS_SOCKET_SEND: {
+        uint8_t payload[NET_UDP_SOCKET_PAYLOAD_MAX];
+        uint16_t length=(uint16_t)frame->r8;
+        int result;
+        if (frame->rsi==0 || frame->rsi==0xffffffffU ||
+            frame->rdx==0 || frame->rdx>0xffffU || frame->r8>0xffffU)
+            return syscall_error(ZEROOS_EINVAL);
+        if (length>NET_UDP_SOCKET_PAYLOAD_MAX)
+            return syscall_error(ZEROOS_EMSGSIZE);
+        if (length!=0 &&
+            !process_address_space_is_user_range(process,frame->r10,length,0))
+            return syscall_error(ZEROOS_EFAULT);
+        if (length!=0 && copy_from_user(payload,frame->r10,length)!=0)
+            return syscall_error(ZEROOS_EFAULT);
+        result=net_socket_bridge_send(owner,frame->rdi,
+                                      (uint32_t)frame->rsi,
+                                      (uint16_t)frame->rdx,payload,length);
+        if (result<0)
+            return syscall_error((uint64_t)(-result));
+        return (uint64_t)result;
+    }
+    case ZEROOS_SYS_SOCKET_RECEIVE: {
+        uint8_t buffer_cap[NET_UDP_SOCKET_PAYLOAD_MAX];
+        struct net_udp_receive_info info;
+        struct zeroos_socket_receive_info user_info;
+        uint16_t capacity=(uint16_t)frame->rdx;
+        int result;
+        if (frame->rsi==0 || frame->r10==0 || capacity==0)
+            return syscall_error(ZEROOS_EINVAL);
+        if (capacity>NET_UDP_SOCKET_PAYLOAD_MAX)
+            capacity=NET_UDP_SOCKET_PAYLOAD_MAX;
+        if (!process_address_space_is_user_range(process,frame->rsi,
+                                                 capacity,1) ||
+            !process_address_space_is_user_range(process,frame->r10,
+                                                 sizeof(user_info),1))
+            return syscall_error(ZEROOS_EFAULT);
+        memset(&info,0,sizeof(info));
+        result=net_socket_bridge_receive(owner,frame->rdi,buffer_cap,
+                                         capacity,&info);
+        if (result<0)
+            return syscall_error((uint64_t)(-result));
+        user_info.source_address=info.source_address;
+        user_info.source_port=info.source_port;
+        user_info.length=info.length;
+        if (copy_to_user(frame->rsi,buffer_cap,(uint64_t)result)!=0 ||
+            copy_to_user(frame->r10,&user_info,sizeof(user_info))!=0)
+            return syscall_error(ZEROOS_EFAULT);
+        return (uint64_t)result;
+    }
+    case ZEROOS_SYS_SOCKET_CLOSE: {
+        int result=net_socket_bridge_close(owner,frame->rdi);
+        if (result!=0)
+            return syscall_error((uint64_t)(-result));
+        return 0;
+    }
+    default:
+        return syscall_error(ZEROOS_ENOSYS);
+    }
+}
+
 void syscall_dispatch(struct interrupt_frame *frame) {
     struct thread *thread;
     struct process *process;
@@ -208,7 +351,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
                       ZEROOS_ABI_FEATURE_PCI |
-                      ZEROOS_ABI_FEATURE_POWER,
+                      ZEROOS_ABI_FEATURE_POWER |
+                      ZEROOS_ABI_FEATURE_RANDOM |
+                      ZEROOS_ABI_FEATURE_TIME |
+                      ZEROOS_ABI_FEATURE_NET,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -768,6 +914,18 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         frame->rax=syscall_result(result);
         break;
     }
+    case ZEROOS_SYS_RANDOM:
+        frame->rax=syscall_random(frame,process);
+        break;
+    case ZEROOS_SYS_CLOCK:
+        frame->rax=syscall_clock(frame,process);
+        break;
+    case ZEROOS_SYS_SOCKET_BIND:
+    case ZEROOS_SYS_SOCKET_SEND:
+    case ZEROOS_SYS_SOCKET_RECEIVE:
+    case ZEROOS_SYS_SOCKET_CLOSE:
+        frame->rax=syscall_socket(frame,process);
+        break;
     default:
         if (frame->rax>=ZEROOS_SYS_OPEN && frame->rax<=ZEROOS_SYS_CHOWN) {
             fsyscall_dispatch(frame,process);
@@ -798,7 +956,13 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
         ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_POWER ||
-        ZEROOS_SYS_POWER+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_POWER+1U!=ZEROOS_SYS_RANDOM ||
+        ZEROOS_SYS_RANDOM+1U!=ZEROOS_SYS_CLOCK ||
+        ZEROOS_SYS_CLOCK+1U!=ZEROOS_SYS_SOCKET_BIND ||
+        ZEROOS_SYS_SOCKET_BIND+1U!=ZEROOS_SYS_SOCKET_SEND ||
+        ZEROOS_SYS_SOCKET_SEND+1U!=ZEROOS_SYS_SOCKET_RECEIVE ||
+        ZEROOS_SYS_SOCKET_RECEIVE+1U!=ZEROOS_SYS_SOCKET_CLOSE ||
+        ZEROOS_SYS_SOCKET_CLOSE+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

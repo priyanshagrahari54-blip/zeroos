@@ -23,6 +23,8 @@
 #include "input.h"
 #include "power.h"
 #include "verify_core.h"
+#include "random.h"
+#include "net_socket_bridge.h"
 #include "elf_dynload.h"
 
 #define COM1 0x3F8
@@ -1264,6 +1266,11 @@ static void scheduler_probe_monitor(void *argument) {
                  * storage task) and brings up IPv4. Absent hardware only
                  * yields a diagnostic; it never blocks or fails the boot. */
                 net_start();
+                /* Ring-3 socket table: bind the shared UDP socket table to
+                 * the live NIC path. Failure is diagnostic only; the socket
+                 * syscalls fail closed when the bridge is unavailable. */
+                if (net_socket_bridge_init()!=0)
+                    serial_write_public("ZEROOS: UDP socket bridge initialization failed; socket syscalls unavailable.\n");
                 /* Stage 5: the session/shell process certifies the
                  * display service, compositor and input paths. */
                 session_start();
@@ -1564,6 +1571,17 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     if (power_init()!=0)
         kernel_panic("ACPI power core self-test failed");
 
+    /* Kernel entropy core: mix RDRAND/TSC/tick/CMOS entropy and prove the
+     * CSPRNG state machine. Fatal when no entropy exists, because a boot
+     * that cannot produce randomness must not expose ZEROOS_SYS_RANDOM. */
+    if (random_init()!=0)
+        kernel_panic("kernel entropy source unavailable");
+    if (random_self_test()!=0 || zeroos_random_self_test()!=0)
+        kernel_panic("kernel entropy core self-test failed");
+    serial_write_public("ZEROOS: entropy core self-test passed (sources=");
+    serial_write_u64(random_source_count());
+    serial_write_public(").\n");
+
     /* Stage 6 signed package/update trust: the verification core carries its
      * own published-vector self-test (FIPS 180-4 SHA-2, RFC 8032 Ed25519).
      * A mismatch means the image cannot be trusted to verify updates, so it
@@ -1608,6 +1626,7 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
      * probes still run and report for diagnostics. */
     storage_start();
     net_start();
+    (void)net_socket_bridge_init();
     session_start();
     serial_write_public("ZEROOS: production bring-up launched storage, network and desktop session.\n");
 #endif
