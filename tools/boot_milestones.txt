@@ -100,6 +100,13 @@ ZEROOS: userspace negative syscall/fault/malformed-ELF probes passed.
 ZEROOS: init userspace process reaped cleanly.
 ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed.
 ZEROOS: storage block layer scheduler/fault/timeout self-test passed.
+ZEROOS: storage block reliability health/degraded/flush-ordering passed.
+re:ZEROOS: block health .*media_errors=[0-9]+ degraded=[0-9]+ flush_errors=[0-9]+ flush_timeouts=[0-9]+ followers_failed=[0-9]+
+ZEROOS: storage fragmentation workload: .*fsck clean.
+ZEROOS: storage sparse file: 2 MiB hole
+ZEROOS: storage metadata exhaustion: .*files created on 64-inode fs.*
+ZEROOS: storage directory scale: .*entries in one indirect directory.*
+ZEROOS: storage device health: degraded served I/O.*
 ZEROOS: storage GPT validation/recovery self-test passed.
 ZEROOS: ZJFS ordered-data writeback failure abort self-test passed.
 ZEROOS: ZJFS ordered-data flush barrier failure abort self-test passed.

@@ -170,19 +170,19 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Test malicious filesystem images.
 
 ## M. STORAGE RELIABILITY
-- [ ] Detect media errors.
-- [ ] Distinguish transient from permanent I/O failures.
-- [ ] Retry only operations safe to retry.
-- [ ] Preserve write ordering across failures.
-- [ ] Define flush timeout.
-- [ ] Detect device disappearance.
-- [ ] Define degraded behavior.
-- [ ] Test full-disk behavior.
-- [ ] Test metadata exhaustion separately from data exhaustion.
-- [ ] Test extremely fragmented files.
-- [ ] Test millions of directory entries where practical.
-- [ ] Test large files.
-- [ ] Test sparse files if supported.
+- [x] Detect media errors. Every failed completion is classified in `block_health_classify()` (`kernel/storage/block_health.h`) and accounted in `block_complete_internal()` as `media_errors`; the per-device health line is logged as `ZEROOS: block health <dev>: state=… media_errors=… degraded=…` (`block_report`). Kernel self-test `tb_health`, host test `tests/block_health_test.c`, boot milestone `ZEROOS: block health .*media_errors=`.
+- [x] Distinguish transient from permanent I/O failures. `block_health_classify(status, device_state)`: `-EIO`/`-ETIMEDOUT` on an ONLINE/RESETTING device is TRANSIENT; a FAILED device is PERMANENT; `-ENODEV`/GONE/POWERED_OFF is DEVICE_GONE; range/protocol/ROFS failures are REQUEST-level and leave health unchanged (`tests/block_health_test.c` classification cases).
+- [x] Retry only operations safe to retry. `block_health_op_retry_safe()` allows READ and WRITE only; FLUSH is never retried (a retried barrier cannot restore ordering); `block_health_retryable()` gates the block layer's retry path, replacing the old inline status test (`tb_health`: `health: flush never retried`).
+- [x] Preserve write ordering across failures. A failed FLUSH fails every request queued behind it with the barrier's error instead of dispatching them unbarriered (`block_health_flush_failure_fails_followers`, followers drained via `block_drain_queued_locked`, counted as `followers_failed`); kernel self-test `tb_health` asserts the follower fails and is never dispatched; `tools/test_block_flush_barrier.py` keeps the existing barrier ordering contract.
+- [x] Define flush timeout. `block_health_flush_timeout()` gives FLUSH its own budget (configured `flush_timeout_ticks`, else twice the device timeout plus one tick); the watchdog uses it per request; a timed-out flush increments `flush_timeouts` and is not retried (`tb_health`: `health: stalled flush times out`, `health: flush timeout counted`).
+- [x] Detect device disappearance. DISAPPEAR fault / driver `-ENODEV` moves the device to GONE and health to GONE, all I/O returns `-ENODEV`, and an explicit return to ONLINE restores OK (`block_device_set_state` → `block_health_on_state`; `tb_health` and `tf_device_health` in `kernel/storage/test_fs.c`).
+- [x] Define degraded behavior. A transient media error marks the device DEGRADED: I/O and retries continue at every priority while the state is reported; a clean FLUSH (or a successful controller reset, or an explicit ONLINE transition) clears DEGRADED back to OK; FAILED ends I/O with `-EIO`, GONE with `-ENODEV` (`tb_health`, `tf_device_health`, `docs/ZEROOS_MASTER/STORAGE.md` §2).
+- [x] Test full-disk behavior. Guest `tf_enospc` fills the volume, asserts `-ENOSPC` on data writes and metadata operations with no partial entries, verifies what fit and recovers every block; host `tools/storage/reliability_test.py` `case_data_exhaustion` fills an 8 MiB volume to 0 free blocks, asserts ENOSPC and an fsck-clean image after remount.
+- [x] Test metadata exhaustion separately from data exhaustion. Guest `tf_metadata_exhaustion` formats a volume with 64 inodes, exhausts inodes with >500 data blocks still free, asserts ENOSPC and a clean fsck; host `case_metadata_exhaustion` does the same on a 16 MiB volume (60 files, 3961 data blocks free). Marker `ZEROOS: storage metadata exhaustion:`.
+- [x] Test extremely fragmented files. Guest `tf_fragmented` creates 96 files, deletes every other one and writes a 512 KiB file into the holes, then remounts and verifies bytes and fsck; host `case_fragmentation` writes a 500-block file whose every block is separated by an allocated hole. Marker `ZEROOS: storage fragmentation workload:`.
+- [x] Test millions of directory entries where practical. One directory with 1,000,000 entries (3,923 blocks, indirect spill) is created and verified end-to-end by `tools/storage/reliability_test.py --million 1000000` (full fsck + complete directory walk after remount); the guest self-test `tf_many_entries` covers 1,000 long-name entries in one indirect directory (`ZEROOS: storage directory scale:`), and the host suite covers 10,000 per default run.
+- [x] Test large files. Guest `tf_large` writes and verifies a 5 MiB file reaching the double-indirect block and exercises truncate/extend; host `case_large_file` writes a 6 MiB (1,500-block) file, proves the double-indirect block is used and the bytes are exact after remount.
+- [x] Test sparse files if supported. ZJFS supports holes (a zero pointer in the block map). Guest `tf_sparse` writes a 4 KiB head and tail around a 2 MiB hole, asserts the hole costs no data blocks and reads zeros across a remount (`ZEROOS: storage sparse file: 2 MiB hole`); host `case_sparse` builds a 4 MiB file with a 1,024-block hole using 3 blocks total and verifies it with fsck.
 
 ## N. NETWORK SECURITY
 - [ ] Define random-source requirements for network security.

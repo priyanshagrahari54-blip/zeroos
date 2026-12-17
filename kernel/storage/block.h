@@ -5,6 +5,7 @@
 #include "../ksync.h"
 #include "errno.h"
 #include "block_op_stats.h"
+#include "block_health.h"
 
 /*
  * ZEROOS block layer.
@@ -188,6 +189,12 @@ struct block_stats {
     uint64_t faults_injected;
     uint64_t invalid_ops;             /* rejected request op values */
     uint64_t invalid_priorities;      /* rejected request priority values */
+    /* Reliability accounting (gap-closure section M). */
+    uint64_t media_errors;            /* transient media errors (EIO/timeout) */
+    uint64_t flush_errors;            /* failed FLUSH barriers */
+    uint64_t flush_timeouts;          /* FLUSH barriers that timed out */
+    uint64_t followers_failed;        /* queued requests failed behind a bad flush */
+    uint64_t degraded_events;         /* OK -> DEGRADED transitions */
 };
 
 struct block_device {
@@ -205,8 +212,10 @@ struct block_device {
     uint32_t media;
     uint32_t flags;
     uint32_t timeout_ticks;
+    uint32_t flush_timeout_ticks;       /* 0 = 2*timeout_ticks+1 (block_health.h) */
     uint32_t aging_ticks;               /* starvation promotion threshold */
     uint32_t state;
+    uint32_t health;                    /* enum block_health_state */
     uint32_t refcount;                  /* openers (fs, partitions) */
     uint32_t index;
     uint32_t partition_number;
@@ -290,5 +299,8 @@ void block_report(struct block_device *device);
 void block_watchdog_start(void);
 int block_reset_device(struct block_device *device);
 int block_idle(struct block_device *device);
+/* Current reliability health of the physical device (enum block_health_state):
+ * OK, DEGRADED after a transient media error, FAILED, or GONE. */
+uint32_t block_device_health(struct block_device *device);
 
 #endif

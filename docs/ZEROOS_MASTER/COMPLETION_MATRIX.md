@@ -29,6 +29,7 @@ result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
 | ELF | QEMU_CERTIFIED | source: 2/2; linked: elf_; reached from the boot path: elf_; boot gate asserts 1 milestone(s) |
 | Dynamic linker | QEMU_CERTIFIED | source: 2/2; linked: elf_dynload_apply, zeroos_dyn_parse; reached from the boot path: elf_dynload_; host-tested by elf-dynamic-test; boot gate asserts 1 milestone(s) |
 | Storage | QEMU_CERTIFIED | source: 3/3; linked: ahci_, block_; linked into the image but NOT called from the boot path; host-tested by storage_probe.elf; boot gate asserts 1 milestone(s) |
+| Storage reliability | QEMU_CERTIFIED | source: 4/4; linked: block_device_health; host-tested by block-health-test; boot gate asserts 7 milestone(s) |
 | Filesystem | QEMU_CERTIFIED | source: 1/1; linked: zjfs_; reached from the boot path: zjfs_; boot gate asserts 1 milestone(s) |
 | VFS | QEMU_CERTIFIED | source: 1/1; linked: vfs_; reached from the boot path: vfs_; boot gate asserts 2 milestone(s) |
 | PCI | QEMU_CERTIFIED | source: 1/1; linked: pci_; reached from the boot path: pci_; boot gate asserts 1 milestone(s) |

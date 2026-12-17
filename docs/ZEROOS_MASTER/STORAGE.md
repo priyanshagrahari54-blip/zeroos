@@ -71,14 +71,47 @@ the storage worker (see §9).
   (-ECANCELED). Requests already dispatched run to completion or timeout.
 
 ### Errors, timeouts, recovery
-- Failed reads and writes (-EIO / -ETIMEDOUT) are retried up to
-  `BLOCK_MAX_RETRIES` (2) while the device is ONLINE or RESETTING. Flushes
-  are never retried; their failure is reported.
+The classification and retry policy lives in one pure, host-testable header,
+`kernel/storage/block_health.h`; the block layer calls it so the policy has a
+single definition (`tools/test_block_reliability_policy.py` guards the wiring).
+
+- **Classification.** `block_health_classify(status, device_state)`:
+  - `-EIO` / `-ETIMEDOUT` on an ONLINE or RESETTING device = **transient
+    media error** (`media_errors`, first one moves health OK → DEGRADED);
+  - a FAILED device = **permanent**;
+  - `-ENODEV`, or device state GONE / POWERED_OFF = **device gone**
+    (`-ENODEV` to every caller, health GONE);
+  - range / protocol / read-only request failures = **request-level** and do
+    not change device health.
+- **Retry safety.** `block_health_op_retry_safe(op)` allows READ and WRITE
+  (the same data to the same LBA is idempotent) only. **FLUSH is never
+  retried**: a retried barrier cannot restore the ordering it existed to
+  provide. `block_health_retryable()` combines classification, operation
+  safety, device state and the `BLOCK_MAX_RETRIES` (2) budget.
+- **Write ordering across failures.** When a FLUSH completes with an error,
+  every request already queued behind it fails with the barrier's status
+  instead of being dispatched without its durability barrier
+  (`block_health_flush_failure_fails_followers`, drained in
+  `block_complete_internal`, counted as `followers_failed` and `flush_errors`).
+  Merged requests that fail are split and retried individually (unchanged).
+- **Degraded behaviour.** After a transient media error the device is
+  DEGRADED: I/O and retries continue at every priority (availability is kept)
+  and the condition is reported through `block_device_health()` and the
+  `block health` line (`media_errors`, `degraded`, `flush_errors`,
+  `flush_timeouts`, `followers_failed`). A successful FLUSH proves the
+  volatile cache was persisted and clears DEGRADED back to OK, as does a
+  successful controller reset or an explicit return to ONLINE. FAILED ends
+  I/O with `-EIO`; GONE ends I/O with `-ENODEV`.
+- **Flush timeout.** `block_health_flush_timeout(flush_timeout, timeout)`
+  gives a FLUSH its own budget: `flush_timeout_ticks` when set, otherwise
+  `2 × timeout_ticks + 1` (never zero). The watchdog uses it per request; a
+  flush timing out increments `flush_timeouts` (and is still never retried).
 - **Watchdog.** An event-driven task sleeps while no device has I/O in
   flight. While any device is busy it scans every 10 ticks (every tick for
-  polled devices). A request older than `timeout_ticks` (default 5 s)
-  first triggers `ops->poll()` to recover a lost interrupt. If the request
-  is still outstanding, the watchdog calls `block_reset_device()`.
+  polled devices). A request older than `timeout_ticks` (default 5 s) —
+  or `flush_timeout` for a FLUSH — first triggers `ops->poll()` to recover a
+  lost interrupt. If the request is still outstanding, the watchdog calls
+  `block_reset_device()`.
 - **Reset** (`ops->reset`) is serialized system-wide. The device state is
   RESETTING, so there is no dispatch. The driver:
   1. quiesces: in-progress commands get a bounded 20-tick window to finish
@@ -396,9 +429,9 @@ All of the following run at boot and are fatal on failure
 
 | Suite | Coverage |
 |---|---|
-| `test_block.c` | basic rw, merging, HDD C-SCAN order, priority + aging, flush barrier, cancellation, pool backpressure, EIO/timeout/retry, power cut + removal, 4-thread concurrency |
+| `test_block.c` | basic rw, merging, HDD C-SCAN order, priority + aging, flush barrier, cancellation, pool backpressure, EIO/timeout/retry, power cut + removal, 4-thread concurrency, reliability health (media error → DEGRADED, clean flush clears it, failed-flush followers, flush timeout, disappearance → GONE, FAILED → EIO) |
 | `test_gpt.c` | 14 corruption cases (signature, header CRC, entry CRC, size, MyLBA, usable range, entry geometry ×3, entry range ×2, overlap, backup-only damage, both damaged) and recovery source |
-| `test_fs.c` | basic I/O, large file (double-indirect) and truncate, namespace ops, unlink-while-open, permissions, ENOSPC including metadata ops, memory pressure (32-page cache), concurrency, device I/O errors (abort to RO, ERROR flag, fsck repair), corruption detection (bad metadata CRC, primary SB fallback, no valid SB), unmount + fsck |
+| `test_fs.c` | basic I/O, large file (double-indirect) and truncate, namespace ops, unlink-while-open, permissions, fragmentation workload, sparse file (2 MiB hole), ENOSPC, metadata exhaustion (64-inode volume), memory pressure (32-page cache), concurrency, 1,000-entry indirect directory, device I/O errors (abort to RO, ERROR flag, fsck repair), device degradation/disappearance/return, corruption detection (bad metadata CRC, primary SB fallback, no valid SB), unmount + fsck |
 | crash rounds (`test_fs.c`) | 8 seeded power cuts at increasing write counts with drop/tear policies during metadata **and** writeback; each is followed by remount (replay) and a full check that must be clean |
 | `test_driver.c` (real hardware) | read-only checks on every disk. On disks with a scratch partition: pattern write/verify, queued I/O depth, lost-interrupt poll recovery, reset with 16 requests in flight, partition-bound and read-only enforcement, flush |
 | persistence | `/data` boot counter incremented and fsynced; host-seeded file CRC; clean unmount → CLEAN superblock → remount |
@@ -413,12 +446,28 @@ total) with no lost request.
 ### Host tools
 - `tools/storage/gpt.py create|list|offset|repair`
 - `tools/storage/zjfs.py --part N IMAGE mkfs|info|fsck [--repair]|ls|cat|put|mkdir|get-counter`
+- `tools/storage/reliability_test.py [--entries N] [--million N]` — the
+  storage-reliability suite: full-disk and metadata-exhaustion (ENOSPC, no
+  partial state, fsck clean), an extremely fragmented file (every block
+  separated by a hole), large directory counts (10,000 per default run;
+  `--million 1000000` creates one directory with 1,000,000 entries, 3,923
+  blocks, and walks it back after remount), a 1,500-block large file through
+  the double-indirect block, and a sparse file with a 1,024-block hole.
+  Run by `tools/stage3_storage_cert.sh` and therefore by `make check`.
+- `tests/block_health_test.c` (`make block-health-test`) — the pure
+  classification/retry/degraded/flush-timeout policy, 64 host checks.
 
 `zjfs.py fsck` exit codes: 0 clean, 1 repaired, 2 fatal, 3 cannot open.
 
 ### CI (`.github/workflows/build.yml`)
 - The existing boots (-smp 2 ×3, -smp 4, NX off, fault build) additionally
-  require the storage certification lines.
+  require the storage certification lines, including the block reliability
+  milestone (`ZEROOS: storage block reliability health/degraded/flush-ordering
+  passed.`), the `block health` stats line, and the fragmentation, sparse,
+  metadata-exhaustion, directory-scale and device-health milestones.
+- **Storage reliability policy regression** (`tools/test_block_reliability_policy.py`)
+  runs before the build: it pins the policy header, the block-layer hooks, the
+  kernel/host tests, the boot milestones and the cert markers together.
 - **Storage host tools self-test:**
   - mkfs/put/cat round trip;
   - superblock corruption with backup fallback and repair;

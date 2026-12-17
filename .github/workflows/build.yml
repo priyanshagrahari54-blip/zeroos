@@ -111,6 +111,9 @@ jobs:
       - name: Verify storage persistence gate fails closed
         run: python3 tools/test_storage_persistence_gate_fail_closed.py
 
+      - name: Verify storage reliability policy core and evidence wiring
+        run: python3 tools/test_block_reliability_policy.py
+
       - name: Verify pinned CI runner images
         run: python3 tools/test_ci_runner_image.py
       - name: Verify kernel boot artifact retention
