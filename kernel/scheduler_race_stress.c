@@ -836,26 +836,47 @@ static int scheduler_race_process_lifecycle_test(uint32_t remote_cpu) {
     return 0;
 }
 
-static void scheduler_race_qemu_exit(void) {
-    uint32_t success_code=0x10U;
+static __attribute__((noreturn)) void scheduler_race_qemu_exit_with_code(
+    uint32_t code) {
     __asm__ volatile ("outl %0, %1"
                       :
-                      : "a"(success_code), "Nd"((uint16_t)0x00f4U));
+                      : "a"(code), "Nd"((uint16_t)0x00f4U));
     for (;;)
         __asm__ volatile ("cli; hlt" : : : "memory");
 }
 
+static __attribute__((noreturn)) void scheduler_race_qemu_exit_failure(void) {
+    /* isa-debug-exit returns (value << 1) | 1, so 0x11 is distinct from the
+     * success status and fails the host runner immediately with status 35. */
+    scheduler_race_qemu_exit_with_code(0x11U);
+}
+
 int scheduler_race_stress_run(void) {
     uint32_t parent_cpu=cpu_current_id();
+    uint32_t online_count=smp_online_count();
+    struct task *monitor=task_current();
     uint64_t online_mask=scheduler_race_online_mask();
     uint64_t remote_mask;
     uint32_t remote_cpu=ZEROOS_MAX_CPUS;
 
-    if (parent_cpu!=0 ||
-        (smp_online_count()!=2U && smp_online_count()!=4U) ||
-        !task_current() || task_current()->state!=TASK_RUNNING)
-        return scheduler_race_fail("H4 requires the BSP monitor and exactly two or four online CPUs",
-                                   0);
+    if (parent_cpu!=0 || (online_count!=2U && online_count!=4U) ||
+        !monitor || monitor->state!=TASK_RUNNING) {
+        serial_write_public("ZEROOS: H4 precondition diagnostics cpu=");
+        scheduler_race_write_u64(parent_cpu);
+        serial_write_public(" online=");
+        scheduler_race_write_u64(online_count);
+        serial_write_public(" discovered=");
+        scheduler_race_write_u64(smp_discovered_count());
+        serial_write_public(" monitor_id=");
+        scheduler_race_write_u64(monitor ? monitor->id : 0);
+        serial_write_public(" monitor_state=");
+        scheduler_race_write_u64(monitor ? (uint64_t)monitor->state :
+                                  (uint64_t)TASK_UNUSED);
+        serial_write_public(".\n");
+        (void)scheduler_race_fail(
+            "H4 requires the BSP monitor and exactly two or four online CPUs",0);
+        scheduler_race_qemu_exit_failure();
+    }
 
     remote_mask=online_mask & ~(1ULL<<parent_cpu);
     for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu)
@@ -873,18 +894,20 @@ int scheduler_race_stress_run(void) {
     if (scheduler_race_wait_prepare_commit_test(remote_cpu)!=0 ||
         scheduler_race_sleep_test(remote_cpu)!=0 ||
         scheduler_race_process_lifecycle_test(remote_cpu)!=0)
-        return -1;
+        scheduler_race_qemu_exit_failure();
 
     if (task_debug_validate()!=0 || process_debug_validate()!=0 ||
-        thread_debug_validate()!=0)
-        return scheduler_race_fail("final H4 invariant validation failed",
-                                   ZEROOS_STAGE1_RACE_ITERATIONS);
+        thread_debug_validate()!=0) {
+        (void)scheduler_race_fail("final H4 invariant validation failed",
+                                  ZEROOS_STAGE1_RACE_ITERATIONS);
+        scheduler_race_qemu_exit_failure();
+    }
 
     serial_write_public("ZEROOS: H4 scheduler race certification PASSED vcpus=");
     scheduler_race_write_u64(smp_online_count());
     serial_write_public(" iterations_per_class=10000 failures=0.\n");
     serial_write_public("ZEROOS: H4 QEMU debug-exit success code=0x10.\n");
-    scheduler_race_qemu_exit();
+    scheduler_race_qemu_exit_with_code(0x10U);
     return -1;
 }
 

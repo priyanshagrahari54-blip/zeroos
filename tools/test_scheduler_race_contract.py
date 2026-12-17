@@ -93,6 +93,8 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
             with self.subTest(api=api):
                 self.assertIn(api, source)
         self.assertIn("#define ZEROOS_STAGE1_RACE_ITERATIONS 10000ULL", header_text())
+        self.assertIn("scheduler_race_qemu_exit_failure", source)
+        self.assertIn("ZEROOS: H4 precondition diagnostics cpu=", source)
 
     def test_make_target_is_isolated_and_retains_a_separate_build(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")

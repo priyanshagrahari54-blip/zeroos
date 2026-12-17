@@ -16,7 +16,9 @@ require_marker "stage1-scheduler-race-cert" \
   "ZEROOS: H4 child exit/wait/reap complete attempts=10000" \
   "ZEROOS: H4 process/thread/task reuse complete attempts=10000" \
   "ZEROOS: H4 scheduler race certification PASSED vcpus=" \
-  "ZEROOS: H4 QEMU debug-exit success code=0x10."
+  "ZEROOS: H4 QEMU debug-exit success code=0x10." \
+  "ZEROOS: H4 precondition diagnostics cpu=" \
+  "scheduler_race_qemu_exit_failure"
 
 require_symbols "stage1-scheduler-race-cert" "$kernel_elf" \
   scheduler_race_stress_run
