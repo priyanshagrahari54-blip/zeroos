@@ -12,6 +12,14 @@
 #include <zeroos/storage.h>
 
 #include <zeroos/font8x8.h>
+#include <zeroos/desktop/draw.h>
+#include <zeroos/desktop/paint.h>
+#include <zeroos/desktop/theme.h>
+#include <zeroos/desktop/font_atlas.h>
+
+#ifndef ZD_MIN
+#define ZD_MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
 
 #define SESSION_TARGET_W 320
 #define SESSION_TARGET_H 200
@@ -140,24 +148,6 @@ static uint64_t append_hex(char *buf, uint64_t cap, uint64_t pos,
 /* Rasterise text into dst (dst_w x dst_h, one uint32 per pixel) at (ox,oy)
  * using the 8x8 font. Pixels that fall outside the destination are skipped, so
  * a strip shorter than the glyph is safe rather than a buffer overrun. */
-static void draw_text(uint32_t *dst, int32_t dst_w, int32_t dst_h, int32_t ox,
-                      int32_t oy, const char *text, uint32_t colour) {
-    int32_t cx = ox;
-    for (uint64_t i = 0; text[i] && cx >= 0 && cx + 8 <= dst_w; ++i) {
-        const unsigned char *glyph = font8x8_glyph((unsigned char)text[i]);
-        for (int32_t row = 0; row < FONT8X8_ROWS; ++row) {
-            int32_t y = oy + row;
-            if (y < 0 || y >= dst_h)
-                continue;
-            for (int32_t col = 0; col < 8; ++col) {
-                if (glyph[row] & (0x80U >> col))
-                    dst[y * dst_w + cx + col] = colour;
-            }
-        }
-        cx += 8;
-    }
-}
-
 /* ---- Interactive shell: real VFS commands over the file syscall ABI ----
  *
  * Output goes through say()/fd 1, which the kernel mirrors onto the
@@ -354,12 +344,80 @@ static const uint32_t *session_pixel_source(void *context,
     return window_pixels;
 }
 
-/* Paint the real desktop over the whole panel. Called as soon as the
- * display service is adopted, BEFORE the compositor/input contracts, so a
- * person in front of the machine sees the desktop even if a later contract
- * stalls or fails on real hardware. Contracts still run afterwards and are
- * fatal in certification builds, keeping CI strict.
+/* --- The real ZEROOS desktop ---------------------------------------------
+ * Painted with the desktop paint stack (theme + draw + paint) in absolute
+ * panel coordinates.  session_paint_desktop() presents it one strip at a time
+ * through a clip-windowed panel view, so every painter below is clip-aware
+ * and only the active strip is ever written.
  */
+static void session_paint_desktop_composition(struct zd_bitmap *panel,
+                                              int32_t w, int32_t h,
+                                              const char *label,
+                                              const char *geometry) {
+    static struct zd_theme theme_store;
+    static int theme_ready;
+    const struct zd_theme *theme;
+    struct zd_rect tw, fw;
+    int32_t dock_top;
+
+    if (!theme_ready) {
+        theme_store = zd_theme_make(ZD_THEME_DARK);
+        theme_ready = 1;
+    }
+    theme = &theme_store;
+    dock_top = h - 74;
+
+    /* Vibrant aurora wallpaper */
+    zd_paint_wallpaper(panel, theme, 0x5A0);
+
+    /* Dynamic Capsule top-center (music event; idle = not rendered) */
+    zd_paint_capsule_music(panel,
+        (struct zd_rect){ w / 2 - 85, 8, 170, 30 }, theme);
+
+    /* Desktop widgets (wide panels only) */
+    if (w >= 1000) {
+        zd_paint_widget_weather(panel,
+            (struct zd_rect){ 24, 58, 220, 200 }, theme);
+        zd_paint_widget_system(panel,
+            (struct zd_rect){ 24, 274, 220, 190 }, theme);
+    }
+
+    /* Window 1: Terminal.app (dark, focused) */
+    tw.x = w >= 1000 ? 276 : w / 20;
+    tw.y = 62;
+    tw.w = ZD_MIN(480, w * 2 / 5);
+    tw.h = ZD_MIN(330, h * 3 / 5);
+    if (tw.y + tw.h > dock_top - 12)
+        tw.h = dock_top - 12 - tw.y;
+    zd_paint_window_terminal(panel, tw, theme);
+
+    /* Window 2: Files (light) */
+    /* Window 2: Files (light) */
+    fw.w = ZD_MIN(460, w / 2 - 20);
+    fw.h = ZD_MIN(400, h / 2 + 80);
+    if (fw.h > dock_top - 58)
+        fw.h = dock_top - 58;
+    if (fw.h < 60)
+        fw.h = 60;
+    fw.x = w - fw.w - 28;
+    fw.y = ZD_MIN(130, dock_top - 12 - fw.h);
+    if (fw.y < 46)
+        fw.y = 46;
+
+    zd_paint_window_files(panel, fw, theme);
+
+    /* Floating ZERO Bar dock */
+    zd_paint_bar(panel, w, theme, "10:42 AM");
+
+    /* Build identity corners: the panel names the build it runs. */
+    zd_font_draw(panel, 12, 12, label, ZD_COLOR_WHITE, &zd_font_reg11);
+    if (geometry) {
+        int32_t gw = zd_font_width(&zd_font_reg11, geometry);
+        zd_font_draw(panel, w - 12 - gw, 12, geometry,
+                     ZD_COLOR_WHITE, &zd_font_reg11);
+    }
+}
+
 static int session_paint_desktop(struct zd_display_service *display,
                                   const struct zeroos_display_info *info,
                                   int live) {
@@ -406,30 +464,24 @@ static int session_paint_desktop(struct zd_display_service *display,
         for (int32_t y0 = 0; y0 < panel_h; y0 += SESSION_STRIP_H) {
             struct zd_rect band;
             int32_t rows = panel_h - y0;
-            int32_t r;
-            int32_t x;
 
             if (rows > SESSION_STRIP_H)
                 rows = SESSION_STRIP_H;
-            for (r = 0; r < rows; ++r) {
-                int32_t y = y0 + r;
-                uint32_t colour = SESSION_COLOUR_WALL;
-                if (y < SESSION_BAR_H - 1)
-                    colour = SESSION_COLOUR_BAR;
-                else if (y == SESSION_BAR_H - 1)
-                    colour = SESSION_COLOUR_BAR_EDGE;
-                for (x = 0; x < panel_w; ++x)
-                    strip_pixels[r * panel_w + x] = colour;
-            }
-            if (y0 == 0) {
-                /* Identity in the bar: build on the left, panel size on the
-                 * right, skipped if the panel is too narrow to fit both. */
-                int32_t right = panel_w - (int32_t)geo_len * 8 - 12;
-                draw_text(strip_pixels, panel_w, rows, 12, 10, label,
-                          SESSION_COLOUR_TEXT);
-                if (right >= 12 + (int32_t)label_len * 8)
-                    draw_text(strip_pixels, panel_w, rows, right, 10, geometry,
-                              SESSION_COLOUR_TEXT_DIM);
+            {
+                /* Real desktop: compose through a clip window onto this
+                 * strip - absolute coordinates in, only strip rows written. */
+                struct zd_bitmap panel;
+                panel.pixels = (uint32_t *)(void *)
+                    ((uintptr_t)strip_pixels -
+                     (size_t)y0 * (size_t)panel_w * sizeof(uint32_t));
+                panel.width = panel_w;
+                panel.height = y0 + rows;
+                panel.stride_px = panel_w;
+                zd_draw_clip(&panel,
+                    (struct zd_rect){ 0, y0, panel_w, rows });
+                session_paint_desktop_composition(&panel, panel_w, panel_h,
+                    label, geometry);
+                zd_draw_clip_off();
             }
             band.x = 0;
             band.y = y0;

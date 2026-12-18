@@ -339,6 +339,46 @@ static void test_damage_storm_stress(void) {
     ZD_CHECK(compositor.stats.damage_rects_submitted > 100U);
 }
 
+static void test_deep_idle_and_next_wake(void) {
+    struct zd_bitmap target;
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+
+    /* nothing damaged: sleep until an event */
+    ZD_CHECK(zd_compositor_next_wake_ns(&compositor, 1000ULL) ==
+             UINT64_MAX);
+
+    /* never presented: the first frame is instant-on */
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_next_wake_ns(&compositor, 1000ULL) == 1000ULL);
+    ZD_CHECK_OK(zd_compositor_begin_frame(&compositor, 1000));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 1000) > 0);
+
+    /* just presented: pacing gates and wake = pacing deadline */
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK_ERR(zd_compositor_begin_frame(&compositor, 1001), ZD_EAGAIN);
+    ZD_CHECK(zd_compositor_next_wake_ns(&compositor, 1001ULL) ==
+             compositor.next_present_ns);
+
+    /* after the deep-idle gap the next frame bypasses pacing */
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK_OK(zd_compositor_begin_frame(&compositor,
+                                          1000 + 2000000001ULL));
+    ZD_CHECK(zd_compositor_present(&compositor, target,
+                                   1000 + 2000000001ULL) > 0);
+
+    /* deep idle is configurable */
+    zd_compositor_set_deep_idle(&compositor, 500ULL);
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK_ERR(zd_compositor_begin_frame(&compositor,
+        1000 + 2000000001ULL + 1), ZD_EAGAIN); /* 1 ns idle: paced */
+    ZD_CHECK_OK(zd_compositor_begin_frame(&compositor,
+        1000 + 2000000001ULL + 501ULL)); /* 501 ns idle: instant-on */
+}
+
 void zd_test_compositor_suite(void) {
     printf(" suite: compositor\n");
     ZD_RUN(test_rectangle_overflow_boundaries);
@@ -349,4 +389,5 @@ void zd_test_compositor_suite(void) {
     ZD_RUN(test_crash_drops_buffers_and_damage);
     ZD_RUN(test_cache_budget_and_eviction);
     ZD_RUN(test_damage_storm_stress);
+    ZD_RUN(test_deep_idle_and_next_wake);
 }

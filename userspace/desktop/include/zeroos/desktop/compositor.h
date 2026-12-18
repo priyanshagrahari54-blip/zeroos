@@ -79,6 +79,8 @@ struct zd_compositor {
     uint64_t damage_pixels_pending;
     uint64_t frame_interval_ns;
     uint64_t next_present_ns;
+    uint64_t last_present_ns;   /* 0 = never presented */
+    uint64_t deep_idle_ns;      /* idle gap that arms instant-on */
     uint64_t current_frame;
     uint32_t scene_valid;
     zd_pixel_source_fn pixel_source;
@@ -121,6 +123,15 @@ void zd_compositor_sync_scene(struct zd_compositor *compositor);
 int zd_compositor_damage(struct zd_compositor *compositor, zd_window_id id,
                          struct zd_rect physical);
 int zd_compositor_damage_full(struct zd_compositor *compositor, zd_window_id id);
+
+/* Deep idle: after idle_ns without a presented frame the next damaged
+ * frame bypasses pacing (instant-on). next_wake_ns tells the event loop
+ * when to wake: UINT64_MAX when nothing is damaged (sleep until an
+ * event), now when deep idle arms instant-on, else the pacing deadline. */
+void zd_compositor_set_deep_idle(struct zd_compositor *compositor,
+                                 uint64_t idle_ns);
+uint64_t zd_compositor_next_wake_ns(const struct zd_compositor *compositor,
+                                    uint64_t now_ns);
 /* Frame scheduling: 0 when a frame must be produced, -ZD_EAGAIN when
  * skipped (not dirty or still pacing), -ZD_EINVAL on bad input. */
 int zd_compositor_begin_frame(struct zd_compositor *compositor, uint64_t now_ns);
