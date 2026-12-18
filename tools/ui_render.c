@@ -2460,8 +2460,8 @@ static void screen_game(const char *dir) {
         dtext(&bm, hud.x + 58, hud.y + 22, "Game Mode", ZD_COLOR_WHITE, 2);
         dtext(&bm, hud.x + hud.w - 34, hud.y + 22, ":", t.text_muted, 1);
         textf(&bm, hud.x + 22, hud.y + 58, t.success, 4, "144");
-        dtext(&bm, hud.x + 190, hud.y + 88, "FPS", ZD_COLOR_WHITE, 2);
-        dtext(&bm, hud.x + 244, hud.y + 92, "+12", t.success, 1);
+        dtext(&bm, hud.x + 148, hud.y + 72, "FPS", ZD_COLOR_WHITE, 2);
+        dtext(&bm, hud.x + 202, hud.y + 76, "+12", t.success, 1);
         /* temps */
         zd_icon_draw(&bm, hud.x + 38, hud.y + 148, 15, ZD_ICON_CHIP,
                      t.text_secondary);
@@ -2607,8 +2607,8 @@ static void screen_music_capsule(const char *dir) {
         /* transport */
         zd_draw_fill_circle(&bm, win.x + 296, win.y + 300, 26,
             zd_color_lerp(t.accent, ZD_COLOR_WHITE, 62));
-        zd_draw_fill_triangle(&bm, win.x + 288, win.y + 288, win.x + 288,
-            win.y + 312, win.x + 306, win.y + 300, ZD_COLOR_WHITE);
+        zd_draw_fill_triangle(&bm, win.x + 306, win.y + 288, win.x + 306,
+            win.y + 312, win.x + 288, win.y + 300, ZD_COLOR_WHITE);
         zd_draw_fill_circle(&bm, win.x + 380, win.y + 300, 36, t.accent);
         zd_draw_fill_circle(&bm, win.x + 380, win.y + 300, 30,
             ZD_COLOR_CORAL);
