@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for Multiboot2 information-block address/size validation."""
+"""Regression checks for Multiboot2 block and memory-map hardening."""
 
 from pathlib import Path
 import re
@@ -14,6 +14,7 @@ ACPI = ROOT / "kernel" / "acpi.c"
 KERNEL = ROOT / "kernel" / "kernel.c"
 APIC = ROOT / "kernel" / "apic.c"
 FB = ROOT / "kernel" / "fb.c"
+MAKEFILE = ROOT / "Makefile"
 MARKER = "ZEROOS: Multiboot2 info range policy self-test passed."
 
 
@@ -51,6 +52,7 @@ class MultibootInfoRangeTests(unittest.TestCase):
         cls.kernel = KERNEL.read_text(encoding="utf-8")
         cls.apic = APIC.read_text(encoding="utf-8")
         cls.fb = FB.read_text(encoding="utf-8")
+        cls.makefile = MAKEFILE.read_text(encoding="utf-8")
 
     def test_start_address_uses_identity_map_and_multiboot_alignment(self):
         body = function_body(
@@ -131,7 +133,7 @@ class MultibootInfoRangeTests(unittest.TestCase):
 
     def test_multiboot_block_is_reserved_after_successful_parse(self):
         body = function_body(self.memory, "void memory_init(")
-        parse_end = body.find("if (!end_tag_found)")
+        parse_end = body.find("if (!end_tag_found || !memory_map_valid)")
         reserve = body.find(
             "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
         )
@@ -148,7 +150,7 @@ class MultibootInfoRangeTests(unittest.TestCase):
         self.assertIn("end=ZEROOS_MAX_PHYS_MEM", reserve_body)
 
         init_body = function_body(self.memory, "void memory_init(")
-        parse_end = init_body.find("if (!end_tag_found)")
+        parse_end = init_body.find("if (!end_tag_found || !memory_map_valid)")
         reserve = init_body.find(
             "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
         )
@@ -156,6 +158,47 @@ class MultibootInfoRangeTests(unittest.TestCase):
         self.assertGreater(reserve, parse_end)
         self.assertNotIn(
             "multiboot_info<=ZEROOS_MAX_PHYS_MEM", init_body[parse_end:reserve]
+        )
+
+    def test_mmap_parser_rejects_malformed_versions_payloads_ranges_and_end_tags(self):
+        body = function_body(self.memory, "void memory_init(")
+        for invariant in (
+            "info_reserved!=0",
+            "mmap->entry_version!=0",
+            "payload_size%mmap->entry_size!=0",
+            "entry->reserved!=0",
+            "entry->len>~0ULL-entry->addr",
+            "tag->size!=sizeof(struct multiboot_tag)",
+            "remaining!=sizeof(struct multiboot_tag)",
+            "if (!end_tag_found || !memory_map_valid)",
+        ):
+            self.assertIn(invariant, body)
+
+    def test_nonavailable_ranges_override_overlapping_available_ranges(self):
+        body = function_body(
+            self.memory, "static void reserve_multiboot_nonavailable_ranges("
+        )
+        self.assertIn("entry->type!=MULTIBOOT_MEMORY_AVAILABLE", body)
+        self.assertIn("reserve_range(entry->addr,entry->addr+entry->len)", body)
+        init_body = function_body(self.memory, "void memory_init(")
+        helper_call = init_body.find(
+            "reserve_multiboot_nonavailable_ranges(info_base,total_size)"
+        )
+        parse_failure = init_body.find("if (!end_tag_found || !memory_map_valid)")
+        metadata_reservation = init_body.find(
+            "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
+        )
+        self.assertGreater(helper_call, parse_failure)
+        self.assertGreater(metadata_reservation, helper_call)
+
+    def test_stage1_memory_core_gate_runs_production_mmap_fixtures(self):
+        self.assertIn("tests/multiboot_memory_map_test.c", self.makefile)
+        self.assertIn("$(BUILD)/multiboot-memory-map-test", self.makefile)
+        self.assertIn("stage1-scheduler-cert: elf fpu-core-test memory-core-test acpi-core-test",
+                      self.makefile)
+        self.assertIn(
+            "multiboot_memory_map_test: PASS (overlap precedence, duplicate entries, malformed-map fail-closed)",
+            (ROOT / "tests/multiboot_memory_map_test.c").read_text(encoding="utf-8"),
         )
 
     def test_ci_runs_this_regression_once_before_toolchain_install(self):

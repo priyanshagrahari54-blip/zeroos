@@ -65,14 +65,18 @@ acpi-core-test: | $(BUILD)
 		-o $(BUILD)/acpi-smp-host-test tests/acpi_smp_host_test.c kernel/acpi.c
 	$(BUILD)/acpi-smp-host-test
 
-# Hosted allocator tests exercise malformed ranges and ownership corruption
-# against the production memory.c implementation with only low-level services
-# stubbed; the test-only hook/debug bypass is excluded from kernel builds.
+# Hosted memory tests exercise malformed extents, allocator ownership, and
+# Multiboot2 handoff parsing against production memory.c with only low-level
+# services stubbed; test hooks/debug bypass are excluded from kernel builds.
 memory-core-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DZEROOS_MEMORY_HOST_TEST \
 		-Ikernel -o $(BUILD)/memory-contiguous-free-test \
 		tests/memory_contiguous_free_test.c kernel/memory.c
 	$(BUILD)/memory-contiguous-free-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DZEROOS_MEMORY_HOST_TEST \
+		-Ikernel -o $(BUILD)/multiboot-memory-map-test \
+		tests/multiboot_memory_map_test.c kernel/memory.c
+	$(BUILD)/multiboot-memory-map-test
 
 # Isolated 10-minute, four-vCPU scheduler soak image. The compile-time guard in
 # kernel/scheduler_stress.c forbids this workload from production builds.

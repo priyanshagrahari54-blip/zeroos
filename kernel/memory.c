@@ -211,8 +211,45 @@ static void reserve_range(uint64_t start, uint64_t end) {
             summary_refresh(word);
 }
 
+/* Firmware's non-available entries win over any overlapping available range.
+ * The first parse pass validates the complete tag list and builds the set of
+ * available pages; this second pass revokes every page touched by a reserved,
+ * ACPI, bad-memory, or otherwise non-available entry. */
+static void reserve_multiboot_nonavailable_ranges(uint8_t *info_base,
+                                                   uint32_t total_size) {
+    uint8_t *cursor=info_base+8;
+    uint8_t *end=info_base+total_size;
+
+    while ((uint64_t)(end-cursor)>=sizeof(struct multiboot_tag)) {
+        struct multiboot_tag *tag=(struct multiboot_tag *)cursor;
+        if (tag->type==MULTIBOOT_TAG_TYPE_END)
+            return;
+
+        if (tag->type==MULTIBOOT_TAG_TYPE_MMAP) {
+            struct multiboot_tag_mmap *mmap=
+                (struct multiboot_tag_mmap *)tag;
+            uint8_t *entry_ptr=cursor+sizeof(*mmap);
+            uint32_t payload_size=mmap->size-(uint32_t)sizeof(*mmap);
+            uint32_t count=payload_size/mmap->entry_size;
+
+            for (uint32_t i=0; i<count; ++i) {
+                struct multiboot_mmap_entry *entry=
+                    (struct multiboot_mmap_entry *)entry_ptr;
+                if (entry->type!=MULTIBOOT_MEMORY_AVAILABLE &&
+                    entry->len!=0 && entry->addr<ZEROOS_MAX_PHYS_MEM)
+                    reserve_range(entry->addr,entry->addr+entry->len);
+                entry_ptr+=mmap->entry_size;
+            }
+        }
+
+        uint64_t advance=((uint64_t)tag->size+7ULL)&~7ULL;
+        cursor+=advance;
+    }
+}
+
 void memory_init(uint64_t multiboot_info) {
     uint8_t end_tag_found=0;
+    uint8_t memory_map_valid=1;
 
     spinlock_init(&memory_lock);
     memory_debug('a');
@@ -257,68 +294,97 @@ void memory_init(uint64_t multiboot_info) {
         memory_debug('!');
         return;
     }
+    uint32_t info_reserved=*(uint32_t *)(uint64_t)(multiboot_info+4ULL);
+    if (info_reserved!=0) {
+        memory_debug('!');
+        return;
+    }
 
     uint8_t *info_base=(uint8_t *)(uint64_t)multiboot_info;
     uint8_t *cursor=info_base+8;
     uint8_t *end=info_base+total_size;
 
-    while (cursor+sizeof(struct multiboot_tag)<=end) {
+    while ((uint64_t)(end-cursor)>=sizeof(struct multiboot_tag)) {
         struct multiboot_tag *tag=(struct multiboot_tag *)cursor;
+        uint64_t remaining=(uint64_t)(end-cursor);
         if (tag->size<sizeof(struct multiboot_tag) ||
-            cursor+tag->size>end)
+            (uint64_t)tag->size>remaining) {
+            memory_map_valid=0;
             break;
+        }
+
+        if (tag->type==MULTIBOOT_TAG_TYPE_END) {
+            if (tag->size!=sizeof(struct multiboot_tag) ||
+                remaining!=sizeof(struct multiboot_tag)) {
+                memory_map_valid=0;
+                break;
+            }
+            end_tag_found=1;
+            break;
+        }
 
         if (tag->type==MULTIBOOT_TAG_TYPE_MMAP) {
             struct multiboot_tag_mmap *mmap=(struct multiboot_tag_mmap *)tag;
             if (mmap->size<sizeof(*mmap) ||
                 mmap->entry_size<sizeof(struct multiboot_mmap_entry) ||
-                mmap->entry_size>mmap->size-sizeof(*mmap))
+                mmap->entry_version!=0) {
+                memory_map_valid=0;
                 break;
+            }
+
+            uint32_t payload_size=mmap->size-(uint32_t)sizeof(*mmap);
+            if (mmap->entry_size>payload_size ||
+                payload_size%mmap->entry_size!=0) {
+                memory_map_valid=0;
+                break;
+            }
 
             uint8_t *entry_ptr=cursor+sizeof(*mmap);
-            uint8_t *entry_end=cursor+mmap->size;
-            while (entry_ptr+mmap->entry_size<=entry_end) {
+            uint32_t entry_count=payload_size/mmap->entry_size;
+            for (uint32_t i=0; i<entry_count; ++i) {
                 struct multiboot_mmap_entry *entry=
                     (struct multiboot_mmap_entry *)entry_ptr;
+                if (entry->reserved!=0 ||
+                    entry->len>~0ULL-entry->addr) {
+                    memory_map_valid=0;
+                    break;
+                }
+
                 if (entry->type==MULTIBOOT_MEMORY_AVAILABLE &&
-                    entry->len!=0 && entry->addr<ZEROOS_MAX_PHYS_MEM &&
-                    entry->len<=~0ULL-entry->addr) {
+                    entry->len!=0 && entry->addr<ZEROOS_MAX_PHYS_MEM) {
                     uint64_t start=entry->addr;
                     uint64_t end_addr=entry->addr+entry->len;
-                    if (end_addr>start) {
-                        if (end_addr>ZEROOS_MAX_PHYS_MEM)
-                            end_addr=ZEROOS_MAX_PHYS_MEM;
-                        uint64_t first=align_up_page(start)/ZEROOS_PAGE_SIZE;
-                        uint64_t last=end_addr/ZEROOS_PAGE_SIZE;
-                        if (last>ZEROOS_MAX_PAGES)
-                            last=ZEROOS_MAX_PAGES;
-                        for (uint64_t page=first; page<last; ++page) {
-                            /* Overlapping available entries are counted once. */
-                            if (!usable_test(page)) {
-                                usable_set(page);
-                                bitmap_clear(page);
-                                ++managed_pages;
-                                ++free_pages;
-                            }
+                    if (end_addr>ZEROOS_MAX_PHYS_MEM)
+                        end_addr=ZEROOS_MAX_PHYS_MEM;
+                    uint64_t first=align_up_page(start)/ZEROOS_PAGE_SIZE;
+                    uint64_t last=end_addr/ZEROOS_PAGE_SIZE;
+                    if (last>ZEROOS_MAX_PAGES)
+                        last=ZEROOS_MAX_PAGES;
+                    for (uint64_t page=first; page<last; ++page) {
+                        /* Duplicate/overlapping available entries count once. */
+                        if (!usable_test(page)) {
+                            usable_set(page);
+                            bitmap_clear(page);
+                            ++managed_pages;
+                            ++free_pages;
                         }
                     }
                 }
                 entry_ptr+=mmap->entry_size;
             }
+            if (!memory_map_valid)
+                break;
         }
 
-        if (tag->type==MULTIBOOT_TAG_TYPE_END) {
-            end_tag_found=1;
+        uint64_t advance=((uint64_t)tag->size+7ULL)&~7ULL;
+        if (advance==0 || advance>remaining) {
+            memory_map_valid=0;
             break;
         }
-
-        uint64_t advance=((uint64_t)tag->size+7ULL) & ~7ULL;
-        if (advance==0 || cursor+advance<cursor || cursor+advance>end)
-            break;
         cursor+=advance;
     }
 
-    if (!end_tag_found) {
+    if (!end_tag_found || !memory_map_valid) {
         memory_debug('!');
         /* Keep all pages reserved when the handoff is structurally invalid. */
         for (uint64_t i=0; i<ZEROOS_MAX_PAGES; ++i) {
@@ -329,6 +395,10 @@ void memory_init(uint64_t multiboot_info) {
         free_pages=0;
         return;
     }
+
+    /* A type-1 range cannot override any overlapping reserved/ACPI/bad-memory
+     * entry, regardless of the firmware's ordering of otherwise valid records. */
+    reserve_multiboot_nonavailable_ranges(info_base,total_size);
 
     /* Never return firmware, kernel or Multiboot metadata to the allocator. */
     reserve_range(0,ZEROOS_PAGE_SIZE);
