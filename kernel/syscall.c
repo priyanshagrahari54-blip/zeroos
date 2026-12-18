@@ -6,6 +6,7 @@
 #include "thread.h"
 #include "task.h"
 #include "timer.h"
+#include "deadline.h"
 #include "vmm.h"
 #include "exec.h"
 #include "cpu.h"
