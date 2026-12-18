@@ -1003,6 +1003,22 @@ int session_main(void) {
         rc = zeroos_socket_bind(0);
         if (rc != -ZEROOS_EPERM)
             return fail("session net cap denied", rc);
+        /* DISPLAY not granted: display geometry, present and input are denied
+         * (privileged-service exposure, Section K). */
+        {
+            struct zeroos_display_info info;
+            zero_bytes(&info, sizeof(info));
+            rc = zeroos_display_info(&info);
+            if (rc != -ZEROOS_EPERM)
+                return fail("session display cap denied", rc);
+            rc = zeroos_input_poll(&event);
+            if (rc != -ZEROOS_EPERM)
+                return fail("session input cap denied", rc);
+        }
+        /* POWER not granted: a power transition is denied even for root. */
+        rc = zeroos_power(ZEROOS_POWER_ACTION_POWEROFF);
+        if (rc != -ZEROOS_EPERM)
+            return fail("session power cap denied", rc);
         /* Create and hold a channel while IPC is granted: this is the
          * delegated capability logout must revoke. */
         {
@@ -1026,6 +1042,18 @@ int session_main(void) {
             rc = zeroos_ipc_send(pair2.local, msg_out, sizeof(msg_out), 0, 0);
             if (rc != (int64_t)sizeof(msg_out))
                 return fail("session ipc active send", rc);
+            /* Peer identity (Section K): the kernel stamped the sender from
+             * this process's record; peer-info reports it before the message
+             * is consumed. */
+            {
+                struct zeroos_ipc_sender_info sender;
+                int64_t pid = zeroos_getpid();
+                zero_bytes(&sender, sizeof(sender));
+                rc = zeroos_ipc_peer_info(pair2.peer, &sender);
+                if (rc != 0 || sender.pid != (uint64_t)pid ||
+                    sender.generation == 0 || sender.sequence == 0)
+                    return fail("session ipc peer identity", rc);
+            }
             rc = zeroos_ipc_receive(pair2.peer, msg_in, sizeof(msg_in), 0,
                                     &got, 0);
             if (rc != (int64_t)sizeof(msg_out) || got != sizeof(msg_out) ||

@@ -91,6 +91,9 @@ int main(void) {
     CHECK(sizeof(struct zeroos_pci_device_info) == 112U);
     CHECK(sizeof(struct zeroos_session_info) == 40U);
     CHECK(sizeof(struct zeroos_ipc_pair) == 16U);
+    CHECK(sizeof(struct zeroos_ipc_sender_info) == 32U);
+    CHECK(ZEROOS_SYS_IPC_PEER_INFO == 66U);
+    CHECK(ZEROOS_ABI_FEATURE_IPC_PEER == (1ULL << 17));
 
     /* No implicit padding: sum of declared member sizes equals struct size. */
     NO_IMPLICIT_PADDING(struct zeroos_display_info,
@@ -115,6 +118,8 @@ int main(void) {
         8 + 8 + 8 + 4 + 4 + 4 + 4);
     NO_IMPLICIT_PADDING(struct zeroos_ipc_pair,
         8 + 8);
+    NO_IMPLICIT_PADDING(struct zeroos_ipc_sender_info,
+        8 + 8 + 4 + 4 + 8);
 
     /* Explicit reserved fields exist where holes used to be and are zeroed
      * by the producers the kernel tests cover. */

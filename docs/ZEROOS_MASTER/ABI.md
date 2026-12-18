@@ -16,7 +16,7 @@ is `kernel/syscall.h` (plus `kernel/ipc.h`, `kernel/input_core.h`,
 
 ```
 major = version >> 16        ZEROOS_SYSCALL_ABI_VERSION_MAJOR  (currently 1)
-minor = version & 0xffff     ZEROOS_SYSCALL_ABI_VERSION_MINOR  (currently 2)
+minor = version & 0xffff     ZEROOS_SYSCALL_ABI_VERSION_MINOR  (currently 3)
 ```
 
 - A **major** bump is a breaking change: a removed/renamed syscall, a changed
@@ -71,6 +71,7 @@ holes**. Where the natural layout left a hole it is now an explicit
 | `zeroos_pci_device_info` | 112 | `reserved` at offset 12 (was implicit hole before `bar_base`) |
 | `zeroos_session_info` | 40 | 8×3+4×4 |
 | `zeroos_ipc_pair` | 16 | two handles |
+| `zeroos_ipc_sender_info` | 32 | 8+8+4+4+8 (Section K peer identity) |
 
 `kernel/syscall.c` holds `_Static_assert`s for every size and for both
 `reserved` offsets; `tests/abi_policy_test.c` re-checks them on the host
@@ -121,6 +122,7 @@ only deep in a subsystem:
 | `SEEK` | `rdx` whence | `SET`/`CUR`/`END` | `-EINVAL` (`vfs.c`) |
 | `CLOCK` scalar selector | `r10` | `0`/`1` | `-EINVAL` (`syscall.c`) |
 | `SESSION_CTL` | `rsi` action | `LOCK`/`UNLOCK`/`LOGOUT`/`DETACH` | `-EINVAL` (`access.c`) |
+| `IPC_PEER_INFO` | none (syscall 66) | — | `-EINVAL` on bad handle kind, `-EBADF` wrong right/owner |
 
 ## 7. Optional fields
 

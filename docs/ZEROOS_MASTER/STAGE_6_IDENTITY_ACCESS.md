@@ -80,6 +80,35 @@ Capability classes: `FILES`, `IPC`, `NET`, `DISPLAY`, `POWER` (`ALL` = union).
 * `access_check_manage(actor, target)` lets root manage any process and lets a
   user manage only processes of its own uid.
 * Denials increment `access_denied_count()`.
+* **Peer identity (Section K):** `ipc_send_timeout()` stamps every queued
+  message with the sender's `pid`, process `generation`, `uid`, `gid` and a
+  monotonic kernel `sequence` from the sending process record under
+  `ipc_lock`; userspace never supplies it. `ZEROOS_SYS_IPC_PEER_INFO` (66,
+  feature bit `ZEROOS_ABI_FEATURE_IPC_PEER`) returns the authenticated sender
+  of the next queued message for a handle that holds RECV (`-EBADF` for a
+  foreign owner, `-EAGAIN` on an empty queue). `struct zeroos_ipc_sender_info`
+  is 32 bytes and gated by `abi_consistency.py`.
+
+## 5a. Privileged-service exposure (Section K)
+
+A process bound to a login session is gated per capability class at the
+syscall boundary (`access_session_cap`); an unbound kernel/boot process keeps
+its historical unrestricted behaviour (`session_slot < 0` returns 0).
+
+| Syscall | Required session capability |
+| --- | --- |
+| `IPC_CREATE/GRANT/SEND/RECEIVE/CLOSE`, `PIPE_*`, `EVENT_*`, `IPC_PEER_INFO` | `IPC` |
+| `SHM_CREATE/GRANT/MAP` | `IPC` |
+| `SOCKET_BIND/SEND/RECEIVE/CLOSE` | `NET` |
+| `OPEN`/`CLOSE`/`READ`/`WRITE`/`STAT`/`MMAP`/… (filesystem dispatch; `GETCRED`/`SETCRED` exempt) | `FILES` |
+| `DISPLAY_INFO`, `DISPLAY_PRESENT`, `INPUT_POLL`, `INPUT_WAIT` | `DISPLAY` |
+| `POWER` transition (also requires uid 0; `STATUS` query stays unprivileged) | `POWER` |
+
+`PCI_LIST`, `RANDOM`, `CLOCK`, `GETPID/GETTID/YIELD`, `WAIT`, `SPAWN`,
+`EXIT` and `SESSION_*` are unprivileged or self-scoped. A privileged service
+(a display compositor, a power daemon) therefore requests only the
+capability class it needs in its session, and losing the session (lock or
+logout) removes that exposure immediately.
 
 ## 6. Filesystem credentials
 
@@ -147,8 +176,9 @@ plan; the boot path also runs a synthetic ordering self-test
 * The Ring-3 desktop `/bin/login` user experience is not productised: the
   certification proves the syscall ABI and enforcement, not a graphical
   login screen.
-* Fast user switching, per-message peer identity stamping, and fuzzing of
-  IPC/filesystem parsers remain open items (gap closure J/K/L).
+* Fast user switching remains open (gap closure J); per-message peer identity
+  stamping and IPC state-machine fuzzing are closed by `tests/ipc_fuzz_test.c`
+  and §5 above; filesystem parser fuzzing remains open under gap closure L.
 * Guest-boot evidence for the two new milestones is produced by CI only; in
   this environment there is no QEMU/GRUB/xorriso, so only the build,
   host-test, ABI-consistency, cert-script and matrix gates were run locally.

@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test ipc-fuzz-test desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
@@ -248,6 +248,13 @@ deferred-work-test: | $(BUILD)
 abi-policy-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel -Iuserspace/include tests/abi_policy_test.c kernel/abi_policy.c -o $(BUILD)/abi-policy-test
 	$(BUILD)/abi-policy-test
+
+# IPC state-machine fuzz test (Section K): compiles the real kernel/ipc.c
+# against minimal service stubs and drives 20k randomized operations with
+# ipc_debug_validate() after every one.
+ipc-fuzz-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel -Iuserspace/include tests/ipc_fuzz_test.c kernel/ipc.c -o $(BUILD)/ipc-fuzz-test
+	$(BUILD)/ipc-fuzz-test
 
 # Stage 3 storage stack and shared kernel infrastructure. These objects use
 # compiler-generated dependency files so header changes rebuild dependants.

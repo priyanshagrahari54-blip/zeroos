@@ -9,7 +9,7 @@
  * (new feature bit or appended structure field) and older callers stay valid.
  * The handshake compares the major field only. */
 #define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
-#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 2U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 3U
 #define ZEROOS_SYSCALL_ABI_VERSION \
     ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
 #define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
@@ -83,6 +83,7 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_SESSION_OPEN = 63,
     ZEROOS_SYS_SESSION_CTL = 64,
     ZEROOS_SYS_SESSION_INFO = 65,
+    ZEROOS_SYS_IPC_PEER_INFO = 66,
     ZEROOS_SYS_MAX
 };
 
@@ -148,6 +149,7 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_TIME     (1ULL << 14)
 #define ZEROOS_ABI_FEATURE_NET      (1ULL << 15)
 #define ZEROOS_ABI_FEATURE_SESSION  (1ULL << 16)
+#define ZEROOS_ABI_FEATURE_IPC_PEER (1ULL << 17)
 
 /* ACPI power control (ZEROOS_SYS_POWER) action and capability bits. ABI copy
  * of the public header; userspace/tests/abi_consistency.py gates them. */
@@ -388,6 +390,16 @@ struct zeroos_socket_receive_info {
     uint32_t source_address;
     uint16_t source_port;
     uint16_t length;
+};
+
+/* Authenticated sender identity of the next queued IPC message. Must match
+ * the public header byte for byte (abi_consistency.py gates it). */
+struct zeroos_ipc_sender_info {
+    uint64_t pid;
+    uint64_t generation;
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t sequence;
 };
 
 struct zeroos_syscall_abi_info {

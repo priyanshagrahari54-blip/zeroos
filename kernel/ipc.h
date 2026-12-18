@@ -4,6 +4,7 @@
 #include "types.h"
 
 struct process;
+struct zeroos_ipc_sender_info;
 
 #define ZEROOS_IPC_MAX_ENDPOINTS 64U
 #define ZEROOS_IPC_MAX_CAPABILITIES 128U
@@ -52,6 +53,9 @@ int ipc_grant_rights(struct process *owner, zeroos_ipc_handle_t source,
                      uint64_t target_pid, uint8_t rights,
                      zeroos_ipc_handle_t *target_out);
 int ipc_close(struct process *owner, zeroos_ipc_handle_t handle);
+/* Authenticated sender identity of the next queued message (Section K). */
+int ipc_peek_sender(struct process *owner, zeroos_ipc_handle_t handle,
+                    struct zeroos_ipc_sender_info *info_out);
 int ipc_send(struct process *owner, zeroos_ipc_handle_t handle,
              const void *data, uint64_t length, uint64_t flags);
 int ipc_send_timeout(struct process *owner, zeroos_ipc_handle_t handle,

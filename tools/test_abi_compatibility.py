@@ -68,6 +68,18 @@ def main():
                     fail(f"{name} ABI struct uses non-fixed-width token {token!r}"
                          f" in body: {body.strip()[:80]}")
 
+    for name, text in (("public", public), ("kernel", kernel)):
+        if "ZEROOS_SYS_IPC_PEER_INFO" not in text:
+            fail(f"{name} header lost the IPC peer-info syscall id")
+        if "struct zeroos_ipc_sender_info" not in text:
+            fail(f"{name} header lost struct zeroos_ipc_sender_info")
+        if "ZEROOS_ABI_FEATURE_IPC_PEER" not in text:
+            fail(f"{name} header lost ZEROOS_ABI_FEATURE_IPC_PEER")
+    if "ipc-fuzz-test" not in makefile:
+        fail("Makefile lost the ipc-fuzz-test target")
+    if "ipc-fuzz-test" not in check_line:
+        fail("`check:` lost ipc-fuzz-test")
+
     if public.count("uint32_t reserved;") < 2:
         fail("public header lost the explicit reserved padding fields")
     if kernel.count("uint32_t reserved;") < 2:

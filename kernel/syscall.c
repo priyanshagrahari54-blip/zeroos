@@ -41,6 +41,7 @@ _Static_assert(sizeof(struct zeroos_socket_receive_info)==8U,"socket_receive_inf
 _Static_assert(sizeof(struct zeroos_pci_device_info)==112U,"pci_device_info size");
 _Static_assert(sizeof(struct zeroos_syscall_abi_info)==24U,"abi_info size");
 _Static_assert(sizeof(struct zeroos_session_info)==40U,"session_info size");
+_Static_assert(sizeof(struct zeroos_ipc_sender_info)==32U,"ipc_sender_info size");
 _Static_assert(__builtin_offsetof(struct zeroos_input_event,reserved)==28U,
                "input_event reserved offset");
 _Static_assert(__builtin_offsetof(struct zeroos_pci_device_info,reserved)==12U,
@@ -393,7 +394,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_RANDOM |
                       ZEROOS_ABI_FEATURE_TIME |
                       ZEROOS_ABI_FEATURE_NET |
-                      ZEROOS_ABI_FEATURE_SESSION,
+                      ZEROOS_ABI_FEATURE_SESSION |
+                      ZEROOS_ABI_FEATURE_IPC_PEER,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         /* Versioned handshake: the caller passes its buffer capacity in rsi.
@@ -807,6 +809,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
          * linear framebuffer from a degraded serial-only boot so the
          * display service can show its offline/error state. */
         const struct zeroos_display_info *info=fb_display_info();
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_DISPLAY)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
         if (frame->rdi==0 || frame->rsi<sizeof(*info) ||
             copy_to_user(frame->rdi,info,sizeof(*info))!=0)
             frame->rax=syscall_error(ZEROOS_EFAULT);
@@ -815,6 +821,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         break;
     }
     case ZEROOS_SYS_DISPLAY_PRESENT: {
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_DISPLAY)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
         /* Pixel-mapping contract (Stage 5A): the display service submits
          * damage rectangles in the scanout's native format. The kernel
          * validates device presence, geometry, and the complete source
@@ -885,6 +895,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case ZEROOS_SYS_INPUT_POLL: {
         struct zeroos_input_event event;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_DISPLAY)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
         if (frame->rdi==0 ||
             !process_address_space_is_user_range(process,frame->rdi,
                                                  sizeof(event),1)) {
@@ -901,6 +915,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case ZEROOS_SYS_INPUT_WAIT: {
         struct zeroos_input_event event;
         int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_DISPLAY)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
         if (frame->rdi==0 ||
             !process_address_space_is_user_range(process,frame->rdi,
                                                  sizeof(event),1)) {
@@ -973,7 +991,12 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_result(power_shutdown(ZEROOS_POWER_ACTION_STATUS));
             break;
         }
-        if (process->uid!=0) {
+        /* Privileged-service exposure (Section K): a machine power transition
+         * is a privileged operation. It requires root AND, for a process bound
+         * to a login session, the POWER capability; an unbound kernel/boot
+         * process keeps its historical access. */
+        if (process->uid!=0 ||
+            access_session_cap(process,ZEROOS_SESSION_CAP_POWER)!=0) {
             frame->rax=syscall_error(ZEROOS_EPERM);
             break;
         }
@@ -1040,6 +1063,31 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         frame->rax=syscall_result(access_session_ctl(process,frame->rdi,
                                                      (uint32_t)frame->rsi));
         break;
+    case ZEROOS_SYS_IPC_PEER_INFO: {
+        /* Authenticated sender identity of the next queued message (Section K):
+         * the kernel stamped it at send time, so a receiver can tell who a
+         * message really came from rather than trusting its payload. */
+        struct zeroos_ipc_sender_info info;
+        int result;
+        if (access_session_cap(process,ZEROOS_SESSION_CAP_IPC)!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
+        if (frame->rdi==0 || frame->rsi<sizeof(info) ||
+            !process_address_space_is_user_range(process,frame->rdi,
+                                                 sizeof(info),1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        result=ipc_peek_sender(process,frame->rdx,&info);
+        if (result<0)
+            frame->rax=syscall_result(result);
+        else if (copy_to_user(frame->rdi,&info,sizeof(info))!=0)
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+        else
+            frame->rax=0;
+        break;
+    }
     case ZEROOS_SYS_SESSION_INFO: {
         struct zeroos_session_info info;
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -1099,7 +1147,8 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_SOCKET_CLOSE+1U!=ZEROOS_SYS_SESSION_OPEN ||
         ZEROOS_SYS_SESSION_OPEN+1U!=ZEROOS_SYS_SESSION_CTL ||
         ZEROOS_SYS_SESSION_CTL+1U!=ZEROOS_SYS_SESSION_INFO ||
-        ZEROOS_SYS_SESSION_INFO+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_SESSION_INFO+1U!=ZEROOS_SYS_IPC_PEER_INFO ||
+        ZEROOS_SYS_IPC_PEER_INFO+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

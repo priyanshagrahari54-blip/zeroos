@@ -12,7 +12,7 @@
  * (new feature bit or appended structure field) and older callers stay valid.
  * The handshake compares the major field only. */
 #define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
-#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 2U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 3U
 #define ZEROOS_SYSCALL_ABI_VERSION \
     ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
 #define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
@@ -88,6 +88,7 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_SESSION_OPEN = 63,
     ZEROOS_SYS_SESSION_CTL = 64,
     ZEROOS_SYS_SESSION_INFO = 65,
+    ZEROOS_SYS_IPC_PEER_INFO = 66,
     ZEROOS_SYS_MAX
 };
 
@@ -179,6 +180,7 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_TIME (1ULL << 14)
 #define ZEROOS_ABI_FEATURE_NET (1ULL << 15)
 #define ZEROOS_ABI_FEATURE_SESSION (1ULL << 16)
+#define ZEROOS_ABI_FEATURE_IPC_PEER (1ULL << 17)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -385,6 +387,19 @@ struct zeroos_abi_info {
 struct zeroos_ipc_pair {
     zeroos_ipc_handle_t local;
     zeroos_ipc_handle_t peer;
+};
+
+/* Authenticated sender identity of the next queued IPC message (Section K).
+ * Filled by ZEROOS_SYS_IPC_PEER_INFO from the kernel's process record at send
+ * time; never supplied by userspace. pid/generation identify the sender
+ * process (generation guards PID reuse), uid/gid its credentials, sequence
+ * the kernel's monotonic message counter. */
+struct zeroos_ipc_sender_info {
+    uint64_t pid;
+    uint64_t generation;
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t sequence;
 };
 
 static inline uint64_t zeroos_syscall6(uint64_t number,
@@ -747,6 +762,17 @@ static inline int64_t zeroos_session_info(struct zeroos_session_info *info) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_SESSION_INFO,(uint64_t)(uintptr_t)info,
         sizeof(*info),0,0,0,0));
+}
+
+/* Authenticated sender of the next queued message on `handle` (receive right
+ * required). Returns 0 and fills `info`, -ZEROOS_EAGAIN when the queue is
+ * empty, -ZEROOS_EBADF for an invalid/insufficient handle, -ZEROOS_ENOTSUP if
+ * the kernel does not provide peer identity. */
+static inline int64_t zeroos_ipc_peer_info(zeroos_ipc_handle_t handle,
+                                           struct zeroos_ipc_sender_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_IPC_PEER_INFO,(uint64_t)(uintptr_t)info,
+        sizeof(*info),handle,0,0,0));
 }
 
 #endif
