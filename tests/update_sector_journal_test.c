@@ -48,6 +48,15 @@ int main(void) {
     assert(zd_journal_sector_store(&ops,b,sizeof(b))==0);
     assert(zd_journal_sector_load(&ops,out)==0 && !memcmp(out,b,sizeof(b)));
     assert(d.flushes==2);
+    /* Restoring a valid but stale sector must not be silently accepted.
+     * This detects an inconsistent pair, not coordinated replay of both. */
+    assert(zd_journal_sector_store(&ops,a,sizeof(a))==0);
+    assert(zd_journal_sector_store(&ops,b,sizeof(b))==0);
+    memcpy(d.bytes[0],saved.bytes[0],ZD_JOURNAL_SECTOR_SIZE);
+    assert(zd_journal_sector_load(&ops,out)==-3);
+    assert(zd_journal_sector_load_redundant(&ops,out)==-3);
+    assert(zd_journal_sector_store(&ops,a,sizeof(a))==-3);
+    assert(zd_journal_sector_store_redundant(&ops,a,sizeof(a))==-3);
     /* A torn write fails closed instead of incorrectly trusting the older
      * record, since the damaged copy might have been acknowledged earlier. */
     d=saved; d.tear=1;

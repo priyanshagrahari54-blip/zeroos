@@ -26,7 +26,8 @@ struct zd_journal_sector_ops {
  * media, or a negative I/O error. Both sectors must be readable: do not guess
  * which one is newest when a read fails. Any nonblank corrupt sector fails
  * closed: it may have held a newer acknowledged checkpoint. Records of the
- * same generation must be identical. A read callback's -2 is mapped to -5
+ * same generation must be identical, and distinct generations must be
+ * consecutive. This does not detect coordinated replay. A read callback's -2 is mapped to -5
  * so that it cannot be mistaken for blank media. Validate the checkpoint. */
 int zd_journal_sector_load(const struct zd_journal_sector_ops *ops,
                            uint8_t record[ZD_UPDATE_JOURNAL_SIZE]);

@@ -71,6 +71,10 @@ static int select_sector(const struct zd_journal_sector_ops *ops,
         uint64_t b=get64(sectors[1]+GENERATION_OFF);
         if (a==b && !same(sectors[0],sectors[1],ZD_JOURNAL_SECTOR_SIZE))
             return -3;
+        /* Alternating writes leave adjacent generations. A larger gap means
+         * a valid but stale sector was restored or media was substituted;
+         * silently accepting it would conceal a loss of journal history. */
+        if ((a>b && a-b>1) || (b>a && b-a>1)) return -3;
         *selected=a>=b ? 0 : 1;
     } else *selected=state[0]==1 ? 0 : 1;
     return 0;
