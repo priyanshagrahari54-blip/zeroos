@@ -70,7 +70,8 @@ def main():
         if marker not in doc:
             fail(f"LOCKING.md lost '{marker}'")
     for marker in ("ZEROOS: lock rank policy self-test passed.",
-                   "ZEROOS: weak-order SMP message-passing test passed."):
+                   "ZEROOS: weak-order SMP message-passing test passed.",
+                   "ZEROOS: deferred reclamation core self-test passed."):
         if marker not in (ROOT / "tools/boot_milestones.txt").read_text():
             fail(f"boot gate lost '{marker}'")
     print("test_lock_inventory: PASS")

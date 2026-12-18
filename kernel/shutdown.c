@@ -26,6 +26,7 @@
 #include "net_socket_bridge.h"
 #include "net_nic.h"
 #include "syscall.h"
+#include "deferred_reclaim.h"
 
 #define SHUTDOWN_DRAIN_TICKS 5U
 #define SHUTDOWN_MAX_ATTEMPTS 3U
@@ -103,7 +104,8 @@ static int shutdown_drain_workers(void *context) {
         }
         vfs_deferred_work();
         fsyscall_deferred_work();
-        if (busy == 0)
+        (void)deferred_reclaim_shutdown(0);
+        if (busy == 0 && deferred_reclaim_pending() == 0)
             return 0;
         if ((int64_t)(timer_ticks() - deadline) >= 0)
             return 1;                    /* not drained: escalate */

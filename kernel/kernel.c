@@ -28,6 +28,7 @@
 #include "elf_dynload.h"
 #include "access.h"
 #include "shutdown.h"
+#include "deferred_reclaim.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1728,6 +1729,10 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     sync_self_test();
     if (spinlock_rank_policy_self_test()!=0)
         kernel_panic("lock rank policy self-test failed");
+    if (deferred_reclaim_self_test()!=0)
+        kernel_panic("deferred reclamation core self-test failed");
+    deferred_reclaim_init();
+    serial_write_public("ZEROOS: deferred reclamation core self-test passed.\n");
     /* Runtime lock-order diagnostics (diagnostic/certification builds): report
      * violations instead of hanging. Reports use a lock-free serial writer, so
      * this can never recurse into the tracker. Production builds keep the

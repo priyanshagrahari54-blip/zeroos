@@ -195,6 +195,7 @@ Every ranked lock identity discovered by `tools/lock_inventory.py`:
 | `block.c` | `request->completion` | completion | `UNRANKED` |
 | `block.c` | `reset_lock` | mutex | `LOCK_RANK_BLOCK_RESET` |
 | `block.c` | `watchdog_event` | completion | `UNRANKED` |
+| `deferred_reclaim.c` | `reclaim_lock` | spin | `LOCK_RANK_INTERNAL` |
 | `elf.c` | `elf_workspace.lock` | spin | `LOCK_RANK_ELF_WORKSPACE` |
 | `exec.c` | `exec_workspace.lock` | spin | `LOCK_RANK_EXEC_WORKSPACE` |
 | `fb.c` | `console_lock` | spin | `LOCK_RANK_LEAF` |
@@ -488,7 +489,7 @@ TSC path, which is only valid when `ZEROOS_CPU_FEATURE_INVARIANT_TSC` is set.
 <!-- BEGIN ATOMIC_ORDERS -->
 | Memory order | Sites | Why it is used |
 | --- | --- | --- |
-| `__ATOMIC_ACQUIRE` | 39 | load side of a lock-free publication / lock acquire |
+| `__ATOMIC_ACQUIRE` | 40 | load side of a lock-free publication / lock acquire |
 | `__ATOMIC_ACQUIRE,__ATOMIC_ACQUIRE` | 3 | acquire load with an acquire failure order: the caller re-checks the loaded value before using it |
 | `__ATOMIC_ACQUIRE,__ATOMIC_RELAXED` | 1 | spinlock try-lock compare-exchange: acquire on success, relaxed on the failed probe |
 | `__ATOMIC_ACQ_REL` | 13 | read-modify-write that both observes and publishes |
@@ -496,29 +497,29 @@ TSC path, which is only valid when `ZEROOS_CPU_FEATURE_INVARIANT_TSC` is set.
 | `__ATOMIC_RELAXED` | 26 | statistics counters and spin probing that publish nothing |
 | `__ATOMIC_RELEASE` | 27 | lock-free publication / lock release store |
 
-- `__ATOMIC_ACQUIRE`: `kernel/cpu.c:351` `__atomic_load_n`, `kernel/interrupts.c:247` `__atomic_load_n`, `kernel/scheduler.c:31` `__atomic_load_n`, `kernel/shutdown.c:45` `__atomic_load_n`, `kernel/shutdown.c:53` `__atomic_load_n`, `kernel/shutdown.c:57` `__atomic_load_n`, `kernel/smp.c:55` `__atomic_load_n`, `kernel/smp.c:412` `__atomic_load_n`, `kernel/smp.c:447` `__atomic_load_n`, `kernel/smp.c:479` `__atomic_load_n`, `kernel/smp.c:513` `__atomic_load_n`, `kernel/storage/block.c:1246` `__atomic_load_n`, `kernel/storage/block.c:1262` `__atomic_load_n`, `kernel/storage/pagecache.c:562` `__atomic_load_n`, `kernel/storage/storage.c:352` `__atomic_load_n`, `kernel/sync.c:497` `__atomic_load_n`, `kernel/task.c:310` `__atomic_load_n`, `kernel/task.c:328` `__atomic_load_n`, `kernel/task.c:821` `__atomic_load_n`, `kernel/task.c:823` `__atomic_load_n`, `kernel/task.c:1046` `__atomic_load_n`, `kernel/task.c:1734` `__atomic_load_n`, `kernel/task.c:1964` `__atomic_load_n`, `kernel/task.c:2058` `__atomic_load_n`, `kernel/task.c:2070` `__atomic_load_n`, `kernel/task.c:2095` `__atomic_load_n`, `kernel/task.c:2130` `__atomic_load_n`, `kernel/task.c:2166` `__atomic_load_n`, `kernel/task.c:2183` `__atomic_load_n`, `kernel/task.c:2269` `__atomic_load_n`, `kernel/task.c:2276` `__atomic_load_n`, `kernel/task.c:2303` `__atomic_load_n`, `kernel/tlb.c:81` `__atomic_load_n`, `kernel/tlb.c:152` `__atomic_load_n`, `kernel/tlb.c:175` `__atomic_load_n`, `kernel/tlb.c:179` `__atomic_load_n`, `kernel/vmm.c:24` `__atomic_load_n`, `kernel/vmm.c:29` `__atomic_load_n`, `kernel/vmm.c:866` `__atomic_load_n`
-- `__ATOMIC_ACQUIRE,__ATOMIC_ACQUIRE`: `kernel/task.c:867` `__atomic_load_n`, `kernel/task.c:2046` `__atomic_load_n`, `kernel/user.c:1706` `__atomic_load_n`
+- `__ATOMIC_ACQUIRE`: `kernel/cpu.c:351` `__atomic_load_n`, `kernel/deferred_reclaim.c:38` `__atomic_load_n`, `kernel/interrupts.c:247` `__atomic_load_n`, `kernel/scheduler.c:31` `__atomic_load_n`, `kernel/shutdown.c:46` `__atomic_load_n`, `kernel/shutdown.c:54` `__atomic_load_n`, `kernel/shutdown.c:58` `__atomic_load_n`, `kernel/smp.c:55` `__atomic_load_n`, `kernel/smp.c:412` `__atomic_load_n`, `kernel/smp.c:447` `__atomic_load_n`, `kernel/smp.c:479` `__atomic_load_n`, `kernel/smp.c:513` `__atomic_load_n`, `kernel/storage/block.c:1246` `__atomic_load_n`, `kernel/storage/block.c:1262` `__atomic_load_n`, `kernel/storage/pagecache.c:562` `__atomic_load_n`, `kernel/storage/storage.c:352` `__atomic_load_n`, `kernel/sync.c:497` `__atomic_load_n`, `kernel/task.c:311` `__atomic_load_n`, `kernel/task.c:329` `__atomic_load_n`, `kernel/task.c:822` `__atomic_load_n`, `kernel/task.c:824` `__atomic_load_n`, `kernel/task.c:1047` `__atomic_load_n`, `kernel/task.c:1735` `__atomic_load_n`, `kernel/task.c:1969` `__atomic_load_n`, `kernel/task.c:2063` `__atomic_load_n`, `kernel/task.c:2075` `__atomic_load_n`, `kernel/task.c:2100` `__atomic_load_n`, `kernel/task.c:2135` `__atomic_load_n`, `kernel/task.c:2171` `__atomic_load_n`, `kernel/task.c:2188` `__atomic_load_n`, `kernel/task.c:2274` `__atomic_load_n`, `kernel/task.c:2281` `__atomic_load_n`, `kernel/task.c:2308` `__atomic_load_n`, `kernel/tlb.c:81` `__atomic_load_n`, `kernel/tlb.c:152` `__atomic_load_n`, `kernel/tlb.c:175` `__atomic_load_n`, `kernel/tlb.c:179` `__atomic_load_n`, `kernel/vmm.c:24` `__atomic_load_n`, `kernel/vmm.c:29` `__atomic_load_n`, `kernel/vmm.c:866` `__atomic_load_n`
+- `__ATOMIC_ACQUIRE,__ATOMIC_ACQUIRE`: `kernel/task.c:868` `__atomic_load_n`, `kernel/task.c:2051` `__atomic_load_n`, `kernel/user.c:1706` `__atomic_load_n`
 - `__ATOMIC_ACQUIRE,__ATOMIC_RELAXED`: `kernel/sync.c:363` `__atomic_compare_exchange_n`
-- `__ATOMIC_ACQ_REL`: `kernel/power.c:259` `__atomic_exchange_n`, `kernel/shutdown.c:229` `__atomic_exchange_n`, `kernel/smp.c:200` `__atomic_fetch_add`, `kernel/smp.c:515` `__atomic_fetch_sub`, `kernel/storage/ahci.c:428` `__atomic_fetch_or`, `kernel/storage/ahci.c:429` `__atomic_fetch_or`, `kernel/storage/ahci.c:553` `__atomic_exchange_n`, `kernel/storage/ahci.c:558` `__atomic_exchange_n`, `kernel/storage/block.c:343` `__atomic_fetch_add`, `kernel/storage/block.c:346` `__atomic_fetch_sub`, `kernel/sync.c:505` `__atomic_fetch_add`, `kernel/sync.c:509` `__atomic_fetch_sub`, `kernel/task.c:644` `__atomic_fetch_or`
-- `__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE`: `kernel/kernel.c:915` `__atomic_compare_exchange_n`
-- `__ATOMIC_RELAXED`: `kernel/kernel.c:966` `__atomic_store_n`, `kernel/kernel.c:967` `__atomic_store_n`, `kernel/kernel.c:996` `__atomic_store_n`, `kernel/kernel.c:997` `__atomic_store_n`, `kernel/kernel.c:1001` `__atomic_load_n`, `kernel/kernel.c:1011` `__atomic_load_n`, `kernel/storage/block.c:525` `__atomic_fetch_add`, `kernel/storage/block.c:1205` `__atomic_fetch_add`, `kernel/storage/pagecache.c:297` `__atomic_fetch_add`, `kernel/storage/pagecache.c:564` `__atomic_fetch_add`, `kernel/storage/pagecache.c:573` `__atomic_fetch_add`, `kernel/storage/vfs.c:59` `__atomic_fetch_add`, `kernel/storage/vfs.c:712` `__atomic_fetch_add`, `kernel/storage/vfs.c:776` `__atomic_fetch_add`, `kernel/sync.c:194` `__atomic_fetch_add`, `kernel/sync.c:198` `__atomic_fetch_add`, `kernel/sync.c:205` `__atomic_load_n`, `kernel/sync.c:208` `__atomic_load_n`, `kernel/sync.c:215` `__atomic_load_n`, `kernel/sync.c:219` `__atomic_load_n`, `kernel/sync.c:223` `__atomic_load_n`, `kernel/sync.c:308` `__atomic_add_fetch`, `kernel/sync.c:368` `__atomic_fetch_add`, `kernel/sync.c:382` `__atomic_load_n`, `kernel/sync.c:408` `__atomic_load_n`, `kernel/sync.c:493` `__atomic_store_n`
-- `__ATOMIC_RELEASE`: `kernel/cpu.c:330` `__atomic_store_n`, `kernel/cpu.c:340` `__atomic_store_n`, `kernel/crc.c:21` `__atomic_store_n`, `kernel/interrupts.c:308` `__atomic_store_n`, `kernel/interrupts.c:322` `__atomic_store_n`, `kernel/shutdown.c:49` `__atomic_store_n`, `kernel/shutdown.c:84` `__atomic_store_n`, `kernel/shutdown.c:239` `__atomic_store_n`, `kernel/shutdown.c:251` `__atomic_store_n`, `kernel/shutdown.c:253` `__atomic_store_n`, `kernel/smp.c:51` `__atomic_store_n`, `kernel/storage/storage.c:335` `__atomic_store_n`, `kernel/sync.c:403` `__atomic_store_n`, `kernel/sync.c:501` `__atomic_store_n`, `kernel/task.c:2081` `__atomic_store_n`, `kernel/task.c:2148` `__atomic_store_n`, `kernel/task.c:2149` `__atomic_store_n`, `kernel/task.c:2151` `__atomic_store_n`, `kernel/task.c:2160` `__atomic_store_n`, `kernel/task.c:2264` `__atomic_store_n`, `kernel/tlb.c:73` `__atomic_store_n`, `kernel/tlb.c:76` `__atomic_store_n`, `kernel/tlb.c:84` `__atomic_store_n`, `kernel/tlb.c:92` `__atomic_store_n`, `kernel/tlb.c:187` `__atomic_fetch_or`, `kernel/vmm.c:196` `__atomic_store_n`, `kernel/vmm.c:868` `__atomic_store_n`
+- `__ATOMIC_ACQ_REL`: `kernel/power.c:259` `__atomic_exchange_n`, `kernel/shutdown.c:231` `__atomic_exchange_n`, `kernel/smp.c:200` `__atomic_fetch_add`, `kernel/smp.c:515` `__atomic_fetch_sub`, `kernel/storage/ahci.c:428` `__atomic_fetch_or`, `kernel/storage/ahci.c:429` `__atomic_fetch_or`, `kernel/storage/ahci.c:553` `__atomic_exchange_n`, `kernel/storage/ahci.c:558` `__atomic_exchange_n`, `kernel/storage/block.c:343` `__atomic_fetch_add`, `kernel/storage/block.c:346` `__atomic_fetch_sub`, `kernel/sync.c:505` `__atomic_fetch_add`, `kernel/sync.c:509` `__atomic_fetch_sub`, `kernel/task.c:645` `__atomic_fetch_or`
+- `__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE`: `kernel/kernel.c:916` `__atomic_compare_exchange_n`
+- `__ATOMIC_RELAXED`: `kernel/kernel.c:967` `__atomic_store_n`, `kernel/kernel.c:968` `__atomic_store_n`, `kernel/kernel.c:997` `__atomic_store_n`, `kernel/kernel.c:998` `__atomic_store_n`, `kernel/kernel.c:1002` `__atomic_load_n`, `kernel/kernel.c:1012` `__atomic_load_n`, `kernel/storage/block.c:525` `__atomic_fetch_add`, `kernel/storage/block.c:1205` `__atomic_fetch_add`, `kernel/storage/pagecache.c:297` `__atomic_fetch_add`, `kernel/storage/pagecache.c:564` `__atomic_fetch_add`, `kernel/storage/pagecache.c:573` `__atomic_fetch_add`, `kernel/storage/vfs.c:59` `__atomic_fetch_add`, `kernel/storage/vfs.c:712` `__atomic_fetch_add`, `kernel/storage/vfs.c:776` `__atomic_fetch_add`, `kernel/sync.c:194` `__atomic_fetch_add`, `kernel/sync.c:198` `__atomic_fetch_add`, `kernel/sync.c:205` `__atomic_load_n`, `kernel/sync.c:208` `__atomic_load_n`, `kernel/sync.c:215` `__atomic_load_n`, `kernel/sync.c:219` `__atomic_load_n`, `kernel/sync.c:223` `__atomic_load_n`, `kernel/sync.c:308` `__atomic_add_fetch`, `kernel/sync.c:368` `__atomic_fetch_add`, `kernel/sync.c:382` `__atomic_load_n`, `kernel/sync.c:408` `__atomic_load_n`, `kernel/sync.c:493` `__atomic_store_n`
+- `__ATOMIC_RELEASE`: `kernel/cpu.c:330` `__atomic_store_n`, `kernel/cpu.c:340` `__atomic_store_n`, `kernel/crc.c:21` `__atomic_store_n`, `kernel/interrupts.c:308` `__atomic_store_n`, `kernel/interrupts.c:322` `__atomic_store_n`, `kernel/shutdown.c:50` `__atomic_store_n`, `kernel/shutdown.c:85` `__atomic_store_n`, `kernel/shutdown.c:241` `__atomic_store_n`, `kernel/shutdown.c:253` `__atomic_store_n`, `kernel/shutdown.c:255` `__atomic_store_n`, `kernel/smp.c:51` `__atomic_store_n`, `kernel/storage/storage.c:335` `__atomic_store_n`, `kernel/sync.c:403` `__atomic_store_n`, `kernel/sync.c:501` `__atomic_store_n`, `kernel/task.c:2086` `__atomic_store_n`, `kernel/task.c:2153` `__atomic_store_n`, `kernel/task.c:2154` `__atomic_store_n`, `kernel/task.c:2156` `__atomic_store_n`, `kernel/task.c:2165` `__atomic_store_n`, `kernel/task.c:2269` `__atomic_store_n`, `kernel/tlb.c:73` `__atomic_store_n`, `kernel/tlb.c:76` `__atomic_store_n`, `kernel/tlb.c:84` `__atomic_store_n`, `kernel/tlb.c:92` `__atomic_store_n`, `kernel/tlb.c:187` `__atomic_fetch_or`, `kernel/vmm.c:196` `__atomic_store_n`, `kernel/vmm.c:868` `__atomic_store_n`
 
 Forbidden `__ATOMIC_SEQ_CST` sites: 0
 
 Non-irqsave `spin_lock(&...)` call sites (interrupts already disabled by the caller, or in an IRQ handler):
 
-- `kernel/task.c:878`
-- `kernel/task.c:899`
-- `kernel/task.c:966`
-- `kernel/task.c:999`
-- `kernel/task.c:1492`
-- `kernel/task.c:1538`
-- `kernel/task.c:1638`
-- `kernel/task.c:1701`
-- `kernel/task.c:1760`
-- `kernel/task.c:2193`
-- `kernel/task.c:2224`
+- `kernel/task.c:879`
+- `kernel/task.c:900`
+- `kernel/task.c:967`
+- `kernel/task.c:1000`
+- `kernel/task.c:1493`
+- `kernel/task.c:1539`
+- `kernel/task.c:1639`
+- `kernel/task.c:1702`
+- `kernel/task.c:1761`
+- `kernel/task.c:2198`
+- `kernel/task.c:2229`
 
 Sleep-under-spinlock findings: 0
 Rank inversions: 0

@@ -10,6 +10,7 @@
 #include "tlb.h"
 #include "apic.h"
 #include "vmm.h"
+#include "deferred_reclaim.h"
 
 extern void context_switch_ex(uint64_t *old_sp, const uint64_t *new_sp,
                               struct interrupt_frame *new_frame);
@@ -1890,6 +1891,10 @@ void task_scheduler_tick(void) {
 
     if (task==&tasks[0])
         return;
+
+    /* Section E: a timer tick is this CPU's quiescent state - the tick runs
+     * outside any read-side section, so queued deferred reclaim can proceed. */
+    deferred_reclaim_quiescent(task_cpu_index());
 
     /*
      * Deadlock watchdog (diagnostic builds): a task that has held a
