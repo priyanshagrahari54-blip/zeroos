@@ -46,6 +46,8 @@ int vault_nonce_service_configure(struct block_device *partition,
 int vault_nonce_service_next(uint8_t out[VAULT_SERVICE_NONCE_SIZE]) {
     int rc;
     if (!out) return -ZEROOS_EINVAL;
+    /* Do not leave a previous nonce in the caller's buffer on failure. */
+    for (unsigned i=0;i<VAULT_SERVICE_NONCE_SIZE;++i) out[i]=0;
     if (!service.initialized) return -ZEROOS_ENOSYS;
     kmutex_lock(&service.admin);
     rc=service.ready ? zd_nonce_counter_next(&service.counter,out) : -ZEROOS_ENOSYS;

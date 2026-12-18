@@ -65,6 +65,16 @@ int main(void) {
     }
     assert(zd_nonce_counter_open(&rebooted,&ops,id)==0);
     assert(zd_nonce_counter_next(&rebooted,n)==0 && value(n)==100);
+    /* Invalid reconfiguration invalidates the old provider instead of
+     * accidentally continuing to reserve nonces in the old namespace. */
+    assert(zd_nonce_counter_open(&c,0,id)==-22);
+    memset(n,0x44,sizeof(n));
+    assert(zd_nonce_counter_next(&c,n)==-22);
+    for (unsigned i=0;i<sizeof(n);++i) assert(n[i]==0);
+    assert(zd_nonce_counter_open(&c,&ops,id)==0);
+    assert(zd_nonce_counter_open(&c,&ops,0)==-22);
+    assert(zd_nonce_counter_next(&c,n)==-22);
+    assert(zd_nonce_counter_open(&c,&ops,id)==0);
     /* A failed flush may nevertheless have committed; no nonce is returned,
      * and the next reservation skips that possibly durable counter. */
     memset(n,0x44,sizeof(n)); m.flush_fail=1;
@@ -116,6 +126,22 @@ int main(void) {
     for (unsigned i=0;i<sizeof(n);++i) assert(n[i]==0);
     assert(zd_nonce_counter_open(&c,&ops,id)==-3);
     assert(zd_nonce_counter_provision(&ops,id)==-16);
+    /* Replay of just one older, otherwise valid copy produces a generation
+     * gap and must not permit a counter reservation. This cannot detect a
+     * coordinated replay of both copies. */
+    {
+        uint8_t stale[ZD_JOURNAL_SECTOR_SIZE];
+        memset(m.sectors,0,sizeof(m.sectors));
+        assert(zd_nonce_counter_provision(&ops,id)==0);
+        assert(zd_nonce_counter_open(&c,&ops,id)==0);
+        memcpy(stale,m.sectors[0],sizeof(stale));
+        for (unsigned i=0;i<4;++i) assert(zd_nonce_counter_next(&c,n)==0);
+        memcpy(m.sectors[0],stale,sizeof(stale));
+        memset(n,0x44,sizeof(n));
+        assert(zd_nonce_counter_next(&c,n)==-3);
+        for (unsigned i=0;i<sizeof(n);++i) assert(n[i]==0);
+        assert(zd_nonce_counter_open(&c,&ops,id)==-3);
+    }
     assert(!m.locked);
     assert(pthread_mutex_destroy(&m.mutex)==0);
     puts("vault durable nonce counter tests: PASS");

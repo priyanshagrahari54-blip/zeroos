@@ -41,9 +41,14 @@ int main(void) {
     const uint8_t id[4]={5,6,7,8}; uint8_t nonce[12];
     root.in_use=1; root.sector_size=512;
     part.in_use=1; part.parent=&root; part.sector_size=512; part.sectors=4;
+    memset(nonce,0x44,sizeof(nonce));
     assert(vault_nonce_service_next(nonce)==-ZEROOS_ENOSYS);
+    for (unsigned i=0;i<sizeof(nonce);++i) assert(nonce[i]==0);
     vault_nonce_service_init(); vault_nonce_service_init();
     assert(!vault_nonce_service_ready());
+    memset(nonce,0x44,sizeof(nonce));
+    assert(vault_nonce_service_next(nonce)==-ZEROOS_ENOSYS);
+    for (unsigned i=0;i<sizeof(nonce);++i) assert(nonce[i]==0);
     assert(vault_nonce_service_configure(&part,1,2,id,1)==-3);
     assert(!vault_nonce_service_ready());
     assert(vault_nonce_service_configure(&part,1,2,id,0)==0);

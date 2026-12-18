@@ -59,8 +59,10 @@ int zd_nonce_counter_open(struct zd_nonce_counter *counter,
                           const uint8_t id[4]) {
     uint8_t record[ZD_UPDATE_JOURNAL_SIZE];
     int rc;
-    if (!counter || !ops_valid(ops) || !id) return -22;
+    if (!counter) return -22;
+    /* A failed reconfiguration must not leave an earlier provider usable. */
     counter->ready=0;
+    if (!ops_valid(ops) || !id) return -22;
     rc=acquire(ops); if (rc) return rc;
     rc=zd_journal_sector_load_redundant(&ops->sectors,record);
     if (!rc && !valid_record(record,id)) rc=-3;
@@ -78,9 +80,10 @@ int zd_nonce_counter_next(void *context,uint8_t nonce[ZD_VAULT_NONCE_LEN]) {
     uint8_t record[ZD_UPDATE_JOURNAL_SIZE];
     uint64_t count;
     int rc;
-    if (!counter || !counter->ready || !nonce || !ops_valid(&counter->ops))
-        return -22;
+    if (!nonce) return -22;
     clear_bytes(nonce,ZD_VAULT_NONCE_LEN);
+    if (!counter || !counter->ready || !ops_valid(&counter->ops))
+        return -22;
     rc=acquire(&counter->ops); if (rc) return rc;
     rc=zd_journal_sector_load_redundant(&counter->ops.sectors,record);
     if (!rc && !valid_record(record,counter->namespace_id)) rc=-3;
