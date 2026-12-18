@@ -4,6 +4,7 @@
 #include "thread.h"
 #include "task.h"
 #include "timer.h"
+#include "deadline.h"
 #include "vmm.h"
 #include "exec.h"
 #include "cpu.h"
@@ -492,10 +493,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_error(ZEROOS_EFAULT);
             break;
         }
-        if (timeout) {
-            deadline=timer_ticks()+timeout;
-            if (deadline<timer_ticks())
-                deadline=~0ULL;
+        if (timeout &&
+            zeroos_deadline_init(timer_ticks(),timeout,&deadline)!=0) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
         }
         for (;;) {
             struct process *child=0;
@@ -520,7 +521,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                         result=-ZEROOS_EBUSY;
                         break;
                     }
-                    if (timeout && (long long)(deadline-timer_ticks())<=0) {
+                    if (timeout && zeroos_deadline_expired(timer_ticks(),deadline)) {
                         result=-ZEROOS_ETIMEDOUT;
                         break;
                     }
@@ -568,7 +569,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 }
                 continue;
             }
-            if ((long long)(deadline-timer_ticks())<=0) {
+            if (zeroos_deadline_expired(timer_ticks(),deadline)) {
                 result=-ZEROOS_ETIMEDOUT;
                 break;
             }

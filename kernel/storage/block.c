@@ -1,4 +1,5 @@
 #include "block.h"
+#include "block_validation.h"
 #include "../cpu.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -102,9 +103,9 @@ static int block_pool_create(struct block_device *device) {
 }
 
 int block_register(struct block_device *device) {
-    if (!device || !device->name[0] || !device->sector_size ||
-        (device->sector_size&(device->sector_size-1U)) ||
-        device->sector_size>4096U || device->sectors==0)
+    if (!device || !device->name[0] ||
+        !zeroos_block_sector_size_valid(device->sector_size) ||
+        device->sectors==0)
         return -SE_INVAL;
     if (!device->parent) {
         if (!device->ops || !device->ops->submit || !device->ops->kick)
@@ -867,6 +868,7 @@ void block_submit(struct block_device *device, struct block_request *request) {
             bytes+=request->segments[i].length;
     request->device=root;
     request->status=0;
+    request->sectors=0;
     request->retries=0;
     request->injected=0;
     request->merged_next=0;
@@ -875,21 +877,18 @@ void block_submit(struct block_device *device, struct block_request *request) {
     if (request->op>BLOCK_OP_FLUSH) {
         error=-SE_INVAL;
     } else if (request->op!=BLOCK_OP_FLUSH) {
-        if (bytes==0 || (bytes%root->sector_size)!=0)
+        if (zeroos_block_request_sector_count(bytes,root->sector_size,
+                                                  root->max_sectors,
+                                                  &request->sectors)!=0)
             error=-SE_INVAL;
-        else {
-            request->sectors=(uint32_t)(bytes/root->sector_size);
-            if (request->sectors>root->max_sectors)
-                error=-SE_INVAL;
-            else if (request->lba>device->sectors ||
-                     request->sectors>device->sectors-request->lba)
-                error=-SE_INVAL;
-            else if (request->op==BLOCK_OP_WRITE &&
-                     ((device->flags|root->flags)&BLOCK_DEV_READ_ONLY))
-                error=-SE_ROFS;
-            else
-                request->lba+=device->start_lba;
-        }
+        else if (request->lba>device->sectors ||
+                 request->sectors>device->sectors-request->lba)
+            error=-SE_INVAL;
+        else if (request->op==BLOCK_OP_WRITE &&
+                 ((device->flags|root->flags)&BLOCK_DEV_READ_ONLY))
+            error=-SE_ROFS;
+        else
+            request->lba+=device->start_lba;
     } else {
         request->sectors=0;
     }
