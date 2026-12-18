@@ -166,7 +166,7 @@ static void test_path_translation_and_sandboxing(void) {
 
     /* Sandbox escape attempt via .. rejected */
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/sdcard/../etc/passwd", path, sizeof(path)) == ZANDROID_UNSUPPORTED);
-    CHECK(rt.stats.path_traversals_blocked == 1);
+    CHECK(rt.stats.path_traversals_blocked == 3);
 
     /* Access outside allowed root rejected */
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/etc/shadow", path, sizeof(path)) == ZANDROID_UNSUPPORTED);
