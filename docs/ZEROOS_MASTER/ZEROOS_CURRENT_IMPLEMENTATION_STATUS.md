@@ -1,4 +1,4 @@
-## 2026-12-18 — extended PS/2 scancode index bounds fix (candidate)
+## 2026-12-18 — extended PS/2 scancode index bounds fix (candidate; consolidated CI head)
 
 - Current main remains `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`; latest main Build #2247 (run 49205272746) and Stage 1 #668 (run 49205272659) passed on 2026-12-14. Build job steps confirm native build, reproducible release gate, kernel verification, QEMU boot test, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, production boot smoke, diagnostic retention and release publication all succeeded. No newer main push run was returned by the repository API at this review.
 - Main branch metadata reports `protected=false` and required status checks disabled.
