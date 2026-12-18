@@ -116,6 +116,9 @@ jobs:
       - name: Verify ISO verifier warning classification
         run: python3 tools/test_verify_iso_summary.py
 
+      - name: Verify El Torito boot-image extent bounds
+        run: python3 tools/test_iso_boot_extent.py
+
       - name: Verify kernel formatter integer and width bounds
         run: make kstring-test
 
