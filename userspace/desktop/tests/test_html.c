@@ -19,7 +19,7 @@ static void test_parse_basic_structure(void) {
 
     /* Entities decoded in text, hidden subtree excluded. */
     ZD_CHECK_EQ(doc.stats.entities_decoded, 1u);
-    printf("[html-malformed] case2 before text\\n"); fflush(stdout);\n    zd_html_text(&doc, text, sizeof(text));\n    printf("[html-malformed] case2 after text\\n"); fflush(stdout);
+    zd_html_text(&doc, text, sizeof(text));
     ZD_CHECK(strstr(text, "Hi & bye") != 0);
     ZD_CHECK(strstr(text, "secret") == 0);
     ZD_CHECK(strstr(text, "tail") != 0);
