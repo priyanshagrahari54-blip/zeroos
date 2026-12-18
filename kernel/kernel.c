@@ -1192,6 +1192,9 @@ static void scheduler_probe_monitor(void *argument) {
 #ifdef ZEROOS_TEST_POWER_OFF
     int poweroff_requested=0;
 #endif
+#ifdef ZEROOS_TEST_REBOOT_ACTIVE
+    int reboot_active_requested=0;
+#endif
     uint64_t stress_start=timer_ticks();
 
     /* Keep the certification monitor on the BSP: it owns the control-plane
@@ -1456,6 +1459,33 @@ static void scheduler_probe_monitor(void *argument) {
         }
 #endif
 
+#ifdef ZEROOS_TEST_REBOOT_ACTIVE
+        /* Dedicated reboot-during-active-work gate (section AF): after every
+         * certification milestone and both auxiliary tasks finished, arm one
+         * unit of active I/O, IPC and GPU work, run the ordered shutdown and
+         * verify the report records each class as abandoned, then request a
+         * real platform reset. Booted without -no-shutdown and with
+         * -no-reboot, so QEMU exits on the reset request instead of reboot-
+         * looping: a guest that never issued the reset plan times out. */
+        if (!reboot_active_requested && certification_reported &&
+            userspace_reported && storage_certification_complete() &&
+            session_finished()) {
+            reboot_active_requested=1;
+            serial_write_public("ZEROOS: reboot during active work gate triggered.\n");
+            if (shutdown_reboot_active_gate()!=0) {
+                serial_write_public("ZEROOS PANIC: reboot during active work evidence failed.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                kernel_panic("reboot during active work evidence failed");
+#endif
+            }
+            (void)power_shutdown(ZEROOS_POWER_ACTION_REBOOT);
+            serial_write_public("ZEROOS PANIC: platform reset was refused.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+            kernel_panic("platform reset refused");
+#endif
+        }
+#endif
+
         if (now>=last_report+100) {
             last_report=now;
             serial_write_public("ZEROOS: timer tick 100.\n");
@@ -1556,6 +1586,7 @@ static void scheduler_self_test(void) {
         kernel_panic("access-control core self-test failed");
     if (shutdown_self_test()!=0)
         kernel_panic("shutdown ordering self-test failed");
+    serial_write_public("ZEROOS: shutdown active-work core self-test passed.\n");
     serial_write_public("ZEROOS: access-control core self-test passed.\n");
     if (userspace_system_init()!=0)
         kernel_panic("userspace core initialization failed");

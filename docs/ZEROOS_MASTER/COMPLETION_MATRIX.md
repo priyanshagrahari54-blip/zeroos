@@ -51,8 +51,8 @@ result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
 | Android | SPEC_ONLY | no source in the tree |
 | Package manager | TESTED | source: 2/2; host-tested by desktop-tests |
 | Signed trust | QEMU_CERTIFIED | source: 2/2; linked: verify_core, zeroos_ed25519_, zeroos_verify_; reached from the boot path: zeroos_verify_core_self_test; host-tested by verify-core-test, desktop-tests; boot gate asserts 1 milestone(s) |
-| Security | QEMU_CERTIFIED | source: 9/9; linked: access_session_, sandbox_, shutdown_prepare, zeroos_access_, zeroos_random_, zeroos_verify_; reached from the boot path: access_system_init, random_init; host-tested by crypto-core-test, verify-core-test, access-core-test, access-kernel-policy-test, desktop-tests; boot gate asserts 2 milestone(s) |
-| Recovery | TESTED | source: 1/1; host-tested by desktop-tests |
+| Security | QEMU_CERTIFIED | source: 12/12; linked: access_session_, sandbox_, shutdown_prepare, zeroos_access_, zeroos_random_, zeroos_shutdown_activity_, zeroos_verify_; reached from the boot path: access_system_init, random_init, shutdown_self_test; host-tested by crypto-core-test, verify-core-test, access-core-test, access-kernel-policy-test, shutdown-activity-test, desktop-tests; boot gate asserts 3 milestone(s) |
+| Recovery | QEMU_CERTIFIED | source: 4/4; linked: display_present_admissible, shutdown_prepare, zeroos_shutdown_activity_; host-tested by shutdown-activity-test, desktop-tests; boot gate asserts 1 milestone(s) |
 | Updates | TESTED | source: 2/2; host-tested by desktop-tests |
 | ZERO AI | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Control Center | TESTED | source: 1/1; host-tested by desktop-tests |

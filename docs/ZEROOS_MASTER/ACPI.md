@@ -137,17 +137,31 @@ Callers reach it through `ZEROOS_SYS_POWER` (action 0 = power-off, 1 = reboot,
 2 = capability query; transitions require uid 0). The Ring-3 shell exposes
 `power` (status), `shutdown` and `reboot`.
 
-**QEMU gate.** Every existing boot gate passes `-no-shutdown` and accepts a
-timeout, because the production desktop is long-lived. The ACPI S5 gate is the
-exception: `make iso-poweroff` builds the certification image with
-`ZEROOS_TEST_POWER_OFF`, whose monitor task requests S5 once every milestone
-and both auxiliary tasks finished, and `tools/poweroff_test.sh` boots it
-without `-no-shutdown`. QEMU must exit on its own (status 0); a timeout is a
-failure. The serial log must show the power-core self-test, the S5 trigger,
-the storage quiesce line and the plan-issued line, in that order, with the
-plan-issued line as the final serial output before the SLP_EN write terminates
-the emulator. Physical G560 S5 hardware validation remains a separate gate: the state
-here is QEMU-certified, not hardware-validated.
+**QEMU gate.** Most boot gates pass `-no-shutdown` and accept a timeout,
+because the production desktop is long-lived. Two gates are the exception:
+
+* **S5 power-off.** `make iso-poweroff` builds the certification image with
+  `ZEROOS_TEST_POWER_OFF`, whose monitor task requests S5 once every milestone
+  and both auxiliary tasks finished, and `tools/poweroff_test.sh` boots it
+  without `-no-shutdown`. QEMU must exit on its own (status 0); a timeout is a
+  failure. The serial log must show the power-core self-test, the S5 trigger,
+  the storage quiesce line and the plan-issued line, in that order, with the
+  plan-issued line as the final serial output before the SLP_EN write
+  terminates the emulator.
+* **Reboot during active work (section AF).** `make iso-reboot-active` builds
+  the certification image with `ZEROOS_TEST_REBOOT_ACTIVE`. Once every
+  milestone and both auxiliary tasks finished, the monitor arms one unit of
+  active work in each class (a queued write on a paused ramdisk, an
+  undelivered IPC message, an in-flight scanout present), runs
+  `shutdown_prepare()`, verifies the `io_abandoned`/`ipc_abandoned`/
+  `gpu_abandoned` report, and then requests a real platform reset. QEMU runs
+  with `-no-reboot` (no `-no-shutdown`), so the guest reset ends the emulator
+  with status 0; a timeout means the reset plan was never issued and fails the
+  gate (`tools/reboot_active_test.sh`,
+  `tools/test_reboot_active_gate_fail_closed.py`).
+
+Physical G560 S5 hardware validation remains a separate gate: the state here is
+QEMU-certified, not hardware-validated.
 
 ## Diagnostics and validation
 

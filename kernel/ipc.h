@@ -74,6 +74,10 @@ int ipc_pipe_read_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                           void *data, uint64_t capacity, uint64_t flags,
                           uint64_t *length_out, uint64_t timeout_ticks);
 int ipc_process_revoke(struct process *owner);
+/* Total queued, undelivered messages across every live endpoint (socket
+ * traffic is not IPC). Used by the shutdown drain/revoke accounting and the
+ * reboot-during-active-IPC evidence (section AF). */
+uint32_t ipc_pending_messages(void);
 int ipc_debug_validate(void);
 
 #endif

@@ -416,6 +416,49 @@ int zd_ai_safety_commit(struct zd_ai_safety *s, uint32_t txn_id) {
     return 0;
 }
 
+int zd_ai_safety_shutdown(struct zd_ai_safety *s, uint32_t *abandoned_out) {
+    uint32_t i;
+    uint32_t abandoned = 0;
+    int failed = 0;
+    if (!s)
+        return -ZD_EINVAL;
+    s->emergency_stop = 1;
+    for (i = 0; i < ZD_AI_SAFETY_MAX_TXNS; ++i) {
+        struct zd_ai_txn *txn = &s->txns[i];
+        uint32_t step;
+        if (!txn->active)
+            continue;
+        ++abandoned;
+        txn->aborted = 1;
+        /* Reverse order: the last completed step is undone first. */
+        for (step = txn->step_count; step > 0; --step) {
+            struct zd_ai_step *s_step = &txn->steps[step - 1U];
+            if (s_step->state != ZD_AI_STEP_DONE)
+                continue;
+            if (!s->ops.rollback) {
+                s_step->state = ZD_AI_STEP_ROLLBACK_FAILED;
+                failed = 1;
+                continue;
+            }
+            if (s->ops.rollback(s->ops.context, &s_step->action) != 0) {
+                s_step->state = ZD_AI_STEP_ROLLBACK_FAILED;
+                failed = 1;
+                continue;
+            }
+            s_step->state = ZD_AI_STEP_ROLLED_BACK;
+            ++s->stats.rollbacks;
+        }
+        safety_history_add(s, txn->id, 0, 0, failed ? 0 : 1,
+                           failed ? ZD_AS_ROLLBACK_FAILED : ZD_AS_OK, 0);
+        txn->active = 0;
+    }
+    if (failed)
+        ++s->stats.rollback_failures;
+    if (abandoned_out)
+        *abandoned_out = abandoned;
+    return failed ? -ZD_EPERM : 0;
+}
+
 uint32_t zd_ai_safety_history(const struct zd_ai_safety *s,
                               struct zd_ai_history_entry *out,
                               uint32_t capacity) {

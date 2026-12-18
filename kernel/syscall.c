@@ -868,6 +868,9 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_error(ZEROOS_EINVAL);
             break;
         }
+        /* Section AF: bracket the scanout copy so the shutdown STOP_DISPLAY
+         * phase can report presents a power transition interrupted. */
+        fb_present_enter();
         for (uint32_t row=0; row<height && !failed; ++row) {
             uint32_t done=0;
             while (done<width) {
@@ -888,6 +891,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 done+=count;
             }
         }
+        fb_present_leave();
         if (!failed)
             frame->rax=0;
         break;

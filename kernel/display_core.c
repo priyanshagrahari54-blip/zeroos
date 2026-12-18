@@ -47,3 +47,7 @@ int display_present_request_valid(uint32_t fb_width,uint32_t fb_height,
         return 0;
     return 1;
 }
+
+int display_present_admissible(int scanout_live,int shutdown_stopped) {
+    return scanout_live && !shutdown_stopped;
+}

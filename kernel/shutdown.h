@@ -27,6 +27,12 @@ struct zeroos_shutdown_report {
     uint32_t display_stopped;
     uint32_t sockets_closed;
     uint32_t caps_revoked;
+    /* Section AF: work abandoned when the transition ran during active
+     * I/O, IPC or GPU (scanout) activity. A live AI action is abandoned by
+     * the userspace AI safety core (zd_ai_safety_shutdown). */
+    uint32_t io_abandoned;
+    uint32_t ipc_abandoned;
+    uint32_t gpu_abandoned;
 };
 
 /* Run the ordered service shutdown (idempotent: a second call after a
@@ -42,6 +48,12 @@ const struct zeroos_shutdown_report *shutdown_report(void);
  * on a scratch state machine (no hardware effects) and verify the reporting
  * contract. Returns 0 on success. */
 int shutdown_self_test(void);
+
+#ifdef ZEROOS_TEST_REBOOT_ACTIVE
+/* Guest gate (section AF): arm active I/O, IPC and GPU work, run the ordered
+ * shutdown and verify every class is recorded as abandoned. Test-only. */
+int shutdown_reboot_active_gate(void);
+#endif
 
 /* 1 once shutdown_prepare() has completed all phases for this boot; new work
  * checks this to fail fast instead of starting during shutdown. */

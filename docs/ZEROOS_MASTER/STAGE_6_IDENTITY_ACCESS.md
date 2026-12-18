@@ -127,28 +127,80 @@ keeping the sticky bit).
 
 1. **STOP_NEW_WORK** — set the refusal flag (blocks new session opens).
 2. **DRAIN_WORKERS** — bounded 5-tick wait for every block device to report
-   idle, draining VFS/fsyscall deferred queues.
+   idle (`block_idle() == 0` counts a busy device), draining VFS/fsyscall
+   deferred queues.
 3. **CANCEL_TIMERS** — confirm no periodic work remains armed.
 4. **FLUSH_STORAGE** — page-cache sync, `vfs_sync_clean_all()`, per-device
-   `block_flush` barrier, `nvme_shutdown_all()`.
+   `block_flush` barrier, `nvme_shutdown_all()`. If a device is still busy
+   after the drain window, the phase escalates instead of blocking forever on
+   a synchronous barrier behind an in-flight request.
 5. **CLOSE_NETWORK** — close every live owner's UDP sockets through the
    socket bridge.
-6. **STOP_DISPLAY** — stop presentation.
-7. **REVOKE_CAPS** — revoke IPC and shmem capability tables for every live
-   process.
+6. **STOP_DISPLAY** — record the in-flight scanout presents
+   (`fb_presents_in_flight()`) and stop presentation (`fb_stop_presentation()`;
+   admission goes through `display_present_admissible()` in
+   `kernel/display_core.c`).
+7. **REVOKE_CAPS** — record queued IPC messages (`ipc_pending_messages()`)
+   and revoke IPC and shmem capability tables for every live process.
 8. **POWER_OFF** — the caller's ACPI S5/reset plan.
 
 A phase reports OK / AGAIN / FAIL; attempts are counted per phase (reset on
 OK), and after `max_attempts` (3) the core records the phase as forced,
 increments `escalations`, and the remaining mandatory phases still run.
 `power_shutdown()` invokes `shutdown_prepare()` before issuing the power
-plan; the boot path also runs a synthetic ordering self-test
-(`shutdown_self_test`) that never touches hardware.
+plan, which emits one consolidated line:
+
+    ZEROOS: shutdown active-work quiesced: phases=8 escalations=N io_abandoned=N ipc_abandoned=N gpu_abandoned=N caps_revoked=N.
+
+### 7.1 Reboot during active work (section AF)
+
+`kernel/shutdown_core.{h,c}` is the pure active-work model: four classes
+(I/O, IPC, AI, GPU) each owned by a fixed phase, new work refused once the
+transition starts (internal flush I/O still admitted), a class retired at its
+phase, and `phase_run()` returning the summed abandoned count. Its
+deterministic self-test runs at boot and the milestone
+`ZEROOS: shutdown active-work core self-test passed.` is a boot gate.
+
+The live path grounds each class:
+
+* **I/O** — `shutdown_flush_storage()` escalates on a busy device and records
+  `io_abandoned`.
+* **IPC** — `shutdown_revoke_caps()` records `ipc_abandoned` from
+  `ipc_pending_messages()` before dropping handles.
+* **GPU** — `DISPLAY_PRESENT` brackets its pixel copies with
+  `fb_present_enter()`/`fb_present_leave()`; `STOP_DISPLAY` records
+  `gpu_abandoned` and refuses further presents.
+* **AI** — there is no kernel-side AI-action subsystem; the live transaction
+  lives in the Ring-3 AI safety core. `zd_ai_safety_shutdown()` (in
+  `userspace/desktop/src/ai_safety.c`) latches the emergency stop, retires the
+  active transaction and rolls back its completed steps in reverse order
+  (returning `-ZD_EPERM` when rollback fails). The Ring-3 session self-test
+  calls it on a live transaction before reporting its milestone.
+
+The guest gate for the whole scenario is `ZEROOS_TEST_REBOOT_ACTIVE`
+(`make iso-reboot-active` + `tools/reboot_active_test.sh`): after every
+certification milestone the kernel monitor arms one active I/O request on a
+paused ramdisk, one undelivered IPC message and one in-flight scanout present,
+runs `shutdown_prepare()`, verifies the abandoned-work report, and requests a
+real platform reset inside a `-no-reboot` QEMU. QEMU exiting by itself is the
+pass condition; a timeout (the reset plan was never issued) fails the gate.
 
 ## 8. Evidence
 
 * `tests/access_core_test.c` — 154 checks (built by `make access-core-test`,
   part of `hardware-core-test`).
+* `tests/shutdown_activity_test.c` — 130 checks (`make shutdown-activity-test`,
+  in `make check:` and CI): all four active-work classes, the fixed phase per
+  class, internal-versus-external admission after refusal, out-of-order
+  phases retiring nothing, summed abandoned counts for REVOKE_CAPS (IPC + AI),
+  fail-closed edges, and the core self-test.
+* `tests/display_core_test.c` asserts `display_present_admissible()` refuses a
+  scanout present once presentation is stopped.
+* `userspace/desktop/tests/test_ai_safety.c` `test_shutdown_during_active_action`
+  and the Ring-3 session self-test cover `zd_ai_safety_shutdown()`.
+* `tools/test_reboot_active_gate_fail_closed.py` pins the reboot-during-active
+  work gate (timeout fails, zero abandoned work fails, evidence must be
+  ordered, the reset plan must be the final serial line).
 * `tests/access_kernel_policy_test.c` — 9 checks: compiles `kernel/access.c`
   against minimal stubs and runs `access_system_init()` (the exact boot-path
   entry point that fails closed and panics the kernel), so the policy
@@ -159,6 +211,7 @@ plan; the boot path also runs a synthetic ordering self-test
   `access_debug_validate()`: cross-identity grant policy, session binding,
   gating, lock/unlock/logout, forged handles, release-on-teardown.
 * Boot milestones (`tools/boot_milestones.txt`):
+  `ZEROOS: shutdown active-work core self-test passed.`,
   `ZEROOS: access-control core self-test passed.` and
   `ZEROOS: session identity and capability gating passed.`
 * `tools/stage6_security_update_recovery_cert.sh` asserts the markers,

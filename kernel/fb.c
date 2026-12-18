@@ -1,4 +1,5 @@
 #include "fb.h"
+#include "display_core.h"
 #include "memory.h"
 #include "vmm.h"
 #include "sync.h"
@@ -55,6 +56,8 @@ struct mb2_info_tag_framebuffer {
 static struct zeroos_display_info display_state;
 static uint64_t fb_kernel_virtual;
 static struct spinlock present_lock;
+static volatile uint32_t present_stopped;
+static volatile uint32_t presents_in_flight;
 
 static void fb_write_u64(uint64_t value) {
     char buffer[21];
@@ -394,8 +397,37 @@ const struct zeroos_display_info *fb_display_info(void) {
 /* ---- Pixel-mapping primitives (DISPLAY_PRESENT scanout path) ---- */
 
 int fb_present_active(void) {
-    return (display_state.flags & ZEROOS_DISPLAY_FLAG_PRESENT) &&
-           fb_kernel_virtual!=0;
+    int live=(display_state.flags & ZEROOS_DISPLAY_FLAG_PRESENT) &&
+             fb_kernel_virtual!=0;
+    return display_present_admissible(
+        live,__atomic_load_n(&present_stopped,__ATOMIC_ACQUIRE) != 0);
+}
+
+/* STOP_DISPLAY phase (section AF): after this point no scanout write can be
+ * accepted, so a reboot during an active compositor present cannot race the
+ * power cut. Idempotent; the console mirror also stops. */
+void fb_stop_presentation(void) {
+    __atomic_store_n(&present_stopped,1U,__ATOMIC_RELEASE);
+}
+
+/* In-flight scanout present accounting (section AF): a DISPLAY_PRESENT call
+ * brackets its pixel copies with enter/leave, so the STOP_DISPLAY phase can
+ * report exactly how many presents a power transition interrupted instead of
+ * guessing from the mere presence of a scanout. */
+void fb_present_enter(void) {
+    __atomic_fetch_add(&presents_in_flight,1U,__ATOMIC_ACQ_REL);
+}
+
+void fb_present_leave(void) {
+    __atomic_sub_fetch(&presents_in_flight,1U,__ATOMIC_ACQ_REL);
+}
+
+uint32_t fb_presents_in_flight(void) {
+    return __atomic_load_n(&presents_in_flight,__ATOMIC_ACQUIRE);
+}
+
+int fb_presentation_stopped(void) {
+    return __atomic_load_n(&present_stopped,__ATOMIC_ACQUIRE) != 0;
 }
 
 static uint32_t fb_bytes_per_pixel(void) {

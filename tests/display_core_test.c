@@ -37,5 +37,13 @@ int main(void) {
     assert(!display_present_request_valid(1024,768,32,3,0,0,4,4,(1U<<21)));
     /* A full-scanout present with exact pitch must remain valid. */
     assert(display_present_request_valid(1024,768,32,3,0,0,1024,768,4096));
+
+    /* Section AF: once the shutdown STOP_DISPLAY phase stops presentation,
+     * every scanout present is refused (reboot during an active GPU present
+     * cannot race the power cut). */
+    assert(display_present_admissible(1,0));
+    assert(!display_present_admissible(0,0));
+    assert(!display_present_admissible(1,1));
+    assert(!display_present_admissible(0,1));
     return 0;
 }

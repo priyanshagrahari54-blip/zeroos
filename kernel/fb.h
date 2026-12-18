@@ -52,6 +52,16 @@ const struct zeroos_display_info *fb_display_info(void);
 
 int fb_present_active(void);
 
+/* Section AF (reboot during active GPU/scanout work): the STOP_DISPLAY phase
+ * calls this so no present can still be writing scanout memory while the
+ * power plan is issued. Once stopped, every present fails closed. */
+void fb_stop_presentation(void);
+int fb_presentation_stopped(void);
+/* In-flight scanout present accounting (section AF evidence). */
+void fb_present_enter(void);
+void fb_present_leave(void);
+uint32_t fb_presents_in_flight(void);
+
 /* On-screen console mirror: draws serial text into the live framebuffer so a
  * machine without a serial cable can still read the boot/session log. No-op
  * until fb_init has acquired a scanout. */

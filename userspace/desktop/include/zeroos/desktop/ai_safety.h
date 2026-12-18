@@ -226,6 +226,15 @@ int zd_ai_safety_rollback(struct zd_ai_safety *s, uint32_t txn_id);
 /* Commit a transaction that completed cleanly (no rollback applied). */
 int zd_ai_safety_commit(struct zd_ai_safety *s, uint32_t txn_id);
 
+/* Machine shutdown / reboot while an AI action is active (section AF): set
+ * the emergency stop and retire every active transaction, rolling back each
+ * completed step in reverse order. The number of transactions abandoned is
+ * returned through *abandoned_out when non-NULL; returns 0 when every
+ * abandoned step rolled back and -ZD_EPERM when any rollback failed (the
+ * transactions are still retired). After this call every plan/execute is
+ * refused with ZD_AS_DENIED_EMERGENCY_STOP until an explicit user reset. */
+int zd_ai_safety_shutdown(struct zd_ai_safety *s, uint32_t *abandoned_out);
+
 /* Action provenance/history: last `count` entries, newest last. Returns the
  * number copied (bounded by capacity). */
 uint32_t zd_ai_safety_history(const struct zd_ai_safety *s,

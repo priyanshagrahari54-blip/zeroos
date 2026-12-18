@@ -95,6 +95,16 @@ confirmation, rollback, commit and allowlist APIs.
   `test_untrusted_content`, `test_tool_allowlist`, `test_domain_allowlist`,
   `test_limits_and_emergency_stop`, `test_confused_deputy_and_escalation`,
   `test_broker_integration`.
+* Shutdown during an active action (gap closure AF):
+  `zd_ai_safety_shutdown(struct zd_ai_safety *s, uint32_t *abandoned_out)`
+  latches the emergency stop, retires every active transaction and rolls back
+  its `ZD_AI_STEP_DONE` steps in reverse order through `ops.rollback` (marking
+  `ZD_AI_STEP_ROLLBACK_FAILED` and returning `-ZD_EPERM` when the hook is
+  missing or fails; the transactions are still retired), and reports the
+  abandoned transaction count. Covered by `test_shutdown_during_active_action`
+  in `userspace/desktop/tests/test_ai_safety.c` and by the Ring-3 session
+  self-test, which shuts down a live transaction and then asserts a later
+  execute returns `ZD_AS_DENIED_EMERGENCY_STOP`.
 * Boot gate: the Ring-3 session (`userspace/session/session.c`, linked with
   `ai_safety.c` into `session_probe.elf`) exercises the freestanding core
   before reporting the boot milestone

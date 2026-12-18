@@ -798,6 +798,60 @@ static void test_broker_integration(void) {
     }
 }
 
+/* --- machine shutdown / reboot while an AI action is active (section AF) -- */
+
+static void test_shutdown_during_active_action(void) {
+    struct zd_ai_safety_ops ops = {ops_execute, ops_rollback, 0};
+    struct zd_ai_safety s;
+    struct zd_ai_action steps[2];
+    uint32_t txn = 0, txn2 = 0, abandoned = 0;
+
+    log_reset();
+    zd_ai_safety_init(&s, &ops, ZD_AI_GRANT_ACTION_ALL);
+    allow_tools(&s, "w", "r", 0, 0);
+    steps[0] = make_action("w", ZD_AI_GRANT_ACTION_FILE_WRITE, 0);
+    steps[1] = make_action("r", ZD_AI_GRANT_ACTION_FILE_READ, 0);
+    ZD_CHECK_OK(zd_ai_safety_plan(&s, steps, 2, 0, &txn));
+    ZD_CHECK_EQ(zd_ai_safety_execute(&s, txn, 0, 1), ZD_AS_OK);
+    ZD_CHECK_EQ(zd_ai_safety_execute(&s, txn, 1, 2), ZD_AS_OK);
+    /* A second live transaction with no completed step yet. */
+    ZD_CHECK_OK(zd_ai_safety_plan(&s, steps, 1, 0, &txn2));
+
+    /* Reboot while both transactions are active: emergency stop latched,
+     * completed steps rolled back in reverse order, both retired. */
+    ZD_CHECK_OK(zd_ai_safety_shutdown(&s, &abandoned));
+    ZD_CHECK_EQ(abandoned, 2u);
+    ZD_CHECK_EQ(s.emergency_stop, 1);
+    ZD_CHECK_EQ(rollback_count, 2u);
+    ZD_CHECK_EQ(rollback_log[0], 'r');
+    ZD_CHECK_EQ(rollback_log[1], 'w');
+    ZD_CHECK_EQ(s.stats.rollbacks, 2u);
+    /* Nothing can be planned or executed after the shutdown. */
+    ZD_CHECK_EQ(zd_ai_safety_plan(&s, steps, 1, 0, &txn), -ZD_EPERM);
+    ZD_CHECK_EQ(zd_ai_safety_execute(&s, txn2, 0, 3),
+                ZD_AS_DENIED_EMERGENCY_STOP);
+    ZD_CHECK_EQ(zd_ai_safety_shutdown(&s, &abandoned), 0);
+    ZD_CHECK_EQ(abandoned, 0u);
+    ZD_CHECK_EQ(zd_ai_safety_shutdown(0, &abandoned), -ZD_EINVAL);
+
+    /* A missing rollback hook during shutdown fails closed (-ZD_EPERM) but
+     * still retires the transaction. */
+    {
+        struct zd_ai_safety_ops no_rollback = {ops_execute, 0, 0};
+        struct zd_ai_safety s2;
+        uint32_t t2 = 0, ab2 = 0;
+        zd_ai_safety_init(&s2, &no_rollback, ZD_AI_GRANT_ACTION_ALL);
+        allow_tools(&s2, "w", 0, 0, 0);
+        ZD_CHECK_OK(zd_ai_safety_plan(&s2, steps, 1, 0, &t2));
+        ZD_CHECK_EQ(zd_ai_safety_execute(&s2, t2, 0, 1), ZD_AS_OK);
+        ZD_CHECK_EQ(zd_ai_safety_shutdown(&s2, &ab2), -ZD_EPERM);
+        ZD_CHECK_EQ(ab2, 1u);
+        ZD_CHECK_EQ(s2.stats.rollback_failures, 1u);
+        ZD_CHECK_EQ(zd_ai_safety_execute(&s2, t2, 0, 2),
+                    ZD_AS_DENIED_EMERGENCY_STOP);
+    }
+}
+
 void zd_test_ai_safety_suite(void) {
     printf("  suite: ai safety\n");
     ZD_RUN(test_immutable_capabilities);
@@ -813,4 +867,5 @@ void zd_test_ai_safety_suite(void) {
     ZD_RUN(test_limits_and_emergency_stop);
     ZD_RUN(test_confused_deputy_and_escalation);
     ZD_RUN(test_broker_integration);
+    ZD_RUN(test_shutdown_during_active_action);
 }

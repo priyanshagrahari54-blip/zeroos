@@ -128,6 +128,9 @@ jobs:
       - name: Verify ACPI S5 power-off gate fails closed
         run: python3 tools/test_poweroff_gate_fail_closed.py
 
+      - name: Verify reboot-during-active-work gate fails closed
+        run: python3 tools/test_reboot_active_gate_fail_closed.py
+
       - name: Verify entropy readiness and starvation evidence
         run: python3 tools/test_entropy_gate.py
 
@@ -483,6 +486,21 @@ jobs:
           bash tools/poweroff_test.sh --build-dir build-poweroff --timeout 60
           grep -q "ZEROOS: ACPI S5 certification shutdown triggered." build-poweroff/serial.log
           grep -q "ZEROOS: ACPI S5 power-off plan issued." build-poweroff/serial.log
+
+      - name: Reboot during active work certification (guest-initiated reset)
+        run: |
+          # Arms active I/O, IPC and GPU work, runs the ordered shutdown and
+          # requests a real platform reset. QEMU runs with -no-reboot, so the
+          # guest reset terminates the emulator; a timeout means the reset
+          # plan was never issued and fails the gate.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-reboot-active/serial.log' ERR
+          make iso-reboot-active
+          bash tools/reboot_active_test.sh --build-dir build-reboot-active --timeout 60
+          grep -q "ZEROOS: reboot during active work gate triggered." build-reboot-active/serial.log
+          grep -q "ZEROOS: shutdown active-work quiesced: phases=8" build-reboot-active/serial.log
+          grep -q "ZEROOS: reboot during active work evidence verified:" build-reboot-active/serial.log
+          grep -q "ZEROOS: platform reset requested (" build-reboot-active/serial.log
 
       - name: Build production release image
         run: |

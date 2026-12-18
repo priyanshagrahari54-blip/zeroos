@@ -61,6 +61,25 @@ static uint64_t slen(const char *s) {
     return n;
 }
 
+static uint32_t shutdown_exec_count;
+static uint32_t shutdown_rollback_count;
+
+static int session_ai_shutdown_execute(void *context,
+                                       const struct zd_ai_action *action) {
+    (void)context;
+    (void)action;
+    shutdown_exec_count++;
+    return 0;
+}
+
+static int session_ai_shutdown_rollback(void *context,
+                                        const struct zd_ai_action *action) {
+    (void)context;
+    (void)action;
+    shutdown_rollback_count++;
+    return 0;
+}
+
 static void say(const char *s) {
     (void)zeroos_write(1, s, slen(s));
 }
@@ -741,6 +760,35 @@ int session_main(void) {
         n = zd_ai_safety_history(&safety, hist, 4);
         if (n == 0 || hist[n - 1].txn_id != txn)
             return fail("ai safety history", 0);
+        /* Machine shutdown while an AI action is active (gap closure AF):
+         * the completed step is rolled back in reverse order, the transaction
+         * is retired, and the emergency stop latches so nothing new plans or
+         * executes until an explicit user reset. */
+        {
+            struct zd_ai_safety sd;
+            struct zd_ai_safety_ops ops;
+            uint32_t abandoned = 0;
+            zd_memset(&ops, 0, sizeof(ops));
+            ops.execute = session_ai_shutdown_execute;
+            ops.rollback = session_ai_shutdown_rollback;
+            shutdown_exec_count = 0;
+            shutdown_rollback_count = 0;
+            zd_ai_safety_init(&sd, &ops, ZD_AI_GRANT_ACTION_ALL);
+            if (zd_ai_safety_allow_tool(&sd, "write") != 0)
+                return fail("ai shutdown allow tool", 0);
+            if (zd_ai_safety_plan(&sd, &action, 1, 0, &txn) != 0 || txn == 0)
+                return fail("ai shutdown plan", 0);
+            if (zd_ai_safety_execute(&sd, txn, 0, 1) != ZD_AS_OK)
+                return fail("ai shutdown execute", 0);
+            if (zd_ai_safety_shutdown(&sd, &abandoned) != 0 || abandoned != 1U)
+                return fail("ai shutdown abandon", (int64_t)abandoned);
+            if (shutdown_rollback_count != 1U || shutdown_exec_count != 1U)
+                return fail("ai shutdown rollback",
+                            (int64_t)shutdown_rollback_count);
+            if (zd_ai_safety_execute(&sd, txn, 0, 2) !=
+                ZD_AS_DENIED_EMERGENCY_STOP)
+                return fail("ai shutdown emergency latched", 0);
+        }
         say("ZEROOS: session ai safety policy passed.");
     }
 

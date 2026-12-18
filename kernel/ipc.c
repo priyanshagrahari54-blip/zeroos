@@ -834,6 +834,16 @@ int ipc_process_revoke(struct process *owner) {
     return (int)revoked;
 }
 
+uint32_t ipc_pending_messages(void) {
+    uint64_t flags=spin_lock_irqsave(&ipc_lock);
+    uint32_t total=0;
+    for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i)
+        if (endpoints[i].used)
+            total+=endpoints[i].count;
+    spin_unlock_irqrestore(&ipc_lock,flags);
+    return total;
+}
+
 int ipc_debug_validate(void) {
     uint64_t flags=spin_lock_irqsave(&ipc_lock);
     for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i) {
