@@ -47,6 +47,9 @@ jobs:
       - name: Verify scheduler affinity hot-offline race
         run: python3 tools/test_task_affinity_offline_race.py
 
+      - name: Verify TLB shootdown releases the IRQ-off lock before waiting
+        run: python3 tools/test_tlb_shootdown_wait_contract.py
+
       - name: Verify Stage 1 scheduler certification contract
         run: python3 tools/test_stage1_scheduler_cert_contract.py
 
