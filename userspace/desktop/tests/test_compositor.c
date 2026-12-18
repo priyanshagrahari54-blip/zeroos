@@ -264,47 +264,64 @@ static void test_occlusion_culling(void) {
 
 static void test_crash_drops_buffers_and_damage(void) {
     struct zd_bitmap target;
+    printf("[compositor-crash] before setup\n"); fflush(stdout);
     setup();
+    printf("[compositor-crash] after setup\n"); fflush(stdout);
     target.pixels = framebuffer;
     target.width = FB_WIDTH;
     target.height = FB_HEIGHT;
     target.stride_px = FB_WIDTH;
 
+    printf("[compositor-crash] before damage\n"); fflush(stdout);
     ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    printf("[compositor-crash] after damage\n"); fflush(stdout);
     zd_compositor_drop_client(&compositor, client_id);
-    /* Pending damage from the dead client is dropped; scene resyncs. */
+    printf("[compositor-crash] after drop client\n"); fflush(stdout);
     ZD_CHECK_EQ(zd_wm_client_crashed(&wm, client_id), 1U);
+    printf("[compositor-crash] after wm crash\n"); fflush(stdout);
     ZD_CHECK_EQ(wm.window_count, 0U);
     zd_compositor_sync_scene(&compositor);
+    printf("[compositor-crash] after scene sync\n"); fflush(stdout);
     ZD_CHECK_EQ(compositor.node_count, 0U);
     ZD_CHECK_EQ(zd_compositor_present(&compositor, target, 0), 0);
+    printf("[compositor-crash] after present\n"); fflush(stdout);
     ZD_CHECK_EQ(compositor.stats.frames_presented, 0U);
+    printf("[compositor-crash] complete\n"); fflush(stdout);
 }
 
 static void test_cache_budget_and_eviction(void) {
     struct zd_bitmap target;
+    printf("[compositor-cache] before setup\n"); fflush(stdout);
     setup();
+    printf("[compositor-cache] after setup\n"); fflush(stdout);
     target.pixels = framebuffer;
     target.width = FB_WIDTH;
     target.height = FB_HEIGHT;
     target.stride_px = FB_WIDTH;
 
-    /* Budget smaller than one frame of the 64x64 source (16KB). */
+    printf("[compositor-cache] set tiny budget\n"); fflush(stdout);
     zd_compositor_set_cache_budget(&compositor, 4096);
+    printf("[compositor-cache] before first damage\n"); fflush(stdout);
     ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    printf("[compositor-cache] before first present\n"); fflush(stdout);
     ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
-    /* Entry could not be retained: cache bytes never exceed budget. */
+    printf("[compositor-cache] after first present\n"); fflush(stdout);
     ZD_CHECK(compositor.cache_bytes <= compositor.cache_budget_bytes);
     ZD_CHECK(compositor.stats.cache_misses >= 1U);
 
+    printf("[compositor-cache] set large budget\n"); fflush(stdout);
     zd_compositor_set_cache_budget(&compositor, 1024ULL * 1024ULL);
     ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    printf("[compositor-cache] before second present\n"); fflush(stdout);
     ZD_CHECK(zd_compositor_present(&compositor, target, 16666666ULL) > 0);
+    printf("[compositor-cache] after second present\n"); fflush(stdout);
     ZD_CHECK(compositor.cache_bytes <= compositor.cache_budget_bytes);
-    /* Same owner+key re-presented under budget: LRU hit, no re-insert. */
     ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    printf("[compositor-cache] before third present\n"); fflush(stdout);
     ZD_CHECK(zd_compositor_present(&compositor, target, 33333332ULL) > 0);
+    printf("[compositor-cache] after third present\n"); fflush(stdout);
     ZD_CHECK(compositor.stats.cache_hits >= 1U);
+    printf("[compositor-cache] complete\n"); fflush(stdout);
 }
 
 static void test_damage_storm_stress(void) {
