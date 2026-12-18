@@ -43,26 +43,18 @@ static void test_malformed_recovery(void) {
     char text[64];
 
     /* Implied closes: <b><i></b> closes i too, recorded not fatal. */
-    printf("[html-malformed] case1 before parse\n"); fflush(stdout);
     ZD_CHECK_EQ(zd_html_parse(&doc, "<b><i>x</b>", 11), 0);
-    printf("[html-malformed] case1 after parse\n"); fflush(stdout);
     ZD_CHECK_EQ(doc.stats.malformed, 1u);
     ZD_CHECK_EQ(doc.stats.unclosed_at_eof, 0u);
 
     /* Stray close tag and unterminated comment recover. */
-    printf("[html-malformed] case2 before parse\n"); fflush(stdout);
     ZD_CHECK_EQ(zd_html_parse(&doc, "</p>text<!-- never ends", 23), 0);
-    printf("[html-malformed] case2 after parse\n"); fflush(stdout);
     ZD_CHECK_EQ(doc.stats.malformed, 2u); /* stray + comment */
-    printf("[html-malformed] case2 before text extraction\n"); fflush(stdout);
     zd_html_text(&doc, text, sizeof(text));
-    printf("[html-malformed] case2 after text extraction\n"); fflush(stdout);
     ZD_CHECK(strstr(text, "text") != 0);
 
     /* Literal '<' in text stays text. */
-    printf("[html-malformed] case3 before parse\n"); fflush(stdout);
     ZD_CHECK_EQ(zd_html_parse(&doc, "1 < 2", 5), 0);
-    printf("[html-malformed] case3 after parse\n"); fflush(stdout);
     ZD_CHECK_EQ(doc.stats.malformed, 0u);
     zd_html_text(&doc, text, sizeof(text));
     ZD_CHECK(strcmp(text, "1 < 2") == 0);
@@ -70,10 +62,8 @@ static void test_malformed_recovery(void) {
     /* Unterminated quoted attribute recovers with a count. */
     {
         static const char *attr_html = "<div class=\"oops>hi</div>";
-        printf("[html-malformed] case4 before parse\n"); fflush(stdout);
         ZD_CHECK_EQ(zd_html_parse(&doc, attr_html,
                                   (uint32_t)strlen(attr_html)), 0);
-        printf("[html-malformed] case4 after parse\n"); fflush(stdout);
         ZD_CHECK(doc.stats.malformed >= 1u);
     }
 }

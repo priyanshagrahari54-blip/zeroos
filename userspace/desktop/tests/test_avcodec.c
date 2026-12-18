@@ -15,12 +15,18 @@ static void put_u16(uint8_t *p, uint16_t v) {
 }
 
 /* Build a minimal RIFF/WAVE: fmt (16-byte PCM) + data. */
-static uint32_t build_wav(uint8_t *b, uint16_t format, uint16_t channels,
+static uint32_t build_wav(uint8_t *b, uint32_t capacity,
+                          uint16_t format, uint16_t channels,
                           uint32_t rate, uint16_t bits, uint32_t data_bytes,
                           int data_before_fmt) {
     uint32_t fmt_size = 16;
     uint32_t pos = 12;
-    uint32_t body = 4 + (8 + fmt_size) + (8 + data_bytes);
+    uint32_t body;
+
+    /* RIFF header + fmt header/body + data header + payload. */
+    if (!b || 44ULL + (uint64_t)data_bytes > capacity)
+        return 0;
+    body = 4 + (8 + fmt_size) + (8 + data_bytes);
 
     memcpy(b, "RIFF", 4);
     put_u32(b + 4, body);
@@ -50,12 +56,18 @@ static uint32_t build_wav(uint8_t *b, uint16_t format, uint16_t channels,
 }
 
 static void test_wav_parse(void) {
-    static uint8_t buf[4096];
+    static uint8_t buf[8192];
+    static uint8_t too_small[43];
     struct zd_wav_fmt fmt;
     uint32_t n;
 
+    /* Reject a destination that cannot hold both RIFF headers and payload. */
+    ZD_CHECK_EQ(build_wav(too_small, sizeof(too_small),
+                          ZD_WAV_FORMAT_PCM, 2, 44100, 16, 64, 0), 0u);
+
     /* Valid PCM16 stereo. */
-    n = build_wav(buf, ZD_WAV_FORMAT_PCM, 2, 44100, 16, 4096, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_PCM, 2, 44100, 16, 4096, 0);
+    ZD_CHECK_EQ(n, 4140u);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), 0);
     ZD_CHECK_EQ(fmt.format, ZD_WAV_FORMAT_PCM);
     ZD_CHECK_EQ(fmt.channels, 2);
@@ -65,34 +77,34 @@ static void test_wav_parse(void) {
     ZD_CHECK_EQ(fmt.frame_count, 1024u);
 
     /* data before fmt: malformed. */
-    n = build_wav(buf, ZD_WAV_FORMAT_PCM, 2, 44100, 16, 64, 1);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_PCM, 2, 44100, 16, 64, 1);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), -22);
 
     /* Truncated chunk (data size past the buffer). */
-    n = build_wav(buf, ZD_WAV_FORMAT_PCM, 2, 44100, 16, 64, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_PCM, 2, 44100, 16, 64, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, 30, &fmt), -22);
 
     /* Unsupported codec never reaches a decoder. */
-    n = build_wav(buf, 0x55, 2, 44100, 16, 64, 0);
+    n = build_wav(buf, sizeof(buf), 0x55, 2, 44100, 16, 64, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), -75);
 
     /* Out-of-range parameters rejected. */
-    n = build_wav(buf, ZD_WAV_FORMAT_PCM, 2, 400, 16, 64, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_PCM, 2, 400, 16, 64, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), -75);
-    n = build_wav(buf, ZD_WAV_FORMAT_PCM, 2, 44100, 8, 64, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_PCM, 2, 44100, 8, 64, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), -75);
 
     /* Odd payload: partial final frame. */
-    n = build_wav(buf, ZD_WAV_FORMAT_PCM, 2, 44100, 16, 65, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_PCM, 2, 44100, 16, 65, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), -22);
 
     /* Valid IMA-ADPCM mono header. */
-    n = build_wav(buf, ZD_WAV_FORMAT_IMA_ADPCM, 1, 8000, 4, 64, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_IMA_ADPCM, 1, 8000, 4, 64, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), 0);
     ZD_CHECK_EQ(fmt.format, ZD_WAV_FORMAT_IMA_ADPCM);
 
     /* IMA with channels > 1 unsupported in this build. */
-    n = build_wav(buf, ZD_WAV_FORMAT_IMA_ADPCM, 2, 8000, 4, 64, 0);
+    n = build_wav(buf, sizeof(buf), ZD_WAV_FORMAT_IMA_ADPCM, 2, 8000, 4, 64, 0);
     ZD_CHECK_EQ(zd_wav_parse(buf, n, &fmt), -75);
 
     ZD_CHECK_EQ(zd_wav_parse(0, 64, &fmt), -22);
