@@ -92,6 +92,43 @@ static void waveform(struct zd_bitmap *bm, int32_t x, int32_t y,
     }
 }
 
+
+/* ---- rich lighting kit (photo-grade depth) ---- */
+static void bloom(struct zd_bitmap *bm, int32_t x, int32_t y, int32_t r,
+                  uint32_t color, uint8_t alpha) {
+    zd_draw_blend_circle(bm, x, y, r, color, (uint8_t)(alpha / 3));
+    zd_draw_blend_circle(bm, x, y, r * 2 / 3, color, (uint8_t)(alpha / 2));
+    zd_draw_blend_circle(bm, x, y, r / 2, color, alpha);
+}
+
+static void card_glow(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
+                      uint32_t color) {
+    zd_draw_blend_round_rect(bm, (struct zd_rect){ r.x - 10, r.y + 12,
+        r.w + 20, r.h }, rad + 10, color, 22);
+    zd_draw_blend_round_rect(bm, (struct zd_rect){ r.x - 5, r.y + 7,
+        r.w + 10, r.h }, rad + 5, color, 34);
+    zd_draw_soft_shadow(bm, r, rad, 7, 42);
+}
+
+static void glass_deep(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
+                       uint32_t base, int light) {
+    zd_draw_gradient_round_rect(bm, r, rad,
+        zd_color_lerp(base, 0xFFFFFF, light ? 26 : 10),
+        zd_color_lerp(base, 0x000000, light ? 6 : 30), 0, 238);
+    zd_draw_stroke_round_rect(bm, r, rad, 1,
+        zd_color_lerp(base, 0xFFFFFF, light ? 55 : 22));
+    zd_draw_fill_round_rect(bm, (struct zd_rect){ r.x + rad / 2, r.y + 1,
+        r.w - rad, 2 }, 1, zd_color_lerp(base, 0xFFFFFF, light ? 70 : 30));
+}
+
+static void gloss_tile(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
+                       uint32_t top, uint32_t bottom) {
+    zd_draw_gradient_round_rect(bm, r, rad, top, bottom, 0, 255);
+    zd_draw_blend_round_rect(bm, (struct zd_rect){ r.x + 3, r.y + 3,
+        r.w - 6, r.h / 2 - 2 }, rad, 0xFFFFFF, 34);
+    zd_draw_stroke_round_rect(bm, r, rad, 1, 0x46FFFFFF);
+}
+
 static void cursor_arrow(struct zd_bitmap *bm, int32_t x, int32_t y,
                          uint32_t glow) {
     zd_draw_blend_circle(bm, x + 8, y + 10, 13, glow, 55);
@@ -141,11 +178,17 @@ static void screen_desktop(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 12);
+    bloom(&bm, 180, 140, 240, ZD_COLOR_VIOLET, 70);
+    bloom(&bm, 1100, 180, 220, ZD_COLOR_SKY, 65);
+    bloom(&bm, 640, 640, 260, ZD_COLOR_CORAL, 45);
+    bloom(&bm, 1020, 520, 200, ZD_XRGB(0xFB, 0xBF, 0x73), 40);
 
     /* top hero band with editorial title + Dynamic Capsule */
     {
         struct zd_rect band = { 24, 18, W - 48, 150 };
-        zd_draw_blend_round_rect(&bm, band, 20, ZD_COLOR_WHITE, 42);
+        card_glow(&bm, band, 20, ZD_COLOR_VIOLET);
+        glass_deep(&bm, band, 20, ZD_XRGB(0x79, 0xB8, 0xFF), 0);
+        zd_draw_blend_round_rect(&bm, band, 20, ZD_COLOR_WHITE, 34);
         dtext(&bm, band.x + 22, band.y + 14, "ZEROOS", ZD_COLOR_WHITE, 2);
         dtext(&bm, W / 2 - 130, band.y + 82, "Aurora Skies",
               ZD_COLOR_WHITE, 4);
@@ -345,14 +388,18 @@ static void screen_control_center(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 41);
-    zd_draw_soft_shadow(&bm, panel, 24, 12, 90);
-    zd_draw_blend_round_rect(&bm, panel, 24, ZD_COLOR_WHITE, 232);
-    zd_draw_stroke_round_rect(&bm, panel, 24, 1, t.hairline);
+    bloom(&bm, 240, 200, 280, ZD_COLOR_VIOLET, 80);
+    bloom(&bm, 620, 520, 240, ZD_COLOR_SKY, 60);
+    bloom(&bm, 300, 620, 200, ZD_COLOR_CORAL, 50);
+    card_glow(&bm, panel, 24, ZD_COLOR_VIOLET);
+    glass_deep(&bm, panel, 24, ZD_COLOR_WHITE, 1);
 
     /* now playing dark card */
     {
         struct zd_rect np = { panel.x + 18, panel.y + 18, panel.w - 36, 132 };
-        zd_draw_fill_round_rect(&bm, np, 18, ZD_XRGB(0x14, 0x1B, 0x2E));
+        card_glow(&bm, np, 18, ZD_COLOR_VIOLET);
+        zd_draw_gradient_round_rect(&bm, np, 18, ZD_XRGB(0x1A, 0x22, 0x38),
+            ZD_XRGB(0x0D, 0x12, 0x20), 0, 255);
         zd_draw_gradient_round_rect(&bm,
             (struct zd_rect){ np.x + 14, np.y + 14, 104, 104 }, 14,
             ZD_XRGB(0x3B, 0x2E, 0x78), ZD_XRGB(0x1E, 0x29, 0x3B), 1, 255);
@@ -448,7 +495,7 @@ static void screen_control_center(const char *dir) {
 
     /* notifications */
     {
-        int32_t ny = panel.y + 584;
+        int32_t ny = panel.y + 568;
         dtext(&bm, panel.x + 18, ny, "Notifications", t.text_primary, 1);
         dtext(&bm, panel.x + 118, ny, "3", t.text_muted, 1);
         dtext(&bm, panel.x + panel.w - 92, ny, "Clear all", t.accent, 1);
@@ -485,7 +532,7 @@ static void screen_control_center(const char *dir) {
 
     /* all settings */
     zd_paint_pill_button(&bm,
-        (struct zd_rect){ panel.x + 18, panel.y + 666, panel.w - 36, 32 },
+        (struct zd_rect){ panel.x + 18, panel.y + 652, panel.w - 36, 32 },
         &t, "All Settings", 1);
 
     /* UX: hover ring + cursor */
@@ -507,6 +554,10 @@ static void screen_lock(const char *dir) {
 
     /* full-bleed silk waves */
     zd_paint_wallpaper(&bm, &t, 21);
+    bloom(&bm, 240, 180, 300, ZD_COLOR_VIOLET, 90);
+    bloom(&bm, 1060, 260, 280, ZD_COLOR_SKY, 85);
+    bloom(&bm, 420, 560, 260, ZD_COLOR_CORAL, 60);
+    bloom(&bm, 950, 620, 240, ZD_XRGB(0xFB, 0xBF, 0x73), 55);
     zd_paint_hero_waves(&bm, (struct zd_rect){ 0, 0, W, H },
         ZD_COLOR_VIOLET, ZD_COLOR_SKY, ZD_COLOR_CORAL);
 
@@ -520,6 +571,7 @@ static void screen_lock(const char *dir) {
     }
 
     /* date + giant clock */
+    bloom(&bm, W / 2, 130, 190, ZD_COLOR_WHITE, 40);
     dtext(&bm, W / 2 - 110, 52, "Thursday, April 24", ZD_COLOR_WHITE, 2);
     {
         const char *clock = "10:24";
@@ -566,6 +618,7 @@ static void screen_lock(const char *dir) {
     /* Dynamic Capsule: Focus */
     {
         struct zd_rect cap = { W / 2 - 150, 566, 300, 56 };
+        bloom(&bm, W / 2, 594, 120, ZD_COLOR_VIOLET, 90);
         zd_draw_soft_shadow(&bm, cap, 26, 6, 80);
         zd_draw_fill_round_rect(&bm, cap, 28, ZD_XRGB(0x0B, 0x0F, 0x1A));
         waveform(&bm, cap.x + 22, cap.y + 14, 76, 28, ZD_COLOR_SKY);
@@ -602,10 +655,13 @@ static void screen_launcher(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 202);
+    bloom(&bm, 220, 160, 260, ZD_COLOR_ELECTRIC_BLUE, 80);
+    bloom(&bm, 1060, 520, 260, ZD_COLOR_VIOLET, 80);
+    bloom(&bm, 640, 360, 300, ZD_COLOR_SKY, 40);
     zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
                              ZD_XRGB(0x02, 0x06, 0x17), 92);
-    zd_draw_soft_shadow(&bm, panel, 26, 12, 120);
-    zd_draw_blend_round_rect(&bm, panel, 24, ZD_XRGB(0x10, 0x17, 0x2B), 228);
+    card_glow(&bm, panel, 26, ZD_COLOR_ELECTRIC_BLUE);
+    glass_deep(&bm, panel, 24, ZD_XRGB(0x10, 0x17, 0x2B), 0);
     zd_draw_stroke_round_rect(&bm, panel, 24, 1, ZD_XRGB(0x33, 0x41, 0x60));
 
     /* search with neon glow ring */
@@ -800,6 +856,9 @@ static void screen_theme_studio(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 303);
+    bloom(&bm, 240, 200, 260, ZD_COLOR_SKY, 70);
+    bloom(&bm, 1040, 480, 260, ZD_COLOR_VIOLET, 75);
+    bloom(&bm, 640, 680, 220, ZD_COLOR_CORAL, 45);
     zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
                              ZD_XRGB(0x04, 0x0A, 0x14), 110);
 
@@ -1013,8 +1072,11 @@ static void screen_task_view(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 54);
-    zd_draw_soft_shadow(&bm, win, 26, 12, 80);
-    zd_draw_blend_round_rect(&bm, win, 22, ZD_COLOR_WHITE, 242);
+    bloom(&bm, 200, 160, 260, ZD_COLOR_SKY, 75);
+    bloom(&bm, 1080, 240, 240, ZD_COLOR_VIOLET, 70);
+    bloom(&bm, 640, 660, 240, ZD_COLOR_CORAL, 45);
+    card_glow(&bm, win, 26, ZD_COLOR_VIOLET);
+    glass_deep(&bm, win, 22, ZD_COLOR_WHITE, 1);
     zd_draw_stroke_round_rect(&bm, win, 22, 1, t.hairline);
 
     /* dots + tab pills */
@@ -1102,8 +1164,9 @@ static void screen_task_view(const char *dir) {
     /* terminal card */
     {
         struct zd_rect tm = { win.x + 258, win.y + 68, 620, win.h - 108 };
-        zd_draw_soft_shadow(&bm, tm, 16, 6, 60);
-        zd_draw_fill_round_rect(&bm, tm, 16, ZD_XRGB(0x11, 0x18, 0x2C));
+        card_glow(&bm, tm, 16, ZD_COLOR_MINT);
+        zd_draw_gradient_round_rect(&bm, tm, 16, ZD_XRGB(0x16, 0x1F, 0x34),
+            ZD_XRGB(0x0B, 0x11, 0x1E), 0, 255);
         zd_paint_pill_button(&bm, (struct zd_rect){ tm.x + tm.w - 118,
             tm.y + 12, 100, 30 }, &t, "CLEAR", 0);
         {
@@ -1220,6 +1283,9 @@ static void screen_perf_terminal(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 66);
+    bloom(&bm, 260, 200, 280, ZD_COLOR_VIOLET, 70);
+    bloom(&bm, 1020, 420, 280, ZD_COLOR_SKY, 65);
+    bloom(&bm, 640, 660, 240, ZD_COLOR_MINT, 40);
     zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
                              ZD_XRGB(0x04, 0x08, 0x12), 168);
 
@@ -1273,8 +1339,10 @@ static void screen_perf_terminal(const char *dir) {
         };
         for (i = 0; i < 4; ++i) {
             struct zd_rect c = { 132 + i * 284, 52, 264, 178 };
-            zd_draw_blend_round_rect(&bm, c, 18,
-                ZD_XRGB(0x0D, 0x14, 0x22), 225);
+            card_glow(&bm, c, 18, i % 2 ? ZD_COLOR_VIOLET : ZD_COLOR_SKY);
+            zd_draw_gradient_round_rect(&bm, c, 18,
+                ZD_XRGB(0x12, 0x1B, 0x2C), ZD_XRGB(0x0A, 0x10, 0x1C), 0,
+                238);
             zd_draw_stroke_round_rect(&bm, c, 18, 1,
                 ZD_XRGB(0x2A, 0x36, 0x4E));
             zd_icon_draw(&bm, c.x + 32, c.y + 30, 16,
@@ -1328,7 +1396,9 @@ static void screen_perf_terminal(const char *dir) {
     /* frame time chart */
     {
         struct zd_rect g = { 132, 236, 972, 400 };
-        zd_draw_blend_round_rect(&bm, g, 18, ZD_XRGB(0x0D, 0x14, 0x22), 225);
+        card_glow(&bm, g, 18, ZD_COLOR_ELECTRIC_BLUE);
+        zd_draw_gradient_round_rect(&bm, g, 18, ZD_XRGB(0x12, 0x1B, 0x2C),
+            ZD_XRGB(0x0A, 0x10, 0x1C), 0, 238);
         zd_draw_stroke_round_rect(&bm, g, 18, 1, ZD_XRGB(0x2A, 0x36, 0x4E));
         zd_icon_draw(&bm, g.x + 32, g.y + 30, 16, ZD_ICON_CHART,
                      ZD_COLOR_MINT);
@@ -1473,9 +1543,11 @@ static void screen_browser(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 88);
-    zd_draw_soft_shadow(&bm, win, 24, 12, 80);
-    zd_draw_fill_round_rect(&bm, win, 18, ZD_COLOR_WHITE);
-    zd_draw_stroke_round_rect(&bm, win, 18, 1, t.hairline);
+    bloom(&bm, 220, 200, 260, ZD_COLOR_SKY, 80);
+    bloom(&bm, 1080, 260, 240, ZD_COLOR_MINT, 65);
+    bloom(&bm, 640, 660, 260, ZD_COLOR_VIOLET, 55);
+    card_glow(&bm, win, 24, ZD_COLOR_SKY);
+    glass_deep(&bm, win, 18, ZD_COLOR_WHITE, 1);
 
     /* title row: dots + Nova wordmark + tab pills */
     {
@@ -1581,8 +1653,9 @@ static void screen_browser(const char *dir) {
     /* hero */
     {
         int32_t hx = win.x + 240;
-        zd_draw_gradient_round_rect(&bm, (struct zd_rect){ hx + 300,
-            win.y + 118, 88, 88 }, 22, ZD_COLOR_SKY, ZD_COLOR_CORAL, 1, 255);
+        bloom(&bm, hx + 344, win.y + 162, 90, ZD_COLOR_VIOLET, 80);
+        gloss_tile(&bm, (struct zd_rect){ hx + 300,
+            win.y + 118, 88, 88 }, 22, ZD_COLOR_SKY, ZD_COLOR_CORAL);
         zd_draw_fill_triangle(&bm, hx + 322, win.y + 178, hx + 366,
             win.y + 178, hx + 344, win.y + 140, ZD_COLOR_WHITE);
         dtext(&bm, hx + 176, win.y + 222, "Nova Search", t.text_primary, 4);
@@ -1610,6 +1683,9 @@ static void screen_browser(const char *dir) {
             for (i = 0; i < 6; ++i) {
                 struct zd_rect c = { cx, win.y + 372, 96, 32 };
                 zd_paint_chip(&bm, c, &t, cats[i], i == 0);
+                if (i > 0)
+                    zd_draw_stroke_round_rect(&bm, c, 16, 1,
+                        zd_color_lerp(t.text_muted, ZD_COLOR_WHITE, 55));
                 cx += 104;
             }
         }
@@ -1635,8 +1711,9 @@ static void screen_browser(const char *dir) {
         for (i = 0; i < 3; ++i) {
             struct zd_rect c = { win.x + 240 + i * 288, win.y + 424,
                                  272, 222 };
-            zd_draw_fill_round_rect(&bm, c, 14, ZD_COLOR_WHITE);
-            zd_draw_stroke_round_rect(&bm, c, 14, 1, t.hairline);
+            card_glow(&bm, c, 14, i == 1 ? ZD_COLOR_CORAL :
+                i == 2 ? ZD_COLOR_MINT : ZD_COLOR_VIOLET);
+            glass_deep(&bm, c, 14, ZD_COLOR_WHITE, 1);
             zd_paint_hero_waves(&bm, (struct zd_rect){ c.x + 10, c.y + 10,
                 c.w - 20, 92 }, ZD_COLOR_SKY,
                 i == 1 ? ZD_COLOR_CORAL : ZD_COLOR_VIOLET,
@@ -1690,9 +1767,11 @@ static void screen_settings(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 13);
-    zd_draw_soft_shadow(&bm, win, 24, 12, 90);
-    zd_draw_blend_round_rect(&bm, win, 20, ZD_COLOR_WHITE, 235);
-    zd_draw_stroke_round_rect(&bm, win, 20, 1, t.hairline);
+    bloom(&bm, 220, 180, 280, ZD_COLOR_VIOLET, 85);
+    bloom(&bm, 1080, 220, 260, ZD_COLOR_SKY, 75);
+    bloom(&bm, 640, 640, 280, ZD_COLOR_MINT, 55);
+    card_glow(&bm, win, 24, ZD_COLOR_VIOLET);
+    glass_deep(&bm, win, 20, ZD_COLOR_WHITE, 1);
     zd_draw_fill_circle(&bm, win.x + 22, win.y + 26, 6, ZD_COLOR_CORAL);
     zd_draw_fill_circle(&bm, win.x + 44, win.y + 26, 6,
                         ZD_XRGB(0xFB, 0xBF, 0x73));
@@ -1769,10 +1848,12 @@ static void screen_settings(const char *dir) {
         for (i = 0; i < 9; ++i) {
             int32_t gx = win.x + 236 + (i % 3) * 212;
             int32_t gy = win.y + 158 + (i / 3) * 124;
-            zd_draw_soft_shadow(&bm, (struct zd_rect){ gx, gy, 198, 112 },
-                8, 3, 22);
-            zd_draw_fill_round_rect(&bm, (struct zd_rect){ gx, gy, 198, 112 },
-                14, tints[i]);
+            card_glow(&bm, (struct zd_rect){ gx, gy, 198, 112 }, 14,
+                cols[i]);
+            zd_draw_gradient_round_rect(&bm,
+                (struct zd_rect){ gx, gy, 198, 112 }, 14,
+                zd_color_lerp(tints[i], 0xFFFFFF, 35),
+                zd_color_lerp(tints[i], cols[i], 18), 0, 255);
             zd_paint_app_tile_icon(&bm, (struct zd_rect){ gx + 12,
                 gy + 10, 34, 34 }, cols[i],
                 zd_color_lerp(cols[i], 0xFFFFFF, 65),
@@ -1827,9 +1908,11 @@ static void screen_file_manager(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 87);
-    zd_draw_soft_shadow(&bm, win, 24, 12, 80);
-    zd_draw_fill_round_rect(&bm, win, 18, ZD_COLOR_WHITE);
-    zd_draw_stroke_round_rect(&bm, win, 18, 1, t.hairline);
+    bloom(&bm, 240, 180, 280, ZD_COLOR_ELECTRIC_BLUE, 85);
+    bloom(&bm, 1080, 240, 260, ZD_COLOR_SKY, 75);
+    bloom(&bm, 620, 640, 280, ZD_COLOR_VIOLET, 60);
+    card_glow(&bm, win, 24, ZD_COLOR_ELECTRIC_BLUE);
+    glass_deep(&bm, win, 18, ZD_COLOR_WHITE, 1);
     zd_draw_fill_circle(&bm, win.x + 22, win.y + 24, 6, ZD_COLOR_CORAL);
     zd_draw_fill_circle(&bm, win.x + 44, win.y + 24, 6,
                         ZD_XRGB(0xFB, 0xBF, 0x73));
@@ -1940,12 +2023,14 @@ static void screen_file_manager(const char *dir) {
             int32_t gy = win.y + 132 + (i / 3) * 172;
             struct zd_rect c = { gx, gy, 206, 158 };
             if (i == 0) {
-                zd_draw_fill_round_rect(&bm, c, 14,
-                    zd_color_lerp(t.accent, ZD_COLOR_WHITE, 93));
+                card_glow(&bm, c, 14, t.accent);
+                zd_draw_gradient_round_rect(&bm, c, 14,
+                    zd_color_lerp(t.accent, ZD_COLOR_WHITE, 95),
+                    zd_color_lerp(t.accent, ZD_COLOR_WHITE, 84), 0, 255);
                 zd_draw_stroke_round_rect(&bm, c, 14, 2, t.accent);
             } else {
-                zd_draw_fill_round_rect(&bm, c, 14, ZD_COLOR_WHITE);
-                zd_draw_stroke_round_rect(&bm, c, 14, 1, t.hairline);
+                card_glow(&bm, c, 14, fc[i]);
+                glass_deep(&bm, c, 14, ZD_COLOR_WHITE, 1);
             }
             zd_draw_folder3d(&bm, (struct zd_rect){ gx + 53, gy + 18,
                 100, 72 }, fc[i]);
@@ -2056,6 +2141,9 @@ static void screen_desktop_dark(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 93);
+    bloom(&bm, 220, 200, 280, ZD_COLOR_VIOLET, 80);
+    bloom(&bm, 1060, 300, 280, ZD_COLOR_SKY, 75);
+    bloom(&bm, 640, 620, 260, ZD_COLOR_CORAL, 50);
 
     /* Dynamic Capsule */
     {
@@ -2070,7 +2158,8 @@ static void screen_desktop_dark(const char *dir) {
     /* system widget */
     {
         struct zd_rect sw = { 84, 142, 272, 132 };
-        zd_paint_glass(&bm, sw, &t, t.radius_card);
+        card_glow(&bm, sw, t.radius_card, ZD_COLOR_SKY);
+        glass_deep(&bm, sw, t.radius_card, ZD_XRGB(0x14, 0x1B, 0x2E), 0);
         dtext(&bm, sw.x + 16, sw.y + 12, "System", t.text_primary, 2);
         zd_icon_draw(&bm, sw.x + sw.w - 26, sw.y + 22, 13, ZD_ICON_CHART,
                      t.text_muted);
@@ -2130,7 +2219,8 @@ static void screen_desktop_dark(const char *dir) {
     /* music window */
     {
         struct zd_rect win = { 396, 138, 482, 456 };
-        zd_paint_glass(&bm, win, &t, t.radius_card);
+        card_glow(&bm, win, t.radius_card, ZD_COLOR_CORAL);
+        glass_deep(&bm, win, t.radius_card, ZD_XRGB(0x14, 0x1B, 0x2E), 0);
         zd_draw_fill_circle(&bm, win.x + 18, win.y + 18, 6, ZD_COLOR_CORAL);
         zd_draw_fill_circle(&bm, win.x + 38, win.y + 18, 6,
                             ZD_XRGB(0xFB, 0xBF, 0x73));
@@ -2184,7 +2274,8 @@ static void screen_desktop_dark(const char *dir) {
     /* notes window */
     {
         struct zd_rect win = { 912, 138, 280, 456 };
-        zd_paint_glass(&bm, win, &t, t.radius_card);
+        card_glow(&bm, win, t.radius_card, ZD_COLOR_VIOLET);
+        glass_deep(&bm, win, t.radius_card, ZD_XRGB(0x14, 0x1B, 0x2E), 0);
         zd_draw_fill_circle(&bm, win.x + 18, win.y + 18, 6, ZD_COLOR_CORAL);
         zd_draw_fill_circle(&bm, win.x + 38, win.y + 18, 6,
                             ZD_XRGB(0xFB, 0xBF, 0x73));
@@ -2261,6 +2352,9 @@ static void screen_tablet(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 31);
+    bloom(&bm, 220, 160, 280, ZD_COLOR_VIOLET, 85);
+    bloom(&bm, 1060, 220, 260, ZD_COLOR_SKY, 80);
+    bloom(&bm, 640, 640, 280, ZD_XRGB(0xFB, 0xBF, 0x73), 50);
 
     /* focus capsule */
     {
@@ -2276,9 +2370,8 @@ static void screen_tablet(const char *dir) {
     /* notes window */
     {
         struct zd_rect win = { 40, 96, 580, 500 };
-        zd_draw_soft_shadow(&bm, win, 22, 10, 60);
-        zd_draw_blend_round_rect(&bm, win, 20, ZD_COLOR_WHITE, 225);
-        zd_draw_stroke_round_rect(&bm, win, 20, 1, t.hairline);
+        card_glow(&bm, win, 22, ZD_COLOR_VIOLET);
+        glass_deep(&bm, win, 20, ZD_COLOR_WHITE, 1);
         {
             static const uint32_t dots[4] = {
                 ZD_COLOR_MINT, ZD_XRGB(0xFB, 0xBF, 0x73), ZD_COLOR_CORAL,
@@ -2339,9 +2432,8 @@ static void screen_tablet(const char *dir) {
     /* reader window */
     {
         struct zd_rect win = { 650, 96, 590, 500 };
-        zd_draw_soft_shadow(&bm, win, 22, 10, 60);
-        zd_draw_blend_round_rect(&bm, win, 20, ZD_COLOR_WHITE, 225);
-        zd_draw_stroke_round_rect(&bm, win, 20, 1, t.hairline);
+        card_glow(&bm, win, 22, ZD_COLOR_SKY);
+        glass_deep(&bm, win, 20, ZD_COLOR_WHITE, 1);
         {
             static const uint32_t dots[4] = {
                 ZD_COLOR_MINT, ZD_XRGB(0xFB, 0xBF, 0x73), ZD_COLOR_CORAL,
@@ -2425,6 +2517,9 @@ static void screen_game(const char *dir) {
 
     /* deep space scene */
     zd_paint_wallpaper(&bm, &t, 77);
+    bloom(&bm, 300, 240, 300, ZD_COLOR_VIOLET, 75);
+    bloom(&bm, 1000, 400, 300, ZD_COLOR_SKY, 70);
+    bloom(&bm, 640, 620, 260, ZD_COLOR_MINT, 45);
     zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
                              ZD_XRGB(0x04, 0x06, 0x12), 120);
     zd_draw_blend_circle(&bm, 340, 300, 120, ZD_COLOR_VIOLET, 40);
@@ -2451,8 +2546,9 @@ static void screen_game(const char *dir) {
     /* game mode HUD card */
     {
         struct zd_rect hud = { 30, 26, 320, 356 };
-        zd_draw_blend_round_rect(&bm, hud, 18, ZD_XRGB(0x0B, 0x12, 0x20),
-                                 225);
+        card_glow(&bm, hud, 18, ZD_COLOR_MINT);
+        zd_draw_gradient_round_rect(&bm, hud, 18, ZD_XRGB(0x10, 0x1A, 0x2A),
+            ZD_XRGB(0x08, 0x0E, 0x1A), 0, 238);
         zd_draw_stroke_round_rect(&bm, hud, 18, 1,
             zd_color_lerp(t.success, 0x000000, 55));
         zd_icon_draw(&bm, hud.x + 34, hud.y + 30, 16, ZD_ICON_PLAY,
@@ -2518,7 +2614,7 @@ static void screen_game(const char *dir) {
     /* bottom bar */
     {
         struct zd_rect bar = { 200, 636, 880, 72 };
-        zd_draw_soft_shadow(&bm, bar, 26, 8, 80);
+        card_glow(&bm, bar, 26, ZD_COLOR_ELECTRIC_BLUE);
         zd_draw_blend_round_rect(&bm, bar, 26, ZD_XRGB(0x10, 0x16, 0x26),
                                  230);
         zd_draw_stroke_round_rect(&bm, bar, 26, 1, ZD_XRGB(0x33, 0x41, 0x60));
@@ -2575,13 +2671,15 @@ static void screen_music_capsule(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 62);
+    bloom(&bm, 220, 180, 280, ZD_COLOR_VIOLET, 85);
+    bloom(&bm, 1080, 240, 260, ZD_COLOR_SKY, 80);
+    bloom(&bm, 620, 640, 280, ZD_COLOR_CORAL, 55);
 
     /* music window */
     {
         struct zd_rect win = { 30, 24, 620, 620 };
-        zd_draw_soft_shadow(&bm, win, 22, 10, 70);
-        zd_draw_blend_round_rect(&bm, win, 20, ZD_COLOR_WHITE, 232);
-        zd_draw_stroke_round_rect(&bm, win, 20, 1, t.hairline);
+        card_glow(&bm, win, 22, ZD_COLOR_VIOLET);
+        glass_deep(&bm, win, 20, ZD_COLOR_WHITE, 1);
         zd_draw_fill_circle(&bm, win.x + 22, win.y + 24, 6, ZD_COLOR_CORAL);
         zd_draw_fill_circle(&bm, win.x + 44, win.y + 24, 6,
                             ZD_XRGB(0xFB, 0xBF, 0x73));
@@ -2655,9 +2753,8 @@ static void screen_music_capsule(const char *dir) {
     /* dynamic capsule panel */
     {
         struct zd_rect pnl = { 668, 24, 582, 620 };
-        zd_draw_soft_shadow(&bm, pnl, 22, 10, 70);
-        zd_draw_blend_round_rect(&bm, pnl, 20, ZD_COLOR_WHITE, 232);
-        zd_draw_stroke_round_rect(&bm, pnl, 20, 1, t.hairline);
+        card_glow(&bm, pnl, 22, ZD_COLOR_SKY);
+        glass_deep(&bm, pnl, 20, ZD_COLOR_WHITE, 1);
         dtext(&bm, pnl.x + 24, pnl.y + 18, "Dynamic Capsule",
               t.text_primary, 4);
         dtext(&bm, pnl.x + 24, pnl.y + 58,
@@ -2666,6 +2763,8 @@ static void screen_music_capsule(const char *dir) {
             for (i = 0; i < 5; ++i) {
                 int32_t cy = pnl.y + 96 + i * 104;
                 struct zd_rect cap = { pnl.x + 24, cy, pnl.w - 48, 62 };
+                bloom(&bm, cap.x + cap.w / 2, cap.y + 31, 90,
+                      ZD_COLOR_VIOLET, 40);
                 zd_draw_soft_shadow(&bm, cap, 24, 5, 60);
                 zd_draw_fill_round_rect(&bm, cap, 31,
                     ZD_XRGB(0x0B, 0x0F, 0x1A));
@@ -2777,6 +2876,9 @@ static void screen_ai(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 24);
+    bloom(&bm, 220, 180, 280, ZD_COLOR_SKY, 85);
+    bloom(&bm, 1080, 240, 260, ZD_COLOR_VIOLET, 80);
+    bloom(&bm, 640, 660, 280, ZD_COLOR_ELECTRIC_BLUE, 55);
 
     /* top AI capsule */
     {
@@ -2793,9 +2895,8 @@ static void screen_ai(const char *dir) {
     /* guide.pdf window */
     {
         struct zd_rect win = { 60, 84, 520, 570 };
-        zd_draw_soft_shadow(&bm, win, 22, 10, 60);
-        zd_draw_blend_round_rect(&bm, win, 20, ZD_COLOR_WHITE, 235);
-        zd_draw_stroke_round_rect(&bm, win, 20, 1, t.hairline);
+        card_glow(&bm, win, 22, ZD_COLOR_SKY);
+        glass_deep(&bm, win, 20, ZD_COLOR_WHITE, 1);
         zd_draw_fill_circle(&bm, win.x + 22, win.y + 24, 6, ZD_COLOR_CORAL);
         zd_draw_fill_circle(&bm, win.x + 44, win.y + 24, 6,
                             ZD_XRGB(0xFB, 0xBF, 0x73));
@@ -2858,9 +2959,8 @@ static void screen_ai(const char *dir) {
     /* ZERO AI panel */
     {
         struct zd_rect pnl = { 604, 84, 616, 570 };
-        zd_draw_soft_shadow(&bm, pnl, 22, 10, 60);
-        zd_draw_blend_round_rect(&bm, pnl, 20, ZD_COLOR_WHITE, 235);
-        zd_draw_stroke_round_rect(&bm, pnl, 20, 1, t.hairline);
+        card_glow(&bm, pnl, 22, ZD_COLOR_VIOLET);
+        glass_deep(&bm, pnl, 20, ZD_COLOR_WHITE, 1);
         zd_draw_gradient_round_rect(&bm, (struct zd_rect){ pnl.x + 24,
             pnl.y + 22, 56, 56 }, 16, ZD_COLOR_VIOLET, ZD_COLOR_SKY, 1, 255);
         zd_icon_draw(&bm, pnl.x + 52, pnl.y + 50, 20, ZD_ICON_SPARKLE,
@@ -2886,6 +2986,8 @@ static void screen_ai(const char *dir) {
         /* response card */
         {
             struct zd_rect rc = { pnl.x + 24, pnl.y + 204, pnl.w - 48, 200 };
+            bloom(&bm, rc.x + rc.w / 2, rc.y + 100, 130, ZD_COLOR_VIOLET,
+                  60);
             zd_draw_gradient_round_rect(&bm, rc, 16, ZD_COLOR_VIOLET,
                 ZD_COLOR_ELECTRIC_BLUE, 1, 255);
             zd_draw_fill_circle(&bm, rc.x + 34, rc.y + 34, 17, ZD_COLOR_WHITE);
@@ -3018,6 +3120,9 @@ static void screen_command_deck(const char *dir) {
     int i;
 
     zd_paint_wallpaper(&bm, &t, 101);
+    bloom(&bm, 220, 180, 280, ZD_COLOR_VIOLET, 80);
+    bloom(&bm, 1080, 240, 260, ZD_COLOR_SKY, 75);
+    bloom(&bm, 640, 660, 260, ZD_COLOR_CORAL, 50);
     zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
                              ZD_XRGB(0x06, 0x0A, 0x14), 160);
     /* floating bubbles */
@@ -3042,8 +3147,8 @@ static void screen_command_deck(const char *dir) {
     }
 
     /* glass slab with glowing edge */
-    zd_draw_soft_shadow(&bm, slab, 30, 12, 120);
-    zd_draw_blend_round_rect(&bm, slab, 28, ZD_XRGB(0x1A, 0x20, 0x2C), 205);
+    card_glow(&bm, slab, 30, ZD_COLOR_SKY);
+    glass_deep(&bm, slab, 28, ZD_XRGB(0x1A, 0x20, 0x2C), 0);
     zd_draw_stroke_round_rect(&bm, slab, 28, 1, ZD_XRGB(0x4A, 0x56, 0x6E));
 
     /* query line + glass orb */
