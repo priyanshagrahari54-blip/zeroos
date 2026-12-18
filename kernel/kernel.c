@@ -1418,7 +1418,6 @@ static void scheduler_probe_monitor(void *argument) {
                 kernel_panic("scheduler SMP soak worker startup failed");
             scheduler_soak_started=1;
             scheduler_soak_last_report=0;
-            serial_write_public("ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000).\n");
         }
 
         if (scheduler_soak_started && !scheduler_soak_ready) {

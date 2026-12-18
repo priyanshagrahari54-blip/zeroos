@@ -42,6 +42,17 @@ check("worker progress, CPU coverage, completion, and failure are observable",
           "worker_iterations", "worker_cpu_mask", "workers_completed",
           "failures", "scheduler_stress_start", "scheduler_stress_poll",
           "task_lookup")))
+soak_start_marker = (
+    'serial_write_public("ZEROOS: scheduler SMP soak started '
+    '(workers=4, target_ticks=60000).\\n");'
+)
+soak_start_function = STRESS.find("int scheduler_stress_start(")
+soak_start_log = STRESS.find(soak_start_marker, soak_start_function)
+soak_first_worker_create = STRESS.find("if (task_create(", soak_start_function)
+check("exact soak-start line is emitted before any worker can log",
+      soak_start_function >= 0 and soak_start_log > soak_start_function and
+      soak_first_worker_create > soak_start_log and
+      soak_start_marker not in KERNEL)
 check("worker exit preserves a failed phase for post-mortem diagnostics",
       re.search(
           r"if\s*\(atomic_u64_load\(&scheduler_soak_worker_phases\[worker\]\)"

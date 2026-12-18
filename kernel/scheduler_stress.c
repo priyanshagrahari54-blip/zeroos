@@ -148,6 +148,10 @@ int scheduler_stress_start(void) {
         scheduler_soak_worker_task_ids[i]=0;
     }
 
+    /* Emit the exact-line gate marker before workers are published; once
+     * task_create() runs, AP worker diagnostics can be scheduled concurrently. */
+    serial_write_public("ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000).\n");
+
     for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
         if (task_create(scheduler_soak_worker,(void *)(uintptr_t)i,
                         &scheduler_soak_worker_task_ids[i])!=0) {
