@@ -471,12 +471,26 @@ uint32_t zd_term_row_text(const struct zd_term *t, uint32_t y,
             break;
         }
     }
-    for (x = 0; x < last && n + 1 < cap; ++x) {
+    for (x = 0; x < last; ++x) {
         const struct zd_term_cell *c = &t->grid[y][x];
+        uint32_t cell_bytes = 0;
+
         if (c->ch[0]) {
-            uint32_t k = 0;
-            while (k < 4 && c->ch[k])
-                out[n++] = c->ch[k++];
+            while (cell_bytes < sizeof(c->ch) && c->ch[cell_bytes])
+                ++cell_bytes;
+        } else {
+            cell_bytes = 1;
+        }
+
+        /* A cell is one UTF-8 unit. Reserve room for the entire unit and
+         * the final NUL before copying any of its bytes. This prevents a
+         * 4-byte scalar from crossing a short output buffer or being split. */
+        if (cell_bytes > (cap - 1U - n))
+            break;
+
+        if (c->ch[0]) {
+            for (uint32_t k = 0; k < cell_bytes; ++k)
+                out[n++] = c->ch[k];
         } else {
             out[n++] = ' ';
         }
