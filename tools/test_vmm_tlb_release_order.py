@@ -87,15 +87,40 @@ class VmmTlbReleaseOrderTests(unittest.TestCase):
         self.assertIn("tlb_invalidate_page(address)", invalidate)
         self.assertIn("for (;;)", invalidate)
         self.assertIn("cli; hlt", invalidate)
-        request = function_body(self.tlb, "static int request_remote_locked(")
-        timeout = request.find("A missing acknowledgement is a hard failure")
-        failure = request.rfind("return -1;")
-        clear_target = request.rfind(
-            "__atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);", 0, failure
+        start = function_body(
+            self.tlb, "static int request_remote_start_locked("
         )
-        self.assertGreaterEqual(timeout, 0)
-        self.assertGreater(failure, timeout)
-        self.assertGreater(clear_target, timeout)
+        wait = function_body(
+            self.tlb, "static int request_remote_wait("
+        )
+        invalidate_page = function_body(
+            self.tlb, "int tlb_invalidate_page("
+        )
+        flush_all = function_body(
+            self.tlb, "int tlb_flush_all("
+        )
+        self.assertNotIn("relax_local()", start)
+        self.assertIn("request_busy=1;", start)
+        self.assertIn("request_poisoned=1;", start)
+        ack = wait.find("(acknowledged&target_mask)==target_mask")
+        release_slot = wait.find("request_busy=0;")
+        timeout = wait.find("for (uint64_t spins=")
+        poison = wait.find("request_poisoned=1;", timeout)
+        self.assertGreaterEqual(ack, 0)
+        self.assertGreater(release_slot, ack)
+        self.assertGreater(poison, timeout)
+        self.assertNotIn(
+            "__atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);",
+            wait[poison:],
+        )
+        self.assertLess(
+            invalidate_page.find("spin_unlock_irqrestore(&tlb_lock,flags);"),
+            invalidate_page.find("request_remote_wait("),
+        )
+        self.assertLess(
+            flush_all.find("spin_unlock_irqrestore(&tlb_lock,flags);"),
+            flush_all.find("request_remote_wait("),
+        )
 
     def test_inactive_space_destroy_preflights_and_detaches_before_release(self):
         preflight = function_body(
