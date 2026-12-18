@@ -22,6 +22,9 @@
 #define ZEROOS_POLY1305_KEY_LEN 32u
 #define ZEROOS_POLY1305_TAG_LEN 16u
 #define ZEROOS_AEAD_TAG_LEN 16u
+#define ZEROOS_ED25519_PUBLIC_KEY_LEN 32u
+#define ZEROOS_ED25519_SIGNATURE_LEN 64u
+#define ZEROOS_ED25519_MAX_MESSAGE_LEN (1024u * 1024u)
 #define ZEROOS_CRYPTO_MAX_LEN (64u * 1024u * 1024u)
 
 #define ZCRYPTO_OK 0
@@ -85,4 +88,17 @@ int zeroos_aead_decrypt(const uint8_t key[ZEROOS_CHACHA20_KEY_LEN],
                         const uint8_t *ciphertext, uint32_t ct_len,
                         const uint8_t tag[ZEROOS_AEAD_TAG_LEN],
                         uint8_t *plaintext);
+
+/* Strict Ed25519 detached verification (RFC 8032). Returns ZCRYPTO_OK for
+ * an authentic signature, ZCRYPTO_AUTHFAIL for a bad/noncanonical signature
+ * or public key, and ZCRYPTO_ERR for invalid pointers or a message over the
+ * 1 MiB CPU/memory budget. The public key must be canonical, non-identity,
+ * and in the prime-order subgroup. This verifies signatures only; key
+ * provisioning/rotation policy remains with the caller. */
+int zeroos_ed25519_public_key_valid(
+    const uint8_t public_key[ZEROOS_ED25519_PUBLIC_KEY_LEN]);
+int zeroos_ed25519_verify(
+    const uint8_t signature[ZEROOS_ED25519_SIGNATURE_LEN],
+    const uint8_t *message, uint32_t message_len,
+    const uint8_t public_key[ZEROOS_ED25519_PUBLIC_KEY_LEN]);
 #endif

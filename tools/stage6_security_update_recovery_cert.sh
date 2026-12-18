@@ -13,6 +13,17 @@ required_patterns=(
   "net_fw_check_icmp"
   "sandbox_enforce_all"
   "zd_update_verify_payload"
+  "zd_update_verify_signed_payload"
+  "ZD_UPD_EV_VERIFY_OK"
+  "zd_update_signed_message_encode"
+  "zd_update_journal_encode"
+  "zd_update_journal_recover"
+  "ZD_UPDATE_JOURNAL_SIZE"
+  "sn_upd_finalize"
+  "zd_pkg_manifest_encode"
+  "zd_pkg_trust_add_key"
+  "zeroos_ed25519_verify"
+  "zeroos_ed25519_public_key_valid"
   "zd_snapshots_bind_update"
   "zd_vault_unlock"
   "zd_pkg_install"
@@ -29,9 +40,12 @@ for pattern in "${required_patterns[@]}"; do
   fi
 done
 
-# Run security / crypto / firewall / update / recovery unit test binaries
+# Run source, security, crypto, firewall, update, and recovery contracts.
+python3 "$repo_root/tools/test_stage6_signature_contract.py"
+python3 "$repo_root/tools/test_stage6_kernel_sandbox.py"
 "$repo_root/$build_dir/crypto-core-test" >/dev/null
 "$repo_root/$build_dir/net-stack-test" >/dev/null
 "$repo_root/$build_dir/net-stack-tx-test" >/dev/null
+"$repo_root/$build_dir/desktop-tests" >/dev/null
 
 echo "stage6-security-update-recovery-cert: PASS"

@@ -1,4 +1,5 @@
 #include "process.h"
+#include "kstring.h"
 #include "sync.h"
 #include "thread.h"
 #include "ipc.h"
@@ -204,6 +205,9 @@ static void process_reset_locked(struct process *process) {
     process->exit_status=0;
     process->uid=0;
     process->gid=0;
+    process->syscall_allow_mask=0;
+    process->sandbox_denials=0;
+    memset(process->sandbox_fs_root,0,sizeof(process->sandbox_fs_root));
     process->address_space.root=0;
     process->address_space.root_physical=0;
     process->address_space.mapped_pages=0;
@@ -233,6 +237,12 @@ int process_system_init(void) {
         processes[i].max_address_space_pages=0;
         processes[i].resident_pages=0;
         processes[i].exit_status=0;
+        processes[i].uid=0;
+        processes[i].gid=0;
+        processes[i].syscall_allow_mask=0;
+        processes[i].sandbox_denials=0;
+        memset(processes[i].sandbox_fs_root,0,
+               sizeof(processes[i].sandbox_fs_root));
         processes[i].address_space.root=0;
         processes[i].address_space.root_physical=0;
         processes[i].address_space.mapped_pages=0;
@@ -290,6 +300,15 @@ int process_create(struct process *parent, process_id_t *pid_out) {
     process->parent=parent;
     process->uid=parent ? parent->uid : 0U;
     process->gid=parent ? parent->gid : 0U;
+    process->syscall_allow_mask=parent ? parent->syscall_allow_mask :
+                                         ZEROOS_SYSCALL_MASK_ALL;
+    process->sandbox_denials=0;
+    if (parent) {
+        for (uint32_t i=0; i<ZEROOS_PROCESS_FS_ROOT_MAX; ++i)
+            process->sandbox_fs_root[i]=parent->sandbox_fs_root[i];
+    } else {
+        memset(process->sandbox_fs_root,0,sizeof(process->sandbox_fs_root));
+    }
     process->first_child=0;
     process->next_sibling=0;
     process->child_count=0;
@@ -928,6 +947,128 @@ int process_get_limits(const struct process *process, uint64_t *max_threads,
     return 0;
 }
 
+static int process_sandbox_root_length(const char *root, uint32_t *length_out) {
+    uint32_t length=0;
+    uint32_t component_start;
+    if (!root || !length_out || root[0]!='/')
+        return -1;
+    while (length<ZEROOS_PROCESS_FS_ROOT_MAX && root[length]) {
+        unsigned char ch=(unsigned char)root[length];
+        if (ch<0x20U || ch==0x7fU)
+            return -1;
+        ++length;
+    }
+    if (length==0 || length>=ZEROOS_PROCESS_FS_ROOT_MAX ||
+        (length>1U && root[length-1U]=='/'))
+        return -1;
+    if (length==1U) {
+        *length_out=length;
+        return 0;
+    }
+    component_start=1U;
+    for (uint32_t i=1U; i<=length; ++i) {
+        if (i<length && root[i]!='/')
+            continue;
+        uint32_t component_length=i-component_start;
+        if (component_length==0 ||
+            (component_length==1U && root[component_start]=='.') ||
+            (component_length==2U && root[component_start]=='.' &&
+             root[component_start+1U]=='.'))
+            return -1;
+        component_start=i+1U;
+    }
+    *length_out=length;
+    return 0;
+}
+
+static int process_sandbox_root_contains(const char *parent_root,
+                                         uint32_t parent_length,
+                                         const char *child_root,
+                                         uint32_t child_length) {
+    if (parent_length==1U && parent_root[0]=='/')
+        return child_root[0]=='/';
+    if (child_length<parent_length)
+        return 0;
+    for (uint32_t i=0; i<parent_length; ++i)
+        if (parent_root[i]!=child_root[i])
+            return 0;
+    return child_length==parent_length || child_root[parent_length]=='/';
+}
+
+int process_sandbox_restrict_syscalls(struct process *process, uint64_t mask) {
+    uint64_t flags;
+    if (!process_pointer_valid(process) ||
+        (mask&~ZEROOS_SYSCALL_MASK_ALL)!=0 ||
+        (mask&(1ULL<<ZEROOS_SYS_EXIT))==0)
+        return -ZEROOS_EINVAL;
+    flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EPERM;
+    }
+    if ((mask&~process->syscall_allow_mask)!=0) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EPERM;
+    }
+    process->syscall_allow_mask=mask;
+    spin_unlock_irqrestore(&process_lock,flags);
+    return 0;
+}
+
+int process_sandbox_check_syscall(struct process *process,
+                                  uint32_t syscall_id) {
+    uint64_t flags;
+    int allowed=0;
+    if (!process_pointer_valid(process) || syscall_id>=ZEROOS_SYS_MAX)
+        return 0;
+    flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)==process &&
+        process->state!=PROCESS_UNUSED && process->state!=PROCESS_ZOMBIE) {
+        allowed=(process->syscall_allow_mask&(1ULL<<syscall_id))!=0;
+        if (!allowed && process->sandbox_denials!=0xffffffffU)
+            ++process->sandbox_denials;
+    }
+    spin_unlock_irqrestore(&process_lock,flags);
+    return allowed;
+}
+
+void process_sandbox_note_denial(struct process *process) {
+    uint64_t flags;
+    if (!process_pointer_valid(process))
+        return;
+    flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)==process &&
+        process->state!=PROCESS_UNUSED && process->state!=PROCESS_ZOMBIE &&
+        process->sandbox_denials!=0xffffffffU)
+        ++process->sandbox_denials;
+    spin_unlock_irqrestore(&process_lock,flags);
+}
+
+int process_sandbox_set_fs_root(struct process *process, const char *root) {
+    uint64_t flags;
+    uint32_t root_length=0, current_length=0;
+    if (!process_pointer_valid(process) ||
+        process_sandbox_root_length(root,&root_length)!=0)
+        return -ZEROOS_EINVAL;
+    flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state!=PROCESS_NEW || process->thread_count!=0 ||
+        process->creating_threads!=0 ||
+        (process->sandbox_fs_root[0] &&
+         (process_sandbox_root_length(process->sandbox_fs_root,
+                                      &current_length)!=0 ||
+          !process_sandbox_root_contains(process->sandbox_fs_root,
+                                         current_length,root,root_length)))) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EPERM;
+    }
+    for (uint32_t i=0; i<ZEROOS_PROCESS_FS_ROOT_MAX; ++i)
+        process->sandbox_fs_root[i]=i<root_length ? root[i] : 0;
+    spin_unlock_irqrestore(&process_lock,flags);
+    return 0;
+}
+
 int process_address_space_map_page(struct process *process,
                                    uint64_t virtual_address,
                                    uint64_t physical_address,
@@ -1246,7 +1387,8 @@ int process_debug_validate(void) {
                 process->max_threads || process->max_children ||
                 wait_queue_count(&process->child_waiters) ||
                 process->max_address_space_pages || process->resident_pages ||
-                process->address_space.root ||
+                process->syscall_allow_mask || process->sandbox_denials ||
+                process->sandbox_fs_root[0] || process->address_space.root ||
                 process->address_space.root_physical ||
                 process->address_space.mapped_pages ||
                 process->address_space.max_pages) {
@@ -1272,6 +1414,11 @@ int process_debug_validate(void) {
             process->child_count>process->max_children ||
             wait_queue_count(&process->child_waiters)>ZEROOS_MAX_TASKS ||
             process->resident_pages>process->max_address_space_pages ||
+            (process->syscall_allow_mask&~ZEROOS_SYSCALL_MASK_ALL)!=0 ||
+            (process->syscall_allow_mask&(1ULL<<ZEROOS_SYS_EXIT))==0 ||
+            (process->sandbox_fs_root[0] &&
+             process_sandbox_root_length(process->sandbox_fs_root,
+                                         &(uint32_t){0})!=0) ||
             !process->address_space.root ||
             process->address_space.max_pages!=
                 process->max_address_space_pages ||

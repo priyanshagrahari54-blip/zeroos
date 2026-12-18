@@ -18,6 +18,7 @@
  */
 #include "fsyscall.h"
 #include "pagecache.h"
+#include "sandbox_path.h"
 #include "vfs.h"
 #include "zjfs.h"
 #include "../interrupts.h"
@@ -65,10 +66,17 @@ static struct vfs_cred fs_cred(const struct process *process) {
     return cred;
 }
 
+static int fs_sandbox_path_allowed(struct process *process, const char *path) {
+    return process && sandbox_path_allowed(process->sandbox_fs_root,
+                                           sizeof(process->sandbox_fs_root),
+                                           path);
+}
+
 /* Copies a NUL-terminated path; never reads across into an unmapped page
- * past the terminator. */
-static int fs_copy_path(uint64_t user, char *out) {
-    if (!user)
+ * past the terminator. Paths are validated against the immutable process
+ * sandbox root before a VFS operation can observe them. */
+static int fs_copy_path(struct process *process, uint64_t user, char *out) {
+    if (!process || !user)
         return -SE_FAULT;
     uint64_t done=0;
     while (done<ZEROOS_PATH_MAX) {
@@ -81,9 +89,17 @@ static int fs_copy_path(uint64_t user, char *out) {
             chunk=64U;
         if (syscall_copy_from_user(out+done,address,chunk)!=0)
             return -SE_FAULT;
-        for (uint64_t i=0; i<chunk; ++i)
-            if (out[done+i]==0)
-                return done+i==0 ? -SE_NOENT : 0;
+        for (uint64_t i=0; i<chunk; ++i) {
+            if (out[done+i]!=0)
+                continue;
+            if (done+i==0)
+                return -SE_NOENT;
+            if (!fs_sandbox_path_allowed(process,out)) {
+                process_sandbox_note_denial(process);
+                return -SE_ACCES;
+            }
+            return 0;
+        }
         done+=chunk;
     }
     return -SE_NAMETOOLONG;
@@ -349,7 +365,7 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
 
     switch (frame->rax) {
     case ZEROOS_SYS_OPEN: {
-        rc=fs_copy_path(frame->rdi,path);
+        rc=fs_copy_path(process,frame->rdi,path);
         if (rc)
             break;
         if (frame->rsi&~(uint64_t)VFS_O_VALID) {
@@ -408,7 +424,7 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
             if (rc==0)
                 rc=vfs_fstat(file,&st);
         } else {
-            rc=fs_copy_path(frame->rdi,path);
+            rc=fs_copy_path(process,frame->rdi,path);
             if (rc==0)
                 rc=vfs_stat(&cred,path,&st);
         }
@@ -435,7 +451,7 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
     case ZEROOS_SYS_RMDIR:
     case ZEROOS_SYS_CHMOD:
     case ZEROOS_SYS_CHOWN:
-        rc=fs_copy_path(frame->rdi,path);
+        rc=fs_copy_path(process,frame->rdi,path);
         if (rc)
             break;
         if (frame->rax==ZEROOS_SYS_MKDIR)
@@ -451,9 +467,9 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
         break;
     case ZEROOS_SYS_RENAME:
     case ZEROOS_SYS_LINK:
-        rc=fs_copy_path(frame->rdi,path);
+        rc=fs_copy_path(process,frame->rdi,path);
         if (rc==0)
-            rc=fs_copy_path(frame->rsi,path2);
+            rc=fs_copy_path(process,frame->rsi,path2);
         if (rc==0)
             rc=frame->rax==ZEROOS_SYS_RENAME ? vfs_rename(&cred,path,path2) :
                                                vfs_link(&cred,path,path2);
@@ -471,7 +487,7 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
         break;
     case ZEROOS_SYS_STATFS: {
         struct vfs_statfs sf;
-        rc=fs_copy_path(frame->rdi,path);
+        rc=fs_copy_path(process,frame->rdi,path);
         if (rc==0)
             rc=vfs_statfs(path,&sf);
         if (rc==0 && syscall_copy_to_user(frame->rsi,&sf,sizeof(sf))!=0)

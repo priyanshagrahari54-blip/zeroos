@@ -402,3 +402,147 @@ int zcompat_dll_refcount(const struct zcompat *c, const char *name,
         }
     return ZCOMPAT_NOTFOUND;
 }
+
+/* --- Win32 API translation boundary -------------------------------- */
+
+static const char *const api_names[ZCOMPAT_API_COUNT] = {
+    "CreateFileW", "RegOpenKeyW", "LoadLibraryW", "FreeLibrary",
+    "MessageBoxW", "CreateWindowW", "GetMessageW", "CreateProcessW",
+    "WSAStartup", "ChangeDisplaySettingsW"
+};
+
+static const char *const api_unsupported[ZCOMPAT_API_COUNT] = {
+    0, 0, 0, 0, /* dispatched */
+    "MessageBoxW: modal UI has no compatibility bridge",
+    "CreateWindowW: top-level windows are native ZEROOS windows",
+    "GetMessageW: native input loop replaces the Win32 message queue",
+    "CreateProcessW: process creation goes through the ZEROOS loader",
+    "WSAStartup: Winsock is not translated; use the ZEROOS socket API",
+    "ChangeDisplaySettingsW: display modes are owned by the compositor"
+};
+
+const char *zcompat_api_name(enum zcompat_api api) {
+    if ((uint32_t)api < ZCOMPAT_API_COUNT)
+        return api_names[api];
+    return "api#out-of-range";
+}
+
+static void api_count_unsupported(struct zcompat *c, enum zcompat_api api) {
+    c->api_stats.unsupported++;
+    if ((uint32_t)api < ZCOMPAT_MAX_APIS)
+        c->api_stats.unsupported_by_api[api]++;
+}
+
+int zcompat_api_call(struct zcompat *c, enum zcompat_api api,
+                     const char *arg1, char *out, uint32_t out_cap,
+                     const char **diag_out) {
+    int rc;
+
+    if (diag_out)
+        *diag_out = 0;
+    if (!c || (uint32_t)api >= ZCOMPAT_API_COUNT)
+        return ZCOMPAT_BADARG;
+    if (!out)
+        out_cap = 0;
+    c->api_stats.calls++;
+
+    switch (api) {
+    case ZCOMPAT_API_CREATEFILEW:
+        if (!arg1) {
+            c->api_stats.failed++;
+            if (diag_out)
+                *diag_out = "CreateFileW: missing path argument";
+            return ZCOMPAT_BADARG;
+        }
+        rc = zcompat_translate_path(c, arg1, out, out_cap);
+        if (rc == ZCOMPAT_OK) {
+            c->api_stats.dispatched++;
+            return ZCOMPAT_OK;
+        }
+        c->api_stats.failed++;
+        if (diag_out)
+            *diag_out = "CreateFileW: path translation failed";
+        return rc;
+
+    case ZCOMPAT_API_REGOPENKEYW:
+        if (!arg1) {
+            c->api_stats.failed++;
+            if (diag_out)
+                *diag_out = "RegOpenKeyW: missing key argument";
+            return ZCOMPAT_BADARG;
+        }
+        rc = zcompat_reg_resolve(c, arg1, out, out_cap, 0);
+        if (rc == ZCOMPAT_OK) {
+            c->api_stats.dispatched++;
+            return ZCOMPAT_OK;
+        }
+        c->api_stats.failed++;
+        if (diag_out)
+            *diag_out = "RegOpenKeyW: registry translation failed";
+        return rc;
+
+    case ZCOMPAT_API_LOADLIBRARYW: {
+        uint32_t handle = 0;
+        uint32_t v, pos;
+
+        if (!arg1) {
+            c->api_stats.failed++;
+            if (diag_out)
+                *diag_out = "LoadLibraryW: missing module name";
+            return ZCOMPAT_BADARG;
+        }
+        rc = zcompat_dll_load(c, arg1, &handle);
+        if (rc != ZCOMPAT_OK) {
+            c->api_stats.failed++;
+            if (diag_out)
+                *diag_out = "LoadLibraryW: module not found";
+            return rc;
+        }
+        c->api_stats.dispatched++;
+        if (out && out_cap) {
+            /* Decimal handle text; enough for any uint32. */
+            char tmp[10];
+            pos = 0;
+            v = handle;
+            do {
+                tmp[pos++] = (char)('0' + (v % 10));
+                v /= 10;
+            } while (v && pos < sizeof(tmp));
+            if (pos >= out_cap) {
+                if (diag_out)
+                    *diag_out = "LoadLibraryW: output buffer too small";
+                return ZCOMPAT_NOSPACE;
+            }
+            for (v = 0; v < pos; ++v)
+                out[v] = tmp[pos - 1 - v];
+            out[pos] = 0;
+        }
+        return ZCOMPAT_OK;
+    }
+
+    case ZCOMPAT_API_FREELIBRARY:
+        if (!arg1) {
+            c->api_stats.failed++;
+            if (diag_out)
+                *diag_out = "FreeLibrary: missing module name";
+            return ZCOMPAT_BADARG;
+        }
+        rc = zcompat_dll_unload(c, arg1);
+        if (rc == ZCOMPAT_OK) {
+            c->api_stats.dispatched++;
+            return ZCOMPAT_OK;
+        }
+        c->api_stats.failed++;
+        if (diag_out)
+            *diag_out = "FreeLibrary: module not loaded";
+        return rc;
+
+    default:
+        api_count_unsupported(c, api);
+        if (diag_out)
+            *diag_out = (uint32_t)api < ZCOMPAT_API_COUNT
+                            ? api_unsupported[api]
+                            : "unknown Win32 API";
+        return ZCOMPAT_UNSUPPORTED;
+    }
+}

@@ -225,12 +225,131 @@ static void test_aead(void) {
            "aead encrypt null aad with length rejected");
 }
 
+/* RFC 8032 section 7.1 Ed25519 vectors plus strict-encoding negatives. */
+static void test_ed25519(void) {
+    uint8_t public_key[32], signature[64], tampered[64];
+    uint8_t bad_key[32], message = 0x72;
+
+    hex_fill(public_key,
+             "d75a980182b10ab7d54bfed3c964073a"
+             "0ee172f3daa62325af021a68f707511a", 32);
+    hex_fill(signature,
+             "e5564300c360ac729086e2cc806e828a"
+             "84877f1eb8e5d974d873e06522490155"
+             "5fb8821590a33bacc61e39701cf9b46b"
+             "d25bf5f0595bbe24655141438e7a100b", 64);
+    expect(zeroos_ed25519_verify(signature, 0, 0, public_key) == ZCRYPTO_OK,
+           "Ed25519 RFC 8032 empty-message vector");
+
+    /* R is a curve point, not an unchecked opaque prefix: canonical encoding,
+     * non-identity and prime-order subgroup checks apply to it too. */
+    for (uint32_t i = 0; i < 64; ++i)
+        tampered[i] = signature[i];
+    hex_fill(tampered,
+             "edffffffffffffffffffffffffffffffff"
+             "ffffffffffffffffffffffffffffff7f", 32);
+    expect(zeroos_ed25519_verify(tampered, 0, 0, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 non-canonical R encoding rejected");
+    for (uint32_t i = 0; i < 64; ++i)
+        tampered[i] = signature[i];
+    for (uint32_t i = 0; i < 32; ++i)
+        tampered[i] = 0;
+    tampered[0] = 1;
+    expect(zeroos_ed25519_verify(tampered, 0, 0, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 identity R rejected");
+    for (uint32_t i = 0; i < 64; ++i)
+        tampered[i] = signature[i];
+    hex_fill(tampered,
+             "ecffffffffffffffffffffffffffffffff"
+             "ffffffffffffffffffffffffffffff7f", 32);
+    expect(zeroos_ed25519_verify(tampered, 0, 0, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 low-order R rejected");
+    for (uint32_t i = 0; i < 64; ++i)
+        tampered[i] = signature[i];
+    for (uint32_t i = 1; i < 32; ++i)
+        tampered[i] = 0;
+    tampered[0] = 1;
+    tampered[31] = 0x80;
+    expect(zeroos_ed25519_verify(tampered, 0, 0, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 negative-zero R encoding rejected");
+
+    signature[0] ^= 1;
+    expect(zeroos_ed25519_verify(signature, 0, 0, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 modified R rejected");
+    signature[0] ^= 1;
+
+    /* S=L is the classic malleability case: reject before equation check. */
+    for (uint32_t i = 0; i < 32; ++i)
+        tampered[i] = signature[i];
+    hex_fill(tampered + 32,
+             "edd3f55c1a631258d69cf7a2def9de14"
+             "00000000000000000000000000000010", 32);
+    expect(zeroos_ed25519_verify(tampered, 0, 0, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 non-canonical S=L rejected");
+
+    /* RFC vector 2 validates the non-empty message path. */
+    hex_fill(public_key,
+             "3d4017c3e843895a92b70aa74d1b7ebc"
+             "9c982ccf2ec4968cc0cd55f12af4660c", 32);
+    hex_fill(signature,
+             "92a009a9f0d4cab8720e820b5f642540"
+             "a2b27b5416503f8fb3762223ebdb69da"
+             "085ac1e43e15996e458f3613d0f11d8c"
+             "387b2eaeb4302aeeb00d291612bb0c00", 64);
+    expect(zeroos_ed25519_verify(signature, &message, 1, public_key) ==
+               ZCRYPTO_OK,
+           "Ed25519 RFC 8032 one-byte-message vector");
+    message ^= 1;
+    expect(zeroos_ed25519_verify(signature, &message, 1, public_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 modified message rejected");
+    message ^= 1;
+
+    /* y=p is a non-canonical encoding; identity and order-two keys are
+     * rejected even though they can decode to curve points. */
+    hex_fill(bad_key,
+             "edffffffffffffffffffffffffffffffff"
+             "ffffffffffffffffffffffffffffff7f", 32);
+    expect(zeroos_ed25519_verify(signature, &message, 1, bad_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 non-canonical public-key y rejected");
+    for (uint32_t i = 0; i < 32; ++i)
+        bad_key[i] = 0;
+    bad_key[0] = 1;
+    expect(zeroos_ed25519_verify(signature, &message, 1, bad_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 identity public key rejected");
+    for (uint32_t i = 0; i < 32; ++i)
+        bad_key[i] = 0xff;
+    bad_key[0] = 0xec;
+    bad_key[31] = 0x7f;
+    expect(zeroos_ed25519_verify(signature, &message, 1, bad_key) ==
+               ZCRYPTO_AUTHFAIL,
+           "Ed25519 low-order public key rejected");
+
+    expect(zeroos_ed25519_verify(0, 0, 0, public_key) == ZCRYPTO_ERR,
+           "Ed25519 NULL signature rejected");
+    expect(zeroos_ed25519_verify(signature, 0, 1, public_key) == ZCRYPTO_ERR,
+           "Ed25519 NULL non-empty message rejected");
+    expect(zeroos_ed25519_verify(signature, &message,
+                                  ZEROOS_ED25519_MAX_MESSAGE_LEN + 1u,
+                                  public_key) == ZCRYPTO_ERR,
+           "Ed25519 oversized message rejected");
+}
+
 int main(void) {
     test_block();
     test_cipher();
     test_poly1305();
     test_key_gen();
     test_aead();
+    test_ed25519();
     printf("checks=%d failures=0\n", checks);
     return 0;
 }

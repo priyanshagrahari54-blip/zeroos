@@ -17,6 +17,7 @@
 #include "ipc.h"
 #include "shmem.h"
 #include "storage/storage.h"
+#include "storage/vault_nonce_service.h"
 #include "session.h"
 #include "net_nic.h"
 #include "fb.h"
@@ -1337,6 +1338,7 @@ static void scheduler_self_test(void) {
         kernel_panic("process system initialization failed");
     if (thread_system_init()!=0)
         kernel_panic("thread system initialization failed");
+    vault_nonce_service_init(); /* no persistent state is provisioned here */
     if (ipc_system_init()!=0 || ipc_debug_validate()!=0 ||
         shmem_system_init()!=0 || shmem_debug_validate()!=0)
         kernel_panic("IPC/shared-memory capability core initialization failed");

@@ -10,10 +10,12 @@
 #include "ipc.h"
 #include "shmem.h"
 #include "storage/fsyscall.h"
+#include "storage/vault_nonce_service.h"
 #include "fb.h"
 #include "display_core.h"
 #include "input.h"
 #include "pci.h"
+#include "random.h"
 
 extern void serial_write_public(const char *text);
 
@@ -189,6 +191,18 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         frame->rax=syscall_error(ZEROOS_EPERM);
         return;
     }
+    if (frame->rax>=ZEROOS_SYS_MAX) {
+        frame->rax=syscall_error(ZEROOS_ENOSYS);
+        return;
+    }
+    /* The policy is checked at the syscall boundary, before argument
+     * validation or side effects. The restrict endpoint is unmaskable because
+     * it is strictly monotonic and cannot add a right back. */
+    if (frame->rax!=ZEROOS_SYS_SANDBOX_RESTRICT &&
+        !process_sandbox_check_syscall(process,(uint32_t)frame->rax)) {
+        frame->rax=syscall_error(ZEROOS_EPERM);
+        return;
+    }
 
     switch (frame->rax) {
     case ZEROOS_SYS_ABI_INFO: {
@@ -206,9 +220,14 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_DISPLAY |
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
-                      ZEROOS_ABI_FEATURE_PCI,
+                      ZEROOS_ABI_FEATURE_PCI |
+                      ZEROOS_ABI_FEATURE_SANDBOX,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
+        if (random_hardware_available())
+            info.features|=ZEROOS_ABI_FEATURE_RANDOM;
+        if (vault_nonce_service_ready())
+            info.features|=ZEROOS_ABI_FEATURE_VAULT_NONCE;
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
             copy_to_user(frame->rdi,&info,sizeof(info))!=0)
             frame->rax=syscall_error(ZEROOS_EFAULT);
@@ -694,6 +713,53 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_result(result);
         break;
     }
+    case ZEROOS_SYS_SANDBOX_RESTRICT:
+        frame->rax=syscall_result(
+            process_sandbox_restrict_syscalls(process,frame->rdi));
+        break;
+    case ZEROOS_SYS_RANDOM: {
+        uint8_t buffer[ZEROOS_RANDOM_MAX];
+        int result;
+        if (frame->rsi>ZEROOS_RANDOM_MAX) {
+            frame->rax=syscall_error(ZEROOS_EOVERFLOW);
+            break;
+        }
+        if (frame->rsi==0) { frame->rax=0; break; }
+        if (!frame->rdi || !process_address_space_is_user_range(
+                process,frame->rdi,frame->rsi,1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        result=random_hardware_fill(buffer,(uint32_t)frame->rsi);
+        if (result==0 && copy_to_user(frame->rdi,buffer,frame->rsi)!=0)
+            result=-ZEROOS_EFAULT;
+        for (uint32_t i=0;i<ZEROOS_RANDOM_MAX;++i)
+            ((volatile uint8_t *)buffer)[i]=0;
+        frame->rax=syscall_result(result);
+        break;
+    }
+    case ZEROOS_SYS_VAULT_NONCE: {
+        uint8_t nonce[VAULT_SERVICE_NONCE_SIZE];
+        int result;
+        /* Until a proper security principal/capability broker exists this
+         * service is restricted to root, in addition to the syscall mask. */
+        if (process->uid!=0) {
+            frame->rax=syscall_error(ZEROOS_EPERM);
+            break;
+        }
+        if (!frame->rdi || !process_address_space_is_user_range(
+                process,frame->rdi,sizeof(nonce),1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        result=vault_nonce_service_next(nonce);
+        if (!result && copy_to_user(frame->rdi,nonce,sizeof(nonce))!=0)
+            result=-ZEROOS_EFAULT; /* reserved value remains consumed */
+        for (uint32_t i=0;i<sizeof(nonce);++i)
+            ((volatile uint8_t *)nonce)[i]=0;
+        frame->rax=syscall_result(result);
+        break;
+    }
     case ZEROOS_SYS_PCI_LIST: {
         /* Read-only snapshot of the devices pci_init() enumerated at boot.
          * The destination range is validated once up front, then every entry
@@ -772,7 +838,11 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_DISPLAY_PRESENT+1U!=ZEROOS_SYS_INPUT_POLL ||
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
-        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_SANDBOX_RESTRICT ||
+        ZEROOS_SYS_SANDBOX_RESTRICT+1U!=ZEROOS_SYS_RANDOM ||
+        ZEROOS_SYS_RANDOM+1U!=ZEROOS_SYS_VAULT_NONCE ||
+        ZEROOS_SYS_VAULT_NONCE+1U!=ZEROOS_SYS_MAX ||
+        ZEROOS_SYS_MAX>=64U)
         return -1;
     return 0;
 }

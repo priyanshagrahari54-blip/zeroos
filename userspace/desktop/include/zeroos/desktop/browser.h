@@ -17,6 +17,7 @@
  * Transitions are monotonic down the ladder except focus/reload/crash
  * jumps; illegal moves fail with the desktop error codes. */
 #include <zeroos/desktop/common.h>
+#include <zeroos/desktop/html.h>
 
 enum zd_tab_state {
     ZD_TAB_ACTIVE = 0,
@@ -71,6 +72,12 @@ struct zd_browser {
     uint32_t freeze_ticks;      /* extra idle -> FROZEN */
     uint32_t discard_ticks;     /* extra idle -> DISCARDED */
     uint64_t now;
+    /* Engine path (Stage 7): the parsed document currently resident.
+     * One shared slot, owned by at most one live tab; a crash, discard,
+     * close or reload releases it (doc_tab = 0) until navigate runs
+     * again.  Parsing goes through the hardened HTML engine. */
+    struct zd_html_doc doc;
+    uint32_t doc_tab;           /* 0 = no document resident */
 };
 
 /* Lifecycle counts: 0 or all three ladder values (ladder values must
@@ -98,5 +105,18 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
 /* Convenience: current state lookup; returns -ZD_ENOENT for unknown. */
 int zd_browser_state(const struct zd_browser *browser, uint32_t id,
                      enum zd_tab_state *state_out);
+
+/* --- engine path (Stage 7) --------------------------------------------
+ * Parse `html` into the browser's document slot and attach it to the
+ * tab.  The tab must exist and not be DISCARDED/CRASHED (-ZD_ESTATE);
+ * parse failures return the engine's code and leave NO document
+ * resident (fail closed — the UI must show an error page). */
+int zd_browser_navigate(struct zd_browser *browser, uint32_t id,
+                        const char *html, uint32_t len);
+
+/* The document resident for `id`, or 0 when none is (crashed,
+ * discarded, reloaded, closed, or another tab owns the slot). */
+const struct zd_html_doc *zd_browser_document(const struct zd_browser *browser,
+                                              uint32_t id);
 
 #endif

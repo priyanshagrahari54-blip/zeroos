@@ -1,8 +1,12 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto ed25519 net_nic
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
+ED25519_VENDOR_NAMES := fe ge sc sha512 verify
+ED25519_SRCS := kernel/ed25519.c $(addprefix kernel/ed25519_vendor/,$(addsuffix .c,$(ED25519_VENDOR_NAMES)))
+ED25519_TEST_SRCS := kernel/ed25519_vendor/sign.c kernel/ed25519_vendor/keypair.c
+ED25519_OBJS := $(addprefix $(BUILD)/ed25519-,$(addsuffix .o,$(ED25519_VENDOR_NAMES)))
 
 CC := gcc
 LD := ld
@@ -69,7 +73,68 @@ stage4-hardware-cert: elf hardware-core-test
 stage5-desktop-cert: elf desktop-check
 	bash tools/stage5_desktop_cert.sh $(BUILD)
 
-stage6-security-cert: hardware-core-test
+.PHONY: sandbox-path-check
+sandbox-path-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/sandbox_path_test.c -o $(BUILD)/sandbox-path-test
+	$(BUILD)/sandbox-path-test
+
+.PHONY: update-toctou-check
+update-toctou-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/desktop/include -Ikernel -Ikernel/ed25519_vendor tests/update_toctou_test.c userspace/desktop/src/update.c kernel/crypto.c $(ED25519_SRCS) $(ED25519_TEST_SRCS) -Wl,--wrap=zeroos_ed25519_verify -o $(BUILD)/update-toctou-test
+	$(BUILD)/update-toctou-test
+
+.PHONY: update-sector-journal-check
+update-sector-journal-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/desktop/include -Ikernel -Ikernel/ed25519_vendor tests/update_sector_journal_test.c userspace/desktop/src/update_journal_store.c userspace/desktop/src/update.c kernel/crypto.c $(ED25519_SRCS) -o $(BUILD)/update-sector-journal-test
+	$(BUILD)/update-sector-journal-test
+
+.PHONY: update-journal-block-check
+update-journal-block-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel -Iuserspace/desktop/include tests/update_journal_block_test.c kernel/storage/update_journal_block.c userspace/desktop/src/update_journal_store.c -o $(BUILD)/update-journal-block-test
+	$(BUILD)/update-journal-block-test
+
+.PHONY: update-journal-file-check
+update-journal-file-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/desktop/include tests/update_journal_file_test.c userspace/desktop/src/update_journal_store.c -o $(BUILD)/update-journal-file-test
+	$(BUILD)/update-journal-file-test
+
+.PHONY: process-sandbox-check
+process-sandbox-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Ikernel tests/process_sandbox_test.c kernel/process.c -Wl,--gc-sections -o $(BUILD)/process-sandbox-test
+	$(BUILD)/process-sandbox-test
+
+.PHONY: update-ab-storage-check
+update-ab-storage-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/desktop/include -Iuserspace/desktop/tests -Ikernel -Ikernel/ed25519_vendor tests/update_ab_store_test.c kernel/storage/update_slots_block.c userspace/desktop/src/update_ab_service.c userspace/desktop/src/update_ab_store.c userspace/desktop/src/update_journal_store.c userspace/desktop/src/update.c userspace/desktop/src/snapshot.c kernel/crypto.c $(ED25519_SRCS) $(ED25519_TEST_SRCS) -o $(BUILD)/update-ab-storage-test
+	$(BUILD)/update-ab-storage-test
+
+.PHONY: ed25519-arithmetic-check
+ed25519-arithmetic-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=undefined -fno-sanitize-recover=undefined -Ikernel -Ikernel/ed25519_vendor tests/ed25519_arithmetic_test.c $(ED25519_SRCS) $(ED25519_TEST_SRCS) -o $(BUILD)/ed25519-arithmetic-test
+	$(BUILD)/ed25519-arithmetic-test
+	python3 tools/test_ed25519_openssl_interop.py
+
+.PHONY: update-slots-block-check
+update-slots-block-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/update_slots_block_test.c kernel/storage/update_slots_block.c -o $(BUILD)/update-slots-block-test
+	$(BUILD)/update-slots-block-test
+
+.PHONY: random-source-check
+random-source-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/random_test.c kernel/random.c -o $(BUILD)/random-source-test
+	$(BUILD)/random-source-test
+
+.PHONY: vault-nonce-counter-check
+vault-nonce-counter-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -pthread -Iuserspace/desktop/include -Ikernel tests/vault_nonce_counter_test.c userspace/desktop/src/vault_nonce_counter.c userspace/desktop/src/update_journal_store.c userspace/desktop/src/vault.c kernel/crypto.c -o $(BUILD)/vault-nonce-counter-test
+	$(BUILD)/vault-nonce-counter-test
+
+.PHONY: vault-nonce-service-check
+vault-nonce-service-check: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -pthread -DZEROOS_KERNEL -Iuserspace/desktop/include -Ikernel tests/vault_nonce_service_test.c kernel/storage/vault_nonce_service.c kernel/storage/update_journal_block.c userspace/desktop/src/update_journal_store.c userspace/desktop/src/vault_nonce_counter.c -o $(BUILD)/vault-nonce-service-test
+	$(BUILD)/vault-nonce-service-test
+
+stage6-security-cert: elf hardware-core-test desktop-check sandbox-path-check process-sandbox-check random-source-check vault-nonce-counter-check vault-nonce-service-check update-toctou-check update-sector-journal-check update-journal-block-check update-journal-file-check update-ab-storage-check update-slots-block-check ed25519-arithmetic-check
 	bash tools/stage6_security_update_recovery_cert.sh $(BUILD)
 
 stage7-gpu-media-cert: hardware-core-test
@@ -102,7 +167,7 @@ DESKTOP_DIR := userspace/desktop
 DESKTOP_SRC := $(wildcard $(DESKTOP_DIR)/src/*.c)
 DESKTOP_TEST_SRC := $(wildcard $(DESKTOP_DIR)/tests/*.c)
 DESKTOP_CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 \
-	-Iuserspace/include -I$(DESKTOP_DIR)/include -Ikernel
+	-Iuserspace/include -I$(DESKTOP_DIR)/include -Ikernel -Ikernel/ed25519_vendor
 
 desktop-check: | $(BUILD)
 	@set -e; for src in $(DESKTOP_SRC); do \
@@ -110,7 +175,7 @@ desktop-check: | $(BUILD)
 		$(CC) $(DESKTOP_CFLAGS) -ffreestanding -fno-builtin -m64 -c $$src \
 			-o $(BUILD)/fs_desktop_$$(basename $$src .c).o; \
 	done
-	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c
+	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c $(ED25519_SRCS) $(ED25519_TEST_SRCS)
 	$(BUILD)/desktop-tests
 	@echo "desktop-check: PASS"
 
@@ -157,6 +222,9 @@ $(BUILD)/user_entry.o: kernel/user_entry.S | $(BUILD)
 
 $(BUILD)/hardware-%.o: kernel/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
+
+$(BUILD)/ed25519-%.o: kernel/ed25519_vendor/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -Ikernel -Ikernel/ed25519_vendor -c $< -o $@
 
 hardware-core-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_core_test.c kernel/net_core.c -o $(BUILD)/net-core-test
@@ -207,7 +275,7 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/net-stack-tx-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_socket_test.c kernel/net_socket.c -o $(BUILD)/net-socket-test
 	$(BUILD)/net-socket-test
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/crypto_test.c kernel/crypto.c -o $(BUILD)/crypto-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/crypto_test.c kernel/crypto.c $(ED25519_SRCS) -o $(BUILD)/crypto-core-test
 	$(BUILD)/crypto-core-test
 
 block-op-stats-test: | $(BUILD)
@@ -218,13 +286,24 @@ block-op-stats-test: | $(BUILD)
 # compiler-generated dependency files so header changes rebuild dependants.
 STORAGE_SRCS := $(wildcard kernel/storage/*.c)
 STORAGE_OBJS := $(patsubst kernel/storage/%.c,$(BUILD)/storage/%.o,$(STORAGE_SRCS))
-INFRA_OBJS := $(BUILD)/ksync.o $(BUILD)/crc.o $(BUILD)/kstring.o $(BUILD)/pci.o $(BUILD)/sandbox.o
+INFRA_OBJS := $(BUILD)/update_journal_store_kernel.o $(BUILD)/vault_nonce_counter_kernel.o $(BUILD)/random.o $(BUILD)/ksync.o $(BUILD)/crc.o $(BUILD)/kstring.o $(BUILD)/pci.o $(BUILD)/sandbox.o
 PROBE_OBJ := $(BUILD)/storage_probe_image.o
 SESSION_OBJ := $(BUILD)/session_probe_image.o
 EXTRA_OBJS := $(STORAGE_OBJS) $(INFRA_OBJS) $(PROBE_OBJ) $(SESSION_OBJ)
 
+# Shared sector journal is freestanding in the kernel; provisioning and boot
+# recovery are intentionally not enabled without a dedicated update partition.
+$(BUILD)/update_journal_store_kernel.o: userspace/desktop/src/update_journal_store.c | $(BUILD)
+	$(CC) $(CFLAGS) -DZEROOS_KERNEL -Iuserspace/desktop/include -Ikernel -MMD -MP -c $< -o $@
+
+$(BUILD)/vault_nonce_counter_kernel.o: userspace/desktop/src/vault_nonce_counter.c | $(BUILD)
+	$(CC) $(CFLAGS) -DZEROOS_KERNEL -Iuserspace/desktop/include -Ikernel -MMD -MP -c $< -o $@
+
 $(BUILD)/storage:
 	mkdir -p $(BUILD)/storage
+
+$(BUILD)/storage/update_journal_block.o: CFLAGS += -DZEROOS_KERNEL -Iuserspace/desktop/include
+$(BUILD)/storage/vault_nonce_service.o: CFLAGS += -DZEROOS_KERNEL -Iuserspace/desktop/include
 
 $(BUILD)/storage/%.o: kernel/storage/%.c | $(BUILD)/storage
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
@@ -312,7 +391,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS) $(ED25519_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2

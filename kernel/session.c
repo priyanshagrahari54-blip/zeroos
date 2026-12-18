@@ -17,6 +17,31 @@ static volatile int session_started;
 static volatile int session_done;
 static uint64_t session_task_id;
 
+/* The desktop/session process has only the syscall surface it actually uses.
+ * All other calls (notably credential changes and unrestricted file paths) are
+ * denied in syscall_dispatch before touching their arguments. Descendants
+ * inherit this exact mask. */
+#define SESSION_SYSCALL(id) (1ULL << (id))
+static const uint64_t session_syscall_allow_mask =
+    SESSION_SYSCALL(ZEROOS_SYS_ABI_INFO) |
+    SESSION_SYSCALL(ZEROOS_SYS_EXIT) |
+    SESSION_SYSCALL(ZEROOS_SYS_WRITE) |
+    SESSION_SYSCALL(ZEROOS_SYS_YIELD) |
+    SESSION_SYSCALL(ZEROOS_SYS_OPEN) |
+    SESSION_SYSCALL(ZEROOS_SYS_CLOSE) |
+    SESSION_SYSCALL(ZEROOS_SYS_READ) |
+    SESSION_SYSCALL(ZEROOS_SYS_FILE_WRITE) |
+    SESSION_SYSCALL(ZEROOS_SYS_READDIR) |
+    SESSION_SYSCALL(ZEROOS_SYS_UNLINK) |
+    SESSION_SYSCALL(ZEROOS_SYS_DISPLAY_INFO) |
+    SESSION_SYSCALL(ZEROOS_SYS_DISPLAY_PRESENT) |
+    SESSION_SYSCALL(ZEROOS_SYS_INPUT_POLL) |
+    SESSION_SYSCALL(ZEROOS_SYS_INPUT_WAIT) |
+    SESSION_SYSCALL(ZEROOS_SYS_PCI_LIST) |
+    SESSION_SYSCALL(ZEROOS_SYS_RANDOM) |
+    SESSION_SYSCALL(ZEROOS_SYS_VAULT_NONCE);
+#undef SESSION_SYSCALL
+
 extern const uint8_t session_probe_image_start[];
 extern const uint8_t session_probe_image_end[];
 
@@ -52,6 +77,11 @@ static void session_main(void *argument) {
     process = process_lookup(pid);
     if (!process || process_set_limits(process, 1, 1, 1024) != 0)
         session_fail("process limits");
+    if (process_sandbox_restrict_syscalls(process,
+                                         session_syscall_allow_mask) != 0 ||
+        process_sandbox_set_fs_root(process,"/ram") != 0)
+        session_fail("process sandbox policy");
+    serial_write_public("ZEROOS: Ring-3 session syscall allow-list and /ram root installed.\n");
     if (elf_load_image(process, session_probe_image_start, image_size,
                        &load) != 0)
         session_fail("image load");

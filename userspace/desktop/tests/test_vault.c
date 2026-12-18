@@ -3,6 +3,26 @@
 #include "test_harness.h"
 #include <zeroos/desktop/vault.h>
 
+static uint64_t vault_test_nonce_counter;
+
+static int vault_test_nonce_source(void *context,
+                                   uint8_t nonce[ZD_VAULT_NONCE_LEN]) {
+    uint64_t *counter=(uint64_t *)context;
+    uint64_t value=++*counter;
+    for (uint32_t i=0; i<ZD_VAULT_NONCE_LEN; ++i) {
+        nonce[i]=(uint8_t)value;
+        value>>=8;
+    }
+    return 0;
+}
+
+static int vault_repeating_nonce_source(void *context,
+                                        uint8_t nonce[ZD_VAULT_NONCE_LEN]) {
+    (void)context;
+    memset(nonce,0x5a,ZD_VAULT_NONCE_LEN);
+    return 0;
+}
+
 void zd_test_vault_suite(void) {
     struct zd_vault v;
     uint8_t key[ZD_VAULT_KEY_LEN];
@@ -25,6 +45,12 @@ void zd_test_vault_suite(void) {
     ZD_CHECK(zd_vault_get(&v, "wifi", out, sizeof(out), &out_len) == -1);
     ZD_CHECK_EQ(v.stats.get_denied, 1);
 
+    /* Missing entropy must fail closed. */
+    ZD_CHECK(zd_vault_unlock(&v, key) == 0);
+    ZD_CHECK(zd_vault_put(&v, "wifi", secret, sizeof(secret)-1) == -11);
+    ZD_CHECK(zd_vault_lock(&v) == 0);
+    v.stats.wipes = 0;
+    ZD_CHECK(zd_vault_set_nonce_source(&v, vault_test_nonce_source, &vault_test_nonce_counter) == 0);
     /* unlock + roundtrip */
     ZD_CHECK(zd_vault_unlock(&v, key) == 0);
     ZD_CHECK(zd_vault_unlock(&v, 0) == -22);
@@ -38,10 +64,20 @@ void zd_test_vault_suite(void) {
     /* ciphertext is NOT plaintext: scan every entry byte */
     {
         int found_plain = 0;
-        for (i = 0; i < ZD_VAULT_CT_MAX - 4; ++i)
+        for (i = 0; i <= ZD_VAULT_CT_MAX - 7; ++i)
             if (memcmp(v.entries[0].ct + i, "correct", 7) == 0)
                 found_plain = 1;
         ZD_CHECK(found_plain == 0);
+    }
+
+    /* Corrupt metadata must not cause out-of-bounds decrypts. */
+    {
+        uint32_t saved_len=v.entries[0].ct_len;
+        v.entries[0].ct_len=UINT32_MAX;
+        ZD_CHECK(zd_vault_get(&v,"wifi",out,sizeof(out),&out_len)==-5);
+        v.entries[0].ct_len=ZD_VAULT_CT_MAX+1;
+        ZD_CHECK(zd_vault_get(&v,"wifi",out,sizeof(out),&out_len)==-5);
+        v.entries[0].ct_len=saved_len;
     }
 
     /* stored under name as AAD: wrong-name alias impossible (find by
@@ -59,6 +95,7 @@ void zd_test_vault_suite(void) {
     {
         struct zd_vault v2;
         zd_vault_init(&v2);
+        ZD_CHECK(zd_vault_set_nonce_source(&v2, vault_test_nonce_source, &vault_test_nonce_counter) == 0);
         zd_vault_unlock(&v2, key);
         zd_vault_put(&v2, "mail", secret, sizeof(secret) - 1);
         zd_vault_unlock(&v2, key2); /* rekey */
@@ -66,8 +103,11 @@ void zd_test_vault_suite(void) {
         ZD_CHECK_EQ(v2.stats.auth_failures, 1);
     }
 
-    /* replace value (same name) works and changes ciphertext */
+    /* replace value must use a distinct nonce. */
+    uint8_t previous_nonce[ZD_VAULT_NONCE_LEN];
+    memcpy(previous_nonce,v.entries[0].ct,sizeof(previous_nonce));
     ZD_CHECK(zd_vault_put(&v, "wifi", (const uint8_t*)"new", 3) == 0);
+    ZD_CHECK(memcmp(previous_nonce,v.entries[0].ct,sizeof(previous_nonce)) != 0);
     ZD_CHECK(zd_vault_count(&v) == 1);
     ZD_CHECK(zd_vault_get(&v, "wifi", out, sizeof(out), &out_len) == 0);
     ZD_CHECK(out_len == 3 && memcmp(out, "new", 3) == 0);
@@ -101,10 +141,23 @@ void zd_test_vault_suite(void) {
     ZD_CHECK(zd_vault_lock(&v) == 0);
     ZD_CHECK(zd_vault_get(&v, "wifi", out, sizeof(out), &out_len) == -1);
     ZD_CHECK_EQ(v.stats.wipes, 1);
+    for (i=0; i<ZD_VAULT_KEY_LEN; ++i)
+        ZD_CHECK(v.key[i]==0);
     /* re-unlock decrypts existing entries again */
     ZD_CHECK(zd_vault_unlock(&v, key) == 0);
     ZD_CHECK(zd_vault_get(&v, "wifi", out, sizeof(out), &out_len) == 0);
     ZD_CHECK(out_len == 3 && memcmp(out, "new", 3) == 0);
+
+    /* A repeated live nonce cannot overwrite an existing secret. */
+    {
+        struct zd_vault repeat;
+        zd_vault_init(&repeat);
+        ZD_CHECK(zd_vault_set_nonce_source(&repeat,vault_repeating_nonce_source,0)==0);
+        ZD_CHECK(zd_vault_unlock(&repeat,key)==0);
+        ZD_CHECK(zd_vault_put(&repeat,"a",secret,4)==0);
+        ZD_CHECK(zd_vault_put(&repeat,"a",secret,3)==-11);
+        ZD_CHECK(zd_vault_get(&repeat,"a",out,sizeof(out),&out_len)==0 && out_len==4);
+    }
 
     /* forget wipes entry bytes */
     ZD_CHECK(zd_vault_forget(&v, "wifi") == 0);

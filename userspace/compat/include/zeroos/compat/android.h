@@ -34,6 +34,12 @@
 #define ZANDROID_PATH_MAX 128
 #define ZANDROID_API_LEVEL_TARGET 34  /* Android 14 */
 
+/* Resource governance (Stage 8.5): the whole runtime is capped so a
+ * runaway app can never exhaust the 2 GB G560 profile.  Starts and
+ * heap growth past the quota fail with ZANDROID_NOSPACE instead of
+ * silently eating the host. */
+#define ZANDROID_RESIDENT_QUOTA (128u * 1024u * 1024u)
+
 /* Runtime permissions bitmask */
 #define ZANDROID_PERM_INTERNET              (1u << 0)
 #define ZANDROID_PERM_CAMERA                (1u << 1)
@@ -124,6 +130,7 @@ struct zandroid_stats {
     uint32_t notifications_posted;
     uint32_t permissions_rejected;
     uint32_t path_traversals_blocked;
+    uint32_t quota_rejects;      /* start/grow refused by quota */
 };
 
 struct zandroid_runtime {
@@ -146,6 +153,12 @@ int zandroid_runtime_stop(struct zandroid_runtime *rt);
 int zandroid_install_apk(struct zandroid_runtime *rt, const struct zandroid_apk_info *apk);
 int zandroid_uninstall_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_start_app(struct zandroid_runtime *rt, const char *package_name, uint32_t initial_heap_bytes);
+
+/* Heap growth under the resident quota: refuses (ZANDROID_NOSPACE,
+ * quota_rejects++) anything that would push total_resident_bytes past
+ * ZANDROID_RESIDENT_QUOTA; a refused growth changes nothing. */
+int zandroid_grow_heap(struct zandroid_runtime *rt, const char *package_name,
+                       uint32_t delta_bytes);
 int zandroid_pause_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_stop_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_crash_app(struct zandroid_runtime *rt, const char *package_name);

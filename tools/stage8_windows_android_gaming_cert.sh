@@ -8,13 +8,21 @@ build_dir="${1:-build}"
 
 required_patterns=(
   "zpe_validate"
+  "zpe_parse_sections"
+  "zpe_parse_imports"
+  "zpe_map_image"
+  "ZPE_WX_VIOLATION"
   "zcompat_translate_path"
   "zcompat_reg_resolve"
   "zcompat_dll_load"
+  "zcompat_api_call"
+  "ZCOMPAT_UNSUPPORTED"
   "zandroid_runtime_wake"
   "zandroid_install_apk"
   "zandroid_translate_path"
   "zandroid_grant_permission"
+  "zandroid_grow_heap"
+  "ZANDROID_RESIDENT_QUOTA"
   "zd_gaming_init"
 )
 

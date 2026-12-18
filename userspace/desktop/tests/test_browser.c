@@ -173,6 +173,60 @@ static void test_blur_and_focus_single(void) {
     ZD_CHECK_EQ(zd_browser_state(&b, a, 0), -ZD_EINVAL);
 }
 
+static void test_engine_navigation(void) {
+    static struct zd_browser b;
+    static const char *page = "<html><body><h1>Zero OS</h1><p>hello</p></body></html>";
+    uint32_t id = 0;
+    uint32_t i;
+    char bomb[4096];
+    const struct zd_html_doc *doc;
+
+    zd_browser_init(&b, 100, 300, 900);
+    ZD_CHECK_OK(zd_browser_open(&b, 4096, &id));
+
+    /* Navigate parses through the engine and attaches the document. */
+    ZD_CHECK_EQ(zd_browser_navigate(&b, id, page, (uint32_t)strlen(page)),
+                0);
+    doc = zd_browser_document(&b, id);
+    ZD_CHECK(doc != 0);
+    ZD_CHECK(doc->stats.elements >= 3);
+    ZD_CHECK_EQ(b.tabs[0].content_bytes, strlen(page));
+
+    /* Another tab does not see the document. */
+    {
+        uint32_t other = 0;
+        ZD_CHECK_OK(zd_browser_open(&b, 1, &other));
+        ZD_CHECK(zd_browser_document(&b, other) == 0);
+        ZD_CHECK_OK(zd_browser_close(&b, other));
+    }
+
+    /* Crash releases the document; reload leaves none until navigate. */
+    ZD_CHECK_OK(zd_browser_event(&b, id, ZD_TAB_EV_RENDERER_CRASH, 10));
+    ZD_CHECK(zd_browser_document(&b, id) == 0);
+    ZD_CHECK_EQ(zd_browser_navigate(&b, id, page, (uint32_t)strlen(page)),
+                -ZD_ESTATE);
+    ZD_CHECK_OK(zd_browser_event(&b, id, ZD_TAB_EV_RELOAD, 11));
+    ZD_CHECK(zd_browser_document(&b, id) == 0);
+    ZD_CHECK_EQ(zd_browser_navigate(&b, id, page, (uint32_t)strlen(page)),
+                0);
+
+    /* Hostile input fails closed: engine code, no document left. */
+    for (i = 0; i < sizeof(bomb); ++i)
+        bomb[i] = 'a';
+    ZD_CHECK_EQ(zd_browser_navigate(&b, id, bomb, sizeof(bomb)),
+                -ZD_ENOSPC);
+    ZD_CHECK(zd_browser_document(&b, id) == 0);
+
+    /* Discard releases the document too; bad args fail closed. */
+    ZD_CHECK_EQ(zd_browser_navigate(&b, id, page, (uint32_t)strlen(page)),
+                0);
+    ZD_CHECK_OK(zd_browser_event(&b, id, ZD_TAB_EV_DISCARD_NOW, 12));
+    ZD_CHECK(zd_browser_document(&b, id) == 0);
+    ZD_CHECK_EQ(zd_browser_navigate(&b, 0, page, 4), -ZD_ENOENT);
+    ZD_CHECK_EQ(zd_browser_navigate(&b, id, 0, 4), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_browser_navigate(0, id, page, 4), -ZD_EINVAL);
+}
+
 void zd_test_browser_suite(void) {
     printf("  suite: browser tab lifecycle\n");
     ZD_RUN(test_open_close_bounds);
@@ -180,4 +234,5 @@ void zd_test_browser_suite(void) {
     ZD_RUN(test_crash_recovery);
     ZD_RUN(test_explicit_discard_and_clock);
     ZD_RUN(test_blur_and_focus_single);
+    ZD_RUN(test_engine_navigation);
 }

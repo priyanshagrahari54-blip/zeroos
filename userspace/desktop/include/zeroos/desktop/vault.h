@@ -1,8 +1,9 @@
 /* Encrypted secret vault (Stage 5 part B).
  * Secrets are stored ONLY as AEAD (ChaCha20-Poly1305) ciphertext under
  * an OS-injected 32-byte master key — the vault never persists
- * plaintext.  KDF/key service stays outside this contract: the caller
- * supplies the wrapped master key.  lock() wipes key + entries. */
+ * plaintext. KDF/key lifecycle and a cryptographically secure unique nonce
+ * source are injected by the OS; writes fail closed if no nonce source exists.
+ * lock() wipes the resident key while preserving ciphertext entries. */
 #ifndef ZEROOS_DESKTOP_VAULT_H
 #define ZEROOS_DESKTOP_VAULT_H
 
@@ -13,6 +14,10 @@
 #define ZD_VAULT_SECRET_MAX 128
 #define ZD_VAULT_CT_MAX 160    /* secret + 16-byte tag */
 #define ZD_VAULT_KEY_LEN 32
+#define ZD_VAULT_NONCE_LEN 12
+
+typedef int (*zd_vault_nonce_source_fn)(void *context,
+                                        uint8_t nonce[ZD_VAULT_NONCE_LEN]);
 
 struct zd_vault_entry {
     char name[ZD_VAULT_NAME];
@@ -24,6 +29,8 @@ struct zd_vault_entry {
 struct zd_vault {
     uint8_t key[ZD_VAULT_KEY_LEN];
     uint8_t unlocked;             /* 1 while the key is resident */
+    zd_vault_nonce_source_fn nonce_source;
+    void *nonce_context;
     struct zd_vault_entry entries[ZD_VAULT_MAX];
     struct {
         uint32_t puts, gets, get_denied, auth_failures, wipes,
@@ -31,8 +38,17 @@ struct zd_vault {
     } stats;
 };
 
-/* Lock state; key supplied later via unlock(). */
+/* Lock state; key supplied later via unlock(). No nonce source is installed
+ * by default. The caller must provide a CSPRNG-backed source whose 96-bit
+ * nonces are unique for the master key (including across vault instances).
+ * The source can be changed only while locked and with no stored entries. */
 void zd_vault_init(struct zd_vault *v);
+int zd_vault_set_nonce_source(struct zd_vault *v,
+                              zd_vault_nonce_source_fn source,
+                              void *context);
+/* Attach the kernel provider while locked/empty. This only installs a callback;
+ * writes still fail closed if the kernel has no provisioned service. */
+int zd_vault_use_system_nonce(struct zd_vault *v);
 int zd_vault_unlock(struct zd_vault *v, const uint8_t key[ZD_VAULT_KEY_LEN]);
 /* Wipe key (entries stay as ciphertext; stats.wipes++). */
 int zd_vault_lock(struct zd_vault *v);

@@ -485,6 +485,40 @@ int session_main(void) {
     int live = 0;
     int64_t written;
 
+    /* Exercise the kernel boundary, not a desktop-side policy helper: the
+     * session must be unable to regain credentials or resolve a path outside
+     * its inherited /ram sandbox, even when it is uid 0. */
+    sys_result=zeroos_setcred(0,0);
+    if (sys_result!=-ZEROOS_EPERM)
+        return fail("sandbox credential escalation",sys_result);
+    {
+        int64_t fd=zeroos_open("/ram/../data",ZEROOS_O_RDONLY,0);
+        if (fd>=0)
+            (void)zeroos_close(fd);
+        if (fd!=-ZEROOS_EACCES)
+            return fail("sandbox path traversal",fd);
+    }
+    sys_result=zeroos_sandbox_restrict(ZEROOS_SYSCALL_MASK_ALL);
+    if (sys_result!=-ZEROOS_EPERM)
+        return fail("sandbox syscall regrant",sys_result);
+    say("ZEROOS: kernel syscall sandbox denied credential escalation and regrant.\n");
+    say("ZEROOS: kernel VFS sandbox rejected /ram parent traversal.\n");
+
+    /* Exercise bounded randomness without treating unavailable hardware as a
+     * boot failure. Randomness is not proof of persistent nonce uniqueness. */
+    {
+        uint8_t random_bytes[16];
+        if (zeroos_random(0,0)!=0 ||
+            zeroos_random(random_bytes,ZEROOS_RANDOM_MAX+1U)!=-ZEROOS_EOVERFLOW)
+            return fail("random syscall bounds",-1);
+        sys_result=zeroos_random(random_bytes,sizeof(random_bytes));
+        for (uint32_t i=0;i<sizeof(random_bytes);++i)
+            ((volatile uint8_t *)random_bytes)[i]=0;
+        if (sys_result!=0 && sys_result!=-ZEROOS_ENOSYS &&
+            sys_result!=-ZEROOS_EAGAIN)
+            return fail("random syscall",sys_result);
+    }
+
     /* 1. Display geometry from the kernel. */
     sys_result = zeroos_display_info(&raw_info);
     if (sys_result < 0)

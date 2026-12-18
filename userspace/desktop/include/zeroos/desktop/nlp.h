@@ -109,11 +109,11 @@ int zd_nlp_plan(const struct zd_nlp_intent *intent, struct zd_nlp_plan *out);
 int zd_nlp_command(const char *utterance, uint32_t grants,
 		   struct zd_nlp_plan *out);
 
-/* Drive a full update lifecycle for a parsed plan: begin, download, verify,
- * stage, preflight, activate, health-check, commit. Requires an UPDATE or
- * INSTALL plan and an explicit version - a plan without a version is refused
- * (-ZD_EINVAL) rather than defaulted. Returns 0 with the update in
- * ZD_UPD_DONE, or the first negative error from the lifecycle. */
+/* Start an update lifecycle from an UPDATE or INSTALL plan and explicit
+ * version. NLP does not fabricate download, signature verification, staging,
+ * activation, health-check or commit success; the privileged update service
+ * must feed those events after real work. A plan without a version is refused
+ * (-ZD_EINVAL); success leaves the state at ZD_UPD_DOWNLOADING. */
 int zd_nlp_drive_update(const struct zd_nlp_plan *plan, struct zd_update *u);
 
 const char *zd_nlp_intent_name(enum zd_nlp_intent_kind kind);

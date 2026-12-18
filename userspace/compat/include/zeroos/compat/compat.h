@@ -92,12 +92,43 @@ struct zcompat_stats {
     uint32_t dll_missing;
 };
 
+/* --- Win32 API translation boundary ---------------------------------
+ * Every foreign API call enters through zcompat_api_call.  The subset
+ * that maps onto the existing translators (path, registry, DLL
+ * bookkeeping) is dispatched for real; everything else fails with
+ * ZCOMPAT_UNSUPPORTED and a named diagnostic — never silently emulated
+ * or dropped.  Per-API counters feed the compatibility matrix. */
+enum zcompat_api {
+    ZCOMPAT_API_CREATEFILEW = 0,   /* path translation */
+    ZCOMPAT_API_REGOPENKEYW = 1,   /* registry translation */
+    ZCOMPAT_API_LOADLIBRARYW = 2,  /* DLL bookkeeping */
+    ZCOMPAT_API_FREELIBRARY = 3,
+    ZCOMPAT_API_MESSAGEBOXW = 4,   /* unsupported: no modal UI bridge */
+    ZCOMPAT_API_CREATEWINDOWW = 5, /* unsupported: windows are native */
+    ZCOMPAT_API_GETMESSAGEW = 6,
+    ZCOMPAT_API_CREATEPROCESSW = 7,
+    ZCOMPAT_API_WSASTARTUP = 8,
+    ZCOMPAT_API_CHANGEDISPLAYSETTINGSW = 9,
+    ZCOMPAT_API_COUNT = 10
+};
+
+#define ZCOMPAT_MAX_APIS 16u
+
+struct zcompat_api_stats {
+    uint32_t calls;
+    uint32_t dispatched;
+    uint32_t unsupported;
+    uint32_t failed;
+    uint32_t unsupported_by_api[ZCOMPAT_MAX_APIS];
+};
+
 struct zcompat {
     struct zcompat_app apps[ZCOMPAT_MAX_APPS];
     struct zcompat_drive drives[ZCOMPAT_MAX_DRIVES];
     struct zcompat_hive hives[ZCOMPAT_MAX_HIVES];
     struct zcompat_dll dlls[ZCOMPAT_MAX_DLLS];
     struct zcompat_stats stats;
+    struct zcompat_api_stats api_stats;
 };
 
 void zcompat_init(struct zcompat *c);
@@ -152,5 +183,17 @@ int zcompat_dll_load(struct zcompat *c, const char *name, uint32_t *handle);
 int zcompat_dll_unload(struct zcompat *c, const char *name);
 int zcompat_dll_refcount(const struct zcompat *c, const char *name,
                          uint32_t *out);
+
+/* --- API dispatch ----------------------------------------------------
+ * Dispatch one Win32 call.  Supported APIs route to the real
+ * translators above and write their result into out (path/handle
+ * text).  Unsupported APIs return ZCOMPAT_UNSUPPORTED with a named
+ * diagnostic in *diag_out (when non-NULL) and count per-API usage.
+ * Failures of supported APIs propagate their own code with a
+ * diagnostic naming the API.  diag_out may be NULL. */
+int zcompat_api_call(struct zcompat *c, enum zcompat_api api,
+                     const char *arg1, char *out, uint32_t out_cap,
+                     const char **diag_out);
+const char *zcompat_api_name(enum zcompat_api api);
 
 #endif

@@ -10,6 +10,29 @@ static uint32_t sn_len(const char *s) {
         ++n;
     return n;
 }
+static int sn_bounded_len(const char *s, uint32_t cap, uint32_t *len_out) {
+    if (!s || !len_out)
+        return -22;
+    for (uint32_t i = 0; i < cap; ++i) {
+        if (s[i] == 0) {
+            *len_out = i;
+            return 0;
+        }
+    }
+    return -22;
+}
+static int sn_slot_name_valid(const char *name) {
+    uint32_t len;
+    if (sn_bounded_len(name, ZD_UPDATE_SLOT_NAME_MAX, &len) < 0 || !len)
+        return 0;
+    for (uint32_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+            return 0;
+    }
+    return 1;
+}
 static void sn_copy(char *d, uint32_t cap, const char *src) {
     uint32_t i = 0;
     if (!d || !cap)
@@ -49,35 +72,6 @@ static int sn_inflight(const struct zd_snapshots *s) {
     return -1;
 }
 
-static int sn_free_update_slot(struct zd_snapshots *s,
-                               const char *protected_name) {
-    int candidate = -1;
-    uint32_t oldest_seq = 0;
-
-    for (int i = 0; i < ZD_SNAP_MAX; ++i)
-        if (s->slots[i].state == ZD_SNAP_EMPTY)
-            return 0;
-
-    for (int i = 0; i < ZD_SNAP_MAX; ++i) {
-        const struct zd_snapshot *slot = &s->slots[i];
-        if (slot->state == ZD_SNAP_EMPTY ||
-            (protected_name && sn_eq(slot->name, protected_name)))
-            continue;
-        if (slot->state == ZD_SNAP_FAILED) {
-            candidate = i;
-            break;
-        }
-        if (slot->state == ZD_SNAP_READY &&
-            (candidate < 0 || slot->seq < oldest_seq)) {
-            candidate = i;
-            oldest_seq = slot->seq;
-        }
-    }
-    if (candidate < 0)
-        return -28;
-    return zd_snapshots_discard(s, s->slots[candidate].name);
-}
-
 void zd_snapshots_init(struct zd_snapshots *s,
                        const struct zd_snapshot_ops *ops) {
     int i;
@@ -89,8 +83,10 @@ void zd_snapshots_init(struct zd_snapshots *s,
         s->slots[i].seq = 0;
         s->slots[i].last_error = 0;
     }
-    s->ops = ops ? *ops : (struct zd_snapshot_ops){0, 0, 0, 0};
+    s->ops = ops ? *ops : (struct zd_snapshot_ops){0};
     s->update_rollback_name[0] = 0;
+    s->update_candidate_name[0] = 0;
+    s->update_pending = 0;
     s->next_seq = 1;
     s->stats.created = s->stats.create_failed = 0;
     s->stats.restored = s->stats.restore_failed = 0;
@@ -249,61 +245,144 @@ int zd_snapshots_discard(struct zd_snapshots *s, const char *name) {
     return 0;
 }
 
-/* ---- update pipeline binding (see snapshot.h) ---- */
+/* ---- persistent A/B update binding (see snapshot.h) ---- */
 
-static int sn_upd_stage(void *ctx) {
+static void sn_update_clear_pending(struct zd_snapshots *s) {
+    s->update_rollback_name[0] = 0;
+    s->update_candidate_name[0] = 0;
+    s->update_pending = 0;
+}
+
+static int sn_update_backend_ready(const struct zd_update_slot_ops *u) {
+    return u && u->resolve_slots && u->stage && u->activate && u->rollback &&
+           u->abort_staged && u->commit && u->finalize && u->journal_store;
+}
+
+static int sn_upd_stage(void *ctx, const uint8_t *payload,
+                        uint32_t payload_len) {
     struct zd_snapshots *s = ctx;
-    const char *previous;
-    const char *candidate;
-    int r;
+    char active[ZD_UPDATE_SLOT_NAME_MAX] = {0};
+    char inactive[ZD_UPDATE_SLOT_NAME_MAX] = {0};
+    struct zd_update_slot_ops *backend;
+    int rc;
+    if (!s || !payload || payload_len == 0 ||
+        payload_len > ZD_UPDATE_VERIFY_MAX)
+        return -22;
+    if (!sn_update_backend_ready(&s->ops.update))
+        return -95; /* no persistent A/B backend: fail closed */
+    if (s->update_pending)
+        return -16;
+    backend = &s->ops.update;
+    rc = backend->resolve_slots(backend->ctx, active, sizeof(active),
+                                inactive, sizeof(inactive));
+    if (rc < 0)
+        return rc;
+    if (!sn_slot_name_valid(active) || !sn_slot_name_valid(inactive) ||
+        sn_eq(active, inactive))
+        return -22;
+
+    /* stage() receives the exact immutable bytes already authenticated by the
+     * Ed25519 verifier. Its contract includes readback verification, flush,
+     * and durable transaction metadata before returning success. */
+    rc = backend->stage(backend->ctx, active, inactive, payload, payload_len);
+    if (rc < 0)
+        return rc;
+    sn_copy(s->update_rollback_name, sizeof(s->update_rollback_name), active);
+    sn_copy(s->update_candidate_name, sizeof(s->update_candidate_name),
+            inactive);
+    s->update_pending = 1;
+    return 0;
+}
+
+static int sn_upd_activate(void *ctx) {
+    struct zd_snapshots *s = ctx;
+    if (!s || !s->update_pending || !s->update_candidate_name[0])
+        return -2;
+    if (!s->ops.update.activate)
+        return -95;
+    return s->ops.update.activate(s->ops.update.ctx,
+                                  s->update_candidate_name);
+}
+
+static int sn_upd_abort_staged(void *ctx) {
+    struct zd_snapshots *s = ctx;
+    int rc;
     if (!s)
         return -22;
-    previous = s->update_rollback_name[0] ? s->update_rollback_name : 0;
-    candidate = previous && sn_eq(previous, "update-a") ?
-                "update-b" : "update-a";
-    /* Capture into the inactive slot first. A failed capture must not destroy
-     * the last known-good rollback point. */
-    {
-        int d = zd_snapshots_discard(s, candidate);
-        if (d < 0 && d != -2)
-            return d;
-    }
-    r = sn_free_update_slot(s, previous);
-    if (r < 0)
-        return r;
-    r = zd_snapshots_create(s, candidate);
-    if (r < 0)
-        return r;
-    r = zd_snapshots_create_finish(s, 0);
-    if (r < 0)
-        return r;
-    if (previous) {
-        r = zd_snapshots_discard(s, previous);
-        if (r < 0)
-            return r;
-    }
-    sn_copy(s->update_rollback_name, sizeof(s->update_rollback_name),
-            candidate);
-    return 0;
+    if (!s->ops.update.abort_staged)
+        return -95;
+    /* The callback must also be safe after reboot, when RAM pending state is
+     * empty but the durable backend may still have an unactivated candidate. */
+    rc = s->ops.update.abort_staged(s->ops.update.ctx);
+    if (rc == 0)
+        sn_update_clear_pending(s);
+    return rc;
 }
 
 static int sn_upd_rollback(void *ctx) {
     struct zd_snapshots *s = ctx;
+    int rc;
     if (!s)
         return -22;
-    if (!s->update_rollback_name[0])
-        return -2; /* nothing to restore: caller must fail closed */
-    return zd_snapshots_restore(s, s->update_rollback_name);
+    if (!s->ops.update.rollback)
+        return -95;
+    /* Do not require the RAM-only pending flag: the backend owns durable
+     * old/new slot identity and must make this recovery operation idempotent. */
+    rc = s->ops.update.rollback(s->ops.update.ctx);
+    if (rc == 0)
+        sn_update_clear_pending(s);
+    return rc;
+}
+
+static int sn_upd_commit(void *ctx) {
+    struct zd_snapshots *s = ctx;
+    int rc;
+    if (!s || !s->update_pending || !s->update_candidate_name[0])
+        return -2;
+    if (!s->ops.update.commit)
+        return -95;
+    rc = s->ops.update.commit(s->ops.update.ctx,
+                              s->update_candidate_name);
+    /* Keep the local pending marker until DONE is durable and finalize runs. */
+    return rc;
+}
+
+static int sn_upd_finalize(void *ctx) {
+    struct zd_snapshots *s = ctx;
+    int rc;
+    if (!s)
+        return -22;
+    if (!s->ops.update.finalize)
+        return -95;
+    /* Must also work after reboot with no volatile names/pending flag. */
+    rc = s->ops.update.finalize(s->ops.update.ctx);
+    if (rc == 0)
+        sn_update_clear_pending(s);
+    return rc;
+}
+
+static int sn_upd_journal_store(void *ctx, const uint8_t *record,
+                                uint32_t record_len) {
+    struct zd_snapshots *s = ctx;
+    if (!s || !record)
+        return -22;
+    if (!s->ops.update.journal_store)
+        return -95;
+    return s->ops.update.journal_store(s->ops.update.ctx, record, record_len);
 }
 
 int zd_snapshots_bind_update(struct zd_snapshots *s,
                              struct zd_update_ops *out) {
     if (!s || !out)
         return -22;
+    *out = (struct zd_update_ops){0};
     out->stage_apply = sn_upd_stage;
-    out->activate = 0;
+    out->activate = sn_upd_activate;
     out->rollback = sn_upd_rollback;
-    out->commit = 0;
+    out->commit = sn_upd_commit;
+    out->finalize = sn_upd_finalize;
+    out->abort_staged = sn_upd_abort_staged;
+    out->journal_store = sn_upd_journal_store;
     out->ctx = s;
     return 0;
 }
