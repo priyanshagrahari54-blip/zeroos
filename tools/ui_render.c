@@ -113,12 +113,16 @@ static void card_glow(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
 static void glass_deep(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
                        uint32_t base, int light) {
     zd_draw_gradient_round_rect(bm, r, rad,
-        zd_color_lerp(base, 0xFFFFFF, light ? 26 : 10),
-        zd_color_lerp(base, 0x000000, light ? 6 : 30), 0, 238);
+        zd_color_lerp(base, 0xFFFFFF, light ? 22 : 10),
+        zd_color_lerp(base, 0x000000, light ? 4 : 30), 0, 216);
     zd_draw_stroke_round_rect(bm, r, rad, 1,
         zd_color_lerp(base, 0xFFFFFF, light ? 55 : 22));
     zd_draw_fill_round_rect(bm, (struct zd_rect){ r.x + rad / 2, r.y + 1,
-        r.w - rad, 2 }, 1, zd_color_lerp(base, 0xFFFFFF, light ? 70 : 30));
+        r.w - rad, 2 }, 1, zd_color_lerp(base, 0xFFFFFF, light ? 75 : 30));
+    /* bottom inner depth line */
+    zd_draw_fill_round_rect(bm, (struct zd_rect){ r.x + rad / 2,
+        r.y + r.h - 3, r.w - rad, 2 }, 1,
+        zd_color_lerp(base, 0x000000, light ? 30 : 10));
 }
 
 static void gloss_tile(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
@@ -190,6 +194,8 @@ static void screen_desktop(const char *dir) {
         glass_deep(&bm, band, 20, ZD_XRGB(0x79, 0xB8, 0xFF), 0);
         zd_draw_blend_round_rect(&bm, band, 20, ZD_COLOR_WHITE, 34);
         dtext(&bm, band.x + 22, band.y + 14, "ZEROOS", ZD_COLOR_WHITE, 2);
+        dtext(&bm, W / 2 - 127, band.y + 85, "Aurora Skies",
+              ZD_XRGB(0x2A, 0x1E, 0x66), 4);
         dtext(&bm, W / 2 - 130, band.y + 82, "Aurora Skies",
               ZD_COLOR_WHITE, 4);
         {
