@@ -1573,6 +1573,24 @@ static int task_block_locked(uint64_t flags) {
     return 0;
 }
 
+/* Undo a task_prepare_block() that never reached a context switch (the
+ * blocking commit failed, so the syscall is returning -EINTR). Callers must
+ * have already removed the task from any wait queue. */
+void task_unblock_prepared(void) {
+    struct task *task=current_task;
+    uint64_t flags;
+
+    if (!task || task==&tasks[0] || task_is_idle(task))
+        return;
+    flags=spin_lock_irqsave(&task_lock);
+    if (task->state==TASK_BLOCKED) {
+        task->state=TASK_RUNNING;
+        task->scheduler_transition=0;
+        task->need_resched=0;
+    }
+    spin_unlock_irqrestore(&task_lock,flags);
+}
+
 int task_block(void) {
     uint64_t flags=task_irq_save();
     return task_block_locked(flags);

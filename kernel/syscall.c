@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "abi_policy.h"
 #include "kstring.h"
 #include "interrupts.h"
 #include "process.h"
@@ -21,6 +22,32 @@
 #include "access.h"
 
 extern void serial_write_public(const char *text);
+
+/*
+ * Section F: layout contract for every structure that crosses the syscall
+ * boundary. Sizes are fixed by docs/ZEROOS_MASTER/ABI.md; a change here is an
+ * ABI break and must bump ZEROOS_SYSCALL_ABI_VERSION_MAJOR. Every structure
+ * is naturally aligned with no implicit holes (the explicit `reserved` fields
+ * in zeroos_input_event and zeroos_pci_device_info fill the only ones the
+ * original layout had), and the x86-64 ABI is little-endian only.
+ */
+_Static_assert(sizeof(struct zeroos_display_info)==40U,"display_info size");
+_Static_assert(sizeof(struct zeroos_stat)==72U,"stat size");
+_Static_assert(sizeof(struct zeroos_statfs)==48U,"statfs size");
+_Static_assert(sizeof(struct zeroos_dirent)==272U,"dirent size");
+_Static_assert(sizeof(struct zeroos_input_event)==32U,"input_event size");
+_Static_assert(sizeof(struct zeroos_clock_info)==24U,"clock_info size");
+_Static_assert(sizeof(struct zeroos_socket_receive_info)==8U,"socket_receive_info size");
+_Static_assert(sizeof(struct zeroos_pci_device_info)==112U,"pci_device_info size");
+_Static_assert(sizeof(struct zeroos_syscall_abi_info)==24U,"abi_info size");
+_Static_assert(sizeof(struct zeroos_session_info)==40U,"session_info size");
+_Static_assert(__builtin_offsetof(struct zeroos_input_event,reserved)==28U,
+               "input_event reserved offset");
+_Static_assert(__builtin_offsetof(struct zeroos_pci_device_info,reserved)==12U,
+               "pci_device_info reserved offset");
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
+_Static_assert(__BYTE_ORDER__!=__ORDER_BIG_ENDIAN__,"syscall ABI is little-endian only");
+#endif
 
 static uint64_t syscall_error(uint64_t error) {
     return 0ULL-error;
@@ -369,8 +396,17 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_SESSION,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
-        if (frame->rdi==0 || frame->rsi<sizeof(info) ||
-            copy_to_user(frame->rdi,&info,sizeof(info))!=0)
+        /* Versioned handshake: the caller passes its buffer capacity in rsi.
+         * A short buffer or an unmapped destination is EFAULT; a larger
+         * buffer is accepted and only sizeof(info) bytes are written (the
+         * trailing space stays the caller's to own - forward compatible). */
+        if (frame->rdi==0 ||
+            abi_copy_size((uint32_t)(frame->rsi>0xffffffffULL ?
+                                     0xffffffffULL : frame->rsi),
+                          (uint32_t)sizeof(info))==0U ||
+            copy_to_user(frame->rdi,&info,(uint64_t)abi_copy_size(
+                (uint32_t)(frame->rsi>0xffffffffULL ? 0xffffffffULL :
+                           frame->rsi),(uint32_t)sizeof(info)))!=0)
             frame->rax=syscall_error(ZEROOS_EFAULT);
         else
             frame->rax=0;
@@ -665,10 +701,14 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         uint64_t deadline=0;
         int result=-ZEROOS_EINTR;
 
-        if ((frame->rdx&~ZEROOS_WAIT_VALID_FLAGS)!=0 ||
-            (status_address &&
-             !process_address_space_is_user_range(process,status_address,
-                                                  sizeof(uint64_t),1))) {
+        if ((frame->rdx&~ZEROOS_WAIT_VALID_FLAGS)!=0) {
+            /* Unknown mandatory flag bits are refused, never ignored. */
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        if (status_address &&
+            !process_address_space_is_user_range(process,status_address,
+                                                 sizeof(uint64_t),1)) {
             frame->rax=syscall_error(ZEROOS_EFAULT);
             break;
         }
@@ -1037,7 +1077,11 @@ int syscall_copy_to_user(uint64_t destination, const void *source, uint64_t leng
 int syscall_debug_validate(void) {
     struct zeroos_syscall_abi_info info={0};
     if (ZEROOS_SYSCALL_VECTOR<32 || ZEROOS_SYSCALL_VECTOR>=256 ||
-        ZEROOS_SYSCALL_ABI_VERSION==0 || sizeof(info)!=24U ||
+        ZEROOS_SYSCALL_ABI_VERSION_MAJOR==0 ||
+        ZEROOS_SYSCALL_ABI_VERSION_MINOR==0 ||
+        ZEROOS_SYSCALL_ABI_MAJOR(ZEROOS_SYSCALL_ABI_VERSION)!=
+            ZEROOS_SYSCALL_ABI_VERSION_MAJOR ||
+        sizeof(info)!=24U || abi_policy_self_test()!=0 ||
         ZEROOS_SYSCALL_MAX_TRANSFER==0 ||
         ZEROOS_SYS_SHM_CLOSE+1U!=ZEROOS_SYS_OPEN ||
         ZEROOS_SYS_CHOWN+1U!=ZEROOS_SYS_DISPLAY_INFO ||

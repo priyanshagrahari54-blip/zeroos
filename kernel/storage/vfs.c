@@ -890,8 +890,14 @@ int vfs_ftruncate(struct vfs_file *file, uint64_t size) {
 
 int vfs_readdir(struct vfs_file *file, struct vfs_dirent *out) {
     struct vfs_inode *inode=file->inode;
+    if (!out)
+        return -SE_INVAL;
     if (!VFS_S_ISDIR(inode->mode))
         return -SE_NOTDIR;
+    /* ABI: the whole struct is copied to userspace, so clear it first. The
+     * filesystem fills ino/type/name_len and the name bytes; the unused tail
+     * of name[] must be deterministic zero, never stale kernel memory. */
+    memset(out,0,sizeof(*out));
     kmutex_lock(&file->pos_lock);
     int rc=inode->sb->ops->readdir(inode,&file->dir_cookie,out);
     kmutex_unlock(&file->pos_lock);

@@ -41,6 +41,7 @@ ZEROOS: PIT timer configured at .*clocksource=
 ZEROOS: synchronization primitives self-test passed.
 ZEROOS: lock rank policy self-test passed.
 ZEROOS: deferred reclamation core self-test passed.
+ZEROOS: syscall ABI version, padding and flag policy self-test passed.
 ZEROOS: timer tick 100.
 ZEROOS: scheduler context bounds self-test passed.
 ZEROOS: task context-switch self-test passed.

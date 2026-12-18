@@ -56,8 +56,48 @@ int wait_queue_prepare(struct wait_queue *queue, uint64_t *flags_out) {
     return 0;
 }
 
+/* Remove `task` from the wait queue it is registered on. Called when a
+ * blocking commit fails: the syscall then returns -EINTR, and the stale
+ * registration must not survive into a retry (otherwise a later wake would
+ * pop a task that is no longer blocked and lose the wakeup for a real
+ * waiter). The task is restored to TASK_RUNNING so a retry starts clean. */
+static void wait_queue_unlink_current(void) {
+    struct task *task=task_current();
+    struct wait_queue *queue;
+    struct task **link;
+    uint64_t flags;
+
+    if (!task)
+        return;
+    queue=task->wait_queue;
+    if (!queue)
+        return;
+    flags=spin_lock_irqsave(&queue->lock);
+    link=&queue->head;
+    while (*link) {
+        if (*link==task) {
+            *link=task->wait_next;
+            if (queue->tail==task)
+                queue->tail=0;
+            break;
+        }
+        link=&(*link)->wait_next;
+    }
+    task->wait_next=0;
+    task->wait_queue=0;
+    spin_unlock_irqrestore(&queue->lock,flags);
+}
+
 int wait_queue_commit(uint64_t flags) {
-    return task_block_irqsave(flags);
+    int rc=task_block_irqsave(flags);
+    if (rc!=0) {
+        wait_queue_unlink_current();
+        /* A failed block left the task marked BLOCKED by
+         * task_prepare_block(); normalise it to RUNNING under task_lock so
+         * the retry begins from the same state a fresh syscall would. */
+        task_unblock_prepared();
+    }
+    return rc;
 }
 
 int wait_queue_block(struct wait_queue *queue) {

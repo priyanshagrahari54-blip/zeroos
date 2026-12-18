@@ -7,7 +7,16 @@
 #include <stdint.h>
 
 #define ZEROOS_SYSCALL_VECTOR 128U
-#define ZEROOS_SYSCALL_ABI_VERSION 1U
+/* ABI version encoding: major in bits 31..16, minor in bits 15..0. A major
+ * bump is a breaking layout/flag change; a minor bump is strictly additive
+ * (new feature bit or appended structure field) and older callers stay valid.
+ * The handshake compares the major field only. */
+#define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 2U
+#define ZEROOS_SYSCALL_ABI_VERSION \
+    ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
+#define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
+#define ZEROOS_SYSCALL_ABI_MINOR(version) ((version) & 0xffffU)
 #define ZEROOS_SYSCALL_MAX_TRANSFER 512U
 #define ZEROOS_IPC_MAX_MESSAGE 256U
 #define ZEROOS_IPC_PIPE_CAPACITY (ZEROOS_IPC_MAX_MESSAGE * 8U)
@@ -292,6 +301,7 @@ struct zeroos_input_event {
     int32_t x, y, value;
     uint16_t code;
     uint8_t kind, flags;
+    uint32_t reserved;
 };
 
 /* Time (ZEROOS_SYS_CLOCK). Must match kernel/syscall.h byte for byte. */
@@ -360,6 +370,7 @@ struct zeroos_pci_device_info {
     uint8_t subclass;
     uint8_t prog_if;
     uint8_t header_type;
+    uint32_t reserved;   /* explicit padding: always zero on output */
     uint64_t bar_base[6];
     uint64_t bar_size[6];
 };

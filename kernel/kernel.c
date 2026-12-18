@@ -29,6 +29,7 @@
 #include "access.h"
 #include "shutdown.h"
 #include "deferred_reclaim.h"
+#include "abi_policy.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1733,6 +1734,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
         kernel_panic("deferred reclamation core self-test failed");
     deferred_reclaim_init();
     serial_write_public("ZEROOS: deferred reclamation core self-test passed.\n");
+    if (abi_policy_self_test()!=0)
+        kernel_panic("syscall ABI policy self-test failed");
+    serial_write_public("ZEROOS: syscall ABI version, padding and flag policy self-test passed.\n");
     /* Runtime lock-order diagnostics (diagnostic/certification builds): report
      * violations instead of hanging. Reports use a lock-free serial writer, so
      * this can never recurse into the tracker. Production builds keep the
