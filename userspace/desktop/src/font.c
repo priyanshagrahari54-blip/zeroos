@@ -71,17 +71,27 @@ int32_t zd_font_width(const struct zd_font_atlas *a, const char *s) {
 static void glyph_blit(struct zd_bitmap *bm, const struct zd_font_atlas *a,
                        const struct zd_font_glyph *g, int32_t x, int32_t y,
                        uint32_t xrgb) {
+    struct zd_rect clip = zd_draw_active_bounds(bm);
+    int32_t clip_right = clip.x + clip.w;
+    int32_t clip_bottom = clip.y + clip.h;
     int32_t gx, gy;
+
+    /* Font atlas blits share the rasterizer's active damage/strip clip.
+     * Without this, glyph pixels outside a clipped strip still write through
+     * the strip's rebased pixel pointer, potentially before the buffer. */
+    if (clip.w <= 0 || clip.h <= 0)
+        return;
+
     for (gy = 0; gy < g->h; ++gy) {
         int32_t py = y + g->ty + gy;
         uint32_t *row;
-        if (py < 0 || py >= bm->height)
+        if (py < clip.y || py >= clip_bottom)
             continue;
         row = bm->pixels + (size_t)py * (size_t)bm->stride_px;
         for (gx = 0; gx < g->w; ++gx) {
             int32_t px = x + g->bx + gx;
             uint8_t cov;
-            if (px < 0 || px >= bm->width)
+            if (px < clip.x || px >= clip_right)
                 continue;
             cov = a->alpha[g->off + (size_t)gy * g->w + gx];
             if (!cov)

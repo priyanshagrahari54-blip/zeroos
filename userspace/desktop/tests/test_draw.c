@@ -4,6 +4,7 @@
 #include <zeroos/desktop/draw.h>
 #include <zeroos/desktop/paint.h>
 #include <zeroos/desktop/theme.h>
+#include <zeroos/desktop/font_atlas.h>
 
 static uint32_t buf[64 * 64];
 
@@ -46,6 +47,43 @@ static void test_wallpaper_styles_clip(void) {
     ZD_CHECK_EQ(zd_wallpaper_phase(0), 0u);
     ZD_CHECK_EQ(zd_wallpaper_phase(125000000ULL * 300u), 44u);
     ZD_CHECK_EQ(zd_wallpaper_styles(), 5u);
+}
+
+static void test_font_respects_active_clip(void) {
+    static const uint8_t alpha[16] = {
+        255, 255, 255, 255,
+        255, 255, 255, 255,
+        255, 255, 255, 255,
+        255, 255, 255, 255
+    };
+    static const uint32_t cps[1] = { 'A' };
+    static const struct zd_font_glyph glyphs[1] = {
+        { 0, 4, 4, 4, 0, 0 }
+    };
+    static const struct zd_font_atlas atlas = {
+        alpha, 4, 0, 1, cps, glyphs
+    };
+    struct zd_bitmap bm = small_bm();
+
+    zd_draw_clear(&bm, 0x112233u);
+    zd_draw_clip(&bm, (struct zd_rect){ 16, 16, 16, 16 });
+
+    /* A wholly out-of-clip glyph must not touch the bitmap. */
+    zd_font_draw(&bm, 0, 16, "A", 0xFFFFFFu, &atlas);
+    for (int32_t y = 16; y < 20; ++y)
+        for (int32_t x = 0; x < 4; ++x)
+            ZD_CHECK_EQ(at(&bm, x, y), 0x112233u);
+
+    /* An intersecting glyph may paint only its clipped-in columns. */
+    zd_font_draw(&bm, 14, 16, "A", 0xFFFFFFu, &atlas);
+    for (int32_t y = 16; y < 20; ++y) {
+        ZD_CHECK_EQ(at(&bm, 14, y), 0x112233u);
+        ZD_CHECK_EQ(at(&bm, 15, y), 0x112233u);
+        ZD_CHECK_EQ(at(&bm, 16, y), 0xFFFFFFu);
+        ZD_CHECK_EQ(at(&bm, 17, y), 0xFFFFFFu);
+        ZD_CHECK_EQ(at(&bm, 18, y), 0x112233u);
+    }
+    zd_draw_clip_off();
 }
 
 void zd_test_draw_suite(void) {
@@ -191,5 +229,6 @@ void zd_test_draw_suite(void) {
     ZD_CHECK_EQ(at(&bm, 20, 20), 0x3B82F6u);
     ZD_CHECK_EQ(at(&bm, 20, 9), 0x3B82F6u);
     ZD_CHECK_EQ(at(&bm, 8, 20), 0x3B82F6u);
+    ZD_RUN(test_font_respects_active_clip);
     ZD_RUN(test_wallpaper_styles_clip);
 }
