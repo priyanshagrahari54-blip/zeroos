@@ -53,6 +53,26 @@ enforces it in `make desktop-check`.
 - Text is O(glyphs) blits from the static atlas — no shaping, no layout
   re-measure per frame.
 
+## 5. Animated wallpapers at zero load
+
+The wallpaper gallery (`zd_wallpaper_paint_rect`, 5 procedural styles)
+obeys the same contract:
+
+- **Procedural only** — every style is integer math (fixed-point sine
+  table) over the clip rect: no image files, no video, no decoding, no
+  allocation, no timers inside the painter.
+- **Stateless phase** — `zd_wallpaper_phase(now_ns)` is a pure clock
+  function (~8 ticks/s, 32 s cycle). Nothing is stored between frames.
+- **Present-gated motion** — wallpaper repaints only inside frames the
+  compositor is already presenting. While the compositor is in deep
+  idle (`next_wake_ns == UINT64_MAX`) the shell submits **no wallpaper
+  damage**, so an animated wallpaper costs literally nothing when the
+  user is away. Low-power mode caps the wallpaper tick at
+  `max_fps_low_power`.
+- **Clip-rect painting** — picker thumbnails and damage strips paint
+  through `zd_draw_clip()`; a thumbnail never touches its neighbours
+  (enforced by `test_wallpaper_styles_clip`).
+
 ## Verification
 
 - `make desktop-check` runs the compositor suite, including

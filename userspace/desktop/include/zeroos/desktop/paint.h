@@ -15,6 +15,18 @@
 void zd_paint_wallpaper(struct zd_bitmap *bm, const struct zd_theme *t,
                         uint32_t seed);
 
+/* Animated wallpapers: 5 procedural styles (0 aurora drift, 1 wave
+ * lines, 2 geo grid, 3 mesh drift, 4 starfield). Integer-only, zero
+ * file I/O, zero allocation, clip-rect aware. See docs/optimisation.md
+ * for the zero-load motion contract. */
+uint32_t zd_wallpaper_styles(void);
+uint32_t zd_wallpaper_phase(uint64_t now_ns);
+void zd_wallpaper_paint_rect(struct zd_bitmap *bm, const struct zd_theme *t,
+                             uint32_t style, uint32_t phase, uint32_t seed,
+                             struct zd_rect r);
+void zd_wallpaper_paint(struct zd_bitmap *bm, const struct zd_theme *t,
+                        uint32_t style, uint32_t phase, uint32_t seed);
+
 /* Frosted glass panel with hairline border. */
 void zd_paint_glass(struct zd_bitmap *bm, struct zd_rect r,
                     const struct zd_theme *t, int32_t radius);

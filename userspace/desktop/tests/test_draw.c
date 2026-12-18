@@ -2,6 +2,8 @@
 #include <string.h>
 #include "test_harness.h"
 #include <zeroos/desktop/draw.h>
+#include <zeroos/desktop/paint.h>
+#include <zeroos/desktop/theme.h>
 
 static uint32_t buf[64 * 64];
 
@@ -17,6 +19,33 @@ static struct zd_bitmap small_bm(void) {
 
 static uint32_t at(struct zd_bitmap *bm, int32_t x, int32_t y) {
     return bm->pixels[(size_t)y * (size_t)bm->stride_px + (size_t)x];
+}
+
+static void test_wallpaper_styles_clip(void) {
+    struct zd_bitmap bm = small_bm();
+    struct zd_theme t = zd_theme_make(ZD_THEME_DARK);
+    int32_t i;
+
+    /* every animated style paints only inside the clip rect */
+    for (i = 0; i < 5; ++i) {
+        bm = small_bm();
+        zd_wallpaper_paint_rect(&bm, &t, (uint32_t)i, 40, 7,
+                                (struct zd_rect){ 16, 16, 32, 32 });
+        ZD_CHECK_EQ(at(&bm, 0, 0), 0u);
+        ZD_CHECK_EQ(at(&bm, 63, 63), 0u);
+        ZD_CHECK(at(&bm, 20, 20) != 0u);
+    }
+
+    /* the full painter covers the whole bitmap */
+    bm = small_bm();
+    zd_wallpaper_paint(&bm, &t, 2, 10, 3);
+    ZD_CHECK(at(&bm, 0, 0) != 0u);
+    ZD_CHECK(at(&bm, 63, 63) != 0u);
+
+    /* stateless bounded phase + style count */
+    ZD_CHECK_EQ(zd_wallpaper_phase(0), 0u);
+    ZD_CHECK_EQ(zd_wallpaper_phase(125000000ULL * 300u), 44u);
+    ZD_CHECK_EQ(zd_wallpaper_styles(), 5u);
 }
 
 void zd_test_draw_suite(void) {
@@ -162,4 +191,5 @@ void zd_test_draw_suite(void) {
     ZD_CHECK_EQ(at(&bm, 20, 20), 0x3B82F6u);
     ZD_CHECK_EQ(at(&bm, 20, 9), 0x3B82F6u);
     ZD_CHECK_EQ(at(&bm, 8, 20), 0x3B82F6u);
+    ZD_RUN(test_wallpaper_styles_clip);
 }

@@ -989,25 +989,25 @@ static void screen_theme_studio(const char *dir) {
         }
 
         /* silk swatches */
-        dtext(&bm, sp.x + 26, sp.y + 190, "Silk - Wallpaper Swatch",
+        dtext(&bm, sp.x + 26, sp.y + 190, "Animated Wallpaper",
               t.text_secondary, 1);
+        zd_paint_chip(&bm, (struct zd_rect){ sp.x + 396, sp.y + 184,
+            116, 26 }, &t, "ANIMATED", 1);
         {
-            static const uint32_t s1[4] = {
-                ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_VIOLET, ZD_COLOR_MINT,
-                ZD_XRGB(0xFB, 0xBF, 0x73)
-            };
-            static const uint32_t s2[4] = {
-                ZD_COLOR_SKY, ZD_COLOR_CORAL, ZD_COLOR_SKY, ZD_COLOR_CORAL
+            static const char *names[4] = {
+                "Aurora Drift", "Wave Lines", "Geo Grid", "Mesh Drift"
             };
             for (i = 0; i < 4; ++i) {
                 struct zd_rect sw = { sp.x + 26 + i * 124, sp.y + 214,
                                       112, 72 };
-                zd_draw_gradient_round_rect(&bm, sw, 12, s1[i], s2[i], 1,
-                                            255);
-                if (i == 2)
+                zd_wallpaper_paint_rect(&bm, &t, (uint32_t)i, 48, 7, sw);
+                zd_draw_stroke_round_rect(&bm, sw, 12, 1, t.hairline);
+                if (i == 0)
                     zd_draw_stroke_round_rect(&bm,
                         (struct zd_rect){ sw.x - 3, sw.y - 3, sw.w + 6,
                             sw.h + 6 }, 14, 2, ZD_COLOR_WHITE);
+                dtext(&bm, sw.x + 4, sw.y + sw.h + 4, names[i],
+                      i == 0 ? ZD_COLOR_WHITE : t.text_muted, 1);
             }
         }
 

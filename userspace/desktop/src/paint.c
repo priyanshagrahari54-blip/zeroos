@@ -908,3 +908,172 @@ void zd_paint_hero_waves(struct zd_bitmap *bm, struct zd_rect r,
         }
     }
 }
+
+
+/* ==== Animated wallpapers ----------------------------------------------
+ * Procedural, integer-only, zero file I/O, zero runtime allocation.
+ * Styles are painted through the active clip rect so the shell can draw
+ * picker thumbnails and damage strips without overpainting neighbours.
+ *
+ * Zero-load contract: the phase is stateless and derived from the clock,
+ * so the wallpaper itself holds no timers and allocates nothing. Motion
+ * costs a repaint only when a frame is already being presented; the
+ * shell must not submit wallpaper damage while the compositor reports
+ * deep idle (see docs/optimisation.md). */
+
+uint32_t zd_wallpaper_phase(uint64_t now_ns) {
+    /* ~8 ticks per second; full cycle 256 ticks = 32 s. Slow drift. */
+    return (uint32_t)((now_ns / 125000000ULL) & 255u);
+}
+
+static void wall_min_base(struct zd_bitmap *bm, const struct zd_theme *t,
+                          uint32_t seed) {
+    struct zd_rect r = zd_draw_active_bounds(bm);
+    int32_t x, y;
+    uint32_t top = zd_color_lerp(0x0B1020u, t->accent, 10u);
+    uint32_t bot = zd_color_lerp(0x1B2545u, t->accent, 16u);
+    (void)seed;
+    for (y = r.y; y < r.y + r.h; ++y) {
+        uint32_t *row = bm->pixels + (size_t)y * (size_t)bm->stride_px;
+        uint32_t k = r.h > 1
+            ? (uint32_t)(y - r.y) * 255u / (uint32_t)(r.h - 1) : 0u;
+        for (x = r.x; x < r.x + r.w; ++x)
+            row[x] = zd_color_blend(top, bot, (uint8_t)k);
+    }
+}
+
+/* style 0: aurora drift - three slow orbiting glow blobs */
+static void wall_anim_aurora(struct zd_bitmap *bm, const struct zd_theme *t,
+                             uint32_t phase, uint32_t seed) {
+    struct zd_rect r = zd_draw_active_bounds(bm);
+    int32_t cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    (void)seed;
+    wall_min_base(bm, t, 0);
+    zd_draw_blend_circle(bm,
+        cx + (int32_t)zsin256((int32_t)(phase)) * r.w / 900,
+        cy + (int32_t)zcos256((int32_t)(phase)) * r.h / 700,
+        r.w / 3, ZD_COLOR_SKY, 110);
+    zd_draw_blend_circle(bm,
+        cx + (int32_t)zsin256((int32_t)(phase + 90)) * r.w / 700,
+        cy + (int32_t)zcos256((int32_t)(phase + 90)) * r.h / 900,
+        r.w / 3, ZD_COLOR_VIOLET, 105);
+    zd_draw_blend_circle(bm,
+        cx + (int32_t)zsin256((int32_t)(phase + 170)) * r.w / 800,
+        cy + (int32_t)zcos256((int32_t)(phase + 170)) * r.h / 800,
+        r.w / 4, ZD_COLOR_CORAL, 85);
+}
+
+/* style 1: wave lines - flowing sine ribbons, geometric and clean */
+static void wall_anim_waves(struct zd_bitmap *bm, const struct zd_theme *t,
+                            uint32_t phase, uint32_t seed) {
+    static const uint32_t cols[6] = {
+        ZD_COLOR_SKY, ZD_COLOR_VIOLET, ZD_COLOR_CORAL,
+        ZD_COLOR_MINT, ZD_COLOR_ELECTRIC_BLUE, ZD_COLOR_SKY
+    };
+    struct zd_rect r = zd_draw_active_bounds(bm);
+    int32_t i, x;
+    wall_min_base(bm, t, seed);
+    for (i = 0; i < 6; ++i) {
+        int32_t base = r.y + r.h * (i + 1) / 7;
+        int32_t amp = r.h / 14 + i * 2;
+        int32_t prev_x = r.x, prev_y = base;
+        for (x = r.x + 4; x <= r.x + r.w; x += 6) {
+            int32_t u = (x - r.x) * 256 / (r.w > 1 ? r.w : 1);
+            int32_t y = base + zsin256((u + (int32_t)phase * 2 + i * 40) & 255)
+                              * amp / 256;
+            zd_draw_stroke_line(bm, prev_x, prev_y, x, y,
+                                i < 3 ? 3 : 2, cols[i]);
+            prev_x = x;
+            prev_y = y;
+        }
+    }
+}
+
+/* style 2: geo grid - dot lattice with rolling light waves */
+static void wall_anim_grid(struct zd_bitmap *bm, const struct zd_theme *t,
+                           uint32_t phase, uint32_t seed) {
+    struct zd_rect r = zd_draw_active_bounds(bm);
+    int32_t x, y;
+    wall_min_base(bm, t, seed);
+    for (y = r.y + 12; y < r.y + r.h; y += 22) {
+        for (x = r.x + 12; x < r.x + r.w; x += 22) {
+            int32_t w = zsin256(((x + y) / 10 + (int32_t)phase * 2) & 255);
+            int32_t a = 26 + (w + 256) / 12;
+            uint32_t col = (w > 120) ? ZD_COLOR_SKY :
+                           (w < -120) ? ZD_COLOR_VIOLET : ZD_COLOR_WHITE;
+            zd_draw_blend_circle(bm, x, y, 3, col, (uint8_t)a);
+        }
+    }
+}
+
+/* style 3: mesh drift - soft pastel fields, minimal mesh */
+static void wall_anim_mesh(struct zd_bitmap *bm, const struct zd_theme *t,
+                           uint32_t phase, uint32_t seed) {
+    struct zd_rect r = zd_draw_active_bounds(bm);
+    int32_t cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    wall_min_base(bm, t, seed);
+    zd_draw_blend_circle(bm,
+        cx + (int32_t)zsin256((int32_t)(phase + 30)) * r.w / 1100,
+        cy - r.h / 4, r.w / 3, ZD_COLOR_SKY, 70);
+    zd_draw_blend_circle(bm,
+        cx - r.w / 4,
+        cy + (int32_t)zcos256((int32_t)(phase + 60)) * r.h / 900,
+        r.w / 3, ZD_COLOR_VIOLET, 70);
+    zd_draw_blend_circle(bm,
+        cx + r.w / 4,
+        cy + (int32_t)zsin256((int32_t)(phase + 120)) * r.h / 1000,
+        r.w / 4, ZD_XRGB(0xFB, 0xBF, 0x73), 55);
+    zd_draw_blend_circle(bm,
+        cx + (int32_t)zcos256((int32_t)(phase + 200)) * r.w / 900,
+        cy + r.h / 4, r.w / 4, ZD_COLOR_MINT, 55);
+}
+
+/* style 4: starfield - drifting stars with slow twinkle */
+static void wall_anim_stars(struct zd_bitmap *bm, const struct zd_theme *t,
+                            uint32_t phase, uint32_t seed) {
+    struct zd_rect r = zd_draw_active_bounds(bm);
+    uint32_t s = seed ? seed : 0x9E3779B9u;
+    int32_t i;
+    wall_min_base(bm, t, seed);
+    for (i = 0; i < 90; ++i) {
+        int32_t x, y, a;
+        s = s * 1103515245u + 12345u;
+        x = r.x + (int32_t)((s >> 8) % (uint32_t)(r.w > 1 ? r.w : 1));
+        s = s * 1103515245u + 12345u;
+        y = r.y + (int32_t)((s >> 8) % (uint32_t)(r.h > 1 ? r.h : 1));
+        a = 40 + (zsin256((int32_t)((phase + (uint32_t)i * 7u) & 255u))
+                  + 256) / 6;
+        if (a > 255)
+            a = 255;
+        zd_draw_blend_circle(bm, x, y, (i % 7 == 0) ? 2 : 1,
+            (i % 5 == 0) ? ZD_COLOR_SKY : ZD_COLOR_WHITE, (uint8_t)a);
+    }
+}
+
+uint32_t zd_wallpaper_styles(void) {
+    return 5u;
+}
+
+void zd_wallpaper_paint_rect(struct zd_bitmap *bm, const struct zd_theme *t,
+                             uint32_t style, uint32_t phase, uint32_t seed,
+                             struct zd_rect r) {
+    if (!bm || !bm->pixels || !t || zd_rect_empty(r))
+        return;
+    zd_draw_clip(bm, r);
+    switch (style % 5u) {
+    case 0: wall_anim_aurora(bm, t, phase, seed); break;
+    case 1: wall_anim_waves(bm, t, phase, seed); break;
+    case 2: wall_anim_grid(bm, t, phase, seed); break;
+    case 3: wall_anim_mesh(bm, t, phase, seed); break;
+    default: wall_anim_stars(bm, t, phase, seed); break;
+    }
+    zd_draw_clip_off();
+}
+
+void zd_wallpaper_paint(struct zd_bitmap *bm, const struct zd_theme *t,
+                        uint32_t style, uint32_t phase, uint32_t seed) {
+    if (!bm || !bm->pixels)
+        return;
+    zd_wallpaper_paint_rect(bm, t, style, phase, seed,
+                            (struct zd_rect){ 0, 0, bm->width, bm->height });
+}
