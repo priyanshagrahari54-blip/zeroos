@@ -141,6 +141,7 @@ int zandroid_uninstall_app(struct zandroid_runtime *rt, const char *package_name
 
 int zandroid_start_app(struct zandroid_runtime *rt, const char *package_name, uint32_t initial_heap_bytes) {
     struct zandroid_app *app;
+    uint32_t heap;
     if (!rt || !package_name)
         return ZANDROID_BADARG;
     app = find_app(rt, package_name);
@@ -149,15 +150,60 @@ int zandroid_start_app(struct zandroid_runtime *rt, const char *package_name, ui
     if (app->state == ZANDROID_APP_RUNNING)
         return ZANDROID_BADSTATE;
 
+    heap = initial_heap_bytes ? initial_heap_bytes : (4 * 1024 * 1024);
+    /* Resource governance: refuse before mutating anything.  A
+     * dormant/suspended runtime will also charge its 1 MiB baseline
+     * on wake, so both are reserved up front. */
+    {
+        uint32_t base = (rt->state == ZANDROID_RT_DORMANT ||
+                         rt->state == ZANDROID_RT_SUSPENDED)
+                            ? (1024u * 1024u) : 0u;
+
+        if (base + heap > ZANDROID_RESIDENT_QUOTA ||
+            rt->total_resident_bytes >
+                ZANDROID_RESIDENT_QUOTA - base - heap) {
+            rt->stats.quota_rejects++;
+            return ZANDROID_NOSPACE;
+        }
+    }
+
     /* Demand-wake runtime if dormant */
     if (rt->state == ZANDROID_RT_DORMANT || rt->state == ZANDROID_RT_SUSPENDED)
         zandroid_runtime_wake(rt);
 
     rt->state = ZANDROID_RT_ACTIVE;
     app->state = ZANDROID_APP_RUNNING;
-    app->resident_bytes = initial_heap_bytes ? initial_heap_bytes : (4 * 1024 * 1024);
+    app->resident_bytes = heap;
     rt->total_resident_bytes += app->resident_bytes;
     rt->stats.apps_started++;
+    return ZANDROID_OK;
+}
+
+int zandroid_grow_heap(struct zandroid_runtime *rt, const char *package_name,
+                       uint32_t delta_bytes) {
+    struct zandroid_app *app;
+    uint32_t grown;
+
+    if (!rt || !package_name)
+        return ZANDROID_BADARG;
+    app = find_app(rt, package_name);
+    if (!app)
+        return ZANDROID_NOTFOUND;
+    if (app->state != ZANDROID_APP_RUNNING)
+        return ZANDROID_BADSTATE;
+    if (delta_bytes == 0)
+        return ZANDROID_OK;
+    /* Overflow-safe quota check: refuse before changing anything. */
+    grown = app->resident_bytes + delta_bytes;
+    if (delta_bytes > ZANDROID_RESIDENT_QUOTA ||
+        grown < app->resident_bytes ||
+        grown > ZANDROID_RESIDENT_QUOTA ||
+        rt->total_resident_bytes > ZANDROID_RESIDENT_QUOTA - delta_bytes) {
+        rt->stats.quota_rejects++;
+        return ZANDROID_NOSPACE;
+    }
+    app->resident_bytes = grown;
+    rt->total_resident_bytes += delta_bytes;
     return ZANDROID_OK;
 }
 

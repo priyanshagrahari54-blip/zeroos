@@ -15,6 +15,9 @@
 #define ZD_PKG_VER_MAX 16
 #define ZD_PKG_DEPS_MAX 4
 #define ZD_PKG_HASH_LEN 32
+#define ZD_PKG_SIGNATURE_LEN 64
+#define ZD_PKG_TRUST_KEYS_MAX 4
+#define ZD_PKG_MANIFEST_MAX 320
 
 enum zd_pkg_state {
     ZD_PKG_EMPTY = 0,
@@ -38,6 +41,7 @@ struct zd_pkg_record {
     struct zd_pkg_dep deps[ZD_PKG_DEPS_MAX];
     uint32_t dep_count;
     uint8_t hash[ZD_PKG_HASH_LEN];
+    uint8_t signature[ZD_PKG_SIGNATURE_LEN]; /* Ed25519 over canonical manifest */
     int state;               /* enum zd_pkg_state */
     uint8_t verified;
     uint8_t quarantined;
@@ -46,6 +50,10 @@ struct zd_pkg_record {
 struct zd_pkg_manager {
     struct zd_pkg_record repo[ZD_PKG_MAX];
     struct zd_pkg_record installed[ZD_PKG_MAX];
+    struct zd_pkg_record rollback[ZD_PKG_MAX];
+    uint8_t rollback_valid[ZD_PKG_MAX];
+    uint8_t trust_keys[ZD_PKG_TRUST_KEYS_MAX][32];
+    uint32_t trust_key_count;
     uint32_t total_installed_bytes;
     uint32_t offline_cache_bytes;
     struct {
@@ -61,14 +69,32 @@ struct zd_pkg_manager {
 
 void zd_pkg_init(struct zd_pkg_manager *pm);
 
-/* Repository registration */
+/* Trust and signed-manifest boundary. Trust keys are provisioned by the
+ * privileged boot/update policy; this host-testable manager does not itself
+ * protect that provisioning source. Duplicate keys are idempotent. */
+int zd_pkg_trust_add_key(struct zd_pkg_manager *pm, const uint8_t public_key[32]);
+
+/* Canonical byte encoding signed by repository keys. The format is
+ * domain-separated, length-prefixed and little-endian; it binds name,
+ * version, version_code, size, file count, dependencies and payload hash,
+ * but excludes the signature and mutable lifecycle flags. */
+int zd_pkg_manifest_encode(const struct zd_pkg_record *pkg, uint8_t *out,
+                           uint32_t out_cap, uint32_t *out_len);
+
+/* Repository registration. Records are copied as AVAILABLE and are not
+ * trusted until their manifest signature and caller-computed payload hash
+ * both verify at install/upgrade time. */
 int zd_pkg_repo_add(struct zd_pkg_manager *pm, const struct zd_pkg_record *pkg);
 
 /* Dependency verification & resolution (checks installed + candidate) */
 int zd_pkg_resolve_deps(const struct zd_pkg_manager *pm, const struct zd_pkg_record *pkg);
 
-/* Transactional install: checks signature -> resolves deps -> stages -> commits.
- * On hash mismatch, package is quarantined and install fails closed (-3). */
+/* Transactional install: requires a configured trusted key, a valid Ed25519
+ * signature over the canonical manifest, and a non-NULL caller-computed
+ * payload digest matching the signed hash. Any trust/hash failure quarantines
+ * the candidate and returns -3; missing dependencies return -2. The current
+ * record model does not own payload bytes, so the caller remains responsible
+ * for hashing the exact staged bytes before calling this API. */
 int zd_pkg_install(struct zd_pkg_manager *pm, const char *name, const uint8_t *expected_hash);
 
 /* Upgrade: validates new version > old version and replaces atomically */
@@ -77,7 +103,8 @@ int zd_pkg_upgrade(struct zd_pkg_manager *pm, const char *name, const uint8_t *e
 /* Removal: refuses if another installed package depends on it */
 int zd_pkg_remove(struct zd_pkg_manager *pm, const char *name);
 
-/* Rollback: restores previous version from offline cache */
+/* Rollback: atomically restores the previous installed version retained in
+ * the bounded offline-cache slot. Missing cache entry returns -2. */
 int zd_pkg_rollback(struct zd_pkg_manager *pm, const char *name);
 
 /* Lookup */

@@ -448,14 +448,6 @@ int zd_nlp_command(const char *utterance, uint32_t grants,
 }
 
 int zd_nlp_drive_update(const struct zd_nlp_plan *plan, struct zd_update *u) {
-	static const int lifecycle[] = {
-		ZD_UPD_EV_DOWNLOAD_OK, ZD_UPD_EV_VERIFY_OK, ZD_UPD_EV_STAGE_OK,
-		ZD_UPD_EV_PREFLIGHT_OK, ZD_UPD_EV_ACTIVATE_OK,
-		ZD_UPD_EV_HEALTH_OK, ZD_UPD_EV_COMMIT_OK
-	};
-	uint32_t i;
-	int rc;
-
 	if (!plan || !u)
 		return -ZD_EINVAL;
 	if (plan->kind != ZD_NLP_INTENT_UPDATE &&
@@ -465,17 +457,10 @@ int zd_nlp_drive_update(const struct zd_nlp_plan *plan, struct zd_update *u) {
 	if (!plan->version[0])
 		return -ZD_EINVAL;
 
-	rc = zd_update_begin(u, plan->version);
-	if (rc != 0)
-		return rc;
-	for (i = 0; i < sizeof(lifecycle) / sizeof(lifecycle[0]); ++i) {
-		rc = zd_update_event(u, lifecycle[i]);
-		if (rc != 0)
-			return rc;
-	}
-	if (zd_update_state(u) != ZD_UPD_DONE)
-		return -ZD_ESTATE;
-	return 0;
+	/* NLP may request the lifecycle, but it cannot impersonate a download
+	 * backend, a signature verifier, a slot writer, or a health check. The
+	 * platform update service feeds each event only after its real work. */
+	return zd_update_begin(u, plan->version);
 }
 
 const char *zd_nlp_intent_name(enum zd_nlp_intent_kind kind) {

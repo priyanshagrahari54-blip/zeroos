@@ -40,17 +40,25 @@ static void stress_browser_cycles(void) {
     ZD_CHECK_EQ(b.stats.closed, 41u * 16);
 }
 
+static int stress_vault_nonce(void *ctx, uint8_t nonce[ZD_VAULT_NONCE_LEN]) {
+    uint64_t n=++*(uint64_t *)ctx;
+    for (unsigned i=0;i<ZD_VAULT_NONCE_LEN;++i) { nonce[i]=(uint8_t)n; n>>=8; }
+    return 0;
+}
+
 static void stress_vault_cycles(void) {
     struct zd_vault v;
     uint8_t key[ZD_VAULT_KEY_LEN];
     uint8_t out[ZD_VAULT_SECRET_MAX];
     uint8_t blob[32];
     uint32_t out_len = 0;
+    uint64_t nonce_counter=0;
     int i, k;
     for (i = 0; i < ZD_VAULT_KEY_LEN; ++i)
         key[i] = (uint8_t)(i ^ 0x5A);
     memset(blob, 0x77, sizeof(blob));
     zd_vault_init(&v);
+    ZD_CHECK_OK(zd_vault_set_nonce_source(&v,stress_vault_nonce,&nonce_counter));
     zd_vault_unlock(&v, key);
     for (k = 0; k < 100; ++k) {
         char nm[8];

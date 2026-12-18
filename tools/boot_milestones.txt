@@ -118,6 +118,9 @@ ZEROOS: session input pump passed.
 ZEROOS: session input routing passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.
+ZEROOS: Ring-3 session syscall allow-list and /ram root installed.
+ZEROOS: kernel syscall sandbox denied credential escalation and regrant.
+ZEROOS: kernel VFS sandbox rejected /ram parent traversal.
 
 ZEROOS: Multiboot2 info range policy self-test passed.
 

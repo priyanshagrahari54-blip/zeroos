@@ -74,6 +74,8 @@ int zd_browser_close(struct zd_browser *browser, uint32_t id) {
         return -ZD_ENOENT;
     if (browser->active_id == id)
         browser->active_id = 0;
+    if (browser->doc_tab == id)
+        browser->doc_tab = 0;
     t->used = 0;
     t->id = 0;
     browser->tab_count--;
@@ -108,6 +110,8 @@ static void tab_advance(struct zd_browser *b, struct zd_tab *t) {
                 t->content_bytes = 0;
                 b->stats.discards++;
             }
+            if (b->doc_tab == t->id)
+                b->doc_tab = 0; /* resident document released */
             t->state = ZD_TAB_DISCARDED;
         }
         return;
@@ -169,6 +173,8 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
         browser->stats.crashes++;
         if (browser->active_id == id)
             browser->active_id = 0;
+        if (browser->doc_tab == id)
+            browser->doc_tab = 0; /* renderer took the document down */
         return 0;
     case ZD_TAB_EV_RELOAD:
         if (t->state != ZD_TAB_CRASHED && t->state != ZD_TAB_DISCARDED)
@@ -177,6 +183,8 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
         t->has_document = 1;
         if (!t->content_bytes)
             t->content_bytes = 4096u;
+        if (browser->doc_tab == id)
+            browser->doc_tab = 0; /* reload re-fetches via navigate */
         t->reloads++;
         t->last_focus_tick = now;
         browser->stats.reloads++;
@@ -192,9 +200,39 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
             t->content_bytes = 0;
             browser->stats.discards++;
         }
+        if (browser->doc_tab == id)
+            browser->doc_tab = 0;
         t->state = ZD_TAB_DISCARDED;
         return 0;
     default:
         return -ZD_EINVAL;
     }
+}
+
+int zd_browser_navigate(struct zd_browser *browser, uint32_t id,
+                        const char *html, uint32_t len) {
+    struct zd_tab *t;
+    int rc;
+
+    if (!browser || (!html && len))
+        return -ZD_EINVAL;
+    t = tab_find(browser, id);
+    if (!t)
+        return -ZD_ENOENT;
+    if (t->state == ZD_TAB_DISCARDED || t->state == ZD_TAB_CRASHED)
+        return -ZD_ESTATE;
+    rc = zd_html_parse(&browser->doc, html, len);
+    browser->doc_tab = (rc == 0) ? id : 0; /* fail closed */
+    if (rc != 0)
+        return rc;
+    t->has_document = 1;
+    t->content_bytes = len;
+    return 0;
+}
+
+const struct zd_html_doc *zd_browser_document(
+    const struct zd_browser *browser, uint32_t id) {
+    if (!browser || !id || browser->doc_tab != id)
+        return 0;
+    return &browser->doc;
 }

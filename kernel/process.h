@@ -8,6 +8,7 @@
 #define ZEROOS_PROCESS_DEFAULT_MAX_THREADS 32ULL
 #define ZEROOS_PROCESS_DEFAULT_MAX_CHILDREN 16ULL
 #define ZEROOS_PROCESS_DEFAULT_MAX_ADDRESS_SPACE_PAGES (~0ULL)
+#define ZEROOS_PROCESS_FS_ROOT_MAX 256U
 
 typedef uint64_t process_id_t;
 
@@ -60,6 +61,14 @@ struct process {
     uint32_t uid;
     uint32_t gid;
 
+    /* Kernel-enforced sandbox policy. Syscall rights are monotonic and
+     * inherited by descendants. An empty fs_root means no path confinement;
+     * a non-empty root is installed before the first user thread and cannot
+     * later be widened. */
+    uint64_t syscall_allow_mask;
+    uint32_t sandbox_denials;
+    char sandbox_fs_root[ZEROOS_PROCESS_FS_ROOT_MAX];
+
     /* The process owns its private user address-space root. */
     struct vmm_space address_space;
 };
@@ -111,6 +120,15 @@ int process_set_limits(struct process *process, uint64_t max_threads,
 int process_get_limits(const struct process *process, uint64_t *max_threads,
                        uint64_t *max_children,
                        uint64_t *max_address_space_pages);
+/* Syscall policy is fail-closed and monotonic: a process may only remove
+ * syscall bits, and every child inherits the resulting mask. The restrict
+ * endpoint itself is intentionally unmaskable because it can only shrink. */
+int process_sandbox_restrict_syscalls(struct process *process, uint64_t mask);
+int process_sandbox_check_syscall(struct process *process, uint32_t syscall_id);
+void process_sandbox_note_denial(struct process *process);
+/* Install an absolute, canonical filesystem root before any user thread is
+ * published. Descendants inherit it; a later call may only narrow the root. */
+int process_sandbox_set_fs_root(struct process *process, const char *root);
 int process_address_space_map_page(struct process *process,
                                    uint64_t virtual_address,
                                    uint64_t physical_address,

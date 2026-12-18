@@ -181,12 +181,6 @@ static void test_dlls(void) {
 }
 
 
-static void test_pe(void) {
-    static uint8_t img[1024];
-    struct zpe_info info;
-    int rc;
-
-    /* minimal valid x86-64 PE32+ skeleton */
 #define MK_BASE() do {                                                      \
         memset(img, 0, sizeof(img));                                        \
         img[0]='M'; img[1]='Z';                                             \
@@ -202,6 +196,12 @@ static void test_pe(void) {
         img[0x190]=0x00; img[0x191]=0x01;                                   \
         img[0x194]=0x00; img[0x195]=0x02;                                   \
     } while (0)
+
+static void test_pe(void) {
+    static uint8_t img[1024];
+    struct zpe_info info;
+    int rc;
+
 
     MK_BASE();
     rc = zpe_validate(img, sizeof(img), &info);
@@ -275,8 +275,194 @@ static void test_pe(void) {
     img[0x198]=0x20; img[0x19c]=0x00; img[0x19d]=0x02;
     img[0x1c0]=0x20; img[0x1c4]=0x10; img[0x1c5]=0x02;
     CHECK(zpe_validate(img,sizeof(img),&info)==ZPE_BAD_LAYOUT);
-#undef MK_BASE
-#undef MK_TWO_SECTIONS
+}
+
+/* Loader stage 2: section table extraction, import directory parsing,
+ * image mapping with W^X enforcement and buffer bounds. */
+static void test_pe_loader(void) {
+    static uint8_t img[1024];
+    static uint8_t mem[0x1000];
+    struct zpe_section secs[4];
+    struct zpe_import imports[4];
+    struct zpe_info info;
+    uint32_t n = 0;
+
+    /* Same skeleton as test_pe, but with file-backed raw data and an
+     * import directory describing USER32.dll!MessageBoxA. */
+    MK_BASE();
+    img[0x198] = 0x00; img[0x199] = 0x02;   /* raw_size  = 0x200 */
+    img[0x19c] = 0x00; img[0x19d] = 0x02;   /* raw_ptr   = 0x200 */
+    img[0x1ac] = 0x00; img[0x1ad] = 0x00;
+    img[0x1ae] = 0x00; img[0x1af] = 0x60;   /* MEM_READ|MEM_EXECUTE */
+    img[0x104] = 0x02;                      /* NumberOfRvaAndSizes = 2 */
+    img[0x110] = 0x00; img[0x111] = 0x02;   /* import dir RVA = 0x200 */
+    img[0x114] = 40;                        /* import dir size = 2 descs */
+    /* descriptor 0 @0x200: OFT=0x230, Name=0x240, FT=0x250.
+     * Descriptors occupy 0x200..0x227, so the INT must start after. */
+    img[0x200] = 0x30; img[0x201] = 0x02;
+    img[0x20c] = 0x40; img[0x20d] = 0x02;
+    img[0x210] = 0x50; img[0x211] = 0x02;
+    /* INT @0x230: hint-name RVA 0x260, then terminator */
+    img[0x230] = 0x60; img[0x231] = 0x02;
+    /* DLL name @0x240 */
+    memcpy(img + 0x240, "USER32.dll", 11);
+    /* hint/name @0x260: hint 0 + symbol */
+    img[0x262] = 'M'; img[0x263] = 'e'; img[0x264] = 's';
+    img[0x265] = 's'; img[0x266] = 'a'; img[0x267] = 'g';
+    img[0x268] = 'e'; img[0x269] = 'B'; img[0x26a] = 'o';
+    img[0x26b] = 'x'; img[0x26c] = 'A'; img[0x26d] = 0;
+    /* payload marker at raw start */
+    img[0x200 + 0x80] = 0xAB; /* note: overlaps descriptor area? no -
+                                * descriptors occupy 0x200..0x227, this
+                                * byte is inside INT? 0x280 — free. */
+    img[0x280] = 0xAB;
+
+    CHECK(zpe_validate(img, sizeof(img), &info) == ZPE_OK);
+
+    CHECK(zpe_parse_sections(img, sizeof(img), secs, 4, &n) == ZPE_OK);
+    CHECK(n == 1);
+    CHECK(strcmp(secs[0].name, "") == 0); /* COFF name empty in skeleton */
+    CHECK(secs[0].virtual_address == 0x200);
+    CHECK(secs[0].raw_size == 0x200);
+    CHECK(secs[0].permissions == (ZPE_SEC_EXEC | ZPE_SEC_READ));
+    /* Too-small output is refused, never silently truncated. */
+    CHECK(zpe_parse_sections(img, sizeof(img), secs, 0, &n) == ZPE_TRUNCATED);
+
+    CHECK(zpe_parse_imports(img, sizeof(img), imports, 4, &n) == ZPE_OK);
+    CHECK(n == 1);
+    CHECK(strcmp(imports[0].dll, "USER32.dll") == 0);
+    CHECK(imports[0].first_thunk_rva == 0x250);
+    CHECK(imports[0].name_count == 1);
+    CHECK(imports[0].ordinal_count == 0);
+    CHECK(zpe_parse_imports(img, sizeof(img), imports, 0, &n) == ZPE_TRUNCATED);
+
+    /* Map: headers + section raw bytes land at their RVAs. */
+    memset(mem, 0xCC, sizeof(mem));
+    CHECK(zpe_map_image(img, sizeof(img), mem, sizeof(mem), &info) == ZPE_OK);
+    CHECK(mem[0] == 'M' && mem[1] == 'Z');
+    CHECK(mem[0x280] == 0xAB);           /* section data at RVA 0x200+0x80 */
+    CHECK(mem[0x400] == 0x00);           /* zero-fill beyond raw data */
+
+    /* Buffer too small: refuse, never write past the cap. */
+    CHECK(zpe_map_image(img, sizeof(img), mem, 0x100, &info) == ZPE_NOSPACE);
+
+    /* W+X section: the loader refuses a writable executable mapping. */
+    img[0x1ac] = 0x00; img[0x1ad] = 0x00;
+    img[0x1ae] = 0x00; img[0x1af] = 0xA0; /* MEM_EXECUTE|MEM_WRITE */
+    CHECK(zpe_map_image(img, sizeof(img), mem, sizeof(mem), &info) ==
+          ZPE_WX_VIOLATION);
+    CHECK(zpe_parse_sections(img, sizeof(img), secs, 4, &n) == ZPE_OK);
+    CHECK(secs[0].permissions == (ZPE_SEC_EXEC | ZPE_SEC_WRITE));
+    CHECK(zpe_section_permissions(0xE0000020u) ==
+          (ZPE_SEC_EXEC | ZPE_SEC_READ | ZPE_SEC_CODE | ZPE_SEC_WRITE));
+
+    /* Broken import directory: both descriptor slots are occupied and
+     * neither is the all-zero terminator, so the walk falls off the
+     * declared size instead of accepting a truncated table. */
+    MK_BASE();
+    img[0x198] = 0x00; img[0x199] = 0x02;
+    img[0x19c] = 0x00; img[0x19d] = 0x02;
+    img[0x104] = 0x02;
+    img[0x110] = 0x00; img[0x111] = 0x02;
+    img[0x114] = 40;                     /* exactly two descriptors */
+    memcpy(img + 0x240, "X.dll", 6);
+    img[0x230] = 0x60; img[0x231] = 0x02; /* INT terminator entry */
+    img[0x200] = 0x30; img[0x201] = 0x02; /* desc0 OFT=0x230 */
+    img[0x20c] = 0x40; img[0x20d] = 0x02; /* desc0 Name=0x240 */
+    img[0x214] = 0x30; img[0x215] = 0x02; /* desc1 OFT=0x230 */
+    img[0x220] = 0x40; img[0x221] = 0x02; /* desc1 Name=0x240 */
+    CHECK(zpe_parse_imports(img, sizeof(img), imports, 4, &n) == ZPE_TRUNCATED);
+
+    /* Import thunk RVA outside any section: truncated, not trusted. */
+    MK_BASE();
+    img[0x198] = 0x00; img[0x199] = 0x02;
+    img[0x19c] = 0x00; img[0x19d] = 0x02;
+    img[0x104] = 0x02;
+    img[0x110] = 0x00; img[0x111] = 0x02;
+    img[0x114] = 40;
+    memcpy(img + 0x240, "X.dll", 6);
+    img[0x200] = 0x00; img[0x201] = 0xF0; /* OFT = 0xF000 (unmapped) */
+    img[0x20c] = 0x40; img[0x20d] = 0x02; /* Name = 0x240 */
+    CHECK(zpe_parse_imports(img, sizeof(img), imports, 4, &n) == ZPE_TRUNCATED);
+
+    /* An empty module name is malformed, not a valid import. */
+    MK_BASE();
+    img[0x198] = 0x00; img[0x199] = 0x02;
+    img[0x19c] = 0x00; img[0x19d] = 0x02;
+    img[0x104] = 0x02;
+    img[0x110] = 0x00; img[0x111] = 0x02;
+    img[0x114] = 40;
+    img[0x200] = 0x30; img[0x201] = 0x02;
+    img[0x20c] = 0x40; img[0x20d] = 0x02; /* Name -> zeroed bytes */
+    CHECK(zpe_parse_imports(img, sizeof(img), imports, 4, &n) == ZPE_TRUNCATED);
+}
+
+/* Win32 API translation boundary: supported calls dispatch to the real
+ * translators, unsupported calls fail with a named diagnostic. */
+static void test_api_boundary(void) {
+    struct zcompat c;
+    char out[128];
+    const char *diag = (const char *)1;
+    uint32_t ref = 0;
+
+    zcompat_init(&c);
+    zcompat_add_drive(&c, 'C', "/data/windows-c");
+    zcompat_add_hive(&c, "HKLM", "/settings/system", 0);
+
+    /* CreateFileW -> path translation. */
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_CREATEFILEW, "C:\\docs\\a.txt",
+                           out, sizeof(out), &diag) == ZCOMPAT_OK);
+    CHECK(strcmp(out, "/data/windows-c/docs/a.txt") == 0);
+    CHECK(diag == 0);
+    CHECK(c.api_stats.dispatched == 1);
+
+    /* Unknown drive fails with its own code and an API diagnostic. */
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_CREATEFILEW, "Z:\\x",
+                           out, sizeof(out), &diag) == ZCOMPAT_NOTFOUND);
+    CHECK(diag != 0 && strstr(diag, "CreateFileW") != 0);
+    CHECK(c.api_stats.failed == 1);
+
+    /* RegOpenKeyW -> registry translation; unknown hive is unsupported. */
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_REGOPENKEYW,
+                           "HKLM\\Software\\ZeroOS", out, sizeof(out),
+                           &diag) == ZCOMPAT_OK);
+    CHECK(strncmp(out, "/settings/system/", 17) == 0);
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_REGOPENKEYW, "HKCU\\Software\\X",
+                           out, sizeof(out), &diag) == ZCOMPAT_UNSUPPORTED);
+    CHECK(c.api_stats.failed == 2);
+
+    /* LoadLibraryW/FreeLibrary -> DLL bookkeeping with a handle. */
+    memset(out, 0, sizeof(out));
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_LOADLIBRARYW, "user32.dll",
+                           out, sizeof(out), &diag) == ZCOMPAT_OK);
+    CHECK(out[0] == '1' && out[1] == 0); /* first DLL handle = 1 */
+    CHECK(zcompat_dll_refcount(&c, "USER32.DLL", &ref) == ZCOMPAT_OK);
+    CHECK(ref == 1);
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_FREELIBRARY, "user32.dll",
+                           out, sizeof(out), &diag) == ZCOMPAT_OK);
+    CHECK(zcompat_dll_refcount(&c, "user32.dll", &ref) == ZCOMPAT_NOTFOUND);
+
+    /* Unsupported API: named diagnostic, per-API counter, never emulated. */
+    diag = 0;
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_MESSAGEBOXW, "hi", out,
+                           sizeof(out), &diag) == ZCOMPAT_UNSUPPORTED);
+    CHECK(diag != 0 && strstr(diag, "MessageBoxW") != 0);
+    CHECK(zcompat_api_call(&c, ZCOMPAT_API_WSASTARTUP, 0, out, sizeof(out),
+                           &diag) == ZCOMPAT_UNSUPPORTED);
+    CHECK(diag != 0 && strstr(diag, "WSAStartup") != 0);
+    CHECK(c.api_stats.unsupported == 2);
+    CHECK(c.api_stats.unsupported_by_api[ZCOMPAT_API_MESSAGEBOXW] == 1);
+    CHECK(c.api_stats.unsupported_by_api[ZCOMPAT_API_WSASTARTUP] == 1);
+    CHECK(c.api_stats.calls == 8);
+
+    /* Out-of-range API is a hard failure with a diagnostic. */
+    CHECK(zcompat_api_call(&c, (enum zcompat_api)99, 0, out, sizeof(out),
+                           &diag) == ZCOMPAT_BADARG);
+    CHECK(zcompat_api_call(0, ZCOMPAT_API_CREATEFILEW, "C:\\x", out,
+                           sizeof(out), &diag) == ZCOMPAT_BADARG);
+    CHECK(strcmp(zcompat_api_name(ZCOMPAT_API_CREATEFILEW),
+                 "CreateFileW") == 0);
+    CHECK(zcompat_api_name((enum zcompat_api)99) != 0);
 }
 
 extern void test_android_suite(int *p_checks, int *p_failures);
@@ -288,6 +474,8 @@ int main(void) {
     RUN(test_registry);
     RUN(test_dlls);
     RUN(test_pe);
+    RUN(test_pe_loader);
+    RUN(test_api_boundary);
     test_android_suite(&checks, &failures);
     printf("checks=%d failures=%d\n", checks, failures);
     return failures ? 1 : 0;

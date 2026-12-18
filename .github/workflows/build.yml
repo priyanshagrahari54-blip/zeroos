@@ -99,6 +99,18 @@ jobs:
       - name: Verify GPT partition unique GUID integrity
         run: python3 tools/test_gpt_unique_guid.py
 
+      - name: Verify Stage 8 loader and runtime source contracts
+        run: python3 tools/test_stage8_loader_contract.py
+
+      - name: Verify Stage 7 engine source contracts
+        run: python3 tools/test_stage7_engine_contract.py
+
+      - name: Verify Stage 6 signed update/package contracts
+        run: python3 tools/test_stage6_signature_contract.py
+
+      - name: Verify Stage 6 kernel sandbox enforcement
+        run: python3 tools/test_stage6_kernel_sandbox.py
+
       - name: Verify ZJFS ordered-data writeback failure handling
         run: python3 tools/test_zjfs_ordered_writeback.py
 

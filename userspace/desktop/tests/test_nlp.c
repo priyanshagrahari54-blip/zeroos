@@ -168,12 +168,12 @@ static void nlp_version_extraction(void) {
 	ZD_CHECK_EQ(in.confidence, 700u);
 }
 
-static void nlp_end_to_end_update(void) {
+static void nlp_end_to_end_update_start_only(void) {
 	struct zd_nlp_plan plan;
 	struct zd_update u;
 
-	/* "kuch bhi bolu turant uska update ban jaye": one utterance in,
-	 * a committed update out, with no injected backend in between. */
+	/* NLP may request an update, but absent a real download/signing/staging
+	 * backend it must not fabricate a successful commit. */
 	ZD_CHECK_OK(zd_nlp_command("zeroos ka update kar do 4.2.0",
 				   ZD_AI_GRANT_ALL, &plan));
 	ZD_CHECK_EQ(plan.kind, ZD_NLP_INTENT_UPDATE);
@@ -182,14 +182,14 @@ static void nlp_end_to_end_update(void) {
 
 	zd_update_init(&u, 0);
 	ZD_CHECK_OK(zd_nlp_drive_update(&plan, &u));
-	ZD_CHECK_EQ(zd_update_state(&u), ZD_UPD_DONE);
+	ZD_CHECK_EQ(zd_update_state(&u), ZD_UPD_DOWNLOADING);
 	ZD_CHECK(strcmp(u.version, "4.2.0") == 0);
 	ZD_CHECK_EQ(u.stats.started, 1u);
-	ZD_CHECK_EQ(u.stats.committed, 1u);
+	ZD_CHECK_EQ(u.stats.committed, 0u);
 
-	/* A second lifecycle on the same object starts from DONE, not busy. */
-	ZD_CHECK_OK(zd_nlp_drive_update(&plan, &u));
-	ZD_CHECK_EQ(zd_update_state(&u), ZD_UPD_DONE);
+	/* A duplicate request cannot start a second concurrent lifecycle. */
+	ZD_CHECK_EQ(zd_nlp_drive_update(&plan, &u), -16);
+	ZD_CHECK_EQ(zd_update_state(&u), ZD_UPD_DOWNLOADING);
 }
 
 static void nlp_update_without_version_is_refused(void) {
@@ -260,7 +260,7 @@ void zd_test_nlp_suite(void) {
 	ZD_RUN(nlp_command_gates_on_grants);
 	ZD_RUN(nlp_plans_are_ordered);
 	ZD_RUN(nlp_version_extraction);
-	ZD_RUN(nlp_end_to_end_update);
+	ZD_RUN(nlp_end_to_end_update_start_only);
 	ZD_RUN(nlp_update_without_version_is_refused);
 	ZD_RUN(nlp_destructive_intents_are_flagged);
 	ZD_RUN(nlp_names_are_total);

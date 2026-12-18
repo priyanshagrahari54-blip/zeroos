@@ -9,6 +9,7 @@
 #define ZEROOS_SYSCALL_VECTOR 128U
 #define ZEROOS_SYSCALL_ABI_VERSION 1U
 #define ZEROOS_SYSCALL_MAX_TRANSFER 512U
+#define ZEROOS_RANDOM_MAX 256U
 #define ZEROOS_IPC_MAX_MESSAGE 256U
 #define ZEROOS_IPC_PIPE_CAPACITY (ZEROOS_IPC_MAX_MESSAGE * 8U)
 
@@ -69,8 +70,16 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_SANDBOX_RESTRICT = 56,
+    ZEROOS_SYS_RANDOM = 57,
+    ZEROOS_SYS_VAULT_NONCE = 58,
     ZEROOS_SYS_MAX
 };
+
+/* Bit i permits syscall i. The kernel rejects unknown bits and only allows
+ * this mask to shrink. The restrict syscall itself remains callable because
+ * it cannot restore any permission. */
+#define ZEROOS_SYSCALL_MASK_ALL ((1ULL << ZEROOS_SYS_MAX) - 1ULL)
 
 #define ZEROOS_WAIT_VALID_FLAGS ZEROOS_WAIT_FLAG_NONBLOCK
 #define ZEROOS_IPC_VALID_FLAGS (ZEROOS_IPC_FLAG_NONBLOCK | ZEROOS_IPC_FLAG_PEEK)
@@ -151,6 +160,9 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_PRESENT (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_SANDBOX (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_RANDOM (1ULL << 13)
+#define ZEROOS_ABI_FEATURE_VAULT_NONCE (1ULL << 14)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -558,6 +570,28 @@ static inline int64_t zeroos_pci_list(struct zeroos_pci_device_info *devices,
                                       uint64_t capacity) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_PCI_LIST,(uint64_t)(uintptr_t)devices,capacity,0,0,0,0));
+}
+
+/* Permanently remove syscalls from this process and all future descendants.
+ * Requests that would add permissions fail with -ZEROOS_EPERM. */
+static inline int64_t zeroos_sandbox_restrict(uint64_t syscall_mask) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SANDBOX_RESTRICT,syscall_mask,0,0,0,0,0));
+}
+
+/* Hardware random bytes. RDRAND is the sole source: no software fallback.
+ * Returns 0 or a negative errno; -ENOSYS if unavailable, -EAGAIN on source
+ * failure. Random nonces can collide and do not ensure persistent uniqueness. */
+static inline int64_t zeroos_random(void *out, uint64_t length) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_RANDOM,(uint64_t)(uintptr_t)out,length,0,0,0,0));
+}
+
+/* Reserve one 12-byte persistent vault nonce. Privileged; fails closed until
+ * a trusted kernel component configures protected storage and namespace. */
+static inline int64_t zeroos_vault_nonce(uint8_t out[12]) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_VAULT_NONCE,(uint64_t)(uintptr_t)out,0,0,0,0,0));
 }
 
 #endif
