@@ -115,6 +115,24 @@ void zd_test_term_suite(void) {
     ZD_CHECK(zd_term_cell(&t, 99, 99) == NULL);
     ZD_CHECK_EQ(zd_term_row_text(&t, 0, line, 0), 0);
 
+    /* A four-byte UTF-8 scalar is copied only when the entire scalar
+     * plus the terminating NUL fit in the caller's buffer. */
+    {
+        static const uint8_t emoji[4] = {0xF0, 0x9F, 0x98, 0x80};
+        char short_row[4];
+        char exact_row[5];
+
+        zd_term_init(&t, 1, 2);
+        ZD_CHECK_OK(zd_term_write(&t, emoji, sizeof(emoji)));
+        ZD_CHECK_EQ(zd_term_row_text(&t, 0, short_row,
+                                     sizeof(short_row)), 0u);
+        ZD_CHECK_EQ(short_row[0], 0);
+        ZD_CHECK_EQ(zd_term_row_text(&t, 0, exact_row,
+                                     sizeof(exact_row)), 4u);
+        ZD_CHECK_EQ(memcmp(exact_row, emoji, sizeof(emoji)), 0);
+        ZD_CHECK_EQ(exact_row[4], 0);
+    }
+
     /* scrollback ring wrap: 128 cap on a 2-row screen */
     zd_term_init(&t, 2, 8);
     {
