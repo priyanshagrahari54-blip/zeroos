@@ -108,6 +108,11 @@ dynamic-linker-test: | $(BUILD)
 		-Iuserspace/loader tests/loader_reloc_test.c userspace/loader/dynlink.c \
 		-o $(BUILD)/loader-reloc-test
 	$(BUILD)/loader-reloc-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel \
+		tests/spawn2_preflight_test.c kernel/elf_dynamic.c \
+		-o $(BUILD)/spawn2-preflight-test
+	$(BUILD)/spawn2-preflight-test $(BUILD)/dyn_main.elf \
+		$(BUILD)/zeroos-ld.so $(BUILD)/libdynstub.so
 
 # Stage 5 desktop/platform core: hosted unit + integration suite. Sources
 # must also compile freestanding (no libc) for the on-target build.

@@ -25,6 +25,10 @@ struct process;
 #define ZEROOS_ELF_LOAD_STATIC 0U
 #define ZEROOS_ELF_LOAD_ALLOW_INTERP (1U << 0)
 #define ZEROOS_ELF_LOAD_ALLOW_DYNAMIC (1U << 1)
+/* Libraries never transfer control, so their e_entry (0 for a shared
+ * object) does not have to land inside an executable segment.  Main and
+ * interpreter loads keep the strict entry rule. */
+#define ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY (1U << 2)
 
 struct __attribute__((packed)) zeroos_elf64_ehdr {
     uint8_t ident[16];

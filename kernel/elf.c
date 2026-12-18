@@ -219,7 +219,9 @@ static int elf_collect(const void *image, uint64_t image_size,
                 executable=2;
         }
     }
-    if (executable!=2 || !canonical_address(entry))
+    if ((executable!=2 &&
+         !(load_flags&ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY)) ||
+        !canonical_address(entry))
         return -ZEROOS_EINVAL;
 
     /* Publish AT_PHDR only when the table is actually covered by a readable

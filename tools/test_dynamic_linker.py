@@ -103,6 +103,16 @@ class Elf:
         assert end >= 0, "unterminated dynamic string"
         return raw[index:end].decode()
 
+    def entry_in_executable_load(self):
+        """Whether e_entry lands inside a PF_X PT_LOAD (kernel rule for
+        main/interpreter images; shared objects are exempt with
+        ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY because their e_entry is 0)."""
+        for seg in self.segments(self.PT_LOAD):
+            if seg["flags"] & 1 and \
+                    seg["vaddr"] <= self.e_entry < seg["vaddr"] + seg["memsz"]:
+                return True
+        return False
+
     def rela_types(self, tags):
         """Relocation types of DT_RELA and DT_JMPREL (r_info low 32 bits)."""
         types = []
@@ -154,6 +164,8 @@ def test_image_contract(directory):
     assert set(interp.rela_types(interp_tags)) <= {0, 8}, \
         "interpreter bootstrap set must be NONE/RELATIVE only"
     assert interp.e_entry != 0, "interpreter needs an entry point"
+    assert interp.entry_in_executable_load(), \
+        "interpreter entry must land in an executable PT_LOAD"
 
     # PT_INTERP executable: exact interpreter path, preloaded NEEDED,
     # PLT machinery, and only the v1 relocation set.
@@ -174,6 +186,8 @@ def test_image_contract(directory):
         "main reloc set outside the v1 contract: %s" % sorted(set(main_types))
     assert 5 not in main_types, "COPY relocations are contract-rejected"
     assert 7 in main_types, "main needs JUMP_SLOT relocations"
+    assert program.entry_in_executable_load(), \
+        "main entry must land in an executable PT_LOAD"
 
     # Preloaded shared object: soname, SYSV hash, symbol-bearing relocations.
     shared = Elf(lib)
@@ -189,6 +203,10 @@ def test_image_contract(directory):
         "library reloc set outside the v1 contract: %s" % sorted(
             set(shared_types))
     assert 6 in shared_types, "library GLOB_DAT relocations expected"
+    # Shared objects carry e_entry 0; the kernel waives the
+    # entry-in-executable-segment rule for library loads only
+    # (ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY).
+    assert shared.e_entry == 0, "test library must have e_entry 0"
 
 
 def test_host_suites(directory):
@@ -202,6 +220,12 @@ def test_host_suites(directory):
          "tests/loader_reloc_test.c", "userspace/loader/dynlink.c",
          "-o", directory / "loader-reloc-test"])
     run([directory / "loader-reloc-test"])
+    run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ikernel",
+         "tests/spawn2_preflight_test.c", "kernel/elf_dynamic.c",
+         "-o", directory / "spawn2-preflight-test"])
+    run([directory / "spawn2-preflight-test",
+         directory / "dyn_main.elf", directory / "zeroos-ld.so",
+         directory / "libdynstub.so"])
 
 
 def test_wiring():
@@ -242,6 +266,15 @@ def test_wiring():
 
     embed = (ROOT / "tools/embed_elf.py").read_text()
     assert "dyn_image_loader" in embed
+
+    # Shared objects have e_entry 0: library loads must waive the
+    # entry-in-executable-segment rule, main/interpreter must not.
+    elf_c = (ROOT / "kernel/elf.c").read_text()
+    assert "ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY" in elf_c
+    exec_c = (ROOT / "kernel/exec.c").read_text()
+    lib_call = ("ZEROOS_ELF_LOAD_ALLOW_DYNAMIC|\n"
+                "                                      ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY")
+    assert lib_call in exec_c, "library loads must waive the entry rule"
 
 
 def main():

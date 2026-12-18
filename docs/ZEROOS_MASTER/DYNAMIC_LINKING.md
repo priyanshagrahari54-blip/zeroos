@@ -114,7 +114,9 @@ Interpreter image:
    self-sufficient after bootstrap; anything else is rejected.
 
 Libraries: `ET_DYN`, no `PT_INTERP`, `PT_DYNAMIC` required, `DT_SONAME`
-required, relocation set same as main.
+required, relocation set same as main.  A shared object's `e_entry` is 0,
+so library loads waive the entry-in-an-executable-segment rule through
+`ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY`; main and interpreter loads keep it.
 
 Cross-module: every `DT_NEEDED` string (in main and in each library) must
 equal the `DT_SONAME` of one of the preloaded libraries; unresolved names

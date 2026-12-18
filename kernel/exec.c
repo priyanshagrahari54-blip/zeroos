@@ -605,7 +605,8 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
         }
         failure_result=elf_load_image(child,exec_workspace.image,
                                       libraries[i].image_size,slot,
-                                      ZEROOS_ELF_LOAD_ALLOW_DYNAMIC,
+                                      ZEROOS_ELF_LOAD_ALLOW_DYNAMIC|
+                                      ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY,
                                       &exec_workspace.dynamic_results[2U+i]);
         if (failure_result!=0)
             goto fail_locked;
