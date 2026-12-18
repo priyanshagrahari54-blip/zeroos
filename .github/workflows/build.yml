@@ -57,6 +57,9 @@ jobs:
       - name: Verify process child reap ownership
         run: python3 tools/test_process_child_reap_claim.py
 
+      - name: Verify dynamic linker against real toolchain output
+        run: python3 tools/test_elf_dynamic_real.py
+
       - name: Verify process user-copy mapping stability
         run: python3 tools/test_process_user_copy_atomic.py
 
@@ -108,6 +111,9 @@ jobs:
       - name: Verify storage persistence gate fails closed
         run: python3 tools/test_storage_persistence_gate_fail_closed.py
 
+      - name: Verify storage reliability policy core and evidence wiring
+        run: python3 tools/test_block_reliability_policy.py
+
       - name: Verify pinned CI runner images
         run: python3 tools/test_ci_runner_image.py
       - name: Verify kernel boot artifact retention
@@ -115,6 +121,18 @@ jobs:
 
       - name: Verify ISO verifier warning classification
         run: python3 tools/test_verify_iso_summary.py
+
+      - name: Verify Stage 6 package lifecycle contract
+        run: python3 tools/test_package_lifecycle_cert.py
+
+      - name: Verify ACPI S5 power-off gate fails closed
+        run: python3 tools/test_poweroff_gate_fail_closed.py
+
+      - name: Verify entropy readiness and starvation evidence
+        run: python3 tools/test_entropy_gate.py
+
+      - name: Verify lock policy inventory and LOCKING.md freshness
+        run: python3 tools/test_lock_inventory.py
 
       - name: Install build and QEMU tools
         run: |
@@ -336,6 +354,44 @@ jobs:
             exit 1
           fi
 
+      - name: Entropy-starvation fail-closed certification
+        run: |
+          set -e
+          mkdir -p build-norand
+          rm -f build-norand/serial.log build-norand/debug.log build-norand/qemu.log
+          make BUILD=build-norand EXTRA_CFLAGS=-DZEROOS_TEST_ENTROPY_STARVATION
+          set +e
+          timeout 20s qemu-system-x86_64 \
+            -smp 2 \
+            -cdrom build-norand/zeroos.iso \
+            -serial file:build-norand/serial.log \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            -debugcon file:build-norand/debug.log \
+            -global isa-debugcon.iobase=0xe9 \
+            -d int,guest_errors,cpu_reset \
+            -D build-norand/qemu.log
+          qemu_status=$?
+          set -e
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "entropy-starvation QEMU exited unexpectedly (status=$qemu_status; expected timeout 124)" >&2
+            tail -40 build-norand/serial.log 2>/dev/null || true
+            tail -40 build-norand/qemu.log 2>/dev/null || true
+            exit 1
+          fi
+          grep -q "ZEROOS: injected entropy starvation for fail-closed validation." build-norand/serial.log
+          grep -q "ZEROOS PANIC: kernel entropy source unavailable" build-norand/serial.log
+          if grep -q "entropy core self-test passed" build-norand/serial.log; then
+            echo "starved boot must not report a ready entropy core" >&2
+            exit 1
+          fi
+          if grep -q "Ring-3 transition" build-norand/serial.log; then
+            echo "starved boot must not reach Ring-3" >&2
+            exit 1
+          fi
+          echo "ZEROOS: entropy-starvation boot failed closed at the entropy gate as required."
+
       - name: Scheduler panic-diagnostics fault certification
         run: |
           set -e
@@ -415,6 +471,18 @@ jobs:
           done
           python3 tools/storage/zjfs.py --part 1 build/disks/sata.img fsck --repair
           python3 tools/storage/zjfs.py --part 1 build/disks/sata.img info | grep -q "state=CLEAN"
+
+      - name: ACPI S5 power-off certification (guest-initiated shutdown)
+        run: |
+          # The only QEMU gate that lets the guest terminate the emulator: a
+          # guest that never reaches SLP_EN is killed by the timeout and fails
+          # the gate, so a passing run proves a real ACPI power-off.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?"' ERR
+          make iso-poweroff
+          bash tools/poweroff_test.sh --build-dir build-poweroff --timeout 60
+          grep -q "ZEROOS: ACPI S5 certification shutdown triggered." build-poweroff/serial.log
+          grep -q "ZEROOS: ACPI S5 power-off plan issued." build-poweroff/serial.log
 
       - name: Build production release image
         run: |

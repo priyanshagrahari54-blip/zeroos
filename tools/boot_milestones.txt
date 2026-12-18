@@ -12,6 +12,11 @@
 #                           wildcard rather than literal text)
 
 ZEROOS: foundation milestone reached.
+ZEROOS: ACPI power core self-test passed.
+ZEROOS: ACPI power management initialized (fadt=1 s5=1
+ZEROOS: verification core self-test passed.
+ZEROOS: access-control core self-test passed.
+re:ZEROOS: entropy core self-test passed \(sources=[0-9]+\)\.
 ZEROOS: bootstrap stack guard verified.
 ZEROOS: CPU capabilities detected
 ZEROOS: physical page allocator initialized.
@@ -34,6 +39,9 @@ ZEROOS: remote TLB shootdown self-test passed.
 ZEROOS: AP local LAPIC clock-event contract verified.
 ZEROOS: PIT timer configured at .*clocksource=
 ZEROOS: synchronization primitives self-test passed.
+ZEROOS: lock rank policy self-test passed.
+ZEROOS: deferred reclamation core self-test passed.
+ZEROOS: syscall ABI version, padding and flag policy self-test passed.
 ZEROOS: timer tick 100.
 ZEROOS: scheduler context bounds self-test passed.
 ZEROOS: task context-switch self-test passed.
@@ -47,6 +55,7 @@ ZEROOS: zombie reaping and slot-reuse stress passed.
 ZEROOS: interrupt-frame ownership invariant verified.
 ZEROOS: scheduler certification passed.
 ZEROOS: scheduler deterministic trace: 01-02-04-08-10-20-40.
+ZEROOS: weak-order SMP message-passing test passed.
 ZEROOS: per-CPU scheduler ownership verified.
 ZEROOS: CPU hot-offline queue evacuation and parking passed.
 ZEROOS: invalid process parent pointer rejected.
@@ -95,6 +104,13 @@ ZEROOS: userspace negative syscall/fault/malformed-ELF probes passed.
 ZEROOS: init userspace process reaped cleanly.
 ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed.
 ZEROOS: storage block layer scheduler/fault/timeout self-test passed.
+ZEROOS: storage block reliability health/degraded/flush-ordering passed.
+re:ZEROOS: block health .*media_errors=[0-9]+ degraded=[0-9]+ flush_errors=[0-9]+ flush_timeouts=[0-9]+ followers_failed=[0-9]+
+ZEROOS: storage fragmentation workload: .*fsck clean.
+ZEROOS: storage sparse file: 2 MiB hole
+ZEROOS: storage metadata exhaustion: .*files created on 64-inode fs.*
+ZEROOS: storage directory scale: .*entries in one indirect directory.*
+ZEROOS: storage device health: degraded served I/O.*
 ZEROOS: storage GPT validation/recovery self-test passed.
 ZEROOS: ZJFS ordered-data writeback failure abort self-test passed.
 ZEROOS: ZJFS ordered-data flush barrier failure abort self-test passed.
@@ -112,12 +128,16 @@ re:ZEROOS: session pci enumeration visible to Ring-3 \(devices=[0-9]+, first=[0-
 ZEROOS: net0: rtl8139 attached at 
 re:ZEROOS: net0: dhcp bound address=10\.0\.2\.15 lease=[0-9]+s\.
 re:ZEROOS: net0: first hop 10\.0\.2\.2 resolved to ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}\.
+ZEROOS: session clock, entropy and UDP socket syscalls passed.
+ZEROOS: session identity and capability gating passed.
 ZEROOS: session compositor frame path passed.
 re:ZEROOS: session (scanout present contract|scanout degraded path) passed\.
 ZEROOS: session input pump passed.
 ZEROOS: session input routing passed.
+ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.
+ZEROOS: dynamic loader probe passed.
 
 ZEROOS: Multiboot2 info range policy self-test passed.
 

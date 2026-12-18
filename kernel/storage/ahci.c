@@ -21,6 +21,7 @@
  * timeouts use the same restart path with -SE_TIMEDOUT.
  */
 #include "ahci.h"
+#include "../lock_core.h"
 #include "../interrupts.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -596,8 +597,8 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
     port->hba=hba;
     port->index=index;
     port->regs=hba->abar+0x100U+index*0x80U;
-    spinlock_init(&port->lock);
-    kmutex_init(&port->recovery,"ahci-port");
+    spinlock_init_rank(&port->lock,LOCK_RANK_BLOCK_CHANNEL);
+    kmutex_init_rank(&port->recovery,"ahci-port",LOCK_RANK_DRIVER_RECOVERY);
     port->slots=((hba->cap>>8)&0x1fU)+1U;
 
     if (ahci_port_stop(port)!=0) {

@@ -5,11 +5,20 @@
 #include "task.h"
 #include "timer.h"
 #include "syscall.h"
+#include "kstring.h"
 
 struct ipc_message {
     uint16_t length;
     uint16_t reserved;
+    /* Authenticated sender identity (Section K): captured from the sending
+     * process under ipc_lock at enqueue time. A receiver can read it with
+     * ipc_peek_sender()/ZEROOS_SYS_IPC_PEER_INFO before dequeuing; it is not
+     * supplied by userspace and cannot be forged. */
+    uint64_t sender_pid;
     uint64_t sequence;
+    uint32_t sender_generation;
+    uint32_t sender_uid;
+    uint32_t sender_gid;
     uint8_t data[ZEROOS_IPC_MAX_MESSAGE];
 };
 
@@ -189,7 +198,7 @@ static int capability_alloc_locked(struct process *owner,
 }
 
 int ipc_system_init(void) {
-    spinlock_init(&ipc_lock);
+    spinlock_init_rank(&ipc_lock,LOCK_RANK_IPC);
     next_sequence=0;
     for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i) {
         endpoints[i].generation=0;
@@ -426,6 +435,10 @@ int ipc_send_timeout(struct process *owner, zeroos_ipc_handle_t handle,
         for (uint64_t i=0; i<length; ++i)
             message->data[i]=((const uint8_t *)data)[i];
         message->length=(uint16_t)length;
+        message->sender_pid=(uint64_t)owner->pid;
+        message->sender_generation=owner->generation;
+        message->sender_uid=owner->uid;
+        message->sender_gid=owner->gid;
         message->sequence=++next_sequence;
         peer->tail=(uint16_t)((peer->tail+1U)%ZEROOS_IPC_QUEUE_DEPTH);
         ++peer->count;
@@ -521,6 +534,48 @@ int ipc_receive_timeout(struct process *owner, zeroos_ipc_handle_t handle,
     }
 }
 
+
+/* Report the authenticated sender of the message at the head of the receive
+ * queue for `handle` (the message the next ipc_receive would return). The
+ * identity is the one stamped by ipc_send_timeout() from the sender's
+ * process record; it is never accepted from userspace. Returns 0 on success,
+ * -ZEROOS_EAGAIN when the queue is empty, -ZEROOS_EBADF when the capability
+ * is invalid or lacks receive rights, -ZEROOS_EINVAL for a non-message
+ * channel or a null output pointer. */
+int ipc_peek_sender(struct process *owner, zeroos_ipc_handle_t handle,
+                    struct zeroos_ipc_sender_info *info_out) {
+    uint64_t irq_flags;
+    struct ipc_capability *capability;
+    struct ipc_endpoint *endpoint;
+    struct ipc_message *message;
+
+    if (!process_can_use(owner) || !info_out)
+        return -ZEROOS_EINVAL;
+    irq_flags=spin_lock_irqsave(&ipc_lock);
+    capability=capability_lookup_locked(owner,handle);
+    if (!capability || !(capability->rights&ZEROOS_IPC_RIGHT_RECV)) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EBADF;
+    }
+    endpoint=capability->endpoint;
+    if (endpoint->kind!=ZEROOS_IPC_KIND_MESSAGE) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EINVAL;
+    }
+    if (endpoint->count==0) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EAGAIN;
+    }
+    message=&endpoint->messages[endpoint->head];
+    memset(info_out,0,sizeof(*info_out));
+    info_out->pid=message->sender_pid;
+    info_out->generation=message->sender_generation;
+    info_out->uid=message->sender_uid;
+    info_out->gid=message->sender_gid;
+    info_out->sequence=message->sequence;
+    spin_unlock_irqrestore(&ipc_lock,irq_flags);
+    return 0;
+}
 
 int ipc_pipe_write_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                            const void *data, uint64_t length, uint64_t flags,

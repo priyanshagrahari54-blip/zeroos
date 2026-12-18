@@ -132,6 +132,7 @@ static int emit(struct zeroos_input_event *out, uint16_t code,
     out->code = code;
     out->kind = ZEROOS_INPUT_KIND_KEY;
     out->flags = flags;
+    out->reserved = 0;
     return 1;
 }
 

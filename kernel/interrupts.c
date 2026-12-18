@@ -341,7 +341,7 @@ void interrupts_init(void) {
     pic_init();
     timer_init();
 
-    spinlock_init(&device_vector_lock);
+    spinlock_init_rank(&device_vector_lock,LOCK_RANK_LEAF);
     for (uint16_t i=0;i<256;++i) idt_set_gate((uint8_t)i,isr_stub_table[i]);
     /* User software may enter only through the versioned syscall vector;
      * every other gate remains supervisor-only (DPL0). */

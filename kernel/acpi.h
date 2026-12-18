@@ -44,6 +44,9 @@ struct acpi_info {
 
     uint64_t rsdp_physical;
     uint64_t madt_physical;
+    /* FADT (FACP) found in the same RSDT/XSDT walk as the MADT, or 0. */
+    uint64_t fadt_physical;
+    uint32_t fadt_length;
     uint64_t local_apic_address;
     uint32_t local_apic_flags;
     uint32_t processor_count;

@@ -138,6 +138,9 @@ struct vfs_fs_ops {
     void (*evict_inode)(struct vfs_inode *inode);   /* cache eviction */
     int (*fsync)(struct vfs_inode *inode, int data_only);
     int (*sync)(struct vfs_superblock *sb);
+    /* Optional: commit and leave a CLEAN on-disk superblock (power-off).
+     * NULL falls back to sync(). */
+    int (*sync_clean)(struct vfs_superblock *sb);
     int (*statfs)(struct vfs_superblock *sb, struct vfs_statfs *out);
     int (*unmount)(struct vfs_superblock *sb);
 };
@@ -230,6 +233,9 @@ int vfs_mount(struct block_device *device, const char *path, uint32_t flags);
 int vfs_unmount(const char *path, int force);
 int vfs_unmount_all(void);
 int vfs_sync_all(void);
+/* Power-off variant of vfs_sync_all: after writeback each filesystem is
+ * asked to leave a CLEAN superblock so the next mount needs no replay. */
+int vfs_sync_clean_all(void);
 
 /* Path-based operations (absolute paths). */
 int vfs_open(const struct vfs_cred *cred, const char *path, uint32_t flags,

@@ -338,6 +338,169 @@ static int tf_enospc(struct block_device *device, uint8_t *a, uint8_t *b) {
     return 0;
 }
 
+/* --------------------------------------------------- fragmented + sparse */
+
+/* Extreme fragmentation: alternate create/grow/delete so the allocator hands
+ * out scattered single blocks, then write a new file into those holes and
+ * prove every byte survives a remount and a full consistency check. */
+static int tf_fragmented(struct block_device *device, uint8_t *a, uint8_t *b) {
+    uint64_t before=tf_free_blocks("/t");
+    TF_CHECK(vfs_mkdir(&tf_root,"/t/frag",0755)==0,"frag mkdir");
+    char path[64];
+    for (uint32_t i=0; i<96; ++i) {
+        ksnprintf(path,sizeof(path),"/t/frag/f%u",i);
+        tf_fill(a,12288,100U+i);
+        TF_CHECK(tf_write_file(path,a,12288,0)==0,"frag filler write");
+    }
+    for (uint32_t i=0; i<96; i+=2) {
+        ksnprintf(path,sizeof(path),"/t/frag/f%u",i);
+        TF_CHECK(vfs_unlink(&tf_root,path)==0,"frag filler unlink");
+    }
+    const uint64_t big=512U*1024U;
+    struct vfs_file *f;
+    TF_CHECK(vfs_open(&tf_root,"/t/frag/big",VFS_O_CREAT|VFS_O_TRUNC|VFS_O_WRONLY,
+                      0644,&f)==0,"frag big open");
+    uint64_t done=0;
+    while (done<big) {
+        uint64_t chunk=big-done>65536U ? 65536U : big-done;
+        tf_fill(a,chunk,(uint32_t)(done/65536U)+0x900U);
+        int64_t n=vfs_write(f,a,chunk);
+        TF_CHECK(n==(int64_t)chunk,"frag big write");
+        done+=chunk;
+    }
+    TF_CHECK(vfs_fsync(f,0)==0,"frag big fsync");
+    vfs_file_put(f);
+    /* Remount drops the cache: re-read the scattered file through its block
+     * map and compare against freshly regenerated data. */
+    TF_CHECK(vfs_unmount("/t",0)==0,"frag unmount");
+    TF_CHECK(vfs_mount(device,"/t",0)==0,"frag remount");
+    TF_CHECK(vfs_open(&tf_root,"/t/frag/big",VFS_O_RDONLY,0,&f)==0,"frag reopen");
+    done=0;
+    while (done<big) {
+        uint64_t chunk=big-done>65536U ? 65536U : big-done;
+        tf_fill(b,chunk,(uint32_t)(done/65536U)+0x900U);
+        int64_t n=vfs_read(f,b,chunk);
+        TF_CHECK(n==(int64_t)chunk,"frag big read");
+        tf_fill(a,chunk,(uint32_t)(done/65536U)+0x900U);
+        TF_CHECK(memcmp(a,b,chunk)==0,"frag big content matches after remount");
+        done+=chunk;
+    }
+    vfs_file_put(f);
+    TF_CHECK(vfs_unlink(&tf_root,"/t/frag/big")==0,"frag big unlink");
+    for (uint32_t i=1; i<96; i+=2) {
+        ksnprintf(path,sizeof(path),"/t/frag/f%u",i);
+        TF_CHECK(vfs_unlink(&tf_root,path)==0,"frag filler cleanup");
+    }
+    TF_CHECK(vfs_rmdir(&tf_root,"/t/frag")==0,"frag rmdir");
+    TF_CHECK(tf_free_blocks("/t")==before,"frag space fully recovered");
+    TF_CHECK(vfs_unmount("/t",0)==0,"frag fsck unmount");
+    TF_CHECK(tf_fsck_clean(device,"fragmentation")==0,"fsck clean after fragmentation");
+    TF_CHECK(vfs_mount(device,"/t",0)==0,"frag mount after fsck");
+    klog("ZEROOS: storage fragmentation workload: 96 alternating files + scattered 512 KiB file verified, fsck clean.");
+    return 0;
+}
+
+/* Sparse files: seeking far past EOF and writing extends the logical size
+ * without allocating the hole blocks; reading the hole returns zeros; the
+ * allocated-block count proves the hole costs no data blocks. */
+static int tf_sparse(struct block_device *device, uint8_t *a, uint8_t *b) {
+    struct vfs_file *f;
+    uint64_t before=tf_free_blocks("/t");
+    TF_CHECK(vfs_open(&tf_root,"/t/sparse",VFS_O_CREAT|VFS_O_TRUNC|VFS_O_RDWR,
+                      0644,&f)==0,"sparse open");
+    tf_fill(a,4096,0x5aU);
+    TF_CHECK(vfs_pwrite(f,a,4096,0)==4096,"sparse head write");
+    /* Leave a 2 MiB hole, then a 4 KiB tail block. */
+    const uint64_t tail=2U*1024U*1024U;
+    TF_CHECK(vfs_pwrite(f,a,4096,tail)==4096,"sparse tail write");
+    struct vfs_stat st;
+    TF_CHECK(vfs_fstat(f,&st)==0 && st.size==tail+4096U,"sparse logical size spans hole");
+    uint64_t used=before-tf_free_blocks("/t");
+    TF_CHECK(used>=2U && used<=8U,"sparse hole allocates no data blocks");
+    /* Read through the hole: zeros, then the head and tail bytes. */
+    int64_t n=vfs_pread(f,b,4096,4096);
+    TF_CHECK(n==4096,"sparse read hole");
+    int zeros=1;
+    for (uint32_t i=0; i<4096; ++i)
+        if (b[i])
+            zeros=0;
+    TF_CHECK(zeros,"sparse hole reads zeros");
+    TF_CHECK(vfs_pread(f,b,4096,0)==4096 && memcmp(a,b,4096)==0,"sparse head intact");
+    TF_CHECK(vfs_pread(f,b,4096,(int64_t)tail)==4096 && memcmp(a,b,4096)==0,
+             "sparse tail intact");
+    TF_CHECK(vfs_fsync(f,0)==0,"sparse fsync");
+    vfs_file_put(f);
+    /* Sparse layout survives a remount and still costs only its real blocks. */
+    TF_CHECK(vfs_unmount("/t",0)==0,"sparse unmount");
+    TF_CHECK(vfs_mount(device,"/t",0)==0,"sparse remount");
+    TF_CHECK(vfs_open(&tf_root,"/t/sparse",VFS_O_RDONLY,0,&f)==0,"sparse reopen");
+    TF_CHECK(vfs_fstat(f,&st)==0 && st.size==tail+4096U,"sparse size durable");
+    n=vfs_pread(f,b,4096,1024*1024);
+    TF_CHECK(n==4096,"sparse hole read after remount");
+    zeros=1;
+    for (uint32_t i=0; i<4096; ++i)
+        if (b[i])
+            zeros=0;
+    TF_CHECK(zeros,"sparse hole still zero after remount");
+    vfs_file_put(f);
+    used=before-tf_free_blocks("/t");
+    TF_CHECK(used<=8U,"sparse file still costs only its real blocks");
+    TF_CHECK(vfs_unlink(&tf_root,"/t/sparse")==0,"sparse unlink");
+    TF_CHECK(tf_free_blocks("/t")==before,"sparse blocks returned");
+    klog("ZEROOS: storage sparse file: 2 MiB hole + head/tail verified, %llu data blocks used.",
+         used);
+    return 0;
+}
+
+/* --------------------------------------------------- metadata exhaustion */
+
+/* Metadata (inode) exhaustion is distinct from data (block) exhaustion: a
+ * filesystem formatted with very few inodes on a large disk runs out of
+ * inodes while plenty of data blocks remain, and must report ENOSPC without
+ * corrupting the namespace. */
+static int tf_metadata_exhaustion(struct block_device *device, uint8_t *a) {
+    struct zj_format_options options;
+    memset(&options,0,sizeof(options));
+    options.label="inodes";
+    options.inode_count=64;            /* rounded to 64; 61 usable */
+    TF_CHECK(zjfs_format(device,&options)==0,"meta reformat with 64 inodes");
+    TF_CHECK(vfs_mount(device,"/m",0)==0,"meta mount");
+    struct vfs_statfs s;
+    TF_CHECK(vfs_statfs("/m",&s)==0 && s.total_inodes==64U &&
+             s.free_inodes>=50U && s.free_inodes<=61U,"meta inode counters");
+    TF_CHECK(s.free_blocks>1000U,"meta disk still has abundant data space");
+    uint32_t created=0;
+    char path[48];
+    tf_fill(a,4096,0x42U);
+    for (uint32_t i=0; i<200; ++i) {
+        ksnprintf(path,sizeof(path),"/m/file%u",i);
+        int rc=tf_write_file(path,a,4096,0);   /* data + inode each */
+        if (rc==-SE_NOSPC)
+            break;
+        TF_CHECK(rc==0,"meta create before exhaustion");
+        ++created;
+    }
+    TF_CHECK(created>=50U && created<=61U,"meta stopped when inodes ran out");
+    TF_CHECK(vfs_statfs("/m",&s)==0 && s.free_inodes==0U,"meta free_inodes is 0");
+    TF_CHECK(s.free_blocks>500U,"meta exhaustion left data blocks free");
+    /* A second creation fails with ENOSPC and leaves no partial entry. */
+    ksnprintf(path,sizeof(path),"/m/overflow");
+    TF_CHECK(tf_write_file(path,a,4096,0)==-SE_NOSPC,"meta overflow -> ENOSPC");
+    TF_CHECK(!tf_exists(path),"meta failed create left no entry");
+    /* Existing files are intact and deletable. */
+    TF_CHECK(tf_verify_file("/m/file0",a,4096,a+4096)==0,"meta file intact");
+    for (uint32_t i=0; i<created; ++i) {
+        ksnprintf(path,sizeof(path),"/m/file%u",i);
+        TF_CHECK(vfs_unlink(&tf_root,path)==0,"meta cleanup unlink");
+    }
+    TF_CHECK(vfs_statfs("/m",&s)==0 && s.free_inodes>=50U,"meta inodes recovered");
+    TF_CHECK(vfs_unmount("/m",0)==0,"meta unmount");
+    TF_CHECK(tf_fsck_clean(device,"metadata exhaustion")==0,"fsck clean after metadata exhaustion");
+    klog("ZEROOS: storage metadata exhaustion: %u files created on 64-inode fs, data blocks still free=%llu.",
+         created,s.free_blocks);
+    return 0;
+}
+
 /* ------------------------------------------------------ memory pressure */
 
 static int tf_pressure(uint8_t *big, uint8_t *b) {
@@ -552,6 +715,134 @@ static int tf_concurrency(void) {
     return 0;
 }
 
+/* ---------------------------------------------- many directory entries */
+
+/* One directory with a thousand entries and long names: each directory
+ * record is 56 bytes, so 72 records fill a 4 KiB block and 1000 entries
+ * need 14 blocks - more than the 12 direct slots, so the directory spills
+ * into an indirect block. Every entry resolves after a remount (the inode
+ * and dentry caches are dropped), readdir returns all of them, and removing
+ * them frees every block. (The guest run is bounded by boot time and RAM;
+ * the host-side tool tests the same layout at larger scale.) */
+static int tf_many_entries(struct block_device *device, uint8_t *a) {
+    TF_CHECK(vfs_mkdir(&tf_root,"/t/thousand",0755)==0,"thousand mkdir");
+    char path[80];
+    tf_fill(a,64,0x63U);
+    uint32_t created=0;
+    for (uint32_t i=0; i<1200; ++i) {
+        ksnprintf(path,sizeof(path),
+                  "/t/thousand/long-directory-entry-name-for-scale-%05u",i);
+        int rc=tf_write_file(path,a,64,0);
+        if (rc==-SE_NOSPC)
+            break;              /* inode or block exhaustion on this image */
+        TF_CHECK(rc==0,"thousand create");
+        ++created;
+    }
+    TF_CHECK(created>=1000U,"thousand entries created");
+    struct vfs_stat st;
+    TF_CHECK(vfs_stat(&tf_root,"/t/thousand",&st)==0 && st.size>=14U*4096U,
+             "thousand directory spills into indirect blocks");
+    /* Remount: the cache is empty, so every lookup goes to the block map. */
+    TF_CHECK(vfs_unmount("/t",0)==0,"thousand unmount");
+    TF_CHECK(vfs_mount(device,"/t",0)==0,"thousand remount");
+    struct vfs_file *d;
+    TF_CHECK(vfs_open(&tf_root,"/t/thousand",VFS_O_RDONLY,0,&d)==0,"thousand open dir");
+    struct vfs_dirent de;
+    uint32_t count=0;
+    int saw_first=0, saw_last=0;
+    while (vfs_readdir(d,&de)==1) {
+        char name[64];
+        uint32_t n=de.name_len<63U ? de.name_len : 63U;
+        memcpy(name,de.name,n);
+        name[n]=0;
+        ++count;
+        if (kstrneq(name,"long-directory-entry-name-for-scale-00000",44))
+            saw_first=1;
+        if (created && kstrneq(name,"long-directory-entry-name-for-scale-00999",44))
+            saw_last=1;
+    }
+    vfs_file_put(d);
+    TF_CHECK(count==created+2U,"thousand readdir sees every entry + . ..");
+    TF_CHECK(saw_first && saw_last,"thousand first and last entries present");
+    for (uint32_t i=0; i<created; ++i) {
+        ksnprintf(path,sizeof(path),
+                  "/t/thousand/long-directory-entry-name-for-scale-%05u",i);
+        TF_CHECK(vfs_unlink(&tf_root,path)==0,"thousand unlink");
+    }
+    TF_CHECK(vfs_rmdir(&tf_root,"/t/thousand")==0,"thousand rmdir");
+    klog("ZEROOS: storage directory scale: %u entries in one indirect directory created, listed and removed.",
+         created);
+    return 0;
+}
+
+/* ------------------------------------------- degraded + disappearance */
+
+/* The filesystem's device reports transient media errors as DEGRADED while
+ * I/O continues, cleans up on the next successful flush, and reports a
+ * vanished device as -ENODEV/GONE; after it returns, filesystem I/O resumes. */
+static int tf_device_health(struct block_device *device, uint8_t *a, uint8_t *b) {
+    struct block_fault fault;
+    struct block_stats before, after;
+    TF_CHECK(block_rw(device,BLOCK_OP_READ,0,a,512,BLOCK_PRIO_NORMAL)==0,
+             "health read superblock");
+    TF_CHECK(block_flush(device,BLOCK_PRIO_NORMAL)==0 &&
+             block_device_health(device)==BLOCK_HEALTH_OK,
+             "health starts OK before media fault");
+    /* Transient media error on a read: retried away, device DEGRADED, and
+     * the filesystem keeps serving I/O. */
+    memset(&fault,0,sizeof(fault));
+    fault.mode=BLOCK_FAULT_EIO;
+    fault.op_mask=1U<<BLOCK_OP_READ;
+    fault.remaining=1;
+    block_fault_set(device,&fault);
+    block_stats_snapshot(device,&before,0,0);
+    TF_CHECK(block_rw(device,BLOCK_OP_READ,0,a,512,BLOCK_PRIO_NORMAL)==0,
+             "health transient read error retried");
+    TF_CHECK(block_device_health(device)==BLOCK_HEALTH_DEGRADED,
+             "health media error -> DEGRADED");
+    block_stats_snapshot(device,&after,0,0);
+    TF_CHECK(after.media_errors==before.media_errors+1U &&
+             after.degraded_events==before.degraded_events+1U,
+             "health media/degraded counters");
+    tf_fill(a,8192,0x2dU);
+    TF_CHECK(tf_write_file("/t/degraded",a,8192,1)==0,
+             "filesystem write succeeds while device DEGRADED");
+    TF_CHECK(tf_verify_file("/t/degraded",a,8192,b)==0,"degraded write verified");
+    TF_CHECK(block_flush(device,BLOCK_PRIO_NORMAL)==0 &&
+             block_device_health(device)==BLOCK_HEALTH_OK,
+             "clean flush clears DEGRADED");
+    /* Persistent error: the filesystem surfaces EIO, not silent corruption. */
+    fault.remaining=0;
+    fault.lba_start=0;
+    fault.lba_end=1;
+    block_fault_set(device,&fault);
+    TF_CHECK(block_rw(device,BLOCK_OP_READ,0,b,512,BLOCK_PRIO_NORMAL)==-SE_IO,
+             "persistent media error -> EIO");
+    block_fault_clear(device);
+    TF_CHECK(block_flush(device,BLOCK_PRIO_NORMAL)==0 &&
+             block_device_health(device)==BLOCK_HEALTH_OK,
+             "flush after persistent error restores OK");
+    /* Device disappearance: ENODEV/GONE, then recovery. */
+    memset(&fault,0,sizeof(fault));
+    fault.mode=BLOCK_FAULT_DISAPPEAR;
+    fault.op_mask=1U<<BLOCK_OP_READ;
+    block_fault_set(device,&fault);
+    TF_CHECK(block_rw(device,BLOCK_OP_READ,0,b,512,BLOCK_PRIO_NORMAL)==-SE_NODEV,
+             "disappearance -> ENODEV");
+    TF_CHECK(block_device_health(device)==BLOCK_HEALTH_GONE,
+             "disappearance -> GONE health");
+    block_fault_clear(device);
+    ramdisk_power_on(device);
+    TF_CHECK(block_device_health(device)==BLOCK_HEALTH_OK,
+             "device return -> OK");
+    TF_CHECK(tf_verify_file("/t/degraded",a,8192,b)==0,
+             "filesystem readable after device returns");
+    TF_CHECK(vfs_unlink(&tf_root,"/t/degraded")==0,"health cleanup");
+    klog("ZEROOS: storage device health: degraded served I/O (%llu media errors), flush cleared, disappearance -> ENODEV.",
+         after.media_errors-before.media_errors);
+    return 0;
+}
+
 /* ------------------------------------------------------------- unmount */
 
 static int tf_unmount_rules(struct block_device *device) {
@@ -723,14 +1014,19 @@ int storage_selftest_fs(void) {
     TF_RUN(tf_namespace(a,b),"namespace");
     TF_RUN(tf_open_unlink(a,b),"unlink-while-open");
     TF_RUN(tf_permissions(a),"permissions");
+    TF_RUN(tf_fragmented(device,a,b),"fragmentation");
+    TF_RUN(tf_sparse(device,a,b),"sparse");
     TF_RUN(tf_enospc(device,a,b),"enospc");
     TF_RUN(tf_pressure(big,b),"memory-pressure");
     TF_RUN(tf_concurrency(),"concurrency");
+    TF_RUN(tf_many_entries(device,a),"many-directory-entries");
     TF_RUN(tf_io_errors(device,a,b),"io-errors");
+    TF_RUN(tf_device_health(device,a,b),"device-health");
     TF_RUN(tf_corruption(device,a),"corruption");
     TF_CHECK(vfs_unlink(&tf_root,"/t/hello")==0 && vfs_unlink(&tf_root,"/t/hard")==0,
              "final cleanup");
     TF_RUN(tf_unmount_rules(device),"unmount-fsck");
+    TF_RUN(tf_metadata_exhaustion(device,a),"metadata-exhaustion");
     TF_RUN(tf_ordered_writeback_failure(device,a),"ordered-writeback-failure");
     TF_RUN(tf_ordered_flush_failure(device,a),"ordered-flush-failure");
     page_free_contiguous(a,16);

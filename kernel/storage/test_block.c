@@ -520,6 +520,12 @@ static int tb_faults(struct block_device *disk, uint8_t *a, uint8_t *b) {
     block_stats_snapshot(disk,&after,0,0);
     TB_CHECK(after.retries==before.retries+1,"one retry");
 
+    /* A clean FLUSH after the transient error restores OK health, so the
+     * unmerge test below runs with merging enabled again. */
+    TB_CHECK(block_flush(disk,BLOCK_PRIO_NORMAL)==0,"health restored by flush");
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_OK,
+             "transient error cleared by clean flush");
+
     /* Persistent error on one sector fails only that range; a neighbouring
      * merged request still succeeds (unmerge on error). */
     fault.remaining=0;
@@ -670,6 +676,133 @@ static int tb_concurrency(struct block_device *disk) {
     return 0;
 }
 
+/* Reliability policy exercised against the live block layer (gap closure
+ * section M): media error -> DEGRADED, a clean FLUSH clears it, merging is
+ * disabled while degraded, a failed FLUSH fails the writes queued behind it
+ * instead of issuing them unbarriered, a FLUSH gets its own (longer)
+ * timeout, and device disappearance is reported as -ENODEV with GONE health. */
+static int tb_health(struct block_device *disk, uint8_t *buffer) {
+    struct block_fault fault;
+    struct block_stats before, after;
+    struct ramdisk_info info;
+
+    /* Clean device starts healthy. */
+    block_fault_clear(disk);
+    TB_CHECK(block_flush(disk,BLOCK_PRIO_NORMAL)==0,"health: initial flush");
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_OK,"health: starts OK");
+
+    /* One transient media error marks DEGRADED even though the retry
+     * succeeds; an unrelated clean FLUSH proves the cache and clears it. */
+    memset(&fault,0,sizeof(fault));
+    fault.mode=BLOCK_FAULT_EIO;
+    fault.op_mask=1U<<BLOCK_OP_READ;
+    fault.remaining=1;
+    block_fault_set(disk,&fault);
+    block_stats_snapshot(disk,&before,0,0);
+    TB_CHECK(block_rw(disk,BLOCK_OP_READ,64,buffer,4096,BLOCK_PRIO_NORMAL)==0,
+             "health: transient error retried");
+    block_stats_snapshot(disk,&after,0,0);
+    TB_CHECK(after.media_errors==before.media_errors+1U,"health: media error counted");
+    TB_CHECK(after.degraded_events==before.degraded_events+1U,"health: degraded counted");
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_DEGRADED,"health: DEGRADED");
+    /* Degraded: I/O still succeeds at every priority (availability is kept;
+     * the failure is reported through health and stats, not by stopping). */
+    ramdisk_pause(disk,1);
+    ramdisk_trace_reset(disk);
+    struct block_request *w0=tb_async(disk,BLOCK_OP_WRITE,600,buffer,4096,
+                                      BLOCK_PRIO_BACKGROUND);
+    struct block_request *w1=tb_async(disk,BLOCK_OP_WRITE,640,buffer,4096,
+                                      BLOCK_PRIO_NORMAL);
+    ramdisk_pause(disk,0);
+    TB_CHECK(w0 && w1 && tb_finish(w0)==0 && tb_finish(w1)==0,
+             "health: degraded writes complete");
+    ramdisk_info(disk,&info);
+    TB_CHECK(info.trace_count==2,"health: degraded device dispatches both writes");
+    TB_CHECK(block_flush(disk,BLOCK_PRIO_NORMAL)==0,"health: flush ok");
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_OK,
+             "health: clean flush clears DEGRADED");
+
+    /* Failed FLUSH barrier: writes queued behind it fail with the barrier's
+     * error and are never dispatched. */
+    memset(&fault,0,sizeof(fault));
+    fault.mode=BLOCK_FAULT_EIO;
+    fault.op_mask=1U<<BLOCK_OP_FLUSH;
+    fault.remaining=1;
+    block_stats_snapshot(disk,&before,0,0);
+    block_fault_set(disk,&fault);
+    ramdisk_pause(disk,1);
+    ramdisk_trace_reset(disk);
+    w0=tb_async(disk,BLOCK_OP_WRITE,700,buffer,4096,BLOCK_PRIO_FOREGROUND);
+    struct block_request *f=tb_async(disk,BLOCK_OP_FLUSH,0,0,0,BLOCK_PRIO_FOREGROUND);
+    w1=tb_async(disk,BLOCK_OP_WRITE,708,buffer,4096,BLOCK_PRIO_FOREGROUND);
+    ramdisk_pause(disk,0);
+    TB_CHECK(w0 && f && w1,"health: flush failure setup");
+    TB_CHECK(tb_finish(w0)==0,"health: write before barrier completes");
+    TB_CHECK(tb_finish(f)==-SE_IO,"health: flush failure reported");
+    /* w1 was submitted after the barrier and must fail rather than run
+     * unbarriered. */
+    TB_CHECK(tb_finish(w1)==-SE_IO,"health: follower fails with barrier error");
+    block_fault_clear(disk);
+    block_stats_snapshot(disk,&after,0,0);
+    TB_CHECK(after.flush_errors==before.flush_errors+1U,"health: flush error counted");
+    TB_CHECK(after.followers_failed==before.followers_failed+1U,
+             "health: follower failure counted");
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_DEGRADED,
+             "health: flush error leaves DEGRADED");
+    TB_CHECK(block_flush(disk,BLOCK_PRIO_NORMAL)==0 &&
+             block_device_health(disk)==BLOCK_HEALTH_OK,
+             "health: recovery flush clears DEGRADED");
+
+    /* FLUSH has its own timeout: a stalled flush times out on the flush
+     * budget (2*timeout+1) and is not retried. A stalled read times out on
+     * the plain device timeout. */
+    uint32_t saved_timeout=disk->timeout_ticks;
+    disk->timeout_ticks=4;
+    block_stats_snapshot(disk,&before,0,0);
+    memset(&fault,0,sizeof(fault));
+    fault.mode=BLOCK_FAULT_STALL;
+    fault.op_mask=1U<<BLOCK_OP_FLUSH;
+    fault.remaining=1;
+    block_fault_set(disk,&fault);
+    TB_CHECK(block_flush(disk,BLOCK_PRIO_NORMAL)==-SE_TIMEDOUT,
+             "health: stalled flush times out");
+    block_stats_snapshot(disk,&after,0,0);
+    TB_CHECK(after.flush_timeouts==before.flush_timeouts+1U,
+             "health: flush timeout counted");
+    TB_CHECK(after.retries==before.retries,"health: flush never retried");
+    block_fault_clear(disk);
+    disk->timeout_ticks=saved_timeout;
+    TB_CHECK(block_flush(disk,BLOCK_PRIO_NORMAL)==0 &&
+             block_device_health(disk)==BLOCK_HEALTH_OK,
+             "health: flush after timeout");
+
+    /* Device disappearance: -ENODEV and GONE health; an explicit return to
+     * ONLINE restores OK. */
+    memset(&fault,0,sizeof(fault));
+    fault.mode=BLOCK_FAULT_DISAPPEAR;
+    fault.op_mask=1U<<BLOCK_OP_READ;
+    block_fault_set(disk,&fault);
+    TB_CHECK(block_rw(disk,BLOCK_OP_READ,0,buffer,512,BLOCK_PRIO_NORMAL)==-SE_NODEV,
+             "health: disappearance -> ENODEV");
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_GONE,
+             "health: disappearance -> GONE");
+    block_fault_clear(disk);
+    ramdisk_power_on(disk);
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_OK,
+             "health: online state change clears GONE");
+    /* FAILED is a distinct state: all further I/O fails EIO. */
+    block_device_set_state(disk,BLOCK_STATE_FAILED);
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_FAILED,"health: FAILED");
+    TB_CHECK(block_rw(disk,BLOCK_OP_READ,0,buffer,512,BLOCK_PRIO_NORMAL)==-SE_IO,
+             "health: FAILED device -> EIO");
+    block_device_set_state(disk,BLOCK_STATE_ONLINE);
+    TB_CHECK(block_device_health(disk)==BLOCK_HEALTH_OK &&
+             block_rw(disk,BLOCK_OP_READ,0,buffer,512,BLOCK_PRIO_NORMAL)==0,
+             "health: explicit online restores service");
+    klog("ZEROOS: storage block reliability health/degraded/flush-ordering passed.");
+    return 0;
+}
+
 int storage_selftest_block(void) {
     struct block_device *disk=ramdisk_create("ramtest0",8U*1024U*1024U,
                                              BLOCK_MEDIA_SSD,1);
@@ -696,6 +829,7 @@ int storage_selftest_block(void) {
     TB_RUN(tb_faults(disk,a,b),"eio-timeout-retry");
     TB_RUN(tb_power(disk,a,b),"power-cut-removal");
     TB_RUN(tb_concurrency(disk),"concurrency");
+    TB_RUN(tb_health(disk,b),"reliability-health");
 #undef TB_RUN
     if (!rc) {
         block_report(disk);

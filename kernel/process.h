@@ -8,6 +8,7 @@
 #define ZEROOS_PROCESS_DEFAULT_MAX_THREADS 32ULL
 #define ZEROOS_PROCESS_DEFAULT_MAX_CHILDREN 16ULL
 #define ZEROOS_PROCESS_DEFAULT_MAX_ADDRESS_SPACE_PAGES (~0ULL)
+#define ZEROOS_MAX_PROCESSES 16U
 
 typedef uint64_t process_id_t;
 
@@ -59,6 +60,12 @@ struct process {
      * may change them (SETCRED); the change is one-way for non-root. */
     uint32_t uid;
     uint32_t gid;
+    /* Login session binding (kernel/access.c): slot index in the kernel
+     * session table, -1 when the process has no session, plus the session
+     * generation for generation-checked revalidation. */
+    int32_t session_slot;
+    uint32_t session_generation;
+    uint8_t session_owner;   /* 1 when this process opened the session */
 
     /* The process owns its private user address-space root. */
     struct vmm_space address_space;
@@ -68,6 +75,12 @@ int process_system_init(void);
 
 int process_create(struct process *parent, process_id_t *pid_out);
 struct process *process_lookup(process_id_t pid);
+/* Enumerate live processes by slot (borrowed, not pinned): process_count()
+ * returns the number of live slots and process_at(i) the i-th live slot
+ * (NULL for an out-of-range index). Used by the shutdown capability/socket
+ * revocation sweep. */
+uint32_t process_count(void);
+struct process *process_at(uint32_t index);
 /* Acquire/release a generation-checked live-process pin. A pinned process
  * cannot be published as zombie or reaped until the release. */
 int process_acquire_live(process_id_t pid, struct process **process_out);

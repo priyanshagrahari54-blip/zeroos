@@ -96,7 +96,7 @@ static int request_remote_locked(uint64_t target_mask, uint8_t flush_all,
 int tlb_init(void) {
     if (initialized)
         return 0;
-    spinlock_init(&tlb_lock);
+    spinlock_init_rank(&tlb_lock,LOCK_RANK_TLB);
     request=(struct tlb_request){0};
     ipi_sender=0;
     online_mask=1ULL;

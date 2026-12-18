@@ -9,6 +9,7 @@
 #include "sync.h"
 #include "timer.h"
 #include "task.h"
+#include "kstring.h"
 
 extern void serial_write_public(const char *text);
 
@@ -133,6 +134,7 @@ static void decode_and_push(uint8_t byte) {
         native.code = event.code;
         native.kind = event.kind;
         native.flags = event.flags;
+        native.reserved = 0;
         (void)input_queue_push(&queue, &native);
     }
     spin_unlock_irqrestore(&input_lock, flags);
@@ -184,6 +186,7 @@ static void mouse_irq(uint8_t irq, struct interrupt_frame *frame,
         native.code = 0;
         native.kind = INPUT_POINTER;
         native.flags = 0;
+        native.reserved = 0;
         if (pointer.kind == MOUSE_EV_MOTION) {
             /* Relative deltas in device orientation (y up). */
             native.x = pointer.dx;
@@ -272,7 +275,7 @@ static const char *mouse_setup(void) {
 int input_init(void) {
     const char *reason = 0;
 
-    spinlock_init(&input_lock);
+    spinlock_init_rank(&input_lock,LOCK_RANK_DEVICE);
     wait_queue_init(&input_waiters);
     input_queue_init(&queue);
     input_registry_init(&registry);
@@ -336,6 +339,9 @@ int input_live(void) {
 
 static void copy_out(const struct input_event *source,
                      struct zeroos_input_event *destination) {
+    /* ABI: zero the whole record first so the implicit tail padding (bytes
+     * 28..31 after kind/flags) is deterministic before it is copied out. */
+    memset(destination, 0, sizeof(*destination));
     destination->timestamp = source->timestamp;
     destination->device_id = source->device_id;
     destination->x = source->x;

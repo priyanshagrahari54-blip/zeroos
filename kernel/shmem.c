@@ -141,7 +141,7 @@ static int object_page_count_for_size(uint64_t size, uint32_t *count_out) {
 }
 
 int shmem_system_init(void) {
-    spinlock_init(&shmem_lock);
+    spinlock_init_rank(&shmem_lock,LOCK_RANK_IPC);
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i) {
         objects[i].generation=0;
         objects[i].used=0;
@@ -487,6 +487,18 @@ int shmem_process_revoke(struct process *owner) {
             capability_drop_locked(&capabilities[i]);
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i)
         object_destroy_locked(&objects[i]);
+    spin_unlock_irqrestore(&shmem_lock,irq_flags);
+    return 0;
+}
+
+int shmem_process_revoke_handles(struct process *owner) {
+    uint64_t irq_flags;
+    if (!owner)
+        return -ZEROOS_EINVAL;
+    irq_flags=spin_lock_irqsave(&shmem_lock);
+    for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_CAPABILITIES; ++i)
+        if (capabilities[i].used && capabilities[i].owner==owner)
+            capability_drop_locked(&capabilities[i]);
     spin_unlock_irqrestore(&shmem_lock,irq_flags);
     return 0;
 }

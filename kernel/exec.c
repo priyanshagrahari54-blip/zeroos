@@ -185,7 +185,7 @@ static int exec_copy_vectors(const struct process *parent,
 }
 
 int exec_system_init(void) {
-    spinlock_init(&exec_workspace.lock);
+    spinlock_init_rank(&exec_workspace.lock,LOCK_RANK_EXEC_WORKSPACE);
     exec_workspace.initialized=1;
     exec_workspace.string_bytes=0;
     return 0;

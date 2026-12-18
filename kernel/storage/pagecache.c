@@ -1,4 +1,5 @@
 #include "pagecache.h"
+#include "../lock_core.h"
 #include "../kstring.h"
 #include "../memory.h"
 #include "../task.h"
@@ -28,7 +29,7 @@ static uint32_t pc_hash_of(struct pc_mapping *mapping, uint64_t index) {
 int pc_init(void) {
     if (pc_ready)
         return 0;
-    spinlock_init(&pc_lock);
+    spinlock_init_rank(&pc_lock,LOCK_RANK_PAGE_CACHE);
     wait_queue_init(&pc_waitq);
     kcompletion_init(&pc_flusher_event);
     for (uint32_t i=PC_MAX_PAGES; i>0; --i) {

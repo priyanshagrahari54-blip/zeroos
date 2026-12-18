@@ -29,6 +29,7 @@
 static uint64_t storage_task_id;
 static volatile int storage_done;
 static volatile int storage_started;
+static volatile int storage_certified;
 
 static void storage_fail(const char *what) {
     klog("ZEROOS PANIC: storage certification failed: %s.",what);
@@ -331,6 +332,7 @@ static void storage_main(void *argument) {
     storage_worker_probe();
     storage_run_user_probe();
     klog("ZEROOS: storage Stage 3 certification complete.");
+    __atomic_store_n(&storage_certified,1,__ATOMIC_RELEASE);
     task_exit();
 }
 
@@ -344,6 +346,10 @@ void storage_start(void) {
 
 int storage_finished(void) {
     return storage_done;
+}
+
+int storage_certification_complete(void) {
+    return __atomic_load_n(&storage_certified,__ATOMIC_ACQUIRE);
 }
 
 void storage_service_step(void) {

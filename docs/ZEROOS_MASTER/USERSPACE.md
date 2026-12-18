@@ -219,9 +219,10 @@ anything: checked header/program-header bounds, supported type, PT_LOAD
 overflow and alignment rules, `filesz <= memsz`, canonical/user PML4 range,
 entry-in-an-executable-segment, non-overlapping pages, and W^X segment flags.
 ET_EXEC is loaded at its declared address and ET_DYN receives a fixed bias at
-the ZEROOS user base. PT_INTERP is rejected until a dynamic-loader policy is
-implemented; accepting an interpreter-less static binary is explicit rather
-than an accidental jump into unvalidated bytes.
+the ZEROOS user base. The static loader refuses images that carry PT_INTERP or
+PT_DYNAMIC: they are not rejected as unsupported forever, they are routed to
+the dynamic linker below, so an interpreter-less static binary stays explicit
+rather than an accidental jump into unvalidated bytes.
 
 Each load is transactional. Pages are zero-filled, mapped with segment-derived
 permissions, populated only from validated file ranges, and rolled back through
@@ -232,6 +233,49 @@ loader workspace is serialized and bounded so the 4 KiB kernel task stack is
 not used as an unbounded program-header scratch area. The bootstrap init image
 is now built as a real two-segment ELF (RX code/data header and RW NX data),
 then receives its separately mapped RW NX stack.
+
+## Dynamic linker
+
+`kernel/elf_dynamic.c` is the dependency-free contract layer: it parses the
+ELF64 program headers and the PT_DYNAMIC table (all table fields are file
+offsets, never pointers), validates the single PT_INTERP path, the DT_NEEDED
+list, the hash tables, the dynamic symbol table and the RELA/PLT relocation
+tables, and plans both the load layout and the relocation set. `kernel/elf_dynload.c`
+is the kernel execution layer on top of it:
+
+- interpreter policy: a dynamic executable is accepted only when its PT_INTERP
+  is exactly `/zeroos/loader`, NUL-terminated and at most 32 bytes long;
+- layout: every object's PT_LOAD segments are placed at page-aligned biases
+  starting at `ZEROOS_DYN_LOAD_BASE` (the ZEROOS user base, page aligned) and
+  strictly below `ZEROOS_DYN_LIMIT` (the user stack page). The per-object bias
+  is `cursor - load_min`, so a PIE with `load_min == 0` runs at the base;
+- mapping: pages are allocated zeroed, the file-backed slice is copied into
+  the new page through its kernel alias, and the page is then mapped through
+  `process_address_space_map_page` with the segment-derived permissions (W^X
+  is enforced; a writable+executable PT_LOAD is rejected). Every mapping made
+  by a failed load is unmapped again, so a rejected image never leaks address
+  space;
+- linking: the library is mapped after the executable, the library's own
+  relocations are applied first, then the executable's. Eager binding only -
+  no lazy PLT trap. Supported relocation types are `R_X86_64_RELATIVE`,
+  `R_X86_64_64`, `R_X86_64_GLOB_DAT` and `R_X86_64_JUMP_SLOT`, RELA only
+  (`DT_PLTREL` must be `DT_RELA` or absent); `R_X86_64_NONE` is skipped and
+  any other type fails the load as unsupported. Symbols resolve library-first
+  then executable; an unresolved weak undefined symbol binds to 0 and an
+  unresolved strong one fails the load;
+- contract: the entry point is `entry + bias`. The loader accepts the embedded
+  probe pair (an ET_DYN PIE with `DT_NEEDED libzero.so.1` and the shared
+  object with SONAME `libzero.so.1`) rather than arbitrary file paths; the
+  general path-name dependency graph is listed below as remaining work.
+
+Host coverage: `tests/elf_dynamic_test.c` drives the contract layer with the
+built-in fixture layout (63 checks) and `tools/test_elf_dynamic_real.py`
+compiles a shared object and a PIE with the real host toolchain and checks the
+parser, the layout planner and the relocation plan against them. In the guest
+the certification boot embeds the built `libzero.so.1` and `elf_dyn_probe.elf`
+into the kernel image, maps and relocates them during the boot monitor's
+userspace stage, runs the probe in Ring 3, and requires the marker
+`ZEROOS: dynamic loader probe passed.`
 
 ## Init bootstrap and recovery
 
@@ -328,8 +372,9 @@ yet claim a general dynamic service registry.
 
 This is not the Stage 2 exit claim. The remaining production gates are:
 
-- ELF process construction with argv/env/auxv, executable identity and a
-  defined relocation/dynamic-loader policy;
+- ELF process construction with argv/env/auxv, executable identity and the
+  remaining dynamic-linker work (path-name library lookup, TLS, RELRO
+  protection at runtime, auxv handoff to the loader, lazy PLT if required);
 - a general service registry beyond the bounded manager image, including
   dependency graphs, health checks, crash diagnostics, shutdown policy and
   multi-service resource accounting;

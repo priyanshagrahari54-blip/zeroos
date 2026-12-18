@@ -7,6 +7,7 @@
 #define ZEROOS_DESKTOP_UPDATE_H
 
 #include <stdint.h>
+#include <zeroos/desktop/trust.h>
 
 enum zd_update_state {
     ZD_UPD_IDLE = 0,
@@ -55,9 +56,18 @@ struct zd_update {
     struct zd_update_ops ops;
     char version[32];                   /* target version label */
     uint32_t seq;                       /* transitions applied */
+    /* Optional trust store: when bound, an update may only reach STAGING
+     * after zd_update_authorize() has accepted a signed manifest for this
+     * version and artifact digest. Without an authorization the
+     * ZD_UPD_EV_VERIFY_OK transition is refused and the lifecycle fails. */
+    struct zd_trust *trust;
+    uint8_t authorized;                 /* signed manifest accepted */
+    uint8_t auth_digest[32];            /* digest the authorization binds */
+    uint32_t auth_sequence;             /* manifest sequence accepted */
     struct {
         uint32_t started, committed, rollbacks, verify_failures,
-                 health_failures, rejected_events, cancels;
+                 health_failures, rejected_events, cancels,
+                 signature_rejections;
     } stats;
 };
 
@@ -76,6 +86,19 @@ int zd_update_state(const struct zd_update *u);
  * or wrong key/version, -22 = bad args/oversize (bounded to 4 KiB —
  * larger payloads are chunk-verified by the fetcher). */
 #define ZD_UPDATE_VERIFY_MAX 4096u
+/* Bind a trust store for signed-update enforcement (NULL unbinds). */
+int zd_update_bind_trust(struct zd_update *u, struct zd_trust *trust);
+/* Present a signed update manifest for the version currently being updated.
+ * The manifest's signed descriptor must be the canonical update descriptor
+ * for `u->version` and `version_code`, and its digest must equal
+ * `artifact_digest` (SHA-256 of the plaintext update payload). Returns 0 on
+ * acceptance (recording the authorization), or -22/-3/-4/-5 mapped from the
+ * trust layer; a rejected manifest leaves no authorization and the VERIFYING
+ * stage will fail closed. */
+int zd_update_authorize(struct zd_update *u,
+                        const struct zeroos_verify_manifest_ref *manifest,
+                        uint32_t version_code,
+                        const uint8_t artifact_digest[32]);
 int zd_update_verify_payload(const uint8_t key[32], const uint8_t nonce[12],
                              const char *version, const uint8_t *payload,
                              uint32_t payload_len, const uint8_t tag[16]);

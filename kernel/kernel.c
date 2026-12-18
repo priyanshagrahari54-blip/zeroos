@@ -21,6 +21,15 @@
 #include "net_nic.h"
 #include "fb.h"
 #include "input.h"
+#include "power.h"
+#include "verify_core.h"
+#include "random.h"
+#include "net_socket_bridge.h"
+#include "elf_dynload.h"
+#include "access.h"
+#include "shutdown.h"
+#include "deferred_reclaim.h"
+#include "abi_policy.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -39,7 +48,7 @@ static inline uint8_t inb(uint16_t port) {
 static struct spinlock serial_lock;
 
 static void serial_init(void) {
-    spinlock_init(&serial_lock);
+    spinlock_init_rank(&serial_lock,LOCK_RANK_SERIAL);
     outb(COM1+1,0x00);
     outb(COM1+3,0x80);
     outb(COM1+0,0x03);
@@ -268,7 +277,7 @@ static void sync_self_test(void) {
     struct rwlock rw;
     struct atomic_u64 counter;
     uint64_t flags;
-    spinlock_init(&lock);
+    spinlock_init_rank(&lock,LOCK_RANK_TEST);
     atomic_u64_init(&counter,41);
     flags=spin_lock_irqsave(&lock);
     if (spin_try_lock(&lock)==0 || spin_lock_bounded(&lock,1)==0)
@@ -308,6 +317,39 @@ static struct atomic_u64 fairness_probe_a;
 static struct atomic_u64 fairness_probe_b;
 static struct atomic_u64 fairness_probe_done;
 static struct atomic_u64 fairness_probe_max_gap;
+
+/*
+ * Weak-memory-order SMP litmus test (Section D: "Test weak-memory-order races
+ * on real SMP hardware where practical").
+ *
+ * Classic message-passing litmus, run between two tasks pinned to different
+ * CPUs when more than one is online:
+ *
+ *   writer (CPU 0):  data = round;  release-store flag = round;
+ *   reader (CPU 1):  acquire-load flag until it is round, then load data;
+ *
+ * The kernel's public atomic_u64 helpers are defined as RELEASE store /
+ * ACQUIRE load, so the reader must observe data == round for every completed
+ * round. A second phase uses raw RELAXED stores on both sides and only
+ * reports the observation count (on x86-64 TSO it also passes; a miss would
+ * be hardware evidence of store-load reordering, not a kernel bug). Both
+ * sides yield cooperatively, so a single-CPU boot completes it too.
+ */
+static struct atomic_u64 weak_order_flag;
+static struct atomic_u64 weak_order_data;
+static struct atomic_u64 weak_order_go;
+static volatile uint64_t weak_order_rel_data;
+static volatile uint64_t weak_order_rel_flag;
+static struct atomic_u64 weak_order_rel_go;
+static struct atomic_u64 weak_order_phase;
+static struct atomic_u64 weak_order_acq_rounds;
+static struct atomic_u64 weak_order_acq_ok;
+static struct atomic_u64 weak_order_rel_rounds;
+static struct atomic_u64 weak_order_rel_ok;
+static struct atomic_u64 weak_order_done;
+static struct atomic_u64 weak_order_abort;
+
+#define WEAK_ORDER_ROUNDS 64ULL
 
 /* Process/thread model certification state. */
 static struct atomic_u64 process_thread_probe_phase;
@@ -907,6 +949,79 @@ static void scheduler_probe_fairness_b(void *argument) {
     scheduler_probe_fairness_worker(&fairness_probe_b);
 }
 
+static void weak_order_writer(void *argument) {
+    (void)argument;
+    for (uint64_t round=0; round<WEAK_ORDER_ROUNDS; ++round) {
+        while (atomic_u64_load(&weak_order_go)!=round+1ULL) {
+            if (atomic_u64_load(&weak_order_abort)!=0)
+                return;
+            scheduler_yield();
+        }
+        atomic_u64_store(&weak_order_data,round+1ULL);
+        atomic_u64_store(&weak_order_flag,round+1ULL);
+
+        while (atomic_u64_load(&weak_order_rel_go)!=round+1ULL) {
+            if (atomic_u64_load(&weak_order_abort)!=0)
+                return;
+            scheduler_yield();
+        }
+        __atomic_store_n(&weak_order_rel_data,round+1ULL,__ATOMIC_RELAXED);
+        __atomic_store_n(&weak_order_rel_flag,round+1ULL,__ATOMIC_RELAXED);
+    }
+}
+
+static void weak_order_reader(void *argument) {
+    (void)argument;
+    uint64_t acq_rounds=0, acq_ok=0, rel_rounds=0, rel_ok=0;
+
+    for (uint64_t round=0; round<WEAK_ORDER_ROUNDS; ++round) {
+        atomic_u64_store(&weak_order_data,0);
+        atomic_u64_store(&weak_order_flag,0);
+        atomic_u64_store(&weak_order_go,round+1ULL);
+        uint64_t seen=0;
+        for (uint64_t spin=0; spin<4000000ULL; ++spin) {
+            seen=atomic_u64_load(&weak_order_flag);
+            if (seen==round+1ULL)
+                break;
+            scheduler_yield();
+        }
+        if (seen!=round+1ULL) {
+            /* Peers descheduled too long: stop both sides rather than leave
+             * the writer spinning for a round that will never be requested. */
+            atomic_u64_store(&weak_order_abort,1);
+            break;
+        }
+        ++acq_rounds;
+        if (atomic_u64_load(&weak_order_data)==round+1ULL)
+            ++acq_ok;
+
+        __atomic_store_n(&weak_order_rel_data,0,__ATOMIC_RELAXED);
+        __atomic_store_n(&weak_order_rel_flag,0,__ATOMIC_RELAXED);
+        atomic_u64_store(&weak_order_rel_go,round+1ULL);
+        uint64_t rel_seen=0;
+        for (uint64_t spin=0; spin<4000000ULL; ++spin) {
+            rel_seen=__atomic_load_n(&weak_order_rel_flag,__ATOMIC_RELAXED);
+            if (rel_seen==round+1ULL)
+                break;
+            scheduler_yield();
+        }
+        if (rel_seen!=round+1ULL) {
+            atomic_u64_store(&weak_order_abort,1);
+            break;
+        }
+        ++rel_rounds;
+        if (__atomic_load_n(&weak_order_rel_data,__ATOMIC_RELAXED)==
+            round+1ULL)
+            ++rel_ok;
+    }
+    atomic_u64_store(&weak_order_acq_rounds,acq_rounds);
+    atomic_u64_store(&weak_order_acq_ok,acq_ok);
+    atomic_u64_store(&weak_order_rel_rounds,rel_rounds);
+    atomic_u64_store(&weak_order_rel_ok,rel_ok);
+    atomic_u64_store(&weak_order_phase,1);
+    atomic_u64_fetch_add(&weak_order_done,1);
+}
+
 static void scheduler_probe_lifecycle_worker(void *argument) {
     (void)argument;
     atomic_u64_fetch_add(&lifecycle_probe_exited,1);
@@ -1069,9 +1184,14 @@ static void scheduler_probe_monitor(void *argument) {
     int certification_reported=0;
     int per_cpu_reported=0;
     int hotplug_reported=0;
+    int weak_order_reported=0;
     int userspace_reported=0;
+    int elf_dynamic_reported=0;
     uint32_t deterministic_trace=0;
     int trace_reported=0;
+#ifdef ZEROOS_TEST_POWER_OFF
+    int poweroff_requested=0;
+#endif
     uint64_t stress_start=timer_ticks();
 
     /* Keep the certification monitor on the BSP: it owns the control-plane
@@ -1163,6 +1283,39 @@ static void scheduler_probe_monitor(void *argument) {
             serial_write_public("ZEROOS: interrupt-frame ownership invariant verified.\n");
         }
 
+        /* Weak-memory-order message-passing litmus (Section D). The reader
+         * must observe the data written before the flag was released on every
+         * completed round; a mismatch on real SMP hardware would prove the
+         * ACQUIRE/RELEASE helpers are insufficient and is fatal in
+         * certification builds. */
+        if (!weak_order_reported && atomic_u64_load(&weak_order_done)==1) {
+            uint64_t rounds=atomic_u64_load(&weak_order_acq_rounds);
+            uint64_t ok=atomic_u64_load(&weak_order_acq_ok);
+            uint64_t relaxed_rounds=atomic_u64_load(&weak_order_rel_rounds);
+            uint64_t relaxed_ok=atomic_u64_load(&weak_order_rel_ok);
+            weak_order_reported=1;
+            serial_write_public("ZEROOS: weak-order SMP message-passing test: rounds=");
+            serial_write_u64(rounds);
+            serial_write_public(" observed=");
+            serial_write_u64(ok);
+            serial_write_public(" relaxed_rounds=");
+            serial_write_u64(relaxed_rounds);
+            serial_write_public(" relaxed_observed=");
+            serial_write_u64(relaxed_ok);
+            serial_write_public(" cpus=");
+            serial_write_u64(smp_online_count());
+            serial_write_public(".\n");
+            if (rounds != WEAK_ORDER_ROUNDS || ok != rounds) {
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                kernel_panic("weak-order acquire/release message-passing test failed");
+#else
+                serial_write_public("ZEROOS: weak-order acquire/release test degraded (production).\n");
+#endif
+            } else {
+                serial_write_public("ZEROOS: weak-order SMP message-passing test passed.\n");
+            }
+        }
+
         if (!trace_reported && deterministic_trace==0x7fU) {
             trace_reported=1;
             serial_write_public("ZEROOS: scheduler deterministic trace: 01-02-04-08-10-20-40.\n");
@@ -1182,6 +1335,7 @@ static void scheduler_probe_monitor(void *argument) {
             lifecycle_reported &&
             fairness_reported &&
             frame_invariant_reported &&
+            weak_order_reported &&
             atomic_u64_load(&process_thread_probe_phase)==3 &&
             atomic_u64_load(&scheduler_stress_failures)==0) {
             certification_reported=1;
@@ -1257,11 +1411,50 @@ static void scheduler_probe_monitor(void *argument) {
                  * storage task) and brings up IPv4. Absent hardware only
                  * yields a diagnostic; it never blocks or fails the boot. */
                 net_start();
+                /* Ring-3 socket table: bind the shared UDP socket table to
+                 * the live NIC path. Failure is diagnostic only; the socket
+                 * syscalls fail closed when the bridge is unavailable. */
+                if (net_socket_bridge_init()!=0)
+                    serial_write_public("ZEROOS: UDP socket bridge initialization failed; socket syscalls unavailable.\n");
                 /* Stage 5: the session/shell process certifies the
                  * display service, compositor and input paths. */
                 session_start();
             }
+            /* Stage 2 dynamic linker: run the embedded ET_DYN probe pair
+             * (PIE + shared object) through the eager binder once the
+             * userspace boundaries are up. It is a self-contained Ring-3
+             * process that exits on its own; a failure is a certification
+             * failure, never a production boot failure. */
+            if (!elf_dynamic_reported && userspace_reported) {
+                elf_dynamic_reported=1;
+                if (elf_dynload_system_init()!=0 || elf_dynload_run_probe()!=0) {
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                    kernel_panic("dynamic linker probe failed");
+#else
+                    serial_write_public("ZEROOS: dynamic linker probe failed; continuing (production).\n");
+#endif
+                }
+            }
         }
+
+#ifdef ZEROOS_TEST_POWER_OFF
+        /* Dedicated ACPI S5 gate: after every certification milestone and
+         * both auxiliary tasks finished, ask for a real S5 power-off in
+         * ordinary task context. The boot test for this build is the only
+         * one run without -no-shutdown, so the guest write is what exits
+         * QEMU: a platform that ignored the plan would time out instead. */
+        if (!poweroff_requested && certification_reported &&
+            userspace_reported && storage_certification_complete() &&
+            session_finished()) {
+            poweroff_requested=1;
+            serial_write_public("ZEROOS: ACPI S5 certification shutdown triggered.\n");
+            (void)power_shutdown(ZEROOS_POWER_ACTION_POWEROFF);
+            serial_write_public("ZEROOS PANIC: ACPI S5 shutdown was refused.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+            kernel_panic("ACPI S5 shutdown refused");
+#endif
+        }
+#endif
 
         if (now>=last_report+100) {
             last_report=now;
@@ -1281,7 +1474,7 @@ static void scheduler_probe_monitor(void *argument) {
             (!preempt_reported || !lifecycle_reported ||
              !fairness_reported || !frame_invariant_reported ||
              !hotplug_reported ||
-             !userspace_reported ||
+             !userspace_reported || !weak_order_reported ||
              (smp_online_count()>1 && !per_cpu_reported) ||
              atomic_u64_load(&sleep_probe_state)!=2 ||
              atomic_u64_load(&wait_probe_state)!=2 ||
@@ -1301,6 +1494,7 @@ static void scheduler_self_test(void) {
     uint64_t preempt_a_id, preempt_b_id, lifecycle_id;
     uint64_t fairness_a_id, fairness_b_id;
     uint64_t input_waiter_id, input_waker_id;
+    uint64_t weak_writer_id, weak_reader_id;
 
     atomic_u64_init(&task_probe_counter,0);
     atomic_u64_init(&wait_probe_state,0);
@@ -1318,6 +1512,19 @@ static void scheduler_self_test(void) {
     atomic_u64_init(&fairness_probe_b,0);
     atomic_u64_init(&fairness_probe_done,0);
     atomic_u64_init(&fairness_probe_max_gap,0);
+    atomic_u64_init(&weak_order_flag,0);
+    atomic_u64_init(&weak_order_data,0);
+    atomic_u64_init(&weak_order_go,0);
+    atomic_u64_init(&weak_order_rel_go,0);
+    atomic_u64_init(&weak_order_phase,0);
+    atomic_u64_init(&weak_order_acq_rounds,0);
+    atomic_u64_init(&weak_order_acq_ok,0);
+    atomic_u64_init(&weak_order_rel_rounds,0);
+    atomic_u64_init(&weak_order_rel_ok,0);
+    atomic_u64_init(&weak_order_done,0);
+    atomic_u64_init(&weak_order_abort,0);
+    weak_order_rel_data=0;
+    weak_order_rel_flag=0;
     atomic_u64_init(&process_thread_probe_phase,0);
     atomic_u64_init(&process_thread_probe_parent_ran,0);
     atomic_u64_init(&process_thread_probe_child_ran,0);
@@ -1341,6 +1548,15 @@ static void scheduler_self_test(void) {
         shmem_system_init()!=0 || shmem_debug_validate()!=0)
         kernel_panic("IPC/shared-memory capability core initialization failed");
     serial_write_public("ZEROOS: bounded capability IPC core initialized.\n");
+    /* Stage 6 access-control spine: credentials, file access policy,
+     * rate-limited authentication, session capabilities and the shutdown
+     * phase table. The core self-test runs before any userspace exists; a
+     * failure means the policy cannot be trusted, so it is fatal. */
+    if (access_system_init()!=0)
+        kernel_panic("access-control core self-test failed");
+    if (shutdown_self_test()!=0)
+        kernel_panic("shutdown ordering self-test failed");
+    serial_write_public("ZEROOS: access-control core self-test passed.\n");
     if (userspace_system_init()!=0)
         kernel_panic("userspace core initialization failed");
     serial_write_public("ZEROOS: Ring-3 GDT and versioned syscall ABI initialized.\n");
@@ -1371,6 +1587,18 @@ static void scheduler_self_test(void) {
         kernel_panic("input waiter task creation failed");
     if (task_create(input_probe_waker,0,&input_waker_id)!=0)
         kernel_panic("input waker task creation failed");
+    if (task_create(weak_order_writer,0,&weak_writer_id)!=0)
+        kernel_panic("weak-order writer creation failed");
+    if (task_create(weak_order_reader,0,&weak_reader_id)!=0)
+        kernel_panic("weak-order reader creation failed");
+    if (smp_online_count()>1) {
+        struct task *writer_task=task_lookup(weak_writer_id);
+        struct task *reader_task=task_lookup(weak_reader_id);
+        if (!writer_task || !reader_task ||
+            task_set_affinity(writer_task,1ULL)!=0 ||
+            task_set_affinity(reader_task,2ULL)!=0)
+            kernel_panic("weak-order probe affinity setup failed");
+    }
 
     serial_write_public("ZEROOS: kernel tasks created: ");
     serial_write_u64(task_count());
@@ -1500,6 +1728,23 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     }
 
     sync_self_test();
+    if (spinlock_rank_policy_self_test()!=0)
+        kernel_panic("lock rank policy self-test failed");
+    if (deferred_reclaim_self_test()!=0)
+        kernel_panic("deferred reclamation core self-test failed");
+    deferred_reclaim_init();
+    serial_write_public("ZEROOS: deferred reclamation core self-test passed.\n");
+    if (abi_policy_self_test()!=0)
+        kernel_panic("syscall ABI policy self-test failed");
+    serial_write_public("ZEROOS: syscall ABI version, padding and flag policy self-test passed.\n");
+    /* Runtime lock-order diagnostics (diagnostic/certification builds): report
+     * violations instead of hanging. Reports use a lock-free serial writer, so
+     * this can never recurse into the tracker. Production builds keep the
+     * tracker compiled but dormant (two stores per lock event, no reporting). */
+#if defined(ZEROOS_BOOT_CERTIFICATION) || defined(ZEROOS_LOCK_DIAGNOSTICS)
+    spinlock_set_diagnostics(1);
+#endif
+    serial_write_public("ZEROOS: lock rank policy self-test passed.\n");
 
     interrupts_init();
     serial_write_public("ZEROOS: IDT installed and interrupts enabled.\n");
@@ -1516,6 +1761,34 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     /* Input stack: PS/2 controller, IRQ1 route and event queue. Degrades
      * to a serial-reported state without failing the boot (fb contract). */
     (void)input_init();
+
+    /* ACPI power management: FADT/`_S5` acquisition and the pure power-core
+     * self-test. Never fatal: a missing FADT only means S5 is unavailable
+     * and the platform keeps running without ACPI shutdown. */
+    if (power_init()!=0)
+        kernel_panic("ACPI power core self-test failed");
+
+    /* Kernel entropy core: mix RDRAND/TSC/tick/CMOS entropy and prove the
+     * CSPRNG state machine. Fatal when no entropy exists, because a boot
+     * that cannot produce randomness must not expose ZEROOS_SYS_RANDOM. */
+#ifdef ZEROOS_TEST_ENTROPY_STARVATION
+    serial_write_public("ZEROOS: injected entropy starvation for fail-closed validation.\n");
+#endif
+    if (random_init()!=0)
+        kernel_panic("kernel entropy source unavailable");
+    if (random_self_test()!=0 || zeroos_random_self_test()!=0)
+        kernel_panic("kernel entropy core self-test failed");
+    serial_write_public("ZEROOS: entropy core self-test passed (sources=");
+    serial_write_u64(random_source_count());
+    serial_write_public(").\n");
+
+    /* Stage 6 signed package/update trust: the verification core carries its
+     * own published-vector self-test (FIPS 180-4 SHA-2, RFC 8032 Ed25519).
+     * A mismatch means the image cannot be trusted to verify updates, so it
+     * is fatal before any storage or userspace starts. */
+    if (zeroos_verify_core_self_test()!=0)
+        kernel_panic("Stage 6 verification core self-test failed");
+    serial_write_public("ZEROOS: verification core self-test passed.\n");
 
     if (smp_init()!=0)
         kernel_panic("SMP startup boundary failed its internal contract");
@@ -1553,6 +1826,7 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
      * probes still run and report for diagnostics. */
     storage_start();
     net_start();
+    (void)net_socket_bridge_init();
     session_start();
     serial_write_public("ZEROOS: production bring-up launched storage, network and desktop session.\n");
 #endif

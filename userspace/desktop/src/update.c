@@ -18,9 +18,60 @@ void zd_update_init(struct zd_update *u, const struct zd_update_ops *ops) {
     u->ops = ops ? *ops : (struct zd_update_ops){0, 0, 0, 0, 0};
     u->version[0] = 0;
     u->seq = 0;
+    u->trust = 0;
+    u->authorized = 0;
+    u->auth_sequence = 0;
+    for (uint32_t i = 0; i < 32u; ++i)
+        u->auth_digest[i] = 0;
     u->stats.started = u->stats.committed = u->stats.rollbacks = 0;
     u->stats.verify_failures = u->stats.health_failures = 0;
     u->stats.rejected_events = u->stats.cancels = 0;
+    u->stats.signature_rejections = 0;
+}
+
+int zd_update_bind_trust(struct zd_update *u, struct zd_trust *trust) {
+    if (!u)
+        return -22;
+    u->trust = trust;
+    return 0;
+}
+
+int zd_update_authorize(struct zd_update *u,
+                        const struct zeroos_verify_manifest_ref *manifest,
+                        uint32_t version_code,
+                        const uint8_t artifact_digest[32]) {
+    uint8_t descriptor[ZEROOS_VERIFY_PAYLOAD_MAX];
+    uint32_t descriptor_len;
+    if (!u || !manifest || !artifact_digest)
+        return -22;
+    if (!u->trust)
+        return -22;
+    if (!u->version[0])
+        return -22;   /* no lifecycle started: nothing to authorize */
+    descriptor_len = zd_trust_update_descriptor(
+        u->version, version_code, descriptor, (uint32_t)sizeof(descriptor));
+    if (descriptor_len == 0 || !manifest->payload ||
+        descriptor_len != manifest->payload_len ||
+        manifest->version_code != version_code) {
+        u->stats.signature_rejections++;
+        return -22;
+    }
+    for (uint32_t i = 0; i < descriptor_len; ++i)
+        if (descriptor[i] != manifest->payload[i]) {
+            u->stats.signature_rejections++;
+            return -22;
+        }
+    int rc = zd_trust_verify_update_ref(u->trust, manifest, artifact_digest);
+    if (rc != 0) {
+        u->stats.signature_rejections++;
+        u->authorized = 0;
+        return rc;   /* -3 verify, -4 rollback, -5 unknown key */
+    }
+    u->authorized = 1;
+    u->auth_sequence = manifest->sequence;
+    for (uint32_t i = 0; i < 32u; ++i)
+        u->auth_digest[i] = artifact_digest[i];
+    return 0;
 }
 
 int zd_update_state(const struct zd_update *u) {
@@ -50,6 +101,8 @@ int zd_update_begin(struct zd_update *u, const char *version) {
     if (upd_active(u->state))
         return -16; /* EBUSY: a lifecycle is already running */
     u->state = ZD_UPD_DOWNLOADING;
+    u->authorized = 0;   /* each lifecycle needs its own signed authorization */
+    u->auth_sequence = 0;
     u->seq++;
     u->stats.started++;
     for (uint32_t i=0; i<=version_length; ++i)
@@ -59,6 +112,7 @@ int zd_update_begin(struct zd_update *u, const char *version) {
 
 static int upd_fail(struct zd_update *u) {
     u->state = ZD_UPD_FAILED;
+    u->authorized = 0;
     u->seq++;
     return 0;
 }
@@ -93,6 +147,15 @@ int zd_update_event(struct zd_update *u, int event) {
     case ZD_UPD_EV_VERIFY_OK:
         if (prev != ZD_UPD_VERIFYING)
             REJECT();
+        /* With a trust store bound the VERIFYING stage may only pass when a
+         * signed manifest has been authorized for this exact target: the
+         * caller cannot skip signature verification by asserting VERIFY_OK. */
+        if (u->trust && !u->authorized) {
+            u->stats.signature_rejections++;
+            u->stats.verify_failures++;
+            upd_fail(u);
+            return -3;
+        }
         u->state = ZD_UPD_STAGING;
         break;
     case ZD_UPD_EV_VERIFY_FAIL:
@@ -168,6 +231,7 @@ int zd_update_event(struct zd_update *u, int event) {
             }
         }
         u->state = ZD_UPD_DONE;
+        u->authorized = 0;
         u->stats.committed++;
         u->seq++;
         return 0;
@@ -189,6 +253,7 @@ int zd_update_event(struct zd_update *u, int event) {
         if (!zd_update_can_cancel(u))
             REJECT();
         u->stats.cancels++;
+        u->authorized = 0;
         u->state = ZD_UPD_IDLE;
         u->seq++;
         return 0;

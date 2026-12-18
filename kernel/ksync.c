@@ -1,5 +1,6 @@
 #include "ksync.h"
 #include "task.h"
+#include "lock_core.h"
 
 void serial_write_public(const char *message);
 
@@ -10,7 +11,11 @@ static void ksync_panic(const char *message) {
 }
 
 void kmutex_init(struct kmutex *mutex, const char *name) {
-    spinlock_init(&mutex->lock);
+    kmutex_init_rank(mutex, name, LOCK_RANK_UNCLASSIFIED);
+}
+
+void kmutex_init_rank(struct kmutex *mutex, const char *name, uint32_t rank) {
+    spinlock_init_rank(&mutex->lock, rank);
     wait_queue_init(&mutex->waiters);
     mutex->owner=0;
     mutex->locked=0;
@@ -42,6 +47,7 @@ void kmutex_lock(struct kmutex *mutex) {
     mutex->locked=1;
     mutex->owner=self;
     spin_unlock_irqrestore(&mutex->lock,flags);
+    kmutex_track_acquire(mutex,mutex->lock.rank);
 }
 
 int kmutex_trylock(struct kmutex *mutex) {
@@ -53,11 +59,15 @@ int kmutex_trylock(struct kmutex *mutex) {
         acquired=1;
     }
     spin_unlock_irqrestore(&mutex->lock,flags);
+    if (acquired)
+        kmutex_track_acquire(mutex,mutex->lock.rank);
     return acquired;
 }
 
 void kmutex_unlock(struct kmutex *mutex) {
-    uint64_t flags=spin_lock_irqsave(&mutex->lock);
+    uint64_t flags;
+    kmutex_track_release(mutex);
+    flags=spin_lock_irqsave(&mutex->lock);
     if (!mutex->locked)
         ksync_panic("ZEROOS PANIC: kmutex unlock while not held.\n");
     mutex->locked=0;
@@ -75,7 +85,7 @@ uint64_t kmutex_contention(const struct kmutex *mutex) {
 }
 
 void kcompletion_init(struct kcompletion *completion) {
-    spinlock_init(&completion->lock);
+    spinlock_init_rank(&completion->lock, LOCK_RANK_INTERNAL);
     wait_queue_init(&completion->waiters);
     completion->done=0;
 }
