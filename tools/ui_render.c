@@ -125,12 +125,10 @@ static void glass_deep(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
         zd_color_lerp(base, 0x000000, light ? 30 : 10));
 }
 
-static void gloss_tile(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
-                       uint32_t top, uint32_t bottom) {
-    zd_draw_gradient_round_rect(bm, r, rad, top, bottom, 0, 255);
-    zd_draw_blend_round_rect(bm, (struct zd_rect){ r.x + 3, r.y + 3,
-        r.w - 6, r.h / 2 - 2 }, rad, 0xFFFFFF, 34);
-    zd_draw_stroke_round_rect(bm, r, rad, 1, 0x46FFFFFF);
+static void grad3(struct zd_bitmap *bm, struct zd_rect r, int32_t rad,
+                  uint32_t a, uint32_t b, uint32_t c) {
+    zd_draw_gradient_round_rect(bm, r, rad, a, b, 1, 255);
+    zd_draw_gradient_round_rect(bm, r, rad, c, b, 1, 88);
 }
 
 static void cursor_arrow(struct zd_bitmap *bm, int32_t x, int32_t y,
@@ -192,7 +190,9 @@ static void screen_desktop(const char *dir) {
         struct zd_rect band = { 24, 18, W - 48, 150 };
         card_glow(&bm, band, 20, ZD_COLOR_VIOLET);
         glass_deep(&bm, band, 20, ZD_XRGB(0x79, 0xB8, 0xFF), 0);
-        zd_draw_blend_round_rect(&bm, band, 20, ZD_COLOR_WHITE, 34);
+        grad3(&bm, band, 20, ZD_XRGB(0x8B, 0x5C, 0xF6),
+              ZD_XRGB(0x3B, 0x82, 0xF6), ZD_XRGB(0xF4, 0x72, 0xB6));
+        zd_draw_blend_round_rect(&bm, band, 20, ZD_COLOR_WHITE, 26);
         dtext(&bm, band.x + 22, band.y + 14, "ZEROOS", ZD_COLOR_WHITE, 2);
         dtext(&bm, W / 2 - 127, band.y + 85, "Aurora Skies",
               ZD_XRGB(0x2A, 0x1E, 0x66), 4);
@@ -1660,8 +1660,13 @@ static void screen_browser(const char *dir) {
     {
         int32_t hx = win.x + 240;
         bloom(&bm, hx + 344, win.y + 162, 90, ZD_COLOR_VIOLET, 80);
-        gloss_tile(&bm, (struct zd_rect){ hx + 300,
-            win.y + 118, 88, 88 }, 22, ZD_COLOR_SKY, ZD_COLOR_CORAL);
+        grad3(&bm, (struct zd_rect){ hx + 300,
+            win.y + 118, 88, 88 }, 22, ZD_COLOR_SKY, ZD_COLOR_CORAL,
+              ZD_COLOR_VIOLET);
+        zd_draw_blend_round_rect(&bm, (struct zd_rect){ hx + 304,
+            win.y + 122, 80, 40 }, 18, 0xFFFFFF, 34);
+        zd_draw_stroke_round_rect(&bm, (struct zd_rect){ hx + 300,
+            win.y + 118, 88, 88 }, 22, 1, 0x46FFFFFF);
         zd_draw_fill_triangle(&bm, hx + 322, win.y + 178, hx + 366,
             win.y + 178, hx + 344, win.y + 140, ZD_COLOR_WHITE);
         dtext(&bm, hx + 176, win.y + 222, "Nova Search", t.text_primary, 4);
@@ -2994,8 +2999,8 @@ static void screen_ai(const char *dir) {
             struct zd_rect rc = { pnl.x + 24, pnl.y + 204, pnl.w - 48, 200 };
             bloom(&bm, rc.x + rc.w / 2, rc.y + 100, 130, ZD_COLOR_VIOLET,
                   60);
-            zd_draw_gradient_round_rect(&bm, rc, 16, ZD_COLOR_VIOLET,
-                ZD_COLOR_ELECTRIC_BLUE, 1, 255);
+            grad3(&bm, rc, 16, ZD_COLOR_VIOLET, ZD_COLOR_ELECTRIC_BLUE,
+                  ZD_XRGB(0xF4, 0x72, 0xB6));
             zd_draw_fill_circle(&bm, rc.x + 34, rc.y + 34, 17, ZD_COLOR_WHITE);
             zd_icon_draw(&bm, rc.x + 34, rc.y + 34, 12, ZD_ICON_SPARKLE,
                          ZD_COLOR_VIOLET);
@@ -3139,8 +3144,8 @@ static void screen_command_deck(const char *dir) {
     /* HALO facet chip + Ctrl/K (outside the slab) */
     {
         struct zd_rect facet = { 170, 52, 130, 52 };
-        zd_draw_gradient_round_rect(&bm, facet, 16,
-            ZD_COLOR_SKY, ZD_COLOR_VIOLET, 1, 255);
+        grad3(&bm, facet, 16, ZD_COLOR_SKY, ZD_COLOR_VIOLET,
+              ZD_XRGB(0xF4, 0x72, 0xB6));
         zd_draw_fill_triangle(&bm, facet.x + 18, facet.y + 12,
             facet.x + 52, facet.y + 12, facet.x + 18, facet.y + 42,
             ZD_COLOR_WHITE);
@@ -3231,9 +3236,8 @@ static void screen_command_deck(const char *dir) {
         struct zd_rect pv = { slab.x + 580, slab.y + 112, 300, 372 };
         zd_draw_blend_round_rect(&bm, pv, 18, ZD_XRGB(0x0F, 0x14, 0x1E), 235);
         zd_draw_stroke_round_rect(&bm, pv, 18, 1, ZD_XRGB(0x3A, 0x43, 0x55));
-        zd_draw_gradient_round_rect(&bm,
-            (struct zd_rect){ pv.x + 14, pv.y + 14, pv.w - 28, 190 }, 14,
-            ZD_COLOR_SKY, ZD_XRGB(0xFB, 0xBF, 0x73), 1, 255);
+        grad3(&bm, (struct zd_rect){ pv.x + 14, pv.y + 14, pv.w - 28, 190 },
+              14, ZD_COLOR_SKY, ZD_XRGB(0xFB, 0xBF, 0x73), ZD_COLOR_VIOLET);
         dtext(&bm, pv.x + 34, pv.y + 36, "Staging build", ZD_COLOR_WHITE, 2);
         zd_paint_ring(&bm, pv.x + pv.w / 2, pv.y + 116, 42, 12, 200,
                       ZD_COLOR_WHITE, zd_color_lerp(t.accent, 0x1E2532, 60));
