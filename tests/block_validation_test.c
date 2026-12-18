@@ -1,5 +1,5 @@
 #include <stdint.h>
-#include "block_validation.h"
+#include "storage/block_validation.h"
 
 static int failures;
 
