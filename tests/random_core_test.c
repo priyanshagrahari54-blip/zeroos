@@ -140,6 +140,141 @@ int main(void) {
     check(memcmp(out_c, out_a, sizeof(out_c)) != 0,
           "reseeded stream differs from the original");
 
+    /* ---- Section O: entropy starvation gate (pure fail-closed decision) ---- */
+    {
+        struct zeroos_entropy_samples s;
+        uint8_t seed_one[ZEROOS_RANDOM_ENTROPY_SEED_LEN];
+        uint8_t seed_two[ZEROOS_RANDOM_ENTROPY_SEED_LEN];
+        uint32_t mask = 0;
+
+        check(zeroos_random_source_gate(0) == -1, "gate rejects zero sources");
+        check(zeroos_random_source_gate(1U << 0) == -1,
+              "gate rejects a single source");
+        check(zeroos_random_source_gate((1U << 0) | (1U << 3)) == 0,
+              "gate accepts two distinct sources");
+        check(zeroos_random_source_gate(0xffffffffU) == 0,
+              "gate accepts all sources");
+
+        memset(&s, 0, sizeof(s));
+        check(zeroos_entropy_source_mask(NULL) == 0,
+              "source mask of NULL samples is empty");
+        check(zeroos_entropy_build_seed(NULL, seed_one, &mask) == -1,
+              "seed build rejects NULL samples");
+        check(zeroos_entropy_build_seed(&s, NULL, &mask) == -1,
+              "seed build rejects NULL seed output");
+        check(zeroos_entropy_build_seed(&s, seed_one, &mask) == -1,
+              "all-zero samples are starved: seed build fails closed");
+
+        /* A VM that only offers the PIT tick counter is still starved. */
+        s.ticks = 42;
+        check(zeroos_entropy_source_mask(&s) == (1U << 2),
+              "single tick source is detected and counted once");
+        check(zeroos_entropy_build_seed(&s, seed_one, &mask) == -1,
+              "one usable source cannot seed the CSPRNG");
+
+        /* Two sources are enough, and the mask reports exactly them. */
+        s.tsc = 0x123456789ULL;
+        check(zeroos_entropy_build_seed(&s, seed_one, &mask) == 0,
+              "two usable sources seed the CSPRNG");
+        check(mask == ((1U << 1) | (1U << 2)),
+              "seed build reports the exact source mask");
+        check(zeroos_entropy_build_seed(&s, seed_two, &mask) == 0,
+              "seed derivation is repeatable");
+        check(memcmp(seed_one, seed_two, sizeof(seed_one)) == 0,
+              "same samples derive the same seed");
+        for (i = 0; i < sizeof(seed_one); ++i) {
+            if (seed_one[i] != 0)
+                break;
+        }
+        check(i != sizeof(seed_one), "derived seed is not all zeros");
+
+        /* A zero RDRAND draw does not count as a source, but a non-zero draw
+         * does; the wall clock and stack address behave the same way. */
+        memset(&s, 0, sizeof(s));
+        s.rdrand[0] = 0;
+        check(zeroos_entropy_source_mask(&s) == 0,
+              "zero RDRAND samples contribute no source");
+        s.rdrand[0] = 7;
+        s.rdrand_draws = 1;
+        s.wall = 1700000000ULL;
+        check(zeroos_entropy_build_seed(&s, seed_two, &mask) == 0,
+              "RDRAND + wall clock seed the CSPRNG");
+        check(mask == ((1U << 0) | (1U << 3)),
+              "RDRAND and wall-clock bits are reported");
+        check(memcmp(seed_one, seed_two, sizeof(seed_one)) != 0,
+              "different sample sets derive different seeds");
+    }
+
+    /* ---- Section O: fast PRNG is a separate, non-cryptographic layer ---- */
+    {
+        struct zeroos_fast_prng fast_a, fast_b, unseeded;
+        uint8_t fast_out[64], fast_out_b[64], fast_bytes[32];
+        uint64_t first_draw, second_draw;
+
+        memset(&unseeded, 0, sizeof(unseeded));
+        check(zeroos_fast_prng_next(NULL) == 0,
+              "fast next rejects NULL state");
+        check(zeroos_fast_prng_next(&unseeded) == 0,
+              "unseeded fast state yields no draw");
+        check(zeroos_fast_prng_bytes(&unseeded, fast_bytes,
+                                     sizeof(fast_bytes)) == -1,
+              "unseeded fast state rejects bytes");
+        check(zeroos_fast_prng_seed(NULL, seed_a, sizeof(seed_a)) == -1,
+              "fast seed rejects NULL state");
+        check(zeroos_fast_prng_seed(&fast_a, NULL, sizeof(seed_a)) == -1,
+              "fast seed rejects NULL seed");
+        check(zeroos_fast_prng_seed(&fast_a, seed_a, 0) == -1,
+              "fast seed rejects empty seed");
+
+        check(zeroos_fast_prng_seed(&fast_a, seed_a, sizeof(seed_a)) == 0,
+              "fast seed accepts a valid seed");
+        check(zeroos_fast_prng_seed(&fast_b, seed_a, sizeof(seed_a)) == 0,
+              "second fast state with the same seed");
+        first_draw = zeroos_fast_prng_next(&fast_a);
+        second_draw = zeroos_fast_prng_next(&fast_a);
+        check(first_draw != 0 && second_draw != 0,
+              "fast draws are non-zero");
+        check(first_draw != second_draw, "fast draws advance the state");
+        check(fast_a.draws == 2, "fast draw counter is exact");
+
+        /* Same seed, same stream: the fast layer is deterministic. */
+        check(zeroos_fast_prng_next(&fast_b) == first_draw,
+              "the fast layer restarted from the same seed");
+        check(zeroos_fast_prng_seed(&fast_b, seed_a, sizeof(seed_a)) == 0,
+              "fast state re-seeded");
+        check(zeroos_fast_prng_next(&fast_b) == first_draw,
+              "same seed reproduces the first fast draw");
+
+        /* A different seed diverges. */
+        check(zeroos_fast_prng_seed(&fast_b, seed_b, sizeof(seed_b)) == 0,
+              "fast state seeded with different bytes");
+        check(zeroos_fast_prng_next(&fast_b) != first_draw,
+              "different seed produces a different fast draw");
+
+        /* Domain separation: the fast PRNG seeded from the same bytes never
+         * reproduces the CSPRNG keystream. */
+        check(zeroos_fast_prng_seed(&fast_a, seed_a, sizeof(seed_a)) == 0,
+              "fast state re-seeded for parity check");
+        check(zeroos_fast_prng_bytes(&fast_a, fast_out,
+                                     sizeof(fast_out)) == 0,
+              "fast bytes fill succeeds");
+        check(fast_a.draws == 8, "fast bytes advance one draw per 8 bytes");
+        check(zeroos_random_init_state(&state_a, seed_a, sizeof(seed_a)) == 0,
+              "CSPRNG re-seeded with the same bytes");
+        check(zeroos_random_generate(&state_a, fast_out_b,
+                                     sizeof(fast_out_b)) == 0,
+              "CSPRNG generate for parity check");
+        check(memcmp(fast_out, fast_out_b, sizeof(fast_out)) != 0,
+              "fast PRNG stream is domain-separated from the CSPRNG");
+        check(zeroos_fast_prng_bytes(&fast_a, NULL, 4) == -1,
+              "fast bytes rejects NULL output");
+        check(zeroos_fast_prng_bytes(&fast_a, fast_bytes, 0) == 0,
+              "zero-length fast bytes succeeds");
+        check(zeroos_fast_prng_bytes(&fast_a, fast_bytes, 13) == 0,
+              "fast bytes fills a non-block-multiple length");
+        check(fast_a.draws == 10, "13 fast bytes consume two draws");
+    }
+
     printf("random-core-test: checks=%d PASS\n", checks);
     return 0;
 }

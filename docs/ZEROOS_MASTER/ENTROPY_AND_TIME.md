@@ -93,6 +93,39 @@ always zero (no uninitialised ABI bytes). Both headers are gated by
 - No timezone storage, DST rules, locale or NTP synchronisation exists yet;
   those remain open in `ZEROOS_REMAINING_GAP_CLOSURE.md` section I.
 
+### 2.2 Section O closure: fast PRNG separation and starvation testing
+
+Two ledger items were closed by splitting the entropy stack into layers and
+making the fail-closed decision host-testable:
+
+- **Separate fast PRNG from the cryptographic RNG.** `kernel/random_core.c`
+  now carries a second, independent generator: `struct zeroos_fast_prng`
+  (SplitMix64 state in `state[0..1]`, draw counter, own SHA-256 domain tag
+  `ZEROOS-FAST-PRNG-v1`). `kernel/random.c` seeds the kernel fast layer from
+  exactly one 32-byte CSPRNG draw during `random_init()` and exposes it as
+  `fast_random_u64()` / `fast_random_ready()` under its own `LOCK_RANK_RANDOM`
+  spinlock. Kernel-internal jitter (currently the ephemeral UDP port hint in
+  `kernel/net_socket_bridge.c`) draws from `fast_random_u64()`, so it can
+  never consume, predict or leak the Ring-3 CSPRNG stream. The fast layer is
+  **never** exposed through `ZEROOS_SYS_RANDOM`; `kernel/syscall.c` still
+  calls `random_fill()` (the CSPRNG) only.
+- **Test VM entropy-starvation behavior.** The fail-closed decision moved out
+  of `kernel/random.c` into the pure core: `struct zeroos_entropy_samples`
+  plus `zeroos_entropy_source_mask()`, `zeroos_entropy_build_seed()` and
+  `zeroos_random_source_gate()` (`ZEROOS_RANDOM_MIN_SOURCES` = 2).
+  `tests/random_core_test.c` asserts zero-source, single-source and
+  two-source cases, zero RDRAND draws not counting, exact source masks,
+  seed determinism and seed divergence (151 checks total). On a real boot, a
+  certification-only build (`EXTRA_CFLAGS=-DZEROOS_TEST_ENTROPY_STARVATION`)
+  injects a one-source sample set; the boot serial log must show
+  `ZEROOS: injected entropy starvation for fail-closed validation.` followed
+  by `ZEROOS PANIC: kernel entropy source unavailable`, with no entropy
+  self-test milestone and no Ring-3 transition. CI runs that fault boot in
+  the "Entropy-starvation fail-closed certification" step, and
+  `tools/test_entropy_gate.py` (wired into the workflow's verification
+  block) pins both the separation and the gate so they cannot regress into
+  defaults.
+
 ## 3. Evidence
 
 | Claim | Evidence |
@@ -101,8 +134,10 @@ always zero (no uninitialised ABI bytes). Both headers are gated by
 | Kernel module gathers ≥ 2 entropy sources and produces distinct draws at every boot | `random_init()` + `random_self_test()` in `kernel/kernel.c`; boot milestone `ZEROOS: entropy core self-test passed (sources=N).` |
 | Ring-3 `ZEROOS_SYS_RANDOM` and `ZEROOS_SYS_CLOCK` work end-to-end | `userspace/session/session.c` section 10; boot milestone `ZEROOS: session clock, entropy and UDP socket syscalls passed.` |
 | ABI structure layout parity | `userspace/tests/abi_consistency.py` (`zeroos_clock_info`, `zeroos_socket_receive_info`) |
+| Fast PRNG separation (own state, own domain tag, never a syscall surface, kernel jitter only) | `struct zeroos_fast_prng` in `kernel/random.h`; `tests/random_core_test.c` (fast draws, determinism, divergence, domain separation from the CSPRNG); `tools/test_entropy_gate.py` |
+| VM entropy-starvation behavior fails closed | `zeroos_random_source_gate` / `zeroos_entropy_build_seed` in `kernel/random_core.c`; `tests/random_core_test.c`; CI boot of `-DZEROOS_TEST_ENTROPY_STARVATION` asserting `ZEROOS PANIC: kernel entropy source unavailable` |
 | Matrix row | `Entropy | QEMU_CERTIFIED` in `docs/ZEROOS_MASTER/COMPLETION_MATRIX.md` |
 
-Not claimed: physical G560 entropy quality, VM starvation behaviour under
-adversarial load, or any cryptographic randomness guarantee beyond the
-software contract above.
+Not claimed: physical G560 entropy quality, starvation behavior under a
+kernel that is somehow *not* fail-closed, or any cryptographic randomness
+guarantee beyond the software contract above.

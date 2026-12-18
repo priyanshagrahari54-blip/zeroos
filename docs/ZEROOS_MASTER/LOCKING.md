@@ -232,6 +232,7 @@ Every ranked lock identity discovered by `tools/lock_inventory.py`:
 | `process.c` | `process_lock` | spin | `LOCK_RANK_PROCESS` |
 | `process.c` | `processes[].child_waiters` | wait_queue | `UNRANKED` |
 | `ramdisk.c` | `disk->lock` | spin | `LOCK_RANK_RAMDISK` |
+| `random.c` | `fast_lock` | spin | `LOCK_RANK_RANDOM` |
 | `random.c` | `random_lock` | spin | `LOCK_RANK_RANDOM` |
 | `shmem.c` | `shmem_lock` | spin | `LOCK_RANK_IPC` |
 | `storage.c` | `storage_event` | completion | `UNRANKED` |

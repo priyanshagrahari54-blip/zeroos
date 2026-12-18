@@ -62,10 +62,10 @@ static void fake_unlock(void *context, uint64_t state) {
 struct netif *net_nic_interface(void) { return fake_attached ? &fake_interface : 0; }
 int net_nic_attached(void) { return fake_attached; }
 
-/* Host stubs for the kernel entropy module used by ephemeral bind. */
+/* Host stubs for the kernel fast PRNG used by ephemeral bind. */
 static uint32_t fake_random_state = 0x13579bdfU;
-int random_ready(void) { return 1; }
-uint64_t random_u64(void) {
+int fast_random_ready(void) { return 1; }
+uint64_t fast_random_u64(void) {
     /* xorshift32 is enough to vary ephemeral candidates. */
     fake_random_state ^= fake_random_state << 13;
     fake_random_state ^= fake_random_state >> 17;

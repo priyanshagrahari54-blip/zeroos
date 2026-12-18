@@ -156,7 +156,9 @@ int net_socket_bridge_bind(uint32_t owner, uint16_t local_port,
      * bounded probe of the table, sequentially advanced on collision. */
     result = -4;
     for (attempts = 0; attempts < (int)BRIDGE_EPHEMERAL_COUNT; ++attempts) {
-        uint32_t r = random_ready() ? (uint32_t)random_u64() : 0U;
+        /* Ephemeral-port hints come from the kernel fast PRNG (Section O):
+         * kernel jitter must not consume the Ring-3 cryptographic stream. */
+        uint32_t r = fast_random_ready() ? (uint32_t)fast_random_u64() : 0U;
         uint16_t candidate;
 
         if (r == 0) {

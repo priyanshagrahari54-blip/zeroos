@@ -113,6 +113,140 @@ int zeroos_random_generate(struct zeroos_random_state *state,
     return 0;
 }
 
+/* ---- fast non-cryptographic PRNG (SplitMix64, separate state) ---- */
+
+static const uint8_t fast_seed_tag[] = "ZEROOS-FAST-PRNG-v1\n";
+
+int zeroos_fast_prng_seed(struct zeroos_fast_prng *prng,
+                          const uint8_t *seed, uint64_t seed_len) {
+    struct zeroos_sha256_ctx context;
+    uint8_t digest[ZEROOS_SHA256_LEN];
+
+    if (!prng)
+        return -1;
+    memset(prng, 0, sizeof(*prng));
+    if (!seed || seed_len == 0)
+        return -1;
+    zeroos_sha256_init(&context);
+    zeroos_sha256_update(&context, fast_seed_tag, sizeof(fast_seed_tag) - 1U);
+    zeroos_sha256_update(&context, seed, seed_len);
+    zeroos_sha256_final(&context, digest);
+    memcpy(&prng->state[0], digest, sizeof(uint64_t));
+    memcpy(&prng->state[1], digest + sizeof(uint64_t), sizeof(uint64_t));
+    prng->state[0] ^= prng->state[1];
+    if (prng->state[0] == 0)
+        prng->state[0] = 0x9e3779b97f4a7c15ULL;
+    prng->draws = 0;
+    random_wipe(&context, sizeof(context));
+    random_wipe(digest, sizeof(digest));
+    return 0;
+}
+
+uint64_t zeroos_fast_prng_next(struct zeroos_fast_prng *prng) {
+    uint64_t z;
+
+    if (!prng || prng->state[0] == 0)
+        return 0;
+    z = (prng->state[0] += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    prng->draws++;
+    return z ^ (z >> 31);
+}
+
+int zeroos_fast_prng_bytes(struct zeroos_fast_prng *prng, void *out,
+                           uint64_t length) {
+    uint8_t *output = (uint8_t *)out;
+    uint64_t offset = 0;
+
+    if (!prng || (!output && length != 0))
+        return -1;
+    if (prng->state[0] == 0)
+        return -1;
+    while (offset < length) {
+        uint64_t value = zeroos_fast_prng_next(prng);
+        uint64_t chunk = length - offset;
+
+        if (chunk > sizeof(value))
+            chunk = sizeof(value);
+        memcpy(output + offset, &value, chunk);
+        offset += chunk;
+    }
+    return 0;
+}
+
+/* ---- pure boot-entropy sample derivation ---- */
+
+static const uint8_t entropy_seed_tag[] = "ZEROOS-BOOT-ENTROPY-v1\n";
+
+_Static_assert(ZEROOS_RANDOM_ENTROPY_SEED_LEN == ZEROOS_SHA256_LEN,
+               "entropy seed length must equal the SHA-256 digest length");
+
+uint32_t zeroos_entropy_source_mask(const struct zeroos_entropy_samples *s) {
+    uint32_t mask = 0;
+
+    if (!s)
+        return 0;
+    if (s->rdrand_draws > 0)
+        mask |= 1U << 0;
+    if (s->tsc != 0)
+        mask |= 1U << 1;
+    if (s->ticks != 0)
+        mask |= 1U << 2;
+    if (s->wall != 0)
+        mask |= 1U << 3;
+    if (s->stack != 0)
+        mask |= 1U << 4;
+    if (s->cpu_identity != 0)
+        mask |= 1U << 5;
+    return mask;
+}
+
+int zeroos_entropy_build_seed(const struct zeroos_entropy_samples *samples,
+                              uint8_t seed[ZEROOS_RANDOM_ENTROPY_SEED_LEN],
+                              uint32_t *source_mask_out) {
+    struct zeroos_sha256_ctx context;
+    uint32_t mask;
+
+    if (!samples || !seed)
+        return -1;
+    mask = zeroos_entropy_source_mask(samples);
+    if (zeroos_random_source_gate(mask) != 0)
+        return -1;
+    zeroos_sha256_init(&context);
+    zeroos_sha256_update(&context, entropy_seed_tag,
+                         sizeof(entropy_seed_tag) - 1U);
+    zeroos_sha256_update(&context, (const uint8_t *)&samples->tsc,
+                         sizeof(samples->tsc));
+    zeroos_sha256_update(&context, (const uint8_t *)&samples->ticks,
+                         sizeof(samples->ticks));
+    zeroos_sha256_update(&context, (const uint8_t *)&samples->wall,
+                         sizeof(samples->wall));
+    zeroos_sha256_update(&context, (const uint8_t *)&samples->stack,
+                         sizeof(samples->stack));
+    zeroos_sha256_update(&context, (const uint8_t *)&samples->cpu_identity,
+                         sizeof(samples->cpu_identity));
+    zeroos_sha256_update(&context,
+                         (const uint8_t *)&samples->rdrand_draws,
+                         sizeof(samples->rdrand_draws));
+    for (uint32_t i = 0; i < 4U; ++i)
+        zeroos_sha256_update(&context, (const uint8_t *)&samples->rdrand[i],
+                             sizeof(samples->rdrand[i]));
+    zeroos_sha256_final(&context, seed);
+    if (source_mask_out)
+        *source_mask_out = mask;
+    random_wipe(&context, sizeof(context));
+    return 0;
+}
+
+int zeroos_random_source_gate(uint32_t source_mask) {
+    uint32_t bits = 0;
+
+    for (uint32_t i = 0; i < 32U; ++i)
+        bits += (source_mask >> i) & 1U;
+    return bits >= ZEROOS_RANDOM_MIN_SOURCES ? 0 : -1;
+}
+
 int zeroos_random_self_test(void) {
     static const uint8_t seed_a[16] = {
         0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,

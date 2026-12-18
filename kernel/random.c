@@ -14,6 +14,12 @@ static struct spinlock random_lock;
 static volatile int random_initialized;
 static uint32_t random_sources;
 
+/* Kernel fast PRNG state (Section O): seeded from one CSPRNG draw at init,
+ * advanced only by fast_random_u64(), never linked to the CSPRNG state. */
+static struct zeroos_fast_prng kernel_fast;
+static struct spinlock fast_lock;
+static volatile int fast_initialized;
+
 static int rdrand64(uint64_t *value) {
     uint64_t result = 0;
     uint8_t ok = 0;
@@ -34,67 +40,38 @@ static int rdrand64(uint64_t *value) {
     return -1;
 }
 
-/* Record that source `bit` produced a non-zero sample. */
-static void random_note_source(int *mask, uint32_t bit, uint64_t sample) {
-    if (sample == 0)
-        return;
-    *mask |= (int)bit;
-}
-
 static int random_build_seed(uint8_t seed[ZEROOS_SHA256_LEN], uint32_t *sources) {
-    static const uint8_t tag[] = "ZEROOS-BOOT-ENTROPY-v1\n";
-    struct zeroos_sha256_ctx context;
-    uint64_t tsc = cpu_read_tsc();
-    uint64_t ticks = timer_ticks();
-    uint64_t wall = timer_wallclock_unix_seconds();
-    uint64_t stack = (uint64_t)(uintptr_t)&tsc;
-    uint64_t rdrand_values[4];
-    int draws = 0;
-    int source_mask = 0;
+    struct zeroos_entropy_samples samples;
     const struct cpu_info *info = cpu_info();
-    uint64_t cpu_identity;
 
+    memset(&samples, 0, sizeof(samples));
+    samples.tsc = cpu_read_tsc();
+    samples.ticks = timer_ticks();
+    samples.wall = timer_wallclock_unix_seconds();
+    samples.stack = (uint64_t)(uintptr_t)&samples;
     for (uint32_t i = 0; i < 4U; ++i) {
-        rdrand_values[i] = 0;
-        if (rdrand64(&rdrand_values[i]) == 0)
-            ++draws;
+        if (rdrand64(&samples.rdrand[i]) == 0)
+            samples.rdrand_draws++;
     }
-    cpu_identity = ((uint64_t)info->family << 32) |
-                   ((uint64_t)info->model << 16) |
-                   (uint64_t)info->stepping;
-    cpu_identity ^= info->features;
-
-    random_note_source(&source_mask, 1U << 0, (uint64_t)draws);
-    random_note_source(&source_mask, 1U << 1, tsc);
-    random_note_source(&source_mask, 1U << 2, ticks);
-    random_note_source(&source_mask, 1U << 3, wall);
-    random_note_source(&source_mask, 1U << 4, stack);
-    random_note_source(&source_mask, 1U << 5, cpu_identity);
-
-    /* Distinct sources: count set bits. Fewer than two means the platform
-     * gave us nothing worth calling entropy, so fail closed. */
-    {
-        int bits = 0;
-        for (int i = 0; i < 6; ++i)
-            bits += (source_mask >> i) & 1;
-        if (bits < 2)
-            return -1;
+    samples.cpu_identity = ((uint64_t)info->family << 32) |
+                           ((uint64_t)info->model << 16) |
+                           (uint64_t)info->stepping;
+    samples.cpu_identity ^= info->features;
+#ifdef ZEROOS_TEST_ENTROPY_STARVATION
+    /* Certification-only fault injection: model a VM that offered exactly
+     * one usable source (no RDRAND, zero tick/CMOS/stack entropy). The pure
+     * core's gate must still refuse to seed, so random_init() fails closed
+     * and the kernel panics instead of exposing a weak generator. */
+    memset(&samples, 0, sizeof(samples));
+    samples.ticks = 1;
+#endif
+    /* The pure core makes the fail-closed decision (>= 2 distinct sources)
+     * and the SHA-256 seed derivation; this wrapper only gathers samples. */
+    if (zeroos_entropy_build_seed(&samples, seed, sources) != 0) {
+        memset(&samples, 0, sizeof(samples));
+        return -1;
     }
-
-    zeroos_sha256_init(&context);
-    zeroos_sha256_update(&context, tag, sizeof(tag) - 1U);
-    zeroos_sha256_update(&context, (const uint8_t *)&tsc, sizeof(tsc));
-    zeroos_sha256_update(&context, (const uint8_t *)&ticks, sizeof(ticks));
-    zeroos_sha256_update(&context, (const uint8_t *)&wall, sizeof(wall));
-    zeroos_sha256_update(&context, (const uint8_t *)&stack, sizeof(stack));
-    zeroos_sha256_update(&context, (const uint8_t *)&cpu_identity,
-                         sizeof(cpu_identity));
-    for (uint32_t i = 0; i < 4U; ++i)
-        zeroos_sha256_update(&context, (const uint8_t *)&rdrand_values[i],
-                             sizeof(rdrand_values[i]));
-    zeroos_sha256_final(&context, seed);
-
-    *sources = (uint32_t)source_mask;
+    memset(&samples, 0, sizeof(samples));
     return 0;
 }
 
@@ -106,6 +83,9 @@ int random_init(void) {
     memset(&kernel_random, 0, sizeof(kernel_random));
     random_initialized = 0;
     random_sources = 0;
+    spinlock_init_rank(&fast_lock,LOCK_RANK_RANDOM);
+    memset(&kernel_fast,0,sizeof(kernel_fast));
+    fast_initialized = 0;
     if (random_build_seed(seed, &sources) != 0) {
         memset(seed, 0, sizeof(seed));
         return -1;
@@ -117,6 +97,17 @@ int random_init(void) {
     memset(seed, 0, sizeof(seed));
     random_sources = sources;
     random_initialized = 1;
+    /* Seed the non-cryptographic fast layer from one 32-byte CSPRNG draw.
+     * After this point kernel jitter uses the fast generator and never
+     * advances or reveals the cryptographic stream. */
+    {
+        uint8_t fast_seed[ZEROOS_SHA256_LEN];
+        if (random_fill(fast_seed, sizeof(fast_seed)) == 0 &&
+            zeroos_fast_prng_seed(&kernel_fast, fast_seed,
+                                  sizeof(fast_seed)) == 0)
+            fast_initialized = 1;
+        memset(fast_seed, 0, sizeof(fast_seed));
+    }
     return 0;
 }
 
@@ -182,4 +173,20 @@ int random_self_test(void) {
     if (memcmp(before, after, sizeof(before)) == 0)
         return -1;
     return 0;
+}
+
+int fast_random_ready(void) {
+    return fast_initialized;
+}
+
+uint64_t fast_random_u64(void) {
+    uint64_t flags;
+    uint64_t value;
+
+    if (!fast_initialized)
+        return 0;
+    flags = spin_lock_irqsave(&fast_lock);
+    value = zeroos_fast_prng_next(&kernel_fast);
+    spin_unlock_irqrestore(&fast_lock, flags);
+    return value;
 }

@@ -1771,6 +1771,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     /* Kernel entropy core: mix RDRAND/TSC/tick/CMOS entropy and prove the
      * CSPRNG state machine. Fatal when no entropy exists, because a boot
      * that cannot produce randomness must not expose ZEROOS_SYS_RANDOM. */
+#ifdef ZEROOS_TEST_ENTROPY_STARVATION
+    serial_write_public("ZEROOS: injected entropy starvation for fail-closed validation.\n");
+#endif
     if (random_init()!=0)
         kernel_panic("kernel entropy source unavailable");
     if (random_self_test()!=0 || zeroos_random_self_test()!=0)
