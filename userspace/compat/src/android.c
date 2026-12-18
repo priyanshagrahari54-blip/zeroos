@@ -28,8 +28,111 @@ static int za_eq(const char *a, const char *b) {
     return (!a && !b) || (a && b && a[i] == 0 && b[i] == 0);
 }
 
+/* Android application IDs are dot-separated ASCII identifiers. Bounding
+ * the NUL scan is important because package_name is also used as a path
+ * component later, not just as a display label. */
+static int za_valid_package_name(const char *name, uint32_t cap) {
+    uint32_t i = 0;
+    uint32_t dots = 0;
+    uint8_t segment_start = 1;
+
+    if (!name || cap < 3)
+        return 0;
+    for (; i < cap && name[i]; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        int alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        int digit = c >= '0' && c <= '9';
+
+        if (c == '.') {
+            if (segment_start)
+                return 0;
+            segment_start = 1;
+            ++dots;
+        } else if (segment_start) {
+            if (!alpha)
+                return 0;
+            segment_start = 0;
+        } else if (!alpha && !digit && c != '_') {
+            return 0;
+        }
+    }
+    return i < cap && i > 0 && dots > 0 && !segment_start;
+}
+
+static int za_bounded_len(const char *text, uint32_t cap, uint32_t *length) {
+    uint32_t i;
+    if (!text || !length)
+        return 0;
+    for (i = 0; i < cap && text[i]; ++i)
+        ;
+    if (i == cap)
+        return 0;
+    *length = i;
+    return 1;
+}
+
+static int za_path_prefix_component(const char *path, const char *prefix) {
+    uint32_t i = 0;
+    if (!path || !prefix)
+        return 0;
+    while (prefix[i]) {
+        if (path[i] != prefix[i])
+            return 0;
+        ++i;
+    }
+    return path[i] == 0 || path[i] == '/';
+}
+
+static int za_starts_with(const char *text, const char *prefix) {
+    uint32_t i = 0;
+    if (!text || !prefix)
+        return 0;
+    while (prefix[i]) {
+        if (text[i] != prefix[i])
+            return 0;
+        ++i;
+    }
+    return 1;
+}
+
+static int za_guest_path_safe(const char *path, uint32_t cap,
+                              uint32_t *length) {
+    uint32_t len, i;
+    if (!za_bounded_len(path, cap, &len) || len == 0 || path[0] != '/')
+        return 0;
+    for (i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)path[i];
+        if (c < 0x20 || c == '\\')
+            return 0;
+        if (c == '.' && (i == 0 || path[i - 1] == '/') &&
+            i + 1 < len && path[i + 1] == '.' &&
+            (i + 2 == len || path[i + 2] == '/'))
+            return 0;
+    }
+    *length = len;
+    return 1;
+}
+
+/* Append only when the entire component fits. Never subtract an untrusted
+ * source length from capacity: that was the unsigned-underflow path behind
+ * the historical za_copy destination overflow. */
+static int za_append(char *dst, uint32_t cap, uint32_t *used,
+                     const char *src) {
+    uint32_t i;
+    if (!dst || !used || !src || cap == 0 || *used >= cap)
+        return 0;
+    for (i = 0; src[i]; ++i) {
+        if (*used >= cap - 1)
+            return 0;
+        dst[*used] = src[i];
+        ++(*used);
+    }
+    dst[*used] = 0;
+    return 1;
+}
+
 static struct zandroid_app *find_app(struct zandroid_runtime *rt, const char *package_name) {
-    if (!rt || !package_name || !package_name[0])
+    if (!rt || !za_valid_package_name(package_name, ZANDROID_PKG_NAME_MAX))
         return 0;
     for (uint32_t i = 0; i < ZANDROID_MAX_APPS; ++i) {
         if (rt->apps[i].used && za_eq(rt->apps[i].apk.package_name, package_name))
@@ -97,7 +200,8 @@ int zandroid_runtime_stop(struct zandroid_runtime *rt) {
 }
 
 int zandroid_install_apk(struct zandroid_runtime *rt, const struct zandroid_apk_info *apk) {
-    if (!rt || !apk || !apk->package_name[0])
+    if (!rt || !apk ||
+        !za_valid_package_name(apk->package_name, sizeof(apk->package_name)))
         return ZANDROID_BADARG;
     if (apk->target_sdk < 21 || apk->target_sdk > 36)
         return ZANDROID_UNSUPPORTED;
@@ -271,49 +375,73 @@ int zandroid_check_permission(const struct zandroid_runtime *rt, const char *pac
 
 int zandroid_translate_path(struct zandroid_runtime *rt, const char *package_name,
                             const char *guest_path, char *out_path, uint32_t out_cap) {
-    if (!rt || !package_name || !guest_path || !out_path || out_cap < 32)
+    struct zandroid_app *app;
+    uint32_t guest_len, root_len, used = 0;
+    const char *suffix;
+
+    if (!rt || !package_name || !guest_path || !out_path || out_cap == 0)
         return ZANDROID_BADARG;
-    struct zandroid_app *app = find_app(rt, package_name);
+    out_path[0] = 0;
+
+    if (!za_valid_package_name(package_name, ZANDROID_PKG_NAME_MAX)) {
+        rt->stats.path_traversals_blocked++;
+        return ZANDROID_BADARG;
+    }
+    app = find_app(rt, package_name);
     if (!app)
         return ZANDROID_NOTFOUND;
+    if (!za_guest_path_safe(guest_path, ZANDROID_PATH_MAX, &guest_len)) {
+        rt->stats.path_traversals_blocked++;
+        return ZANDROID_UNSUPPORTED;
+    }
+    if (!za_bounded_len(rt->storage_root, sizeof(rt->storage_root), &root_len) ||
+        root_len == 0 || rt->storage_root[0] != '/')
+        return ZANDROID_BADSTATE;
 
-    /* Prevent path traversal / escape attempts */
-    for (uint32_t i = 0; guest_path[i]; ++i) {
-        if (guest_path[i] == '.' && guest_path[i + 1] == '.') {
-            rt->stats.path_traversals_blocked++;
-            return ZANDROID_UNSUPPORTED;
+    /* Translate /sdcard[/...] -> <root>/shared[/...]. */
+    if (za_path_prefix_component(guest_path, "/sdcard")) {
+        suffix = guest_path + 7;
+        if (!za_append(out_path, out_cap, &used, rt->storage_root) ||
+            !za_append(out_path, out_cap, &used, "/shared") ||
+            !za_append(out_path, out_cap, &used, suffix)) {
+            out_path[0] = 0;
+            return ZANDROID_NOSPACE;
         }
-    }
-
-    /* Translate /sdcard/ -> <storage_root>/shared/
-     * Translate /data/data/<package_name>/ -> <storage_root>/data/<package_name>/ */
-    uint32_t rlen = za_len(rt->storage_root);
-    if (guest_path[0] == '/' && guest_path[1] == 's' && guest_path[2] == 'd' &&
-        guest_path[3] == 'c' && guest_path[4] == 'a' && guest_path[5] == 'r' &&
-        guest_path[6] == 'd') {
-        const char *sub = guest_path + 7;
-        za_copy(out_path, rt->storage_root, out_cap);
-        za_copy(out_path + rlen, "/shared", out_cap - rlen);
-        uint32_t cur = za_len(out_path);
-        za_copy(out_path + cur, sub, out_cap - cur);
         return ZANDROID_OK;
     }
 
-    if (guest_path[0] == '/' && guest_path[1] == 'd' && guest_path[2] == 'a' &&
-        guest_path[3] == 't' && guest_path[4] == 'a') {
-        za_copy(out_path, rt->storage_root, out_cap);
-        za_copy(out_path + rlen, "/data/", out_cap - rlen);
-        uint32_t cur = za_len(out_path);
-        za_copy(out_path + cur, package_name, out_cap - cur);
-        cur = za_len(out_path);
-        const char *sub = guest_path + 5;
-        /* skip optional /data/<pkg> prefix if given */
-        if (sub[0] == '/' && sub[1] == 'd' && sub[2] == 'a' && sub[3] == 't' && sub[4] == 'a' && sub[5] == '/')
-            sub += 6;
-        za_copy(out_path + cur, sub, out_cap - cur);
+    /* Translate /data[/...] -> <root>/data/<package>[/...].
+     * The Android canonical /data/data/<package>/ form is accepted only
+     * when its package component matches the calling app. */
+    if (za_path_prefix_component(guest_path, "/data")) {
+        suffix = guest_path + 5;
+        if (za_starts_with(guest_path, "/data/data/")) {
+            const char *component = guest_path + 11;
+            uint32_t component_len = 0;
+            uint32_t app_len = za_len(app->apk.package_name);
+            while (component[component_len] &&
+                   component[component_len] != '/')
+                ++component_len;
+            if (component_len != app_len)
+                goto blocked;
+            for (uint32_t i = 0; i < app_len; ++i) {
+                if (component[i] != app->apk.package_name[i])
+                    goto blocked;
+            }
+            suffix = component[component_len] ?
+                     component + component_len : "";
+        }
+        if (!za_append(out_path, out_cap, &used, rt->storage_root) ||
+            !za_append(out_path, out_cap, &used, "/data/") ||
+            !za_append(out_path, out_cap, &used, app->apk.package_name) ||
+            !za_append(out_path, out_cap, &used, suffix)) {
+            out_path[0] = 0;
+            return ZANDROID_NOSPACE;
+        }
         return ZANDROID_OK;
     }
 
+blocked:
     rt->stats.path_traversals_blocked++;
     return ZANDROID_UNSUPPORTED;
 }

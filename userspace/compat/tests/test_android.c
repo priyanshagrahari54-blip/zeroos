@@ -142,6 +142,20 @@ static void test_path_translation_and_sandboxing(void) {
     };
     CHECK(zandroid_install_apk(&rt, &apk) == ZANDROID_OK);
 
+    /* Package IDs are untrusted path components and must be identifiers. */
+    {
+        struct zandroid_apk_info bad = {
+            .package_name = "../../etc",
+            .target_sdk = 34
+        };
+        CHECK(zandroid_install_apk(&rt, &bad) == ZANDROID_BADARG);
+        CHECK(zandroid_translate_path(&rt, "../../etc", "/sdcard/passwd",
+                                      path, sizeof(path)) == ZANDROID_BADARG);
+        CHECK(zandroid_translate_path(&rt, "org.zeroos.notes",
+                                      "/data/data/com.attacker/secret",
+                                      path, sizeof(path)) == ZANDROID_UNSUPPORTED);
+    }
+
     /* Shared storage translation */
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/sdcard/docs/note.txt", path, sizeof(path)) == ZANDROID_OK);
     CHECK(strcmp(path, "/data/android/shared/docs/note.txt") == 0);
@@ -156,7 +170,29 @@ static void test_path_translation_and_sandboxing(void) {
 
     /* Access outside allowed root rejected */
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/etc/shadow", path, sizeof(path)) == ZANDROID_UNSUPPORTED);
-    CHECK(rt.stats.path_traversals_blocked == 2);
+    CHECK(rt.stats.path_traversals_blocked == 4);
+
+    /* A short output buffer must fail cleanly even when the trusted storage
+     * root is longer than that output capacity (no unsigned subtraction). */
+    {
+        struct zandroid_runtime long_root_rt;
+        char short_path[32];
+        zandroid_init(&long_root_rt,
+                      "/data/android/very/long/nested/storage/root/location");
+        CHECK(zandroid_install_apk(&long_root_rt, &apk) == ZANDROID_OK);
+        CHECK(zandroid_translate_path(&long_root_rt, "org.zeroos.notes",
+                                      "/sdcard/file.txt", short_path,
+                                      sizeof(short_path)) == ZANDROID_NOSPACE);
+        CHECK(short_path[0] == 0);
+    }
+
+    /* Fixed-size package field without a terminator is rejected safely. */
+    {
+        struct zandroid_apk_info unterminated = { .target_sdk = 34 };
+        memset(unterminated.package_name, 'A',
+               sizeof(unterminated.package_name));
+        CHECK(zandroid_install_apk(&rt, &unterminated) == ZANDROID_BADARG);
+    }
 }
 
 static void test_bridges_and_fault_isolation(void) {
