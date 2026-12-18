@@ -108,6 +108,9 @@ jobs:
       - name: Verify GPT partition unique GUID integrity
         run: python3 tools/test_gpt_unique_guid.py
 
+      - name: Verify shared-memory revoke two-phase preflight
+        run: python3 tools/test_shmem_revoke_order.py
+
       - name: Verify ZJFS ordered-data writeback failure handling
         run: python3 tools/test_zjfs_ordered_writeback.py
 
