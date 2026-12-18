@@ -634,6 +634,8 @@ void task_handoff_complete(void) {
      * two pointers must be different for a real handoff. */
     handoff_tasks[cpu]=0;
     spin_unlock_irqrestore(&task_lock,flags);
+    if (current_task)
+        spinlock_bind_tracker(&current_task->lock_tracker);
 }
 
 void task_trampoline_body(void) {
@@ -756,6 +758,9 @@ static void reap_zombies_locked(void) {
         task->reserved_scheduler=0;
         task->cpu_affinity=ZEROOS_TASK_AFFINITY_ANY;
         task->runnable_age=0;
+        lock_tracker_init(&task->lock_tracker);
+        task->lock_wait_since=0;
+        task->lock_wait_addr=0;
         task->runqueue_cpu=0;
         task->run_next=0;
         task->interrupt_frame=0;
@@ -1141,6 +1146,9 @@ static void dispatch_locked(struct task *previous, struct task *target,
     handoff_tasks[cpu]=previous;
     task_validate_table_at(where,previous);
     spin_unlock(&task_lock);
+    /* Bind the destination's lock tracker only after task_lock is released:
+     * the unlock above belongs to the outgoing context's tracker. */
+    spinlock_bind_tracker(&target->lock_tracker);
 
     context_switch_ex(&previous->saved_stack,
                       &target->saved_stack,
@@ -1193,12 +1201,15 @@ int task_system_init(void) {
         tasks[i].sleep_next=0;
         tasks[i].wake_tick=0;
         tasks[i].sleep_armed=0;
+        lock_tracker_init(&tasks[i].lock_tracker);
+        tasks[i].lock_wait_since=0;
+        tasks[i].lock_wait_addr=0;
     }
     for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu) {
         runqueues[cpu].head=0;
         runqueues[cpu].tail=0;
         runqueues[cpu].length=0;
-        spinlock_init(&runqueues[cpu].lock);
+        spinlock_init_rank(&runqueues[cpu].lock,LOCK_RANK_RUNQUEUE);
         current_tasks[cpu]=0;
         handoff_tasks[cpu]=0;
         cpu_scheduler_started[cpu]=0;
@@ -1210,6 +1221,7 @@ int task_system_init(void) {
             cpu_local_for_id(cpu)->scheduler_epoch=0;
         }
         ap_idle_tasks[cpu]=(struct task){0};
+        lock_tracker_init(&ap_idle_tasks[cpu].lock_tracker);
     }
 
     tasks[0].id=0;
@@ -1249,7 +1261,7 @@ int task_system_init(void) {
         *(uint64_t *)(uint64_t)stack=ZEROOS_TASK_STACK_GUARD;
     }
 
-    spinlock_init(&task_lock);
+    spinlock_init_rank(&task_lock,LOCK_RANK_TASK);
     current_tasks[0]=&tasks[0];
     cpu_scheduler_started[0]=1;
     if (cpu_local_for_id(0)) {
@@ -1320,6 +1332,9 @@ static int task_create_owned_internal(task_entry_t entry, void *argument,
     task->sleep_next=0;
     task->wake_tick=0;
     task->sleep_armed=0;
+    lock_tracker_init(&task->lock_tracker);
+    task->lock_wait_since=0;
+    task->lock_wait_addr=0;
     task_prepare_stack(task);
 
     if (publish) {
@@ -1498,7 +1513,6 @@ int task_prepare_block(void) {
     if (!task || task==&tasks[0] || task_is_idle(task) ||
         task->state!=TASK_RUNNING || task->preempt_count!=0)
         return -1;
-
     flags=spin_lock_irqsave(&task_lock);
     task->scheduler_transition=1;
     task->state=TASK_BLOCKED;
@@ -1516,6 +1530,10 @@ static int task_block_locked(uint64_t flags) {
         task_irq_restore(flags);
         return -1;
     }
+    /* Section D policy: a task must hold no spinlock when it blocks. This is
+     * the actual block point; callers have already dropped the condition and
+     * wait-queue spinlocks. */
+    (void)spinlock_blocking_permitted("block while holding a spinlock");
 
     spin_lock(&task_lock);
 
@@ -1601,6 +1619,7 @@ int task_sleep_until(uint64_t deadline) {
     if (!task || task==&tasks[0] || task_is_idle(task) ||
         task->state!=TASK_RUNNING || task->preempt_count!=0)
         return -1;
+    (void)spinlock_blocking_permitted("sleep while holding a spinlock");
 
     /*
      * Timer deadlines use signed half-range ordering. A deadline more than
@@ -1813,6 +1832,8 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
     handoff_tasks[cpu]=previous;
     task_validate_table_at("ZEROOS PANIC: IRQ dispatch invariant failed.\n",previous);
     spin_unlock(&task_lock);
+    /* task_lock was released with the outgoing context's tracker active. */
+    spinlock_bind_tracker(&target->lock_tracker);
 
     if (target_frame)
         return (uint64_t)target_frame | ZEROOS_IRQ_RESUME_HANDOFF;
@@ -1869,6 +1890,26 @@ void task_scheduler_tick(void) {
 
     if (task==&tasks[0])
         return;
+
+    /*
+     * Deadlock watchdog (diagnostic builds): a task that has held a
+     * spinlock across more than ZEROOS_LOCK_HOLD_TICK_LIMIT scheduler
+     * ticks has either blocked while holding it (a policy violation) or
+     * is stalled behind another lock. Report the outermost held lock's
+     * rank once per episode rather than hanging silently.
+     */
+    if (spinlock_diagnostics_active() &&
+        task->lock_tracker.depth != 0 &&
+        task->lock_tracker.spin_held != 0) {
+        ++task->lock_wait_since;
+        if (task->lock_wait_since == ZEROOS_LOCK_HOLD_TICK_LIMIT) {
+            spinlock_order_report("task held a spinlock across ticks",
+                                  task->lock_tracker.rank[0],
+                                  task->lock_tracker.depth);
+        }
+    } else {
+        task->lock_wait_since=0;
+    }
 
     if (task!=&tasks[ZEROOS_IDLE_SLOT]) {
         ++task->runtime_ticks;

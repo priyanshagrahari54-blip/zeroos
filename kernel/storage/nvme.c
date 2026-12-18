@@ -20,6 +20,7 @@
  * Shutdown: CC.SHN=normal, wait SHST=complete (bounded by CAP.TO).
  */
 #include "nvme.h"
+#include "../lock_core.h"
 #include "../interrupts.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -170,7 +171,7 @@ static int nvme_queue_alloc(struct nvme_queue *q, struct nvme_controller *c,
     q->id=id;
     q->depth=depth;
     q->vector=-1;
-    spinlock_init(&q->lock);
+    spinlock_init_rank(&q->lock,LOCK_RANK_BLOCK_CHANNEL);
     q->sq=(struct nvme_sqe *)page_alloc_zero();
     q->cq=(struct nvme_cqe *)page_alloc_zero();
     if (!q->sq || !q->cq)
@@ -564,7 +565,7 @@ static int nvme_controller_init(struct pci_device *pci) {
     c->pci=pci;
     c->index=nvme_count;
     c->msi_vector=-1;
-    kmutex_init(&c->reset_lock,"nvme-reset");
+    kmutex_init_rank(&c->reset_lock,"nvme-reset",LOCK_RANK_DRIVER_RECOVERY);
     pci_enable_device(pci,0);
     uint64_t bar=pci_map_bar(pci,0,0);
     if (!bar) {

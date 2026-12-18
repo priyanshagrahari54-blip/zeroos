@@ -215,7 +215,7 @@ static void process_reset_locked(struct process *process) {
 }
 
 int process_system_init(void) {
-    spinlock_init(&process_lock);
+    spinlock_init_rank(&process_lock,LOCK_RANK_PROCESS);
     for (uint32_t i=0;i<ZEROOS_MAX_PROCESSES;++i) {
         processes[i].pid=0;
         processes[i].generation=0;

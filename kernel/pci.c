@@ -222,7 +222,7 @@ static void pci_probe_function(uint8_t bus, uint8_t slot, uint8_t function) {
 int pci_init(void) {
     if (pci_ready)
         return 0;
-    spinlock_init(&pci_lock);
+    spinlock_init_rank(&pci_lock,LOCK_RANK_DEVICE);
     for (uint32_t bus=0; bus<256U; ++bus) {
         for (uint8_t slot=0; slot<32U; ++slot) {
             uint32_t id=pci_raw_read((uint8_t)bus,slot,0,0x00);

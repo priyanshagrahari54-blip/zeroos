@@ -210,7 +210,7 @@ static void reserve_range(uint64_t start, uint64_t end) {
 void memory_init(uint64_t multiboot_info) {
     uint8_t end_tag_found=0;
 
-    spinlock_init(&memory_lock);
+    spinlock_init_rank(&memory_lock,LOCK_RANK_MEMORY);
     memory_debug('a');
 
     for (uint64_t i=0; i<ZEROOS_BITMAP_WORDS; ++i) {

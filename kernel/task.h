@@ -1,6 +1,7 @@
 #ifndef ZEROOS_TASK_H
 #define ZEROOS_TASK_H
 #include "types.h"
+#include "lock_core.h"
 
 #define ZEROOS_MAX_TASKS 48
 /* Four contiguous pages: storage call chains (VFS -> journal -> cache ->
@@ -104,6 +105,19 @@ struct task {
     struct task *sleep_next;
     uint64_t wake_tick;
     uint8_t sleep_armed;
+
+    /*
+     * Per-task lock-order tracker (lock_core.h). The lock stack is a property
+     * of the executing context, not of a CPU: when a task is preempted its
+     * held-lock stack travels with it and the next task's stack becomes the
+     * active one (task_handoff_complete). The boot bootstrap context and each
+     * AP idle context carry their own tracker too. Diagnostic builds report a
+     * violation on the console; release builds never dereference it beyond
+     * the two stores on acquire/release.
+     */
+    struct lock_tracker lock_tracker;
+    uint64_t lock_wait_since;       /* ticks this task has held a spinlock */
+    const void *lock_wait_addr;     /* address of the lock being waited on, or 0 */
 };
 
 int task_system_init(void);

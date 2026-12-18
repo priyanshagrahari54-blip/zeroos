@@ -61,7 +61,7 @@ static int mapped_test(const uint8_t *bitmap, uint64_t index) {
 }
 
 int elf_system_init(void) {
-    spinlock_init(&elf_workspace.lock);
+    spinlock_init_rank(&elf_workspace.lock,LOCK_RANK_ELF_WORKSPACE);
     elf_workspace.initialized=1;
     for (uint32_t i=0; i<sizeof(elf_workspace.mapped); ++i)
         elf_workspace.mapped[i]=0;

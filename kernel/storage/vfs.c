@@ -66,10 +66,10 @@ uint64_t vfs_now_ns(void) {
 int vfs_init(void) {
     if (vfs_ready)
         return 0;
-    spinlock_init(&vfs_lock);
+    spinlock_init_rank(&vfs_lock,LOCK_RANK_STORAGE_VFS_REF);
     wait_queue_init(&vfs_waitq);
-    kmutex_init(&vfs_ns_lock,"vfs-namespace");
-    kmutex_init(&vfs_mount_lock,"vfs-mount");
+    kmutex_init_rank(&vfs_ns_lock,"vfs-namespace",LOCK_RANK_STORAGE_NAMESPACE);
+    kmutex_init_rank(&vfs_mount_lock,"vfs-mount",LOCK_RANK_STORAGE_MOUNT);
     uint64_t wall=timer_wallclock_unix_seconds();
     uint64_t mono=timer_monotonic_ns();
     boot_epoch_ns=wall ? wall*1000000000ULL-(mono<wall*1000000000ULL ? mono : 0) : 0;
@@ -233,7 +233,7 @@ static int vfs_iget(struct vfs_superblock *sb, uint64_t ino, struct vfs_inode **
         ++metrics.inodes_cached;
         spin_unlock_irqrestore(&vfs_lock,flags);
         vfs_count(&metrics.inode_cache_misses);
-        kmutex_init(&slot->lock,"inode");
+        kmutex_init_rank(&slot->lock,"inode",LOCK_RANK_STORAGE_INODE);
         pc_mapping_init(&slot->mapping,sb->device,slot);
         int rc=sb->ops->read_inode(sb,ino,slot);
         flags=spin_lock_irqsave(&vfs_lock);
@@ -540,7 +540,7 @@ static struct vfs_file *file_alloc(void) {
             files[i].refcount=1;
             ++metrics.files_open;
             spin_unlock_irqrestore(&vfs_lock,flags);
-            kmutex_init(&files[i].pos_lock,"file-pos");
+            kmutex_init_rank(&files[i].pos_lock,"file-pos",LOCK_RANK_STORAGE_FILE);
             return &files[i];
         }
     spin_unlock_irqrestore(&vfs_lock,flags);

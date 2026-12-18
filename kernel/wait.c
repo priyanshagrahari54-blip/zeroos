@@ -26,7 +26,7 @@ static struct task *wait_queue_pop_locked(struct wait_queue *queue) {
 
 void wait_queue_init(struct wait_queue *queue) {
     if (!queue) return;
-    spinlock_init(&queue->lock);
+    spinlock_init_rank(&queue->lock,LOCK_RANK_WAIT_QUEUE);
     queue->head=0;
     queue->tail=0;
 }

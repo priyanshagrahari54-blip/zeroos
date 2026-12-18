@@ -94,7 +94,7 @@ int net_socket_bridge_init(void) {
     if (bridge_initialized)
         return 0;
 #ifndef ZEROOS_HOST_TEST
-    spinlock_init(&bridge_lock);
+    spinlock_init_rank(&bridge_lock,LOCK_RANK_DEVICE);
 #endif
     net_udp_socket_table_init(&socket_table);
     net_stack_init(&network_stack, net_udp_socket_dispatch, &socket_table);

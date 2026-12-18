@@ -23,6 +23,7 @@ result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
 | Boot | QEMU_CERTIFIED | source: 3/3; linked: kernel_main; boot gate asserts 1 milestone(s) |
 | Kernel | QEMU_CERTIFIED | source: 4/4; linked: kernel_main; host-tested by resource-core-test; boot gate asserts 2 milestone(s) |
 | Memory | QEMU_CERTIFIED | source: 3/3; linked: vmm_; reached from the boot path: vmm_; boot gate asserts 2 milestone(s) |
+| Lock policy | QEMU_CERTIFIED | source: 5/5; linked: spinlock_bind_tracker, spinlock_metrics, spinlock_rank_policy_self_test, spinlock_set_diagnostics; reached from the boot path: spinlock_rank_policy_self_test, spinlock_set_diagnostics; host-tested by lock-core-test; boot gate asserts 2 milestone(s) |
 | Scheduler | QEMU_CERTIFIED | source: 2/2; linked: scheduler_; linked into the image but NOT called from the boot path; host-tested by resource-core-test; boot gate asserts 2 milestone(s) |
 | IPC | QEMU_CERTIFIED | source: 3/3; linked: ipc_; reached from the boot path: ipc_; boot gate asserts 1 milestone(s) |
 | Process | QEMU_CERTIFIED | source: 4/4; linked: process_, thread_; reached from the boot path: process_, thread_; boot gate asserts 1 milestone(s) |

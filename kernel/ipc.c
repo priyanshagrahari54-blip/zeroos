@@ -189,7 +189,7 @@ static int capability_alloc_locked(struct process *owner,
 }
 
 int ipc_system_init(void) {
-    spinlock_init(&ipc_lock);
+    spinlock_init_rank(&ipc_lock,LOCK_RANK_IPC);
     next_sequence=0;
     for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i) {
         endpoints[i].generation=0;

@@ -141,7 +141,7 @@ static int object_page_count_for_size(uint64_t size, uint32_t *count_out) {
 }
 
 int shmem_system_init(void) {
-    spinlock_init(&shmem_lock);
+    spinlock_init_rank(&shmem_lock,LOCK_RANK_IPC);
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i) {
         objects[i].generation=0;
         objects[i].used=0;

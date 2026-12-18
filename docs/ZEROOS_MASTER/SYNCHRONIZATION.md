@@ -10,8 +10,9 @@ interrupts, acquires the lock, and restores the previous interrupt state on
 unlock.
 
 This is intended for tiny critical sections that may be touched by both kernel
-code and interrupt handlers. Sleeping locks are deliberately absent because
-sleeping requires task/blocking state.
+code and interrupt handlers. Sleeping locks (`struct kmutex`, built on a
+`wait_queue`) live in `kernel/ksync.h`; see `LOCKING.md` for the full lock
+classes, rank table and context rules.
 
 ## Atomic counters and lock diagnostics
 
@@ -28,6 +29,12 @@ non-sleeping primitive; callers that may block must use a wait queue around a
 higher-level condition instead of spinning indefinitely.
 
 ## Lock order
+
+The complete lock inventory, the single numeric rank table (`kernel/lock_core.h`),
+the generated nesting graph, the IRQ-safe/NMI-safe/sleepable context rules, the
+atomic memory-ordering contract, the contention metrics and the deadlock
+watchdog are in [`LOCKING.md`](LOCKING.md); `tools/lock_inventory.py` audits
+every acquisition against it (`python3 tools/lock_inventory.py`).
 
 Kernel spinlocks are acquired irqsave and follow one documented order that is
 never inverted:
@@ -58,11 +65,13 @@ context switch.
 
 ## Design boundary
 
-Mutexes, semaphores and wait queues are not faked here. They will be introduced
-with task blocking/wakeup so a waiter can actually sleep instead of polling.
-
-Linux similarly distinguishes spinning from sleeping locks and connects wait
-queues to task sleep/wakeup. citeturn0search1turn0search0turn0search2
+Sleeping synchronization is real: `struct kmutex` (non-recursive,
+owner-tracked, FIFO wait queue) blocks through the wait-queue
+prepare/commit protocol and may be held across a block, which is why the
+rank table and tracker treat it as a separate class from a spinlock. Wait
+queues never spin: a waiter is parked by `task_block_irqsave()` and resumed by
+`task_wake()`. See `LOCKING.md` section 4 for the sleepable-vs-atomic rules
+and section 9 for the deadlock watchdog.
 
 ## Cost
 

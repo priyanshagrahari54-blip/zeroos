@@ -305,7 +305,7 @@ static void fb_splash(void) {
     for (y = 0; y < 27U && y < display_state.height; ++y)
         for (x = 0; x < display_state.width; ++x)
             fb_splash_pixel(x, y, 0xFF101418U);
-    spinlock_init(&console_lock);
+    spinlock_init_rank(&console_lock,LOCK_RANK_LEAF);
     console_x = CONSOLE_LEFT;
     console_y = CONSOLE_TOP;
     console_ready = (display_state.height > CONSOLE_TOP + 16U) ? 1U : 0U;
@@ -325,7 +325,7 @@ int fb_init(uint64_t multiboot_info) {
 
     display_state.flags=0;
     fb_kernel_virtual=0;
-    spinlock_init(&present_lock);
+    spinlock_init_rank(&present_lock,LOCK_RANK_LEAF);
 
     if (!multiboot_info) {
         degrade("no boot info");

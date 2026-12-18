@@ -5,6 +5,7 @@
  * cores into working network connectivity.
  */
 #include "net_nic.h"
+#include "lock_core.h"
 
 #include "dhcp_core.h"
 #include "kstring.h"
@@ -649,6 +650,10 @@ static int rtl8139_attach(struct pci_device *pci) {
 
 int net_nic_probe_all(void) {
     uint32_t i;
+
+    /* Zero-initialised in .bss; assign its policy rank before first use.
+     * (tools/lock_inventory.py reads this assignment.) */
+    net_lock.rank = LOCK_RANK_DEVICE;
 
     if (rtl_device.present)
         return 1;

@@ -17,6 +17,7 @@
  * documented); msync additionally performs fsync(data).
  */
 #include "fsyscall.h"
+#include "../lock_core.h"
 #include "pagecache.h"
 #include "vfs.h"
 #include "zjfs.h"
@@ -60,6 +61,14 @@ struct fs_region {
 
 static struct fs_region regions[FS_MMAP_TOTAL];
 static struct spinlock region_lock;     /* zero-initialised = unlocked */
+
+/* fsyscall.c has no init entry point (the VFS boot path owns the subsystem),
+ * so the policy rank of its zero-initialised spinlock is established by this
+ * one-shot helper called from the first syscall dispatch. The assignment is
+ * idempotent and the audit tool reads it as the lock's rank. */
+static void fsys_region_lock_rank(void) {
+    region_lock.rank = LOCK_RANK_STORAGE_NAMESPACE;
+}
 
 static struct vfs_cred fs_cred(const struct process *process) {
     struct vfs_cred cred={process->uid,process->gid};
@@ -324,6 +333,7 @@ void storage_process_exit(uint64_t pid, uint32_t generation) {
 }
 
 void fsyscall_deferred_work(void) {
+    fsys_region_lock_rank();
     for (uint32_t i=0; i<FS_MMAP_TOTAL; ++i) {
         uint64_t flags=spin_lock_irqsave(&region_lock);
         int dead=regions[i].state==REGION_DEAD;
@@ -342,6 +352,7 @@ void fsyscall_deferred_work(void) {
 /* ------------------------------------------------------------ dispatch */
 
 void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
+    fsys_region_lock_rank();
     char path[ZEROOS_PATH_MAX];
     char path2[ZEROOS_PATH_MAX];
     struct vfs_cred cred=fs_cred(process);

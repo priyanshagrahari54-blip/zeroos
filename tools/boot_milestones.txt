@@ -39,6 +39,7 @@ ZEROOS: remote TLB shootdown self-test passed.
 ZEROOS: AP local LAPIC clock-event contract verified.
 ZEROOS: PIT timer configured at .*clocksource=
 ZEROOS: synchronization primitives self-test passed.
+ZEROOS: lock rank policy self-test passed.
 ZEROOS: timer tick 100.
 ZEROOS: scheduler context bounds self-test passed.
 ZEROOS: task context-switch self-test passed.
@@ -52,6 +53,7 @@ ZEROOS: zombie reaping and slot-reuse stress passed.
 ZEROOS: interrupt-frame ownership invariant verified.
 ZEROOS: scheduler certification passed.
 ZEROOS: scheduler deterministic trace: 01-02-04-08-10-20-40.
+ZEROOS: weak-order SMP message-passing test passed.
 ZEROOS: per-CPU scheduler ownership verified.
 ZEROOS: CPU hot-offline queue evacuation and parking passed.
 ZEROOS: invalid process parent pointer rejected.

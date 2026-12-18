@@ -1,4 +1,5 @@
 #include "ramdisk.h"
+#include "../lock_core.h"
 #include "../kstring.h"
 #include "../memory.h"
 
@@ -236,7 +237,7 @@ struct block_device *ramdisk_create(const char *name, uint64_t bytes,
     if (!disk || bytes==0 || (bytes%ZEROOS_PAGE_SIZE)!=0)
         return 0;
     memset(disk,0,sizeof(*disk));
-    spinlock_init(&disk->lock);
+    spinlock_init_rank(&disk->lock,LOCK_RANK_RAMDISK);
     disk->page_count=bytes/ZEROOS_PAGE_SIZE;
     disk->pointer_pages=(disk->page_count*8ULL+ZEROOS_PAGE_SIZE-1ULL)/ZEROOS_PAGE_SIZE;
     disk->pages=(uint64_t *)page_alloc_contiguous(disk->pointer_pages);

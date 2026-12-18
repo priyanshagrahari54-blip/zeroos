@@ -147,7 +147,7 @@ static void thread_bootstrap(void *argument) {
 }
 
 int thread_system_init(void) {
-    spinlock_init(&thread_lock);
+    spinlock_init_rank(&thread_lock,LOCK_RANK_THREAD);
     for (uint32_t i=0;i<ZEROOS_MAX_THREADS;++i) {
         threads[i].tid=0;
         threads[i].generation=0;

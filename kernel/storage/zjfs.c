@@ -31,6 +31,7 @@
  *      blocks that the last durable state still references.
  */
 #include "zjfs.h"
+#include "../lock_core.h"
 #include "../crc.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -2170,7 +2171,7 @@ static struct zj_fs *zj_fs_alloc(struct block_device *device) {
         return 0;
     }
     memset(fs->pending,0,ZJ_PENDING_SLOTS*4U);
-    kmutex_init(&fs->lock,"zjfs");
+    kmutex_init_rank(&fs->lock,"zjfs",LOCK_RANK_STORAGE_FS);
     fs->device=device;
     fs->spb=ZJ_BLOCK_SIZE/block_root(device)->sector_size;
     fs->device_blocks=device->sectors/fs->spb;

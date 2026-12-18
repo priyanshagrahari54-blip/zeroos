@@ -272,7 +272,7 @@ static const char *mouse_setup(void) {
 int input_init(void) {
     const char *reason = 0;
 
-    spinlock_init(&input_lock);
+    spinlock_init_rank(&input_lock,LOCK_RANK_DEVICE);
     wait_queue_init(&input_waiters);
     input_queue_init(&queue);
     input_registry_init(&registry);

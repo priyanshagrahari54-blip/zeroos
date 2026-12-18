@@ -20,10 +20,10 @@ static uint64_t block_now_ns(void) {
 static struct kmutex reset_lock;
 
 int block_init(void) {
-    kmutex_init(&reset_lock,"block-reset");
+    kmutex_init_rank(&reset_lock,"block-reset",LOCK_RANK_BLOCK_RESET);
     if (block_ready)
         return 0;
-    spinlock_init(&block_table_lock);
+    spinlock_init_rank(&block_table_lock,LOCK_RANK_BLOCK_TABLE);
     kcompletion_init(&watchdog_event);
     block_ready=1;
     return 0;
@@ -38,7 +38,7 @@ struct block_device *block_device_alloc(void) {
         memset(device,0,sizeof(*device));
         device->in_use=1;
         device->index=i;
-        spinlock_init(&device->lock);
+        spinlock_init_rank(&device->lock,LOCK_RANK_BLOCK_DEVICE);
         wait_queue_init(&device->pool_waiters);
         if (i>=block_count)
             block_count=i+1;

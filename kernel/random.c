@@ -102,7 +102,7 @@ int random_init(void) {
     uint8_t seed[ZEROOS_SHA256_LEN];
     uint32_t sources = 0;
 
-    spinlock_init(&random_lock);
+    spinlock_init_rank(&random_lock,LOCK_RANK_RANDOM);
     memset(&kernel_random, 0, sizeof(kernel_random));
     random_initialized = 0;
     random_sources = 0;

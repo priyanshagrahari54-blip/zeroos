@@ -542,7 +542,7 @@ int access_kernel_policy_self_test(void) {
 }
 
 int access_system_init(void) {
-    spinlock_init(&access_lock);
+    spinlock_init_rank(&access_lock,LOCK_RANK_ACCESS);
     access_initialized = 0;
     access_session_initialized = 0;
     access_denied_grants = 0;
