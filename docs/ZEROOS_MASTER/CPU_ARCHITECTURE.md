@@ -17,7 +17,7 @@ records:
 - vendor-independent family, model and stepping;
 - bootstrap APIC ID and logical-processor count;
 - physical and virtual address-width limits;
-- SSE2/FPU baseline;
+- FPU, FXSR, SSE and SSE2 feature bits (all mandatory for the current x86-64 task-state contract);
 - NX, APIC, x2APIC, TSC-deadline, invariant-TSC, PCID, SMEP, SMAP, OSXSAVE,
   one-GiB-page and RDRAND capability bits;
 - TSC frequency from CPUID leaves 0x15/0x16 where firmware exposes it.
@@ -29,35 +29,55 @@ an optional protection rather than to write an unsupported MSR. The VMM never
 places the NX page-table bit in hardware mappings when the capability is
 absent.
 
-## Floating-point baseline
+## Floating-point baseline and ownership
 
-The kernel clears CR0.EM and reset cache-disable/NW state, sets CR0.MP,
-CR0.NE and CR0.WP, and enables CR4.OSFXSR and CR4.OSXMMEXCPT. APs normalize
-the same CR0 policy during their protected-mode transition. Extended XSAVE/AVX
-state is not enabled until a future per-thread FPU ownership policy is
-present; this prevents silently corrupting architectural state.
+The mandatory architectural baseline is CPUID FPU, FXSR, SSE and SSE2. The
+BSP fails CPU initialization if any is absent. It clears CR0.EM and CR0.TS,
+normalizes cache-disable/NW, sets CR0.MP/NE/WP, and enables CR4.OSFXSR and
+CR4.OSXMMEXCPT before any FXSAVE64. The AP trampoline applies the same
+CR0/CR4 policy; each AP initializes its local architectural FPU state before
+`cpu_mark_online()` publishes it to the SMP topology.
+
+`kernel/fpu.c` implements eager task-owned state for x87, MMX, SSE/XMM and
+MXCSR using a 16-byte-aligned 512-byte FXSAVE64 image. Each task receives a
+reset image at initialization/reuse; reaping clears the saved bytes. The
+cooperative and interrupt-reschedule dispatch paths save the outgoing task and
+restore the incoming task with interrupts disabled. Consequently a saved task
+can migrate across CPUs without a CPU-local lazy-owner protocol. State-image
+size and architectural offsets are compile-time asserted; state cookie and
+alignment are checked before restore. The `fpu-core-test` host regression
+covers clean defaults, alignment, x87 stack/control, XMM, MXCSR, state
+isolation, invalid-state rejection and reset.
+
+AVX/XSAVE are deliberately not enabled or claimed: ZEROOS does not set
+CR4.OSXSAVE or XCR0 and uses only the legacy 512-byte FXSAVE64 contract. A
+future extended-state implementation must discover the xstate mask and size,
+initialize XCR0 safely on every CPU, and expand the per-task save/restore and
+validation contract before enabling AVX instructions in user code.
 
 ### Kernel code is general-purpose-register only
 
-No kernel path saves or restores x87/MMX/SSE/AVX state: the common ISR saves
-the 15 general-purpose registers plus the hardware frame, the IRQ reschedule
-path resumes a saved frame, and `context_switch_ex()` saves only the
-callee-saved general-purpose registers. The kernel is therefore compiled with
-`-mgeneral-regs-only`, and `make` runs `kernel-simd-check` after linking,
-which fails the build if the kernel image contains any x87/MMX/SSE/AVX
-instruction.
+Kernel C remains compiled with `-mgeneral-regs-only`; interrupt and scheduler
+handlers must never borrow a task's live FP/SIMD registers. The production
+exception is the small, audited FXSAVE64/FXRSTOR64 boundary in `kernel/fpu.c`.
+The linked-image `kernel-simd-check` rejects compiler-generated x87/MMX/SSE/AVX
+outside that boundary. A scheduler self-test uses explicit inline assembly in
+one whitelisted probe to exercise the task state across cooperative yields
+and timer preemption. In SMP boots, each FPU probe task is pinned to another
+online CPU for a real cross-CPU migration while x87, XMM and MXCSR values are
+live, then verifies its state after resuming. The migration marker is required
+by the standard, four-vCPU, NX-disabled and fault-recovery QEMU gates. The
+probe does not relax the policy for compiler-generated kernel C.
 
-This is a correctness invariant, not an optimisation choice. Before the flag
-was added, GCC `-O2` emitted about 1,800 SSE instructions across 131 kernel
-functions (constant materialisation, zeroing and copies). Any interrupt or
-task switch whose code also used XMM silently replaced live values in the
+This is a correctness invariant, not an optimisation choice. Before the
+flag was added, GCC `-O2` emitted about 1,800 SSE instructions across 131
+kernel functions (constant materialisation, zeroing and copies). Any interrupt
+or task switch whose code also used XMM silently replaced live values in the
 interrupted task. The visible symptoms were intermittent SMP boot failures:
 Ring-3 init code built with wrong immediates (`16 -> 0`, `12 -> 0xffffffff`,
 giving ENOSYS/EFAULT from valid syscalls), and random IPC and storage
-self-test failures. Because this state is not preserved per task, Ring-3
-images are also built with `-mgeneral-regs-only`. User code that executes SSE
-has undefined results across preemption until per-thread FPU ownership exists
-(PARTIAL, see below).
+self-test failures. User Ring-3 images now use the normal x86-64 SSE2 ABI;
+their architectural state is preserved by the per-task FXSAVE64 context.
 
 ## Per-CPU state
 
@@ -104,8 +124,8 @@ non-timer routes and per-CPU device-controller ownership remain separate gates.
 Unsupported or malformed capability data must produce an explicit diagnostic.
 No code assumes that APIC, NX, invariant TSC, SMEP, SMAP or PCID exists. An
 unsupported optional feature is disabled; page-table NX flags are conditional
-on the probed capability; a missing mandatory SSE2 baseline fails CPU
-initialization before scheduler startup.
+on the probed capability; a missing mandatory FPU/FXSR/SSE/SSE2 baseline fails
+CPU initialization before scheduler startup.
 
 ## Validation
 
@@ -128,11 +148,12 @@ The boot certification checks:
 ## Remaining Stage 1 boundary
 
 Full IOAPIC IRQ ownership beyond the timer route, CPU hot-offline evacuation,
-remote TLB-shootdown stress beyond boot certification, per-thread FPU/SIMD
-state switching (the kernel and shipped Ring-3 images are currently
-general-purpose-register only), and supported-hardware multi-vCPU validation remain required before
-claiming complete SMP hardware support. The TLB request/acknowledgement
-contract and AP startup handshake are implemented and fail closed when an AP
-cannot reach the published state. These capabilities are deliberately
-isolated behind explicit gates rather than represented by a fake single-CPU
-success path.
+remote TLB-shootdown stress beyond boot certification, exact-head QEMU
+validation of the new FPU context path, and supported-hardware multi-vCPU
+validation remain required before claiming complete SMP hardware support.
+The current Stage 1 workspace has host FPU regression evidence and wired guest
+markers, but no QEMU boot result for this implementation. The TLB
+request/acknowledgement contract and AP startup handshake are implemented and
+fail closed when an AP cannot reach the published state. These capabilities
+are deliberately isolated behind explicit gates rather than represented by a
+fake single-CPU success path.

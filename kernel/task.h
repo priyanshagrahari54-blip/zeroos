@@ -1,6 +1,7 @@
 #ifndef ZEROOS_TASK_H
 #define ZEROOS_TASK_H
 #include "types.h"
+#include "fpu.h"
 
 #define ZEROOS_MAX_TASKS 48
 /* Four contiguous pages: storage call chains (VFS -> journal -> cache ->
@@ -30,6 +31,9 @@ enum task_state {
 };
 
 struct wait_queue;
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+struct atomic_u64;
+#endif
 
 /*
  * Context ownership contract (enforced by task_validate_table()):
@@ -86,6 +90,10 @@ struct task {
     uint32_t runqueue_cpu;
     struct task *run_next;
 
+    /* Eagerly switched legacy x87/MMX/SSE state. This is task-owned rather
+     * than CPU-owned, so a runnable task can migrate after its state is saved. */
+    struct fpu_state fpu;
+
     /*
      * Active architectural interrupt frame while suspended by preemption.
      * Consumed (set to zero) at the exact moment a dispatch path hands the
@@ -120,6 +128,8 @@ struct task *task_lookup(uint64_t task_id);
 /* Clears the current task's thread-owner link at the thread lifetime boundary. */
 void task_detach_thread(void);
 void task_yield(void);
+/* Prepare the split wait-queue transition; success leaves local IRQs disabled
+ * until task_block_irqsave() commits or cancels the transition. */
 int task_prepare_block(void);
 int task_block(void);
 /* Block while interrupts are already disabled; restores the supplied flags when resumed. */
@@ -127,6 +137,14 @@ int task_block_irqsave(uint64_t flags);
 int task_wake(struct task *task);
 int task_sleep_until(uint64_t deadline);
 int task_sleep_ticks(uint64_t ticks);
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+/* Test-only lock-contention barrier for two simultaneous task_wake callers. */
+void task_test_concurrent_wake_arm(struct atomic_u64 *owner_locked_sequence,
+                                  struct atomic_u64 *contender_sequence,
+                                  uint64_t expected_sequence);
+void task_test_concurrent_wake_disarm(void);
+uint64_t task_test_concurrent_wake_timed_out(void);
+#endif
 void task_exit(void);
 
 /*

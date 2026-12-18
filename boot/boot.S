@@ -142,14 +142,40 @@ pml4_table:
     .fill 511, 8, 0
 .align 4096
 pdpt_table:
-    .quad pd_table + 0x03
-    .fill 511, 8, 0
+    .quad pd_table_0 + 0x03
+    .quad pd_table_1 + 0x03
+    .quad pd_table_2 + 0x03
+    .quad pd_table_3 + 0x03
+    .fill 508, 8, 0
+
+# ACPI roots/tables may be placed near the top of guest RAM. Keep a temporary
+# 4-GiB identity map until VMM initialization so the early firmware parser can
+# safely consume those physical addresses; the runtime VMM later installs the
+# allocator's bounded direct map.
 .align 4096
-pd_table:
-    # Identity-map the first 1 GiB with 2 MiB pages.  This keeps the
-    # Multiboot information and early firmware data reachable after the
-    # long-mode transition without assuming GRUB placed them below 2 MiB.
+pd_table_0:
     .set pd_index, 0
+    .rept 512
+        .quad (pd_index << 21) | 0x83
+        .set pd_index, pd_index + 1
+    .endr
+.align 4096
+pd_table_1:
+    .set pd_index, 512
+    .rept 512
+        .quad (pd_index << 21) | 0x83
+        .set pd_index, pd_index + 1
+    .endr
+.align 4096
+pd_table_2:
+    .set pd_index, 1024
+    .rept 512
+        .quad (pd_index << 21) | 0x83
+        .set pd_index, pd_index + 1
+    .endr
+.align 4096
+pd_table_3:
+    .set pd_index, 1536
     .rept 512
         .quad (pd_index << 21) | 0x83
         .set pd_index, pd_index + 1

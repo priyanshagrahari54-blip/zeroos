@@ -52,6 +52,14 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [ ] Handle invariant-TSC absence if timekeeping depends on it.
 - [ ] Validate APIC timer behavior across CPU power states.
 
+FPU/SIMD gap status (2026-12-16): an eager, task-owned FXSAVE64 contract now
+covers legacy x87/MMX/SSE/MXCSR state, with host coverage and a boot-gated
+scheduler probe for yield/timer-preemption isolation plus forced cross-CPU
+affinity migration on SMP. AVX/XSAVE remains explicitly disabled. Do not close
+the thread/preemption items above until the exact candidate passes the QEMU
+standard, four-vCPU, NX-disabled and fault-recovery gates; supported-hardware
+coverage must be recorded separately.
+
 ## D. KERNEL LOCKING / MEMORY ORDERING
 - [ ] Inventory every lock.
 - [ ] Document lock rank/order.

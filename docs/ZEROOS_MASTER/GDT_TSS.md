@@ -5,9 +5,10 @@
 ZEROOS now has a runtime x86-64 Global Descriptor Table and Task State
 Segment installed by the kernel after physical memory initialization.
 
-The runtime GDT is separate from the bootstrap GDT in boot/boot.S. The
+The runtime GDT is separate from the bootstrap GDT in `boot/boot.S`. The
 bootstrap GDT is only responsible for entering long mode. The runtime GDT is
-the long-lived descriptor table used by the kernel and future Ring-3 entry.
+the long-lived descriptor table used by the kernel and the implemented Ring-3
+entry/syscall path.
 
 ## Descriptor layout
 
@@ -40,34 +41,42 @@ allocator-backed, guard-marked IST pages are allocated for fatal/diagnostic
 exception classes. The bootstrap task retains the RSP0 value as its
 kernel-entry stack.
 
-Every scheduler task owns one allocator-backed, guard-checked kernel stack
-page. The scheduler publishes the selected task's aligned stack top through
-`gdt_set_kernel_stack()` before the context handoff, so a privilege transition
-can never land on the previously running task's stack. This is the protected
-kernel-stack layer; a future user thread will add a separate user stack and
-user-mode frame without reusing the kernel stack page.
+Every allocated scheduler task other than the slot-zero bootstrap context
+owns a 16-KiB (four-page) allocator-backed, guard-checked kernel stack. The
+bootstrap context initially uses the runtime entry stack; before a task handoff
+the scheduler publishes the selected task's aligned stack top through
+`gdt_set_kernel_stack()`. User processes also have separately mapped user
+stacks; privilege entry uses the task's kernel stack, never the user stack.
 
 ## User transition boundary
 
-Future Ring-3 execution will require:
+Ring-3 entry is implemented for validated static ELF images:
 
+    kernel activates the process address space and task's kernel stack
+       |
+       v
+    zeroos_user_enter() builds an IRET frame (user CS/SS and RIP/RSP)
+       |
+       v
     Ring 3
        |
-       | interrupt/exception
+       | syscall / interrupt / exception
        v
-    CPU loads TSS.RSP0
+    CPU loads the task's TSS.RSP0 kernel-entry stack
        |
        v
-    kernel entry stack
-       |
-       v
-    normalized ISR / fault path
+    normalized ISR / syscall / fault path
 
-The scheduler now allocates and owns the protected kernel stack for every
-schedulable task and updates TSS.RSP0 at each context transition. Actual
-Ring-3 privilege entry, separate user stacks, user interrupt entry and user
-fault containment remain later Stage 2/Stage 1-boundary work; this module does
-not claim that Ring 3 is active.
+`kernel/user_entry.S` performs the `iretq` transition with the DPL3 selectors.
+The scheduler publishes the selected task's protected kernel-stack top to
+TSS.RSP0 before handoff; user stacks are separately mapped by the process/VMM
+path. Syscalls validate the caller's Ring-3 frame and copy user memory through
+the owning address space. Containable user exceptions terminate the owning
+thread; malformed or platform-fatal conditions remain fail-closed.
+
+This describes an active privilege boundary, not a complete userspace platform:
+dynamic linking, demand paging, broad process/session/signal semantics, and the
+full production runtime remain separate requirements.
 
 ## Kernel/user selectors
 
@@ -111,7 +120,4 @@ The runtime self-test verifies:
 - user selectors differ from kernel selectors;
 - TSS.RSP0 is non-zero and 16-byte aligned.
 
-The self-test does not claim Ring-3 execution yet. Scheduler validation now
-also checks per-task kernel-stack metadata and publishes each selected stack to
-TSS.RSP0. Actual privilege transition, separate user stacks, user interrupt
-entry and user fault containment remain subsequent user-mode milestones.
+This descriptor self-test is not, by itself, an end-to-end privilege-transition test. Separate boot probes in `kernel/user.c` and the embedded Ring-3 session/storage ELFs exercise user entry, syscall dispatch, user-memory validation and process exit/reaping. Their scope is limited to the named probes; it does not certify every userspace ABI path or physical hardware.

@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write # publish the bootable image as a release asset
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -27,11 +29,37 @@ jobs:
       - name: Verify QEMU boot gate fails closed
         run: python3 tools/test_boot_gate_fail_closed.py
 
+      - name: Verify G560 benchmark evidence gates
+        run: python3 tools/test_g560_benchmark_fail_closed.py
+
+      - name: Verify G560 hardware inventory remains observation-only
+        run: python3 tools/test_g560_hardware_report.py
+
+      - name: Verify kernel FPU/SIMD ownership boundary
+        run: python3 tools/test_kernel_fp_policy.py
+
+      - name: Verify QEMU manifest integrity and provenance gates
+        run: python3 tools/test_qemu_manifest_fail_closed.py
+
+      - name: Verify completion matrix rejects static certification claims
+        run: python3 tools/test_completion_matrix_fail_closed.py
+
       - name: Verify scheduler affinity hot-offline race
         run: python3 tools/test_task_affinity_offline_race.py
 
       - name: Verify Stage 1 scheduler certification contract
         run: python3 tools/test_stage1_scheduler_cert_contract.py
+
+      - name: Verify VMM frame lifetime and remote per-page TLB invalidation
+        run: python3 tools/test_vmm_tlb_release_order.py
+
+      - name: Verify atomic contiguous allocator release
+        run: python3 tools/test_memory_contiguous_free.py
+
+      - name: Verify bounded Stage 1 scheduler soak gate
+        run: python3 tools/test_scheduler_soak_contract.py
+      - name: Verify scheduler-soak failure diagnostics
+        run: python3 tools/test_scheduler_soak_failure_report.py
 
       - name: Verify Ring-3 interrupt GS ownership
         run: python3 tools/test_interrupt_gs_entry.py
@@ -184,10 +212,21 @@ jobs:
             exit 1
           fi
           grep -q "ZEROOS: SMP CPU topology: discovered=4 online=4." build/serial-smp4.log
-          grep -q "ZEROOS: remote TLB shootdown self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 8)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 0)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 8)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 0)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed." build/serial-smp4.log
+          grep -q "ZEROOS: contiguous allocator release atomicity self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: remote TLB full-flush acknowledgement self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed." build/serial-smp4.log
           grep -q "ZEROOS: AP local LAPIC clock-event contract verified." build/serial-smp4.log
           grep -q "ZEROOS: scheduler certification passed." build/serial-smp4.log
           grep -q "ZEROOS: scheduler fairness and latency stress passed." build/serial-smp4.log
+          grep -q "ZEROOS: per-task FPU/SSE state isolation passed." build/serial-smp4.log
+          grep -q "ZEROOS: FPU/SSE state survived forced cross-CPU migration." build/serial-smp4.log
           grep -q "ZEROOS: per-CPU scheduler ownership verified." build/serial-smp4.log
           grep -q "ZEROOS: CPU hot-offline queue evacuation and parking passed." build/serial-smp4.log
           grep -q "ZEROOS: service manager restarted failed service after IPC delivery." build/serial-smp4.log
@@ -252,10 +291,21 @@ jobs:
           fi
           grep -q "ZEROOS: CPU capabilities detected (APIC=1, NX=0" build/serial-nx-off.log
           grep -q "ZEROOS: foundation milestone reached." build/serial-nx-off.log
-          grep -q "ZEROOS: remote TLB shootdown self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 8)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 0)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 8)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 0)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed." build/serial-nx-off.log
+          grep -q "ZEROOS: contiguous allocator release atomicity self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: remote TLB full-flush acknowledgement self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed." build/serial-nx-off.log
           grep -q "ZEROOS: AP local LAPIC clock-event contract verified." build/serial-nx-off.log
           grep -q "ZEROOS: scheduler certification passed." build/serial-nx-off.log
           grep -q "ZEROOS: scheduler fairness and latency stress passed." build/serial-nx-off.log
+          grep -q "ZEROOS: per-task FPU/SSE state isolation passed." build/serial-nx-off.log
+          grep -q "ZEROOS: FPU/SSE state survived forced cross-CPU migration." build/serial-nx-off.log
           grep -q "ZEROOS: per-CPU scheduler ownership verified." build/serial-nx-off.log
           grep -q "ZEROOS: CPU hot-offline queue evacuation and parking passed." build/serial-nx-off.log
           grep -q "ZEROOS: service worker grant denial passed." build/serial-nx-off.log
@@ -312,6 +362,8 @@ jobs:
           grep -q "ZEROOS: SMP INIT/SIPI dispatch started (cpu=1, attempt=2)." build-fault/serial.log
           grep -q "ZEROOS: SMP startup recovery contract self-test passed." build-fault/serial.log
           grep -q "ZEROOS: scheduler certification passed." build-fault/serial.log
+          grep -q "ZEROOS: per-task FPU/SSE state isolation passed." build-fault/serial.log
+          grep -q "ZEROOS: FPU/SSE state survived forced cross-CPU migration." build-fault/serial.log
           grep -q "ZEROOS: service worker grant denial passed." build-fault/serial.log
           grep -q "ZEROOS: userspace service manager dependency/restart lifecycle passed." build-fault/serial.log
           grep -q "ZEROOS: userspace service manager process published." build-fault/serial.log
@@ -335,6 +387,37 @@ jobs:
             grep "ZEROOS PANIC:" build-fault/serial.log
             exit 1
           fi
+
+      - name: Attest the QEMU boot manifest
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: build/qemu_certification_manifest.json
+
+      - name: Generate attested completion matrix
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/completion_matrix.py --build-dir build \
+            --verify-qemu-attestation --qemu-repository "$GITHUB_REPOSITORY" \
+            --strict Boot=QEMU_CERTIFIED \
+            --strict Memory=QEMU_CERTIFIED \
+            --strict Process=QEMU_CERTIFIED \
+            --strict ELF=QEMU_CERTIFIED \
+            --strict Input=QEMU_CERTIFIED \
+            --strict Display=QEMU_CERTIFIED \
+            --strict IPC=QEMU_CERTIFIED \
+            --strict Scheduler=QEMU_CERTIFIED \
+            > build/completion-matrix-qemu.md
+
+      - name: Generate unattested pull-request completion matrix
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          python3 tools/completion_matrix.py --build-dir build \
+            > build/completion-matrix-qemu.md
 
       - name: Scheduler panic-diagnostics fault certification
         run: |
@@ -708,10 +791,16 @@ jobs:
             build/zeroos.elf
             build/zeroos.map
             build/zeroos.iso
+            build/qemu_certification_manifest.json
+            build/completion-matrix-qemu.md
             build/serial.log
             build/timeout.log
             build/debug.log
             build/qemu.log
+            build/serial-iteration-*.log
+            build/timeout-iteration-*.log
+            build/debug-iteration-*.log
+            build/qemu-iteration-*.log
             build/serial-nx-off.log
             build/debug-nx-off.log
             build/qemu-nx-off.log

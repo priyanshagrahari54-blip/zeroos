@@ -41,6 +41,12 @@ uint64_t timer_ticks(void) {
     return atomic_u64_load(&ticks);
 }
 
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+void timer_test_set_ticks(uint64_t value) {
+    atomic_u64_store(&ticks,value);
+}
+#endif
+
 uint32_t timer_frequency_hz(void) {
     return PIT_HZ;
 }

@@ -28,8 +28,8 @@ struct apic_info {
     uint64_t acpi_local_apic_address;
 };
 
-/* Discover and map only a validated ACPI-described controller topology. */
-int apic_init(uint64_t multiboot_info);
+/* Map only a previously validated ACPI-described controller topology. */
+int apic_init(void);
 /* Activate the validated LAPIC/IOAPIC topology for the PIT timer. */
 int apic_activate_timer(void);
 /* Route legacy IRQ (0..15) to vector 32+irq and unmask it on the IOAPIC

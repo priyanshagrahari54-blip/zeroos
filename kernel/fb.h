@@ -20,16 +20,13 @@
  */
 
 /*
- * fb_init walks the Multiboot2 boot-info tags for the framebuffer
- * descriptor (type 8), reserves any overlapping managed RAM, maps the scan
- *out pages into the kernel's supervisor MMIO window and verifies the mapping
- * by readback. Returns 0 when a linear framebuffer is live, -1 when the
- * system is running degraded (serial-only). Never panics.
- *
- * Boot-context only: runs before interrupts are enabled, so the allocator
- * reservation may use the unslammed memory_lock path like memory_init.
+ * Capture the Multiboot2 framebuffer descriptor while the temporary
+ * identity map is active. fb_init later reserves any overlapping managed RAM,
+ * maps the scanout pages into the supervisor MMIO window, and verifies the
+ * mapping by readback. Both calls are boot-context only and never panic.
  */
-int fb_init(uint64_t multiboot_info);
+int fb_capture_boot_descriptor(uint64_t multiboot_info);
+int fb_init(void);
 
 /* Geometry snapshot for the DISPLAY_INFO syscall; flags tell callers
  * whether a linear scanout buffer exists (PRESENT) or the boot degraded. */

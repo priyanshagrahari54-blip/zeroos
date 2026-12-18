@@ -99,7 +99,9 @@ ap_trampoline_protected:
 .Lno_ap_nx:
 
     movl %cr0, %eax
-    andl $~0x60000004, %eax
+    /* Clear CD, NW, EM and TS: each AP must be able to execute the first
+     * FXSAVE64/FXRSTOR64 after long-mode entry without a lazy-FPU #NM. */
+    andl $~0x6000000c, %eax
     orl $0x80010023, %eax
     movl %eax, %cr0
 

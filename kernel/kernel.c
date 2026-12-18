@@ -1,16 +1,20 @@
 #include "types.h"
 #include "cpu.h"
+#include "fpu.h"
 #include "apic.h"
 #include "memory.h"
 #include "timer.h"
 #include "vmm.h"
 #include "tlb.h"
 #include "gdt.h"
+#include "interrupts.h"
 #include "sync.h"
 #include "task.h"
 #include "thread.h"
 #include "process.h"
 #include "scheduler.h"
+#include "scheduler_stress.h"
+#include "scheduler_race_stress.h"
 #include "smp.h"
 #include "wait.h"
 #include "user.h"
@@ -72,7 +76,6 @@ void serial_write_public(const char *text) {
 }
 
 extern void fb_console_write(const char *text);
-extern void interrupts_init(void);
 extern int boot_stack_guard_ok(void);
 
 void serial_write_u64(uint64_t value) {
@@ -91,8 +94,50 @@ static void kernel_panic(const char *message) {
     serial_write_public("ZEROOS PANIC: ");
     serial_write_public(message);
     serial_write_public("\n");
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    /* Fail the soak guest immediately instead of consuming its 900-second
+     * supervisor budget after a certification panic. boot_test.sh attaches
+     * isa-debug-exit and treats this as an unexpected, fail-closed exit. */
+    {
+        uint32_t qemu_failure_code=0x11U;
+        __asm__ volatile ("outl %0, %1"
+                          :
+                          : "a"(qemu_failure_code),
+                            "Nd"((uint16_t)0x00f4U));
+    }
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
+
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+static void kernel_report_scheduler_soak(
+    const char *marker, const struct scheduler_stress_result *result) {
+    serial_write_public(marker);
+    serial_write_public(" elapsed_ticks=");
+    serial_write_u64(result->elapsed_ticks);
+    serial_write_public(" total_iterations=");
+    serial_write_u64(result->total_iterations);
+    serial_write_public(" minimum_worker_iterations=");
+    serial_write_u64(result->minimum_worker_iterations);
+    serial_write_public(" worker_cpu_mask=");
+    serial_write_u64(result->worker_cpu_mask);
+    serial_write_public(" workers_completed=");
+    serial_write_u64(result->completed_workers);
+    serial_write_public(" failures=");
+    serial_write_u64(result->failures);
+    for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
+        serial_write_public(" worker");
+        serial_write_u64(i);
+        serial_write_public("_iterations=");
+        serial_write_u64(result->worker_iterations[i]);
+        serial_write_public("_cpu_mask=");
+        serial_write_u64(result->worker_cpu_masks[i]);
+        serial_write_public("_phase=");
+        serial_write_u64(result->worker_phases[i]);
+    }
+    serial_write_public(".\n");
+}
+#endif
 
 static void memory_self_test(void) {
     uint64_t before=memory_free_pages();
@@ -128,6 +173,61 @@ static void memory_self_test(void) {
             kernel_panic("zeroed page validation failed");
     page_free(z);
     serial_write_public("ZEROOS: physical allocator self-test passed.\n");
+}
+
+static void memory_contiguous_free_self_test(void) {
+    uint64_t baseline=memory_free_pages();
+    void *run=page_alloc_contiguous(3);
+    uint64_t before=memory_free_pages();
+    if (!run || baseline<3 || before!=baseline-3ULL)
+        kernel_panic("contiguous allocator self-test allocation failed");
+
+    uint64_t middle=(uint64_t)run+ZEROOS_PAGE_SIZE;
+    if (memory_page_release(middle)!=0 ||
+        memory_free_pages()!=before+1ULL)
+        kernel_panic("contiguous allocator self-test invalidation failed");
+
+    page_free_contiguous(run,3);
+    if (memory_free_pages()!=before+1ULL ||
+        !memory_page_is_allocated((uint64_t)run) ||
+        memory_page_is_allocated(middle) ||
+        !memory_page_is_allocated((uint64_t)run+2ULL*ZEROOS_PAGE_SIZE) ||
+        memory_page_references((uint64_t)run)!=1 ||
+        memory_page_references(middle)!=0 ||
+        memory_page_references((uint64_t)run+2ULL*ZEROOS_PAGE_SIZE)!=1)
+        kernel_panic("contiguous allocator partially released an invalid extent");
+
+    if (memory_page_release((uint64_t)run)!=0 ||
+        memory_page_release((uint64_t)run+2ULL*ZEROOS_PAGE_SIZE)!=0 ||
+        memory_free_pages()!=baseline)
+        kernel_panic("contiguous allocator invalid-run cleanup failed");
+
+    void *valid=page_alloc_contiguous(3);
+    if (!valid || memory_free_pages()!=baseline-3ULL ||
+        memory_page_retain((uint64_t)valid+ZEROOS_PAGE_SIZE)!=0 ||
+        memory_page_references((uint64_t)valid+ZEROOS_PAGE_SIZE)!=2)
+        kernel_panic("contiguous allocator valid-run setup failed");
+    page_free_contiguous(valid,3);
+    if (memory_free_pages()!=baseline-1ULL ||
+        memory_page_is_allocated((uint64_t)valid) ||
+        !memory_page_is_allocated((uint64_t)valid+ZEROOS_PAGE_SIZE) ||
+        memory_page_is_allocated((uint64_t)valid+2ULL*ZEROOS_PAGE_SIZE) ||
+        memory_page_references((uint64_t)valid+ZEROOS_PAGE_SIZE)!=1)
+        kernel_panic("contiguous allocator valid-run release failed");
+    if (memory_page_release((uint64_t)valid+ZEROOS_PAGE_SIZE)!=0 ||
+        memory_free_pages()!=baseline)
+        kernel_panic("contiguous allocator retained-frame cleanup failed");
+
+    void *single=page_alloc();
+    if (!single || memory_free_pages()!=baseline-1ULL)
+        kernel_panic("contiguous allocator single-page setup failed");
+    page_free_contiguous(single,1);
+    if (memory_free_pages()!=baseline ||
+        memory_page_is_allocated((uint64_t)single) ||
+        memory_page_references((uint64_t)single)!=0)
+        kernel_panic("contiguous allocator single-page release failed");
+
+    serial_write_public("ZEROOS: contiguous allocator release atomicity self-test passed.\n");
 }
 
 static void vmm_self_test(void) {
@@ -308,6 +408,8 @@ static struct atomic_u64 fairness_probe_a;
 static struct atomic_u64 fairness_probe_b;
 static struct atomic_u64 fairness_probe_done;
 static struct atomic_u64 fairness_probe_max_gap;
+static struct atomic_u64 fpu_probe_done;
+static struct atomic_u64 fpu_probe_migrations;
 
 /* Process/thread model certification state. */
 static struct atomic_u64 process_thread_probe_phase;
@@ -335,6 +437,89 @@ static struct atomic_u64 process_thread_probe_allow_parent_exit;
 static struct atomic_u64 process_thread_probe_allow_child_exit;
 
 static void scheduler_tss_stack_self_check(void);
+
+#define FPU_PROBE_MARKER_A 0x0000123456789abcULL
+#define FPU_PROBE_MARKER_B 0x000056789abcdef0ULL
+
+/* This kernel-only instruction probe is compiled with the general-register
+ * policy but uses explicit inline assembly to validate task-owned FXSAVE64
+ * state through cooperative and timer-preempted context switches. */
+__attribute__((noinline,used))
+void scheduler_fpu_probe_task(void *argument) {
+    const uint64_t marker=(uint64_t)(uintptr_t)argument;
+    const uint64_t marker7=~marker;
+    const uint16_t control=(marker==FPU_PROBE_MARKER_A) ? 0x077fU : 0x0b7fU;
+    const uint32_t mxcsr=(marker==FPU_PROBE_MARKER_A) ? 0x00003f80U :
+                                                         0x00005f80U;
+    const int64_t x87_marker=(marker==FPU_PROBE_MARKER_A) ?
+                              1234567LL : -7654321LL;
+    uint64_t observed0,observed7;
+    uint32_t observed_mxcsr;
+    uint16_t observed_control;
+    int64_t discarded_x87;
+
+    __asm__ volatile("movq %0,%%xmm0; movq %1,%%xmm7"
+                     : : "r"(marker), "r"(marker7) : "memory");
+    __asm__ volatile("fldcw %0" : : "m"(control) : "memory");
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+    __asm__ volatile("fildq %0" : : "m"(x87_marker) : "memory");
+
+    /* Force a real cross-CPU handoff while all three state classes are live.
+     * A single-CPU boot still exercises yield/preemption below; every SMP
+     * boot pins this task to another online CPU for one dispatch, then
+     * restores ordinary affinity before the Stage 1 hot-offline probe. */
+    if (smp_online_count()>1U) {
+        uint32_t origin=cpu_current_id();
+        uint32_t target=ZEROOS_MAX_CPUS;
+        for (uint32_t offset=1; offset<ZEROOS_MAX_CPUS; ++offset) {
+            uint32_t candidate=(origin+offset)%ZEROOS_MAX_CPUS;
+            const struct cpu_local *local=cpu_local_for_id(candidate);
+            if (local && __atomic_load_n(&local->online,__ATOMIC_ACQUIRE)) {
+                target=candidate;
+                break;
+            }
+        }
+        if (target>=ZEROOS_MAX_CPUS ||
+            task_set_affinity(task_current(),1ULL<<target)!=0)
+            kernel_panic("FPU migration probe could not pin its target CPU");
+        scheduler_yield();
+        if (cpu_current_id()!=target)
+            kernel_panic("FPU task did not migrate to its pinned CPU");
+        if (task_set_affinity(task_current(),ZEROOS_TASK_AFFINITY_ANY)!=0)
+            kernel_panic("FPU migration probe could not restore task affinity");
+        atomic_u64_fetch_add(&fpu_probe_migrations,1);
+    }
+
+    for (uint32_t iteration=0; iteration<64U; ++iteration) {
+        if (iteration&1U) {
+            uint64_t tick=timer_ticks();
+            while (timer_ticks()==tick)
+                cpu_relax();
+        } else {
+            scheduler_yield();
+        }
+
+        __asm__ volatile("movq %%xmm0,%0; movq %%xmm7,%1"
+                         : "=r"(observed0), "=r"(observed7) : : "memory");
+        __asm__ volatile("fnstcw %0" : "=m"(observed_control) : : "memory");
+        __asm__ volatile("stmxcsr %0" : "=m"(observed_mxcsr) : : "memory");
+        if (observed0!=marker || observed7!=marker7 ||
+            observed_control!=control || observed_mxcsr!=mxcsr)
+            kernel_panic("per-task FPU/SSE register isolation failed");
+
+        {
+            int64_t observed_x87;
+            __asm__ volatile("fistpq %0" : "=m"(observed_x87) : : "memory");
+            if (observed_x87!=x87_marker)
+                kernel_panic("per-task x87 data-stack isolation failed");
+            __asm__ volatile("fildq %0" : : "m"(x87_marker) : "memory");
+        }
+    }
+
+    __asm__ volatile("fistpq %0" : "=m"(discarded_x87) : : "memory");
+    (void)discarded_x87;
+    atomic_u64_fetch_add(&fpu_probe_done,1);
+}
 
 static void process_thread_probe_parent_entry(void *argument) {
     (void)argument;
@@ -1067,12 +1252,22 @@ static void scheduler_probe_monitor(void *argument) {
     int frame_invariant_reported=0;
     int fairness_reported=0;
     int certification_reported=0;
+    int fpu_reported=0;
     int per_cpu_reported=0;
     int hotplug_reported=0;
     int userspace_reported=0;
     uint32_t deterministic_trace=0;
     int trace_reported=0;
+    int scheduler_soak_ready=1;
     uint64_t stress_start=timer_ticks();
+    uint64_t certification_budget=400ULL;
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    int scheduler_soak_started=0;
+    uint64_t scheduler_soak_last_report=0;
+    scheduler_soak_ready=0;
+    certification_budget+=ZEROOS_STAGE1_SOAK_TICKS+
+                          ZEROOS_STAGE1_SOAK_DRAIN_TICKS+1000ULL;
+#endif
 
     /* Keep the certification monitor on the BSP: it owns the control-plane
      * request that drains and parks a secondary scheduler CPU. */
@@ -1145,6 +1340,17 @@ static void scheduler_probe_monitor(void *argument) {
             serial_write_public("ZEROOS: scheduler fairness and latency stress passed.\n");
         }
 
+        if (!fpu_reported && atomic_u64_load(&fpu_probe_done)==2) {
+            uint64_t migrations=atomic_u64_load(&fpu_probe_migrations);
+            if ((smp_online_count()>1U && migrations!=2U) ||
+                (smp_online_count()==1U && migrations!=0U))
+                kernel_panic("FPU/SSE migration probe accounting failed");
+            fpu_reported=1;
+            serial_write_public("ZEROOS: per-task FPU/SSE state isolation passed.\n");
+            if (migrations==2U)
+                serial_write_public("ZEROOS: FPU/SSE state survived forced cross-CPU migration.\n");
+        }
+
         /*
          * Interrupt-frame ownership is enforced continuously by
          * task_debug_validate(): a RUNNING task must never retain a frame
@@ -1181,6 +1387,7 @@ static void scheduler_probe_monitor(void *argument) {
             preempt_reported &&
             lifecycle_reported &&
             fairness_reported &&
+            fpu_reported &&
             frame_invariant_reported &&
             atomic_u64_load(&process_thread_probe_phase)==3 &&
             atomic_u64_load(&scheduler_stress_failures)==0) {
@@ -1195,10 +1402,86 @@ static void scheduler_probe_monitor(void *argument) {
             serial_write_public("ZEROOS: per-CPU scheduler ownership verified.\n");
         }
 
-        if (!hotplug_reported && per_cpu_reported &&
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+        if (certification_reported && per_cpu_reported &&
+            scheduler_race_stress_run()!=0)
+            kernel_panic("scheduler race stress certification failed");
+#endif
+
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+        if (!scheduler_soak_started && certification_reported &&
+            per_cpu_reported &&
+            atomic_u64_load(&process_thread_probe_phase)==3) {
+            if (smp_online_count()!=4U)
+                kernel_panic("scheduler SMP soak requires four online CPUs");
+            if (scheduler_stress_start()!=0)
+                kernel_panic("scheduler SMP soak worker startup failed");
+            scheduler_soak_started=1;
+            scheduler_soak_last_report=0;
+        }
+
+        if (scheduler_soak_started && !scheduler_soak_ready) {
+            struct scheduler_stress_result result;
+            int soak_status=scheduler_stress_poll(&result);
+            if (soak_status<0) {
+                kernel_report_scheduler_soak(
+                    "ZEROOS: scheduler SMP soak failure",&result);
+                kernel_panic("scheduler SMP soak invariant or drain timeout");
+            }
+
+            if (soak_status==0 &&
+                result.elapsed_ticks<ZEROOS_STAGE1_SOAK_TICKS &&
+                result.elapsed_ticks>=scheduler_soak_last_report+
+                                      ZEROOS_STAGE1_SOAK_PROGRESS_TICKS) {
+                scheduler_soak_last_report=result.elapsed_ticks;
+                kernel_report_scheduler_soak(
+                    "ZEROOS: scheduler SMP soak progress",&result);
+            }
+
+            if (soak_status==1) {
+                if (result.elapsed_ticks<ZEROOS_STAGE1_SOAK_TICKS ||
+                    result.completed_workers!=ZEROOS_STAGE1_SOAK_WORKERS ||
+                    result.minimum_worker_iterations<
+                        ZEROOS_STAGE1_SOAK_MIN_WORKER_ITERATIONS ||
+                    result.worker_cpu_mask==0 ||
+                    (result.worker_cpu_mask & (result.worker_cpu_mask-1ULL))==0 ||
+                    (result.worker_cpu_mask & ~1ULL)==0 ||
+                    result.failures!=0)
+                    kernel_panic("scheduler SMP soak completion evidence invalid");
+
+                scheduler_soak_ready=1;
+                serial_write_public("ZEROOS: scheduler SMP soak passed.\n");
+                serial_write_public("ZEROOS: scheduler SMP soak result elapsed_ticks=");
+                serial_write_u64(result.elapsed_ticks);
+                serial_write_public(" total_iterations=");
+                serial_write_u64(result.total_iterations);
+                serial_write_public(" minimum_worker_iterations=");
+                serial_write_u64(result.minimum_worker_iterations);
+                serial_write_public(" worker_cpu_mask=");
+                serial_write_u64(result.worker_cpu_mask);
+                serial_write_public(" failures=");
+                serial_write_u64(result.failures);
+                serial_write_public(".\n");
+            }
+        }
+#endif
+
+        if (!hotplug_reported && per_cpu_reported && fpu_reported &&
+            scheduler_soak_ready &&
             atomic_u64_load(&process_thread_probe_phase)==3) {
             if (smp_online_count()>1) {
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+                serial_write_public("ZEROOS: scheduler soak hot-offline call started cpu=1.\n");
+#endif
                 int hotplug_result=task_cpu_offline(1);
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+                serial_write_public("ZEROOS: scheduler soak hot-offline call returned result=");
+                if (hotplug_result<0)
+                    serial_write_public("-");
+                serial_write_u64((uint64_t)(hotplug_result<0 ?
+                                           -hotplug_result : hotplug_result));
+                serial_write_public(".\n");
+#endif
                 if (hotplug_result!=0) {
                     serial_write_public("ZEROOS: CPU hot-offline evacuation failed (stage=");
                     serial_write_u64((uint64_t)(-hotplug_result));
@@ -1238,6 +1521,9 @@ static void scheduler_probe_monitor(void *argument) {
                 }
             }
             if (!userspace_reported && userspace_debug_validate()==1) {
+                if (interrupt_isr_abi_user_probe_result()!=0)
+                    kernel_panic("Ring-3 interrupt DF/ABI/IRET probe failed");
+                serial_write_public("ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed.\n");
                 userspace_reported=1;
                 serial_write_public("ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed.\n");
                 /* Stage 5A readback: Ring-3 presented the probe pattern
@@ -1277,10 +1563,10 @@ static void scheduler_probe_monitor(void *argument) {
          * production boot launches storage/session unconditionally and must
          * never panic because the cert probes did not run.
          */
-        if (now-stress_start>400 &&
+        if (now-stress_start>certification_budget &&
             (!preempt_reported || !lifecycle_reported ||
-             !fairness_reported || !frame_invariant_reported ||
-             !hotplug_reported ||
+             !fairness_reported || !fpu_reported || !frame_invariant_reported ||
+             !hotplug_reported || !scheduler_soak_ready ||
              !userspace_reported ||
              (smp_online_count()>1 && !per_cpu_reported) ||
              atomic_u64_load(&sleep_probe_state)!=2 ||
@@ -1301,6 +1587,7 @@ static void scheduler_self_test(void) {
     uint64_t preempt_a_id, preempt_b_id, lifecycle_id;
     uint64_t fairness_a_id, fairness_b_id;
     uint64_t input_waiter_id, input_waker_id;
+    uint64_t fpu_a_id, fpu_b_id;
 
     atomic_u64_init(&task_probe_counter,0);
     atomic_u64_init(&wait_probe_state,0);
@@ -1318,6 +1605,8 @@ static void scheduler_self_test(void) {
     atomic_u64_init(&fairness_probe_b,0);
     atomic_u64_init(&fairness_probe_done,0);
     atomic_u64_init(&fairness_probe_max_gap,0);
+    atomic_u64_init(&fpu_probe_done,0);
+    atomic_u64_init(&fpu_probe_migrations,0);
     atomic_u64_init(&process_thread_probe_phase,0);
     atomic_u64_init(&process_thread_probe_parent_ran,0);
     atomic_u64_init(&process_thread_probe_child_ran,0);
@@ -1367,6 +1656,11 @@ static void scheduler_self_test(void) {
         kernel_panic("fairness peer-A creation failed");
     if (task_create(scheduler_probe_fairness_b,0,&fairness_b_id)!=0)
         kernel_panic("fairness peer-B creation failed");
+    if (task_create(scheduler_fpu_probe_task,
+                    (void *)(uintptr_t)FPU_PROBE_MARKER_A,&fpu_a_id)!=0 ||
+        task_create(scheduler_fpu_probe_task,
+                    (void *)(uintptr_t)FPU_PROBE_MARKER_B,&fpu_b_id)!=0)
+        kernel_panic("FPU/SSE isolation probe task creation failed");
     if (task_create(input_probe_waiter,0,&input_waiter_id)!=0)
         kernel_panic("input waiter task creation failed");
     if (task_create(input_probe_waker,0,&input_waker_id)!=0)
@@ -1426,6 +1720,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
 
     if (cpu_init()!=0)
         kernel_panic("CPU feature initialization failed");
+    if (fpu_system_init()!=0)
+        kernel_panic("legacy x87/MMX/SSE task-state initialization failed");
+    serial_write_public("ZEROOS: per-task FPU/SSE state manager initialized (FXSAVE64).\n");
     {
         const struct cpu_info *info=cpu_info();
         serial_write_public("ZEROOS: CPU capabilities detected (APIC=");
@@ -1449,6 +1746,12 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     memory_init(multiboot_info);
     if (memory_total_pages()==0)
         kernel_panic("Multiboot memory map contained no usable pages");
+    /* Preserve the framebuffer descriptor before vmm_init() replaces the
+     * temporary identity map that covers a possibly high Multiboot block. */
+    (void)fb_capture_boot_descriptor(multiboot_info);
+    /* Consume ACPI roots/tables while boot.S's temporary 4-GiB identity map is
+     * still active; vmm_init() later installs the allocator's 512-MiB direct map. */
+    (void)acpi_discover(multiboot_info);
     serial_write_public("ZEROOS: physical page allocator initialized.\n");
     serial_write_public("ZEROOS: managed pages: ");
     serial_write_u64(memory_total_pages());
@@ -1457,6 +1760,7 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     serial_write_public("\n");
 
     memory_self_test();
+    memory_contiguous_free_self_test();
 
     if (gdt_init()!=0)
         kernel_panic("runtime GDT/TSS initialization failed");
@@ -1470,9 +1774,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     /* Stage 5 display primitive: discover/reserve/verify the firmware
      * framebuffer. Active or degraded, the boot continues — userspace
      * consumes geometry via DISPLAY_INFO and owns all desktop policy. */
-    (void)fb_init(multiboot_info);
+    (void)fb_init();
 
-    if (apic_init(multiboot_info)!=0)
+    if (apic_init()!=0)
         kernel_panic("interrupt-controller capability probe failed");
     {
         const struct apic_info *info=apic_info();
@@ -1502,6 +1806,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     sync_self_test();
 
     interrupts_init();
+    if (interrupt_isr_abi_self_test()!=0)
+        kernel_panic("ISR C-entry ABI/DF/IRET-state self-test failed");
+    serial_write_public("ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed.\n");
     serial_write_public("ZEROOS: IDT installed and interrupts enabled.\n");
     serial_write_public("ZEROOS: PIT timer configured at ");
     serial_write_u64(timer_frequency_hz());
@@ -1530,7 +1837,12 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
         kernel_panic("SMP startup recovery invariant failed");
     serial_write_public("ZEROOS: SMP startup recovery contract self-test passed.\n");
     if (smp_online_count()>1) {
-        serial_write_public("ZEROOS: remote TLB shootdown self-test passed.\n");
+        serial_write_public("ZEROOS: remote TLB full-flush acknowledgement self-test passed.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+        if (vmm_tlb_remote_self_test()!=0)
+            kernel_panic("remote per-page TLB invalidation/frame-reuse self-test failed");
+        serial_write_public("ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed.\n");
+#endif
         serial_write_public("ZEROOS: AP local LAPIC clock-event contract verified.\n");
     }
     if (smp_discovered_count()>1 && !smp_is_degraded()) {

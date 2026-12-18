@@ -13,6 +13,7 @@
 
 #define CR0_MP (1ULL << 1)
 #define CR0_EM (1ULL << 2)
+#define CR0_TS (1ULL << 3)
 #define CR0_NE (1ULL << 5)
 #define CR0_WP (1ULL << 16)
 #define CR0_NW (1ULL << 29)
@@ -110,8 +111,11 @@ int cpu_init(void) {
     boot_cpu.logical_processors=(uint8_t)((ebx >> 16) & 0xffU);
     boot_cpu.bootstrap_apic_id=(ebx >> 24) & 0xffU;
 
-    if (edx & (1U << 26)) boot_cpu.features |= ZEROOS_CPU_FEATURE_SSE2;
+    if (edx & (1U << 0)) boot_cpu.features |= ZEROOS_CPU_FEATURE_FPU;
     if (edx & (1U << 9)) boot_cpu.features |= ZEROOS_CPU_FEATURE_APIC;
+    if (edx & (1U << 24)) boot_cpu.features |= ZEROOS_CPU_FEATURE_FXSR;
+    if (edx & (1U << 25)) boot_cpu.features |= ZEROOS_CPU_FEATURE_SSE;
+    if (edx & (1U << 26)) boot_cpu.features |= ZEROOS_CPU_FEATURE_SSE2;
     if (ecx & (1U << 30)) boot_cpu.features |= ZEROOS_CPU_FEATURE_RDRAND;
     if (ecx & (1U << 17)) boot_cpu.features |= ZEROOS_CPU_FEATURE_PCID;
     if (ecx & (1U << 27)) boot_cpu.features |= ZEROOS_CPU_FEATURE_OSXSAVE;
@@ -158,13 +162,22 @@ int cpu_init(void) {
         boot_cpu.virtual_address_bits=(uint8_t)((eax >> 8) & 0xffU);
     }
 
-    /* A long-mode kernel requires a usable SSE2/FPU baseline. */
-    if (!(boot_cpu.features & ZEROOS_CPU_FEATURE_SSE2))
+    /* The x86-64 ABI and per-task FXSAVE64 ownership require the complete
+     * architectural FPU/FXSR/SSE/SSE2 baseline. Fail before SMP startup if
+     * any part of that contract is absent. */
+    if ((boot_cpu.features & (ZEROOS_CPU_FEATURE_FPU |
+                               ZEROOS_CPU_FEATURE_FXSR |
+                               ZEROOS_CPU_FEATURE_SSE |
+                               ZEROOS_CPU_FEATURE_SSE2)) !=
+        (ZEROOS_CPU_FEATURE_FPU |
+         ZEROOS_CPU_FEATURE_FXSR |
+         ZEROOS_CPU_FEATURE_SSE |
+         ZEROOS_CPU_FEATURE_SSE2))
         return -1;
 
     uint64_t cr0=read_cr0();
     /* Normalize reset cache state before shared page tables are used. */
-    cr0 &= ~(CR0_EM | CR0_CD | CR0_NW);
+    cr0 &= ~(CR0_EM | CR0_TS | CR0_CD | CR0_NW);
     cr0 |= CR0_MP | CR0_NE | CR0_WP;
     write_cr0(cr0);
 

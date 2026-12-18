@@ -13,4 +13,9 @@ uint64_t timer_wallclock_unix_seconds(void);
 const char *timer_clocksource(void);
 int timer_register_tick_hook(timer_tick_hook_t hook);
 
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+/* Certification-only control for a deterministic modular-deadline wrap test. */
+void timer_test_set_ticks(uint64_t value);
+#endif
+
 #endif
