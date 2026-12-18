@@ -266,7 +266,7 @@ Never create a basic version merely to replace it later.
 - The PDF audit and adoption matrix is `ZEROOS_REFERENCE_PDF_AUDIT_AND_ADOPTION_MATRIX.md`. Two newly uploaded hardware PDFs still need content-level extraction/review, and all 220 optimization-catalogue entries need an explicit decision ledger. Audit documentation does **not** increase implementation percentages.
 - `make check` is a broad gate, but stage scripts and source/ELF markers do not by themselves prove every end-user feature works. Run `tools/release.sh` from a clean checkout and retain its ISO/QEMU logs for reproducible release evidence.
 - A bootable ISO requires the GRUB/El Torito toolchain. `ZEROOS_ISO_ALLOW_UNBOOTABLE=1` is explicitly not release evidence.
-- ZEROOS is **not 100% complete**. Full dynamic linking, standalone disk installation, production browser/GPU/media, usable Windows/Android runtimes, full ZERO AI tool/backend execution, physical G560 support, recovery UX and performance/soak certification remain open.
+- ZEROOS is **not 100% complete**. Dynamic-linker TLS/RELRO completion, standalone disk installation, production browser/GPU/media, usable Windows/Android runtimes, full ZERO AI tool/backend execution, physical G560 support, recovery UX and performance/soak certification remain open.
 - See `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md` for evidence-weighted estimates and the precise current blocker list.
 
 Already substantially implemented:

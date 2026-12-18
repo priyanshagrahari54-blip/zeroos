@@ -271,7 +271,7 @@ ZEROOS is a real native x86-64 kernel/desktop-session project with an ISO build 
 - **Merged PR #49:** `thread_create_failure()` now avoids dereferencing an invalid process owner while reporting thread-creation rejection. Both kernel/user invalid-owner paths are exercised by a boot-time negative probe; source regression passed 3/3 tests. Full candidate QEMU/storage/production gates passed on the exact merge tree.
 - **Physical hardware:** not certified by this status entry. QEMU is not proof of G560 Wi-Fi, GPU acceleration, fan control, Bluetooth, or sustained 1080p playback.
 - **Installer:** a standalone ZEROOS disk installer is not complete; the documented dual-boot path relies on host GRUB.
-- **Dynamic linking:** unsupported ELF dynamic/interpreter segments are rejected. A production dynamic linker is not implemented.
+- **Dynamic linking:** SPAWN2 v1 is implemented (PT_INTERP validation, interpreter/preload mapping, load bias, AT_BASE auxv, relocation engine, userspace loader) with two host suites and a two-milestone boot gate; static spawns still reject dynamic ELF explicitly. TLS, completed RELRO and filesystem-backed DT_NEEDED remain open.
 - **Compatibility:** PE/Win32 and Android-related foundations are not equivalent to a working Windows or AOSP runtime.
 - **Browser/media/AI:** lifecycle/policy/broker foundations must not be described as a complete browser engine, hardware media stack, or full autonomous AI system.
 
@@ -280,7 +280,7 @@ ZEROOS is a real native x86-64 kernel/desktop-session project with an ISO build 
 | Stage | Estimate | What this means / major open work |
 |---|---:|---|
 | 1 — Boot/kernel/scheduler/SMP | 92% | More race/fault/soak and multi-vCPU evidence; preserve interrupt-frame and context ownership invariants. |
-| 2 — Processes/userspace/IPC | 84% | Lifecycle and IPC foundations; dynamic linker/runtime, full negative/fault/resource tests, syscall and process-reap evidence remain. |
+| 2 — Processes/userspace/IPC | 84% | Lifecycle and IPC foundations plus the SPAWN2 dynamic-linker path; full negative/fault/resource tests, syscall and process-reap evidence remain. |
 | 3 — Storage/filesystem | 48% | Block/VFS/GPT/ZJFS/page-cache foundations; crash/power-cut, fsck, repeated-boot persistence and fault-injection evidence remain. |
 | 4 — Drivers/network/power | 43% | Driver and network foundations; complete real device support, TCP/DNS/DHCP operational coverage, driver isolation, Wi-Fi/audio/thermal certification remain. |
 | 5 — Desktop/UI | 44% | Framebuffer/compositor/window/session foundations; full shell/app behavior, font/toolkit/accessibility, display/input failure recovery and measured idle behavior remain. |
@@ -338,7 +338,7 @@ Do not use `ZEROOS_ISO_ALLOW_UNBOOTABLE=1` as release evidence. It explicitly pe
 - `080b4568`: reject unsupported ELF dynamic segments.
 - PR #16, merged as `d6b58292`: parallel build dependencies, ISO writer/validator, reproducible build checks, shared boot milestones and local intent parser. Verify the post-merge main workflow before treating its changes as release-certified.
 
-Last verified limitation snapshot: physical hardware validation, standalone installer, full dynamic linker, complete browser/GPU/media stack, full Windows/Android runtimes, and a complete AI execution backend remain open.
+Last verified limitation snapshot: physical hardware validation, standalone installer, dynamic-linker TLS/RELRO completion, complete browser/GPU/media stack, full Windows/Android runtimes, and a complete AI execution backend remain open.
 
 ## Release-publishing guard review — 2026-10-24
 - Reviewed `main` at `4eb68e4fbfeb02d51fc114f82a05ac641e1acd56`. The workflow's stable-release step still used only `github.event_name == 'push'`, allowing a feature-branch push to replace the mutable `zeroos-bootable` release.

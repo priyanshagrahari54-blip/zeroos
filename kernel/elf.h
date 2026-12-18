@@ -11,11 +11,20 @@ struct process;
 #define ZEROOS_ELF_PT_LOAD 1U
 #define ZEROOS_ELF_PT_DYNAMIC 2U
 #define ZEROOS_ELF_PT_INTERP 3U
+#define ZEROOS_ELF_PT_PHDR 6U
 #define ZEROOS_ELF_PF_X 1U
 #define ZEROOS_ELF_PF_W 2U
 #define ZEROOS_ELF_PF_R 4U
 #define ZEROOS_ELF_MAX_PROGRAM_HEADERS 32U
 #define ZEROOS_ELF_MAX_TOTAL_PAGES 4096ULL
+
+/* elf_load_image policy flags.  The static SPAWN path passes
+ * ZEROOS_ELF_LOAD_STATIC, which keeps the historical contract: PT_INTERP
+ * and PT_DYNAMIC are rejected with -ZEROOS_EINVAL.  Only the SPAWN2
+ * dynamic path may set the allow bits (see DYNAMIC_LINKING.md). */
+#define ZEROOS_ELF_LOAD_STATIC 0U
+#define ZEROOS_ELF_LOAD_ALLOW_INTERP (1U << 0)
+#define ZEROOS_ELF_LOAD_ALLOW_DYNAMIC (1U << 1)
 
 struct __attribute__((packed)) zeroos_elf64_ehdr {
     uint8_t ident[16];
@@ -45,6 +54,12 @@ struct __attribute__((packed)) zeroos_elf64_phdr {
     uint64_t alignment;
 };
 
+/* Runtime page range of one PT_LOAD segment (bias already applied). */
+struct zeroos_elf_segment_range {
+    uint64_t start;
+    uint64_t end;
+};
+
 struct zeroos_elf_load_result {
     uint64_t entry;
     uint64_t load_bias;
@@ -54,18 +69,32 @@ struct zeroos_elf_load_result {
     uint64_t lowest_address;
     uint64_t highest_address;
     uint64_t mapped_pages;
+    /* Main-image program-header geometry for the auxiliary vector, captured
+     * at load time so callers never have to keep the image bytes around. */
+    uint16_t phnum;
+    uint16_t phentsize;
+    /* Bias-adjusted segment ranges carried in the result: unload and
+     * rollback consume these instead of re-parsing image bytes (which the
+     * SPAWN2 staging buffer reuses for the next module). */
+    uint32_t segment_count;
+    struct zeroos_elf_segment_range segments[ZEROOS_ELF_MAX_PROGRAM_HEADERS];
 };
 
 /* Validate and map PT_LOAD segments into a process-owned user address space.
- * The input remains kernel-owned; no pointer from the image is retained. */
+ * The input remains kernel-owned; no pointer from the image is retained.
+ * dynamic_base selects where an ET_DYN image lands (ZEROOS_USER_BASE for
+ * executables, the fixed interpreter/library slots for SPAWN2); load_flags
+ * is ZEROOS_ELF_LOAD_STATIC or the ZEROOS_ELF_LOAD_ALLOW_* combination. */
 int elf_system_init(void);
 int elf_load_image(struct process *process, const void *image,
-                   uint64_t image_size,
+                   uint64_t image_size, uint64_t dynamic_base,
+                   uint32_t load_flags,
                    struct zeroos_elf_load_result *result);
-/* Roll back all PT_LOAD mappings described by image. Missing pages are
- * tolerated so this is safe after a partially completed load. */
-int elf_unload_image(struct process *process, const void *image,
-                     uint64_t image_size);
+/* Roll back all PT_LOAD mappings recorded in result. Missing pages are
+ * tolerated so this is safe after a partially completed load; the image
+ * bytes are deliberately not required. */
+int elf_unload_image(struct process *process,
+                     const struct zeroos_elf_load_result *result);
 int elf_debug_validate(void);
 
 #endif

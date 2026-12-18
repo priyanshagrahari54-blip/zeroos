@@ -1,5 +1,6 @@
 #include "exec.h"
 #include "elf.h"
+#include "elf_dynamic.h"
 #include "memory.h"
 #include "process.h"
 #include "thread.h"
@@ -19,6 +20,15 @@ struct exec_workspace {
     uint64_t argument_addresses[ZEROOS_EXEC_MAX_ARGUMENTS];
     uint64_t environment_addresses[ZEROOS_EXEC_MAX_ARGUMENTS];
     uint64_t string_bytes;
+    /* SPAWN2 scratch: dynamic-section summaries persist across staging
+     * buffer reuse for the cross-module DT_NEEDED check, and the load
+     * results carry segment ranges for exactly-once rollback. */
+    struct zeroos_dyn_info dyn_main;
+    struct zeroos_dyn_info dyn_interp;
+    struct zeroos_dyn_info dyn_libs[ZEROOS_SPAWN2_MAX_LIBRARIES];
+    struct zeroos_elf_load_result dynamic_results
+        [2U+ZEROOS_SPAWN2_MAX_LIBRARIES];
+    struct zeroos_zo_preload_table preload;
 };
 
 static struct exec_workspace exec_workspace;
@@ -83,16 +93,44 @@ static int exec_stack_copy_string(uint64_t *cursor, uint64_t source_offset,
     return 0;
 }
 
-static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
+/* Build the initial user stack image.  Static spawns pass interp_result and
+ * preload as NULL and keep the historical 16-word auxiliary vector with
+ * AT_BASE=0.  Dynamic spawns (SPAWN2) add AT_BASE=interpreter bias and one
+ * ZEROOS_AUXV_ZO_PRELOAD_TABLE entry whose value points at a table pushed
+ * at the very top of the stack image (DYNAMIC_LINKING.md section 7). */
+static int exec_build_stack(const struct zeroos_elf_load_result *main_result,
+                            const struct zeroos_elf_load_result *interp_result,
+                            const struct zeroos_zo_preload_table *preload,
                             uint64_t argc, uint64_t envc,
-                            const struct zeroos_elf64_ehdr *header,
                             uint64_t *stack_pointer_out) {
     uint64_t cursor=VMM_PAGE_SIZE;
-    uint64_t auxiliary_words=16ULL;
-    uint64_t total_words=auxiliary_words+envc+1ULL+argc+1ULL+1ULL;
+    uint64_t auxiliary_words;
+    uint64_t total_words;
+    uint64_t preload_address=0;
+
+    if ((!main_result) ||
+        ((interp_result==0)!=(preload==0)) ||
+        (preload && preload->count>ZEROOS_SPAWN2_MAX_LIBRARIES))
+        return -ZEROOS_EINVAL;
+    auxiliary_words=preload ? 16ULL : 14ULL;
+    total_words=auxiliary_words+envc+1ULL+argc+1ULL+1ULL;
 
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
         exec_workspace.stack[i]=0;
+    if (preload) {
+        /* Push the table first so it occupies the highest stack bytes and
+         * the string/auxv vectors grow below it.  In-memory order after
+         * the reverse pushes: count, then entries[0..count) ascending. */
+        for (uint64_t i=preload->count; i>0; --i) {
+            if (exec_stack_push(&cursor,preload->entries[i-1].phnum)!=0 ||
+                exec_stack_push(&cursor,preload->entries[i-1].phdr)!=0 ||
+                exec_stack_push(&cursor,preload->entries[i-1].base)!=0)
+                return -ZEROOS_E2BIG;
+        }
+        if (exec_stack_push(&cursor,preload->count)!=0)
+            return -ZEROOS_E2BIG;
+        preload_address=ZEROOS_USER_STACK_PAGE+cursor;
+    }
     for (uint64_t i=0; i<envc; ++i) {
         uint64_t offset=exec_workspace.environment_offsets[i];
         uint64_t length=0;
@@ -127,21 +165,30 @@ static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
     }
 
     /* Push the auxiliary vector from high address to low address. AT_PHDR is
-     * zero only when the loader could not prove that the table is mapped. */
+     * zero only when the loader could not prove that the table is mapped;
+     * AT_BASE is the interpreter bias for dynamic children and zero for
+     * static ones; AT_ENTRY is always the main image's entry.  The ZEROOS
+     * preload-table pair is pushed last so it sits at the lowest auxv
+     * address, immediately above the envp terminator. */
     if (exec_stack_push(&cursor,0) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_NULL) != 0 ||
-        exec_stack_push(&cursor,load_result->entry) != 0 ||
+        exec_stack_push(&cursor,main_result->entry) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_ENTRY) != 0 ||
-        exec_stack_push(&cursor,0) != 0 ||
+        exec_stack_push(&cursor,interp_result ?
+                        interp_result->load_bias : 0) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_BASE) != 0 ||
         exec_stack_push(&cursor,VMM_PAGE_SIZE) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_PAGESZ) != 0 ||
-        exec_stack_push(&cursor,header->phnum) != 0 ||
+        exec_stack_push(&cursor,main_result->phnum) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_PHNUM) != 0 ||
-        exec_stack_push(&cursor,header->phentsize) != 0 ||
+        exec_stack_push(&cursor,main_result->phentsize) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_PHENT) != 0 ||
-        exec_stack_push(&cursor,load_result->program_header_address) != 0 ||
+        exec_stack_push(&cursor,main_result->program_header_address) != 0 ||
         exec_stack_push(&cursor,ZEROOS_AUXV_PHDR) != 0)
+        return -ZEROOS_E2BIG;
+    if (preload &&
+        (exec_stack_push(&cursor,preload_address) != 0 ||
+         exec_stack_push(&cursor,ZEROOS_AUXV_ZO_PRELOAD_TABLE) != 0))
         return -ZEROOS_E2BIG;
 
     if (exec_stack_push(&cursor,0)!=0)
@@ -253,7 +300,9 @@ int exec_spawn(struct process *parent, uint64_t user_image,
     child=process_lookup(pid);
     if (!child || process_set_limits(child,4,4,64)!=0)
         goto fail_locked;
-    failure_result=elf_load_image(child,exec_workspace.image,image_size,&load_result);
+    failure_result=elf_load_image(child,exec_workspace.image,image_size,
+                                  ZEROOS_USER_BASE,ZEROOS_ELF_LOAD_STATIC,
+                                  &load_result);
     if (failure_result!=0)
         goto fail_locked;
     image_loaded=1;
@@ -272,7 +321,8 @@ int exec_spawn(struct process *parent, uint64_t user_image,
     stack_mapped=1;
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
         ((uint8_t *)(uint64_t)stack_page)[i]=0;
-    failure_result=exec_build_stack(&load_result,argc,envc,header,&stack_pointer);
+    failure_result=exec_build_stack(&load_result,0,0,argc,envc,
+                                    &stack_pointer);
     if (failure_result!=0)
         goto fail_locked;
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
@@ -294,7 +344,356 @@ fail_locked:
     if (stack_mapped && child)
         (void)process_address_space_unmap_page(child,ZEROOS_USER_STACK_PAGE);
     if (image_loaded && child)
-        (void)elf_unload_image(child,exec_workspace.image,image_size);
+        (void)elf_unload_image(child,&load_result);
+    if (child && child->state==PROCESS_NEW)
+        (void)process_abort_new(child);
+    spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
+    return failure_result;
+}
+
+/* Runtime slot check: a loaded image must fit entirely inside the fixed
+ * region reserved for it (DYNAMIC_LINKING.md section 2). */
+static int exec_slot_check(const struct zeroos_elf_load_result *result,
+                           uint64_t slot_base, uint64_t slot_size) {
+    if (!result || slot_size==0 || slot_base>~0ULL-slot_size ||
+        result->highest_address<=result->lowest_address ||
+        result->lowest_address<slot_base ||
+        result->highest_address>slot_base+slot_size)
+        return -ZEROOS_EINVAL;
+    return 0;
+}
+
+struct exec_reloc_context {
+    struct process *process;
+    uint8_t failed;
+};
+
+/* Bootstrap relocation store: write through the child's page tables so
+ * the kernel never assumes a direct alias of user memory. */
+static void exec_reloc_store(void *context, uint64_t address, uint64_t value) {
+    struct exec_reloc_context *ctx=(struct exec_reloc_context *)context;
+    uint64_t physical;
+    if (!ctx || ctx->failed)
+        return;
+    physical=vmm_space_translate(&ctx->process->address_space,address);
+    if (!physical) {
+        ctx->failed=1;
+        return;
+    }
+    *(uint64_t *)(uint64_t)physical=value;
+}
+
+int exec_spawn2(struct process *parent, uint64_t user_desc,
+                struct zeroos_exec_spawn_result *result) {
+    uint64_t lock_flags;
+    process_id_t pid=0;
+    thread_id_t tid=0;
+    struct process *child=0;
+    struct zeroos_spawn2_desc desc;
+    struct zeroos_spawn2_library libraries[ZEROOS_SPAWN2_MAX_LIBRARIES];
+    uint64_t desc_size=0;
+    uint64_t stack_pointer=0;
+    char interp_path[ZEROOS_DYN_NAME_MAX];
+    uint8_t image_loaded[2U+ZEROOS_SPAWN2_MAX_LIBRARIES];
+    uint32_t stack_pages_mapped=0;
+    uint8_t stack_top_mapped=0;
+    int copy_result;
+    int failure_result=-ZEROOS_ENOMEM;
+
+    if (result) {
+        result->pid=0;
+        result->tid=0;
+    }
+    if (!exec_workspace.initialized || !parent || !result)
+        return -ZEROOS_EINVAL;
+
+    lock_flags=spin_lock_irqsave(&exec_workspace.lock);
+    exec_workspace.string_bytes=0;
+    for (uint32_t i=0; i<sizeof(image_loaded); ++i)
+        image_loaded[i]=0;
+    exec_workspace.preload.count=0;
+
+    /* Descriptor: versioned by size, strict about the v1 fields. */
+    desc=(struct zeroos_spawn2_desc){0};
+    copy_result=exec_copy_from_user(parent,user_desc,&desc_size,
+                                    sizeof(desc_size));
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    if (desc_size<ZEROOS_SPAWN2_DESC_WORDS*sizeof(uint64_t) ||
+        desc_size>sizeof(desc)) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+    copy_result=exec_copy_from_user(parent,user_desc,&desc,desc_size);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    if (desc.flags!=0 ||
+        desc.image==0 || desc.image_size==0 ||
+        desc.image_size>ZEROOS_EXEC_MAX_IMAGE ||
+        desc.interpreter==0 || desc.interpreter_size==0 ||
+        desc.interpreter_size>ZEROOS_EXEC_MAX_IMAGE ||
+        desc.library_count>ZEROOS_SPAWN2_MAX_LIBRARIES ||
+        (desc.library_count && !desc.libraries) ||
+        (desc.libraries &&
+         desc.library_count>
+             ~0ULL/sizeof(struct zeroos_spawn2_library)) ||
+        desc.argc>ZEROOS_EXEC_MAX_ARGUMENTS ||
+        desc.envc>ZEROOS_EXEC_MAX_ARGUMENTS ||
+        (desc.argc && !desc.argv) || (desc.envc && !desc.envp)) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+
+    copy_result=exec_copy_vectors(parent,desc.argv,desc.argc,
+                                  exec_workspace.argument_offsets);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    copy_result=exec_copy_vectors(parent,desc.envp,desc.envc,
+                                  exec_workspace.environment_offsets);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+
+    /* Validate every module while the parent is frozen inside this
+     * syscall: each image is staged, parsed, and its dynamic-section
+     * names copied out before the staging buffer moves on. */
+    copy_result=exec_copy_from_user(parent,desc.image,exec_workspace.image,
+                                    desc.image_size);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    if (elf_dynamic_interp_path(exec_workspace.image,desc.image_size,
+                                interp_path,sizeof(interp_path))!=0 ||
+        elf_dynamic_parse(exec_workspace.image,desc.image_size,
+                          ZEROOS_DYN_POLICY_MAIN,
+                          &exec_workspace.dyn_main)!=0) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+    copy_result=exec_copy_from_user(parent,desc.interpreter,
+                                    exec_workspace.image,
+                                    desc.interpreter_size);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    if (elf_dynamic_parse(exec_workspace.image,desc.interpreter_size,
+                          ZEROOS_DYN_POLICY_INTERPRETER,
+                          &exec_workspace.dyn_interp)!=0) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+    if (desc.library_count) {
+        copy_result=exec_copy_from_user(parent,desc.libraries,libraries,
+                                        desc.library_count*
+                                        sizeof(struct zeroos_spawn2_library));
+        if (copy_result!=0) {
+            failure_result=copy_result;
+            goto fail_locked;
+        }
+    }
+    for (uint64_t i=0; i<desc.library_count; ++i) {
+        if (libraries[i].image==0 || libraries[i].image_size==0 ||
+            libraries[i].image_size>ZEROOS_EXEC_MAX_IMAGE) {
+            failure_result=-ZEROOS_EINVAL;
+            goto fail_locked;
+        }
+        copy_result=exec_copy_from_user(parent,libraries[i].image,
+                                        exec_workspace.image,
+                                        libraries[i].image_size);
+        if (copy_result!=0) {
+            failure_result=copy_result;
+            goto fail_locked;
+        }
+        if (elf_dynamic_parse(exec_workspace.image,libraries[i].image_size,
+                              ZEROOS_DYN_POLICY_LIBRARY,
+                              &exec_workspace.dyn_libs[i])!=0) {
+            failure_result=-ZEROOS_EINVAL;
+            goto fail_locked;
+        }
+    }
+    if (elf_dynamic_check_needed(&exec_workspace.dyn_main,
+                                 exec_workspace.dyn_libs,
+                                 (uint32_t)desc.library_count)!=0) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+
+    if (process_create(parent,&pid)!=0)
+        goto fail_locked;
+    child=process_lookup(pid);
+    if (!child || process_set_limits(child,4,4,64)!=0)
+        goto fail_locked;
+
+    /* Main image at the standard base. */
+    copy_result=exec_copy_from_user(parent,desc.image,exec_workspace.image,
+                                    desc.image_size);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    failure_result=elf_load_image(child,exec_workspace.image,
+                                  desc.image_size,ZEROOS_USER_BASE,
+                                  ZEROOS_ELF_LOAD_ALLOW_INTERP|
+                                  ZEROOS_ELF_LOAD_ALLOW_DYNAMIC,
+                                  &exec_workspace.dynamic_results[0]);
+    if (failure_result!=0)
+        goto fail_locked;
+    image_loaded[0]=1;
+    if (exec_slot_check(&exec_workspace.dynamic_results[0],ZEROOS_USER_BASE,
+                        ZEROOS_USER_STACK_PAGE-ZEROOS_USER_BASE)!=0 ||
+        exec_workspace.dynamic_results[0].program_header_address==0) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+
+    /* Interpreter in its fixed slot, then bootstrap relocations. */
+    copy_result=exec_copy_from_user(parent,desc.interpreter,
+                                    exec_workspace.image,
+                                    desc.interpreter_size);
+    if (copy_result!=0) {
+        failure_result=copy_result;
+        goto fail_locked;
+    }
+    failure_result=elf_load_image(child,exec_workspace.image,
+                                  desc.interpreter_size,
+                                  ZEROOS_USER_INTERP_BASE,
+                                  ZEROOS_ELF_LOAD_ALLOW_DYNAMIC,
+                                  &exec_workspace.dynamic_results[1]);
+    if (failure_result!=0)
+        goto fail_locked;
+    image_loaded[1]=1;
+    if (exec_slot_check(&exec_workspace.dynamic_results[1],
+                        ZEROOS_USER_INTERP_BASE,
+                        ZEROOS_USER_SLOT_SIZE)!=0) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
+    {
+        struct exec_reloc_context reloc_context;
+        reloc_context.process=child;
+        reloc_context.failed=0;
+        failure_result=elf_dynamic_bootstrap(
+            exec_workspace.image,desc.interpreter_size,
+            exec_workspace.dynamic_results[1].load_bias,
+            exec_workspace.dynamic_results[1].segments,
+            exec_workspace.dynamic_results[1].segment_count,
+            exec_reloc_store,&reloc_context);
+        if (failure_result!=0 || reloc_context.failed) {
+            failure_result=-ZEROOS_EINVAL;
+            goto fail_locked;
+        }
+    }
+
+    /* Preloaded libraries, one fixed slot each. */
+    for (uint64_t i=0; i<desc.library_count; ++i) {
+        uint64_t slot=ZEROOS_USER_LIB_BASE+i*ZEROOS_USER_SLOT_SIZE;
+        copy_result=exec_copy_from_user(parent,libraries[i].image,
+                                        exec_workspace.image,
+                                        libraries[i].image_size);
+        if (copy_result!=0) {
+            failure_result=copy_result;
+            goto fail_locked;
+        }
+        failure_result=elf_load_image(child,exec_workspace.image,
+                                      libraries[i].image_size,slot,
+                                      ZEROOS_ELF_LOAD_ALLOW_DYNAMIC,
+                                      &exec_workspace.dynamic_results[2U+i]);
+        if (failure_result!=0)
+            goto fail_locked;
+        image_loaded[2U+i]=1;
+        if (exec_slot_check(&exec_workspace.dynamic_results[2U+i],slot,
+                            ZEROOS_USER_SLOT_SIZE)!=0 ||
+            exec_workspace.dynamic_results[2U+i].program_header_address==0) {
+            failure_result=-ZEROOS_EINVAL;
+            goto fail_locked;
+        }
+        exec_workspace.preload.count=i+1U;
+        exec_workspace.preload.entries[i].base=
+            exec_workspace.dynamic_results[2U+i].load_bias;
+        exec_workspace.preload.entries[i].phdr=
+            exec_workspace.dynamic_results[2U+i].program_header_address;
+        exec_workspace.preload.entries[i].phnum=
+            exec_workspace.dynamic_results[2U+i].phnum;
+    }
+
+    /* 15 growth pages below the top stack page: the loader and the main
+     * image share one stack and the loader's frames sit below the argc
+     * slot the thread starts on.  The top page is mapped last, already
+     * holding the built stack image. */
+    for (uint64_t i=1; i<ZEROOS_USER_STACK_PAGES; ++i) {
+        void *stack_page=page_alloc_zero();
+        if (!stack_page) {
+            failure_result=-ZEROOS_ENOMEM;
+            goto fail_locked;
+        }
+        if (process_address_space_map_page(
+                child,ZEROOS_USER_STACK_PAGE-i*VMM_PAGE_SIZE,
+                (uint64_t)stack_page,
+                VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0) {
+            page_free(stack_page);
+            failure_result=-ZEROOS_ENOMEM;
+            goto fail_locked;
+        }
+        page_free(stack_page); /* the mapping holds the frame */
+        stack_pages_mapped=(uint32_t)i;
+    }
+
+    failure_result=exec_build_stack(&exec_workspace.dynamic_results[0],
+                                    &exec_workspace.dynamic_results[1],
+                                    &exec_workspace.preload,
+                                    desc.argc,desc.envc,&stack_pointer);
+    if (failure_result!=0)
+        goto fail_locked;
+    {
+        void *top_page=page_alloc_zero();
+        if (!top_page) {
+            failure_result=-ZEROOS_ENOMEM;
+            goto fail_locked;
+        }
+        for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
+            ((uint8_t *)(uint64_t)top_page)[i]=exec_workspace.stack[i];
+        if (process_address_space_map_page(
+                child,ZEROOS_USER_STACK_PAGE,(uint64_t)top_page,
+                VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0) {
+            page_free(top_page);
+            failure_result=-ZEROOS_ENOMEM;
+            goto fail_locked;
+        }
+        page_free(top_page);
+        stack_top_mapped=1;
+    }
+
+    /* Start at the interpreter, not the main image: AT_ENTRY on the stack
+     * is what tells the loader where the main image begins. */
+    failure_result=-ZEROOS_ENOMEM;
+    if (thread_create_user(child,exec_workspace.dynamic_results[1].entry,
+                           stack_pointer,&tid)!=0)
+        goto fail_locked;
+    result->pid=pid;
+    result->tid=tid;
+    spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
+    return 0;
+
+fail_locked:
+    if (stack_top_mapped && child)
+        (void)process_address_space_unmap_page(child,ZEROOS_USER_STACK_PAGE);
+    for (uint32_t i=1; i<=stack_pages_mapped; ++i)
+        (void)process_address_space_unmap_page(
+            child,ZEROOS_USER_STACK_PAGE-(uint64_t)i*VMM_PAGE_SIZE);
+    for (uint32_t i=2U+ZEROOS_SPAWN2_MAX_LIBRARIES; i>0; --i) {
+        if (image_loaded[i-1U] && child)
+            (void)elf_unload_image(child,
+                                   &exec_workspace.dynamic_results[i-1U]);
+    }
     if (child && child->state==PROCESS_NEW)
         (void)process_abort_new(child);
     spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
@@ -308,7 +707,12 @@ int exec_debug_validate(void) {
         ZEROOS_EXEC_MAX_IMAGE<VMM_PAGE_SIZE ||
         ZEROOS_USER_STACK_PAGE>=ZEROOS_USER_STACK_TOP ||
         ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE ||
-        (ZEROOS_USER_STACK_TOP&0xfULL)!=0)
+        (ZEROOS_USER_STACK_TOP&0xfULL)!=0 ||
+        sizeof(struct zeroos_spawn2_desc)!=
+            ZEROOS_SPAWN2_DESC_WORDS*sizeof(uint64_t) ||
+        sizeof(struct zeroos_zo_preload_table)!=104U ||
+        ZEROOS_AUXV_ZO_PRELOAD_TABLE!=0x5a4f0001ULL ||
+        ZEROOS_SPAWN2_MAX_LIBRARIES==0)
         return -1;
     return 0;
 }

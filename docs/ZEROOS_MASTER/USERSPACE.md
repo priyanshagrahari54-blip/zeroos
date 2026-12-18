@@ -219,9 +219,16 @@ anything: checked header/program-header bounds, supported type, PT_LOAD
 overflow and alignment rules, `filesz <= memsz`, canonical/user PML4 range,
 entry-in-an-executable-segment, non-overlapping pages, and W^X segment flags.
 ET_EXEC is loaded at its declared address and ET_DYN receives a fixed bias at
-the ZEROOS user base. PT_INTERP is rejected until a dynamic-loader policy is
-implemented; accepting an interpreter-less static binary is explicit rather
-than an accidental jump into unvalidated bytes.
+the ZEROOS user base. Static spawns still reject PT_INTERP/PT_DYNAMIC
+outright - accepting an interpreter-less static binary is explicit rather
+than an accidental jump into unvalidated bytes. Dynamic loading is a
+separate, explicit path: SPAWN2 (syscall 56) validates the main image's
+PT_INTERP, maps the supplied interpreter and preloaded shared objects into
+fixed slots, bootstraps the interpreter's RELATIVE relocations in the
+kernel, and hands the child an auxv with AT_BASE/AT_ENTRY/AT_PHDR and the
+preload-table key. The userspace loader (`userspace/loader/`) then resolves
+symbols, applies the relocation set, and jumps to the main entry - see
+`DYNAMIC_LINKING.md`.
 
 Each load is transactional. Pages are zero-filled, mapped with segment-derived
 permissions, populated only from validated file ranges, and rolled back through

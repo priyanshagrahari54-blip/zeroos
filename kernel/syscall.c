@@ -206,7 +206,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_DISPLAY |
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
-                      ZEROOS_ABI_FEATURE_PCI,
+                      ZEROOS_ABI_FEATURE_PCI |
+                      ZEROOS_ABI_FEATURE_SPAWN2,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -476,6 +477,15 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         struct zeroos_exec_spawn_result spawn={0};
         int result=exec_spawn(process,frame->rdi,frame->rsi,frame->rdx,
                               frame->r10,frame->r8,frame->r9,&spawn);
+        frame->rax=result==0 ? spawn.pid : syscall_result(result);
+        break;
+    }
+    case ZEROOS_SYS_SPAWN2: {
+        /* Dynamic spawn: one versioned descriptor pointer in rdi
+         * (DYNAMIC_LINKING.md section 3).  Success returns the child pid,
+         * matching SPAWN; every validation failure is a negative errno. */
+        struct zeroos_exec_spawn_result spawn={0};
+        int result=exec_spawn2(process,frame->rdi,&spawn);
         frame->rax=result==0 ? spawn.pid : syscall_result(result);
         break;
     }
@@ -772,7 +782,8 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_DISPLAY_PRESENT+1U!=ZEROOS_SYS_INPUT_POLL ||
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
-        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_SPAWN2 ||
+        ZEROOS_SYS_SPAWN2+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

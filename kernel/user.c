@@ -2340,7 +2340,8 @@ static int userspace_start_manager(void) {
         goto fail;
     image_size=build_manager_elf(manager_wait);
     if (!image_size ||
-        elf_load_image(process,manager_elf_image,image_size,&load_result)!=0 ||
+        elf_load_image(process,manager_elf_image,image_size,ZEROOS_USER_BASE,
+                        ZEROOS_ELF_LOAD_STATIC,&load_result)!=0 ||
         load_result.entry!=ZEROOS_USER_CODE_BASE+MANAGER_ELF_ENTRY_OFFSET)
         goto fail;
     image_loaded=1;
@@ -2377,7 +2378,7 @@ fail:
     if (stack_mapped && process)
         userspace_release_page(process,ZEROOS_USER_STACK_PAGE,0);
     if (image_loaded && process)
-        (void)elf_unload_image(process,manager_elf_image,image_size);
+        (void)elf_unload_image(process,&load_result);
     if (process && process->state==PROCESS_NEW)
         (void)process_abort_new(process);
     if (controller) {
@@ -2450,7 +2451,8 @@ static int userspace_start_service(uint64_t attempt) {
     image_size=build_service_elf(worker_handle,controller->pid,message,
                                  message_length,attempt==1 ? 7U : 0U);
     if (!image_size ||
-        elf_load_image(worker,service_elf_image,image_size,&load_result)!=0 ||
+        elf_load_image(worker,service_elf_image,image_size,ZEROOS_USER_BASE,
+                        ZEROOS_ELF_LOAD_STATIC,&load_result)!=0 ||
         load_result.entry!=ZEROOS_USER_CODE_BASE+SERVICE_ELF_ENTRY_OFFSET)
         goto fail;
     image_loaded=1;
@@ -2499,7 +2501,7 @@ fail:
     if (stack_mapped && worker)
         userspace_release_page(worker,ZEROOS_USER_STACK_PAGE,0);
     if (image_loaded && worker)
-        (void)elf_unload_image(worker,service_elf_image,image_size);
+        (void)elf_unload_image(worker,&load_result);
     if (worker && worker->state==PROCESS_NEW)
         (void)process_abort_new(worker);
     if (controller) {
@@ -2717,6 +2719,7 @@ int userspace_start_init(void) {
     serial_write_public("ZEROOS: userspace resource exhaustion/recovery passed.\n");
 
     int elf_result=elf_load_image(init_process,init_elf_image,image_size,
+                                  ZEROOS_USER_BASE,ZEROOS_ELF_LOAD_STATIC,
                                   &load_result);
     if (elf_result!=0 ||
         load_result.entry!=ZEROOS_USER_CODE_BASE+INIT_ELF_ENTRY_OFFSET) {
@@ -2762,7 +2765,7 @@ fail:
     if (stack_mapped && init_process)
         userspace_release_page(init_process,ZEROOS_USER_STACK_PAGE,0);
     if (image_loaded && init_process)
-        (void)elf_unload_image(init_process,init_elf_image,image_size);
+        (void)elf_unload_image(init_process,&load_result);
     if (init_process) {
         if (process_abort_new(init_process)==0)
             init_process=0;

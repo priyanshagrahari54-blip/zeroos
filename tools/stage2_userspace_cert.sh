@@ -35,15 +35,25 @@ require_marker "stage2-userspace-cert" "$repo_root/kernel/thread.c" -- \
 require_marker "stage2-userspace-cert" "$repo_root/kernel/ipc.c" -- \
   "ipc_deadline_init" "ipc_deadline_expired"
 require_marker "stage2-userspace-cert" "$repo_root/kernel/elf.c" -- \
-  "ZEROOS_ELF_PT_INTERP ||" "ZEROOS_ELF_PT_DYNAMIC" \
-  "range_end(program->offset,program->file_size,&file_end)"
+  "ZEROOS_ELF_LOAD_ALLOW_INTERP" "ZEROOS_ELF_LOAD_ALLOW_DYNAMIC" \
+  "ZEROOS_ELF_PT_DYNAMIC" \
+  "range_end(program->offset,program->file_size,&file_end)" \
+  "elf_debug_validate"
 require_marker "stage2-userspace-cert" "$repo_root/kernel/exec.c" -- \
   "ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE" \
-  "source>~0ULL-length"
+  "source>~0ULL-length" \
+  "exec_spawn2" "ZEROOS_AUXV_ZO_PRELOAD_TABLE" \
+  "elf_dynamic_bootstrap"
+require_marker "stage2-userspace-cert" \
+  "$repo_root/userspace/loader/loader.c" "$repo_root/userspace/loader/dynlink.c" -- \
+  "loader_main" "dyn_jump" "dyn_apply_relocations" "dyn_lookup"
+require_marker "stage2-userspace-cert" "$repo_root/userspace/session/session.c" -- \
+  "session dynamic link self-test passed" "zeroos_spawn2"
 
 require_symbols "stage2-userspace-cert" "$kernel_elf" \
   process_address_space_is_executable elf_load_image process_create \
-  ipc_send ipc_receive
+  ipc_send ipc_receive exec_spawn2 elf_dynamic_parse \
+  elf_dynamic_bootstrap
 
 # Real executable checks: the public/kernel ABI must agree, and the public
 # headers must compile against the ABI test.

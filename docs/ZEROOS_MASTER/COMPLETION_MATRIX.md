@@ -27,7 +27,7 @@ result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
 | IPC | QEMU_CERTIFIED | source: 3/3; linked: ipc_; reached from the boot path: ipc_; boot gate asserts 1 milestone(s) |
 | Process | QEMU_CERTIFIED | source: 4/4; linked: process_, thread_; reached from the boot path: process_, thread_; boot gate asserts 1 milestone(s) |
 | ELF | QEMU_CERTIFIED | source: 2/2; linked: elf_; reached from the boot path: elf_; boot gate asserts 1 milestone(s) |
-| Dynamic linker | SPEC_ONLY | no source in the tree |
+| Dynamic linker | QEMU_CERTIFIED | source: 4/4; linked: elf_dynamic_, exec_spawn2; reached from the boot path: exec_spawn2; host-tested by elf-dynamic-test, loader-reloc-test; boot gate asserts 2 milestone(s) |
 | Storage | QEMU_CERTIFIED | source: 3/3; linked: ahci_, block_; linked into the image but NOT called from the boot path; host-tested by storage_probe.elf; boot gate asserts 1 milestone(s) |
 | Filesystem | IMPLEMENTED | source: 1/1; linked: zjfs_; linked into the image but NOT called from the boot path; no boot-gate coverage for: vfs |
 | VFS | IMPLEMENTED | source: 1/1; linked: vfs_; linked into the image but NOT called from the boot path; no boot-gate coverage for: vfs |
