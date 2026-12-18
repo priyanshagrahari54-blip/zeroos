@@ -447,28 +447,53 @@ int shmem_close(struct process *owner, zeroos_shmem_handle_t handle) {
 
 int shmem_process_revoke(struct process *owner) {
     uint64_t irq_flags;
+    uint64_t pages_to_unmap=0;
     if (!owner)
         return -ZEROOS_EINVAL;
     irq_flags=spin_lock_irqsave(&shmem_lock);
-    /* Process teardown owns the process lock at this call site. Unmap the
-     * tracked shared mappings directly so vmm_space_destroy sees an exact
-     * resident-page count, then revoke the handles and release object pages. */
+
+    /* Preflight every mapping owned by this process before the first PTE
+     * mutation. If any mapping is inconsistent, teardown remains retryable:
+     * no earlier mapping has already been partially removed. */
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_MAPPINGS; ++i) {
         struct shmem_mapping *mapping=&mappings[i];
         if (!mapping->used || mapping->owner!=owner)
             continue;
         if (!mapping->object || !mapping->object->used ||
-            mapping->object->operation_refs) {
+            mapping->object->operation_refs || mapping->page_count==0 ||
+            mapping->page_count>ZEROOS_SHMEM_MAX_PAGES ||
+            mapping->page_count>mapping->object->page_count ||
+            pages_to_unmap>0xffffffffffffffffULL-mapping->page_count) {
             spin_unlock_irqrestore(&shmem_lock,irq_flags);
             return -ZEROOS_EBUSY;
         }
+        pages_to_unmap+=mapping->page_count;
         for (uint32_t page=0; page<mapping->page_count; ++page) {
             uint64_t address=mapping->virtual_address+
                               page*VMM_PAGE_SIZE;
             if (vmm_space_translate(&owner->address_space,address)!=
-                    mapping->object->pages[page] ||
-                vmm_space_unmap_page(&owner->address_space,address)!=0 ||
-                owner->resident_pages==0) {
+                mapping->object->pages[page]) {
+                spin_unlock_irqrestore(&shmem_lock,irq_flags);
+                return -ZEROOS_EBUSY;
+            }
+        }
+    }
+    if (owner->resident_pages<pages_to_unmap) {
+        spin_unlock_irqrestore(&shmem_lock,irq_flags);
+        return -ZEROOS_EBUSY;
+    }
+
+    /* All mappings and resident accounting are now validated. Process
+     * teardown owns this address space and shmem_lock excludes mapping
+     * mutations, so each previously validated unmap is deterministic. */
+    for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_MAPPINGS; ++i) {
+        struct shmem_mapping *mapping=&mappings[i];
+        if (!mapping->used || mapping->owner!=owner)
+            continue;
+        for (uint32_t page=0; page<mapping->page_count; ++page) {
+            uint64_t address=mapping->virtual_address+
+                              page*VMM_PAGE_SIZE;
+            if (vmm_space_unmap_page(&owner->address_space,address)!=0) {
                 spin_unlock_irqrestore(&shmem_lock,irq_flags);
                 return -ZEROOS_EBUSY;
             }
