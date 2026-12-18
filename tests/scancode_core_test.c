@@ -98,5 +98,17 @@ int main(void) {
     scancode_decoder_init(&d);
     assert(feed(&d, 0x02, &ev) == 1 && ev.code == '1');
 
+    /* Highest currently decoded E0 key uses index 0xDC (220).
+     * Keep the full 256-entry namespace and verify make/break bookkeeping. */
+    assert(sizeof(d.down_codes) / sizeof(d.down_codes[0]) == 256U);
+    assert(feed(&d, 0xe0, &ev) == 0);
+    assert(feed(&d, 0x5c, &ev) == 1);
+    assert(ev.code == ZEROOS_KEY_SUPER_R && ev.flags == ZEROOS_INPUT_FLAG_DOWN);
+    assert(d.down_codes[0xdc] == ZEROOS_KEY_SUPER_R);
+    assert(feed(&d, 0xe0, &ev) == 0);
+    assert(feed(&d, 0xdc, &ev) == 1);
+    assert(ev.code == ZEROOS_KEY_SUPER_R && ev.flags == 0);
+    assert(d.down_codes[0xdc] == 0);
+
     return 0;
 }

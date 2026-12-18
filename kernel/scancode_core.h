@@ -17,7 +17,7 @@
  * ASCII value; non-printable keys use ZEROOS_KEY_* above 0xFF.
  */
 
-#define SCANCODER_TABLE_SIZE 128U
+#define SCANCODER_TABLE_SIZE 256U /* 7-bit base + E0 namespace in bit 7 */
 
 struct scancode_decoder {
     /* (e0 << 7 | scancode) -> code emitted at make; 0 = not down. */
