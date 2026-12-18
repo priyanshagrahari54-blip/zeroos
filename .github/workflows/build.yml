@@ -224,6 +224,9 @@ jobs:
       - name: Verify Section C CPU ISA RAS policy
         run: python3 tools/test_cpu_isa_policy.py
 
+      - name: Verify El Torito boot-image extent bounds
+        run: python3 tools/test_iso_boot_extent.py
+
       - name: Verify kernel formatter integer and width bounds
         run: make kstring-test
 

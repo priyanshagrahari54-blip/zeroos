@@ -114,6 +114,7 @@ cpu-isa-policy-test:
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
+	python3 tools/test_iso_boot_extent.py
 
 # Section L filesystem security: hostile image handling, mount policy and
 # path/directory-record validation, kernel invariants plus the host suite.
