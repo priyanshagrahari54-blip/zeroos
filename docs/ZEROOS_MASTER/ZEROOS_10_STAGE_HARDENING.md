@@ -31,7 +31,9 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 
 ## Stage 1 — Kernel / scheduler / SMP
 
-**Active closure tracker:** [`STAGE_1_FINALIZATION_PLAN.md`](./STAGE_1_FINALIZATION_PLAN.md). It separates implemented/host-checked work from required guest, soak, and hardware evidence; these binding checkboxes remain unchecked until their evidence is recorded.
+**Active closure tracker:** [`STAGE_1_FINALIZATION_PLAN.md`](./STAGE_1_FINALIZATION_PLAN.md). It separates implemented/host-checked work from required guest, soak, and hardware evidence; these binding checkboxes remain unchecked until their evidence is reviewed and recorded.
+
+**Latest exact-revision CI:** current head `930ffab907790af30cc9819bb24839bba3f484b3` passed Build push run `50288494221` and Stage 1 push run `50288494172`; the Stage 1 scheduler, 2-/4-vCPU race stress, four-vCPU soak, and manifest-attestation jobs passed. This is QEMU CI evidence only. Retained raw artifacts have not been manually reviewed, and physical supported-hardware validation remains open, so the checkboxes below are intentionally not marked complete yet.
 
 - [ ] deterministic scheduler trace is emitted and checked in CI
 - [ ] panic context diagnostics are fault-injected and checked in CI
