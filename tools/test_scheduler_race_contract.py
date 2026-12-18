@@ -19,6 +19,7 @@ def _valid_log(smp: int = 2) -> str:
     return f"""ZEROOS: scheduler certification passed.
 ZEROOS: per-CPU scheduler ownership verified.
 ZEROOS: H4 scheduler race stress started vcpus={smp} attempts_per_class=10000 schedule=early-wake,timeout,deadline-edge,timer-wrap,concurrent-wake.
+ZEROOS: H4 scheduler transition IRQ deferral verified attempts=1 tick_skips=1 reschedule_skips=1 failures=0.
 ZEROOS: H4 remote wait prepare/commit race complete attempts=10000 woken=10000 committed=10000 duplicate_rejects=10000 terminal=10000 failures=0.
 ZEROOS: H4 timed sleep timeout/wake/cancel complete attempts=10000 early_wakes=3334 forced_timeouts=3333 edge_attempts=3333 edge_wakes=2000 edge_timeouts=1333 wake_wins=5334 timeout_wins=4666 terminal=10000 duplicate_rejects=10000 failures=0.
 ZEROOS: H4 timed-sleep timer wrap complete start_tick=18446744073709550615 deadline_tick=999 observed_tick=1000 delay_ticks=2000 wrapped=1 expired=1 task_reaped=1 failures=0.
@@ -77,6 +78,22 @@ class SchedulerRaceLogTests(unittest.TestCase):
         with self.assertRaises(RaceLogError):
             validate_h4_log(_valid_log(4), 2)
 
+    def test_rejects_missing_transition_interrupt_probe(self) -> None:
+        text = _valid_log().replace(
+            "ZEROOS: H4 scheduler transition IRQ deferral verified "
+            "attempts=1 tick_skips=1 reschedule_skips=1 failures=0.\n",
+            "",
+        )
+        with self.assertRaises(RaceLogError):
+            validate_h4_log(text, 2)
+
+    def test_rejects_failed_transition_interrupt_probe(self) -> None:
+        text = _valid_log().replace(
+            "reschedule_skips=1 failures=0.", "reschedule_skips=0 failures=1."
+        )
+        with self.assertRaises(RaceLogError):
+            validate_h4_log(text, 2)
+
     def test_rejects_guest_panic(self) -> None:
         with self.assertRaises(RaceLogError):
             validate_h4_log(_valid_log() + "ZEROOS PANIC: injected\n", 2)
@@ -91,6 +108,32 @@ class SchedulerRaceLogTests(unittest.TestCase):
 
 
 class SchedulerRaceSourceContractTests(unittest.TestCase):
+    def test_split_block_irq_paths_defer_without_weakening_ownership(self) -> None:
+        task = task_text()
+        prepare = task.split("int task_prepare_block(", 1)[1].split(
+            "static int task_block_locked(", 1
+        )[0]
+        tick = task.split("void task_scheduler_tick(", 1)[1].split(
+            "int task_preempt_disable(", 1
+        )[0]
+        reschedule = task.split("uint64_t task_reschedule_from_interrupt(", 1)[1].split(
+            "void task_scheduler_tick(", 1
+        )[0]
+        offline = task.split("uint64_t task_cpu_offline_from_interrupt(", 1)[1].split(
+            "int task_cpu_offline(", 1
+        )[0]
+        race = (ROOT / "kernel/scheduler_race_stress.c").read_text(encoding="utf-8")
+
+        self.assertIn("task_irq_save()", prepare)
+        self.assertIn("Keep local interrupts disabled until the caller commits", prepare)
+        for path in (tick, reschedule, offline):
+            self.assertIn("task_current_transition_owner_locked", path)
+        self.assertIn("if (transitioning || task==&tasks[0])", tick)
+        self.assertIn("if (transition_owner)\n            return (uint64_t)frame;", reschedule)
+        self.assertIn("task_scheduler_tick();", race)
+        self.assertIn("task_reschedule_from_interrupt(&probe_frame)", race)
+        self.assertIn("H4 scheduler transition IRQ deferral verified", race)
+
     def test_certification_only_guard_and_production_isolation(self) -> None:
         source = (ROOT / "kernel/scheduler_race_stress.c").read_text(encoding="utf-8")
         header = (ROOT / "kernel/scheduler_race_stress.h").read_text(encoding="utf-8")

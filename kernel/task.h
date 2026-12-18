@@ -128,6 +128,8 @@ struct task *task_lookup(uint64_t task_id);
 /* Clears the current task's thread-owner link at the thread lifetime boundary. */
 void task_detach_thread(void);
 void task_yield(void);
+/* Prepare the split wait-queue transition; success leaves local IRQs disabled
+ * until task_block_irqsave() commits or cancels the transition. */
 int task_prepare_block(void);
 int task_block(void);
 /* Block while interrupts are already disabled; restores the supplied flags when resumed. */

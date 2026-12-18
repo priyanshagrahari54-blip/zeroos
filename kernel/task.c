@@ -403,6 +403,30 @@ static int task_current_owner(const struct task *task) {
     return task_running_cpu_locked(task)<ZEROOS_MAX_CPUS;
 }
 
+/* A split block can briefly leave a task BLOCKED or RUNNABLE while its owner
+ * CPU is still executing it. Interrupt paths may observe that state only if
+ * an interrupt was already pending as the transition began. Such a frame is
+ * not a scheduler-owned task context: the owner must return from the IRQ and
+ * finish or cancel the block transaction before any dispatch can occur.
+ * Callers hold task_lock so the state/transition pair and remote wake are
+ * observed atomically. */
+static int task_current_transition_owner_locked(const struct task *task,
+                                                uint32_t cpu) {
+    const struct cpu_local *local;
+
+    if (!task || cpu>=ZEROOS_MAX_CPUS || task==&tasks[0] ||
+        task_is_idle(task) || !cpu_scheduler_started[cpu] ||
+        current_tasks[cpu]!=task || task_running_cpu_locked(task)!=cpu ||
+        !task->scheduler_transition ||
+        (task->state!=TASK_BLOCKED && task->state!=TASK_RUNNABLE) ||
+        task->preempt_count!=0 || task->interrupt_frame)
+        return 0;
+
+    local=cpu_local_for_id(cpu);
+    return local && local->scheduler_started &&
+           local->scheduler_current==task;
+}
+
 /* True while `task` is the current task of a CPU other than `cpu`. Such a
  * task may already be RUNNABLE and queued - a remote task_wake() can land
  * inside its task_prepare_block()..task_block_locked() window, where it is
@@ -1607,18 +1631,32 @@ void task_yield(void) {
 }
 
 int task_prepare_block(void) {
-    struct task *task=current_task;
-    uint64_t flags;
+    struct task *task;
+    uint64_t flags=task_irq_save();
 
-    if (!task || task==&tasks[0] || task_is_idle(task) ||
-        task->state!=TASK_RUNNING || task->preempt_count!=0)
+    task=current_task;
+    if (!task || task==&tasks[0] || task_is_idle(task)) {
+        task_irq_restore(flags);
         return -1;
+    }
 
-    flags=spin_lock_irqsave(&task_lock);
+    spin_lock(&task_lock);
+    if (task->state!=TASK_RUNNING || task->preempt_count!=0 ||
+        task->scheduler_transition) {
+        spin_unlock(&task_lock);
+        task_irq_restore(flags);
+        return -1;
+    }
+
     task->scheduler_transition=1;
     task->state=TASK_BLOCKED;
     task->need_resched=0;
-    spin_unlock_irqrestore(&task_lock,flags);
+    spin_unlock(&task_lock);
+
+    /* Keep local interrupts disabled until the caller commits/cancels this
+     * split transition. Otherwise a pending timer or reschedule IPI could
+     * inspect a deliberately non-RUNNING current task before task_block()
+     * transfers ownership. */
     return 0;
 }
 
@@ -1877,8 +1915,6 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
         task_context_panic("ZEROOS PANIC: invalid current task pointer.\n",previous);
     if (!task_identity_ok(previous))
         task_context_panic("ZEROOS PANIC: invalid current task identity.\n",previous);
-    if (previous->state!=TASK_RUNNING)
-        task_context_panic("ZEROOS PANIC: current task is not running.\n",previous);
 
     /* Bootstrap is not a scheduler participant. */
     if (previous==&tasks[0])
@@ -1890,6 +1926,22 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
         serial_write_public("ZEROOS PANIC: invalid current IRQ frame.\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    if (previous->state!=TASK_RUNNING) {
+        int transition_owner;
+
+        spin_lock(&task_lock);
+        transition_owner=
+            task_current_transition_owner_locked(previous,cpu);
+        spin_unlock(&task_lock);
+        if (transition_owner)
+            return (uint64_t)frame;
+        task_context_panic("ZEROOS PANIC: current task is not running.\n",
+                           previous);
+    }
+    if (previous->scheduler_transition)
+        task_context_panic("ZEROOS PANIC: running task retains scheduler transition.\n",
+                           previous);
 
     if (previous->preempt_count!=0)
         return (uint64_t)frame;
@@ -1980,11 +2032,9 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
 
 void task_scheduler_tick(void) {
     struct task *task=current_task;
+    uint32_t cpu=task_cpu_index();
     uint64_t now;
-
-    if (task && task->state!=TASK_RUNNING)
-        task_context_panic("ZEROOS PANIC: timer observed non-running current task.\n",
-                           task);
+    int transitioning=0;
 
     if (!task) return;
 
@@ -2000,6 +2050,16 @@ void task_scheduler_tick(void) {
     now=timer_ticks();
     {
         uint64_t flags=spin_lock_irqsave(&task_lock);
+        if (task->state!=TASK_RUNNING) {
+            if (!task_current_transition_owner_locked(task,cpu))
+                task_context_panic("ZEROOS PANIC: timer observed non-running current task.\n",
+                                   task);
+            transitioning=1;
+        } else if (task->scheduler_transition) {
+            task_context_panic("ZEROOS PANIC: running task retains scheduler transition.\n",
+                               task);
+        }
+
         sleep_queue_wake_expired_locked(now);
         for (int i=2;i<ZEROOS_MAX_TASKS;++i) {
             struct task *candidate=&tasks[i];
@@ -2014,19 +2074,16 @@ void task_scheduler_tick(void) {
         spin_unlock_irqrestore(&task_lock,flags);
     }
 
-    /*
-     * The running task's interrupt frame is owned by the in-flight interrupt
-     * path and is never recorded in the task table while the task is
-     * RUNNING. Any frame pointer observed here is corrupted ownership state
-     * and is fatal: it is never "retired" silently.
-     */
+    /* The running task's interrupt frame is owned by the in-flight interrupt
+     * path. A valid split-block owner has no scheduler-owned frame yet, and
+     * table validation explicitly accounts for that owner state. */
     {
         uint64_t validate_flags=spin_lock_irqsave(&task_lock);
         task_validate_table("ZEROOS PANIC: scheduler table invariant failed.\n");
         spin_unlock_irqrestore(&task_lock,validate_flags);
     }
 
-    if (task==&tasks[0])
+    if (transitioning || task==&tasks[0])
         return;
 
     if (task!=&tasks[ZEROOS_IDLE_SLOT]) {
@@ -2212,11 +2269,27 @@ uint64_t task_cpu_offline_from_interrupt(struct interrupt_frame *frame) {
     if (!frame || cpu==0 || cpu>=ZEROOS_MAX_CPUS ||
         !__atomic_load_n(&cpu_offline_requested[cpu],__ATOMIC_ACQUIRE))
         return (uint64_t)frame;
-    /* A preemption-disabled critical section must finish before the CPU can
-     * transfer its current task to another runqueue. The request remains
-     * published and a later interrupt retries it. */
+    /* A preemption-disabled critical section or split-block transition must
+     * finish before the CPU can transfer its current task to another
+     * runqueue. The request remains published and a later interrupt retries
+     * it. */
     if (!current || current->preempt_count!=0)
         return (uint64_t)frame;
+    if (current->state!=TASK_RUNNING) {
+        int transition_owner;
+
+        spin_lock(&task_lock);
+        transition_owner=
+            task_current_transition_owner_locked(current,cpu);
+        spin_unlock(&task_lock);
+        if (transition_owner)
+            return (uint64_t)frame;
+        task_context_panic("ZEROOS PANIC: CPU-offline interrupt found non-running current task.\n",
+                           current);
+    }
+    if (current->scheduler_transition)
+        task_context_panic("ZEROOS PANIC: CPU-offline current task retains scheduler transition.\n",
+                           current);
     if (tlb_unregister_current_cpu(cpu)!=0)
         return (uint64_t)frame;
     if (cpu_mark_offline(cpu)!=0 || smp_mark_cpu_offline(cpu)!=0) {

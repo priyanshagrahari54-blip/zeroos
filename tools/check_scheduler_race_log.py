@@ -14,6 +14,7 @@ UINT64_MASK = (1 << 64) - 1
 
 MARKERS = {
     "start": "ZEROOS: H4 scheduler race stress started ",
+    "transition_irq": "ZEROOS: H4 scheduler transition IRQ deferral verified ",
     "wait": "ZEROOS: H4 remote wait prepare/commit race complete ",
     "sleep": "ZEROOS: H4 timed sleep timeout/wake/cancel complete ",
     "timer_wrap": "ZEROOS: H4 timed-sleep timer wrap complete ",
@@ -73,6 +74,17 @@ def validate_h4_log(text: str, expected_vcpus: int) -> dict[str, Any]:
         start_line,
     ):
         raise RaceLogError("H4 start marker does not match the requested CPU/count/schedule")
+
+    transition_line = _one_line(
+        text, MARKERS["transition_irq"], "scheduler-transition IRQ deferral"
+    )
+    transition_irq = _fields(transition_line)
+    _require_fields("scheduler-transition IRQ deferral", transition_irq, {
+        "attempts": 1,
+        "tick_skips": 1,
+        "reschedule_skips": 1,
+        "failures": 0,
+    })
 
     wait_line = _one_line(text, MARKERS["wait"], "wait/commit completion")
     wait = _fields(wait_line)
@@ -179,6 +191,7 @@ def validate_h4_log(text: str, expected_vcpus: int) -> dict[str, Any]:
     return {
         "vcpus": expected_vcpus,
         "iterations_per_class": ITERATIONS,
+        "scheduler_transition_irq_deferral": transition_irq,
         "wait_prepare_commit": wait,
         "timed_sleep": sleep,
         "timer_wrap": wrap,

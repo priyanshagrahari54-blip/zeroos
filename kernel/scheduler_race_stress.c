@@ -12,6 +12,7 @@
 #include "scheduler.h"
 #include "smp.h"
 #include "sync.h"
+#include "interrupts.h"
 #include "task.h"
 #include "thread.h"
 #include "timer.h"
@@ -677,6 +678,34 @@ static void scheduler_race_wait_worker(void *argument) {
             atomic_u64_fetch_add(&state->failures,1);
             atomic_u64_store(&state->worker_finished,1);
             return;
+        }
+
+        uint64_t rflags;
+        __asm__ volatile ("pushfq; popq %0" : "=r"(rflags));
+        if (rflags&(1ULL<<9))
+            atomic_u64_fetch_add(&state->failures,1);
+
+        /* Exercise both interrupt-side scheduler entry points while this task
+         * is intentionally BLOCKED-but-still-current. A real pending timer or
+         * reschedule IPI must defer to the owner until the split block commits. */
+        if (iteration==1) {
+            struct interrupt_frame probe_frame={0};
+            uint64_t runtime_before=current->runtime_ticks;
+            uint64_t switches_before=current->context_switches;
+            uint8_t resched_before=current->need_resched;
+
+            task_scheduler_tick();
+            uint64_t resumed=task_reschedule_from_interrupt(&probe_frame);
+            if ((rflags&(1ULL<<9)) || resumed!=(uint64_t)&probe_frame ||
+                task_current()!=current || current->state!=TASK_BLOCKED ||
+                !current->scheduler_transition || current->interrupt_frame ||
+                current->runtime_ticks!=runtime_before ||
+                current->context_switches!=switches_before ||
+                current->need_resched!=resched_before) {
+                atomic_u64_fetch_add(&state->failures,1);
+            } else {
+                serial_write_public("ZEROOS: H4 scheduler transition IRQ deferral verified attempts=1 tick_skips=1 reschedule_skips=1 failures=0.\n");
+            }
         }
 
         scheduler_race_record_cpu(&state->cpu_mask);
