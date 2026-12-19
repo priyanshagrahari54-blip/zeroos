@@ -30,6 +30,23 @@ int zd_display_service_init(struct zd_display_service *service,
     service->pending_valid = 0;
     for (i = 0; i < sizeof(service->stats); ++i)
         ((uint8_t *)&service->stats)[i] = 0;
+
+    /* G560-LOCKED defaults: native 1366x768@60, software backend, full power. */
+    service->target_w = ZD_DISPLAY_G560_W;
+    service->target_h = ZD_DISPLAY_G560_H;
+    service->target_hz = ZD_DISPLAY_PRESENT_HZ;
+    service->backend = (uint8_t)ZD_DISPLAY_BACKEND_SOFTWARE;
+    service->power_mode = 1;
+    service->eco = 0;
+    service->clock_hz = 0;
+    service->clock_tier = 0;
+    service->render_ahead_max = 1;
+    service->deep_color = 0;
+    service->hdr_capable = 0;
+    service->hw_decode = 0;
+    service->max_w = ZD_DISPLAY_G560_MAX_W;
+    service->max_hz = ZD_DISPLAY_MAX_HZ;
+    service->tick_rate_hz = 0;
     return 0;
 }
 
@@ -228,6 +245,121 @@ int zd_display_service_present_rect(struct zd_display_service *service,
     return present_submit(service, (uint32_t)rect.x, (uint32_t)rect.y,
                           (uint32_t)rect.w, (uint32_t)rect.h, stride_bytes,
                           pixels, now_tick);
+}
+
+/* Translate the G560 refresh cap into the service's pacing interval. With a known
+ * tick rate the 60Hz ceiling becomes a concrete min-present interval; without one
+ * (tick_rate_hz == 0) the caller-set pacing is left untouched. */
+static void g560_apply_pacing(struct zd_display_service *service) {
+    if (service->tick_rate_hz && service->target_hz)
+        service->min_present_interval_ticks = service->tick_rate_hz /
+                                             service->target_hz;
+}
+
+int zd_display_service_set_target(struct zd_display_service *service,
+                                 uint32_t w, uint32_t h, uint32_t hz) {
+    if (!service)
+        return -ZD_EINVAL;
+    /* G560 honesty: no 4K — the panel is 1366x768; HDMI external caps at 1080p. */
+    if (w > service->max_w || h > ZD_DISPLAY_G560_MAX_H)
+        return -ZD_EINVAL;
+    if (hz > service->max_hz)
+        hz = service->max_hz;   /* cap at G560 60Hz, no high-refresh */
+    service->target_w = w;
+    service->target_h = h;
+    service->target_hz = hz;
+    g560_apply_pacing(service);
+    return 0;
+}
+
+int zd_display_service_set_power_mode(struct zd_display_service *service,
+                                     uint8_t on) {
+    if (!service)
+        return -ZD_EINVAL;
+    service->power_mode = on ? 1 : 0;
+    if (on) {
+        /* Lock to full power: clear eco and restore the G560-native 1366x768@60. */
+        service->eco = 0;
+        service->target_w = ZD_DISPLAY_G560_W;
+        service->target_h = ZD_DISPLAY_G560_H;
+        service->target_hz = ZD_DISPLAY_PRESENT_HZ;
+        g560_apply_pacing(service);
+    }
+    return 0;
+}
+
+int zd_display_service_set_eco(struct zd_display_service *service, uint8_t on) {
+    if (!service)
+        return -ZD_EINVAL;
+    if (on && service->power_mode)
+        return -ZD_EPERM;   /* eco incompatible with always-full-power lock */
+    service->eco = on ? 1 : 0;
+    if (on) {
+        /* ~1/4 the pixels/sec of G560 60Hz: minimal load. */
+        service->target_w = ZD_DISPLAY_ECO_W;
+        service->target_h = ZD_DISPLAY_ECO_H;
+        service->target_hz = ZD_DISPLAY_ECO_HZ;
+    } else {
+        service->target_w = ZD_DISPLAY_G560_W;
+        service->target_h = ZD_DISPLAY_G560_H;
+        service->target_hz = ZD_DISPLAY_PRESENT_HZ;
+    }
+    g560_apply_pacing(service);
+    return 0;
+}
+
+int zd_display_service_set_clock_hz(struct zd_display_service *service,
+                                  uint64_t hz) {
+    uint8_t tier;
+    uint32_t ra;
+
+    if (!service)
+        return -ZD_EINVAL;
+    service->clock_hz = hz;
+    if (hz < 1000000000ULL)
+        tier = 0;
+    else if (hz < 2000000000ULL)
+        tier = 1;
+    else if (hz < 3000000000ULL)
+        tier = 2;
+    else
+        tier = 3;
+    service->clock_tier = tier;
+    ra = (tier == 0) ? 1u : (tier == 1) ? 2u : (tier == 2) ? 4u : 8u;
+    service->render_ahead_max = ra;
+    /* Refresh stays clamped to the G560 60Hz ceiling (no high-refresh). */
+    if (service->target_hz > service->max_hz)
+        service->target_hz = service->max_hz;
+    g560_apply_pacing(service);
+    return 0;
+}
+
+int zd_display_service_set_deep_color(struct zd_display_service *service,
+                                     uint8_t on) {
+    if (!service)
+        return -ZD_EINVAL;
+    /* G560 built-in deep-color (10-bit) is software-rendered; the 2010 SDR panel
+     * means hdr_capable stays 0 (no HDR claim). */
+    service->deep_color = on ? 1 : 0;
+    return 0;
+}
+
+int zd_display_service_set_tick_rate(struct zd_display_service *service,
+                                    uint64_t ticks_per_sec) {
+    if (!service)
+        return -ZD_EINVAL;
+    service->tick_rate_hz = ticks_per_sec;
+    g560_apply_pacing(service);
+    return 0;
+}
+
+uint8_t zd_display_service_hw_decode_supported(const struct zd_display_service *service,
+                                             uint32_t codec) {
+    (void)service;
+    (void)codec;
+    /* G560 integrated graphics (GMA 4500M) has no hardware video decode, so the
+     * media stack must use the SW / lower-res fallback. Always 0. */
+    return 0;
 }
 
 /* Shared tail: hand the rect to the kernel op and account for the result. */

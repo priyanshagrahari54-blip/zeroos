@@ -29,6 +29,26 @@ enum zd_display_state {
     ZD_DISPLAY_SUSPENDED = 3  /* failure limit hit: circuit open */
 };
 
+/* G560-LOCKED honest model. This display service targets ONLY the Lenovo G560:
+ * a fixed 1366x768 WLED panel @ 60Hz (VGA + HDMI), Intel integrated graphics
+ * (GMA 4500M) with NO hardware video decode. It is a SOFTWARE display pipeline
+ * — there is no Vulkan/OpenGL/HW-decode/accel backend, and it never claims
+ * 4K or high-refresh (the G560 panel is 60Hz). See
+ * userspace/desktop/doc/gpu_vga_60hz_render_ahead_benefits.md. */
+#define ZD_DISPLAY_G560_W          1366u   /* native panel width  */
+#define ZD_DISPLAY_G560_H          768u    /* native panel height */
+#define ZD_DISPLAY_G560_MAX_W      1920u   /* HDMI external caps at 1080p */
+#define ZD_DISPLAY_G560_MAX_H      1080u
+#define ZD_DISPLAY_MAX_HZ          60u     /* G560 hardware display rate */
+#define ZD_DISPLAY_PRESENT_HZ      60u
+#define ZD_DISPLAY_ECO_W           1280u   /* low-resource opt-in */
+#define ZD_DISPLAY_ECO_H           720u
+#define ZD_DISPLAY_ECO_HZ          30u
+
+enum zd_display_backend {
+    ZD_DISPLAY_BACKEND_SOFTWARE = 0   /* policy/service only; no HW claims */
+};
+
 struct zd_display_ops {
     /* Kernel DISPLAY_INFO wrapper: 0 or negative -ZD-style errno from the
      * syscall layer. Must fill info on success. */
@@ -71,6 +91,25 @@ struct zd_display_service {
     uint32_t pending_valid;
     struct zd_display_stats stats;
     struct zd_metrics *metrics; /* optional part-L recorder */
+
+    /* G560-LOCKED presentation model (honest, software). Default target is the
+     * G560-native 1366x768@60; the refresh is capped at the G560's real 60Hz
+     * and 4K is never claimed. See the macros above. */
+    uint32_t target_w;          /* presentation target width  */
+    uint32_t target_h;          /* presentation target height */
+    uint32_t target_hz;         /* clamped to G560 60Hz (no high-refresh) */
+    uint8_t  backend;           /* ZD_DISPLAY_BACKEND_SOFTWARE */
+    uint8_t  power_mode;        /* always-full-power: default ON (no battery) */
+    uint8_t  eco;               /* low-resource opt-in (forbidden while locked) */
+    uint64_t clock_hz;          /* last fed CPU frequency (clock governor) */
+    uint8_t  clock_tier;        /* 0..3 derived from clock_hz */
+    uint32_t render_ahead_max;  /* derived from clock tier (1/2/4/8) */
+    uint8_t  deep_color;        /* built-in 10-bit deep-color (SW-rendered) */
+    uint8_t  hdr_capable;       /* always 0: 2010 G560 SDR panel */
+    uint8_t  hw_decode;         /* always 0: G560 integrated has no HW decode */
+    uint32_t max_w;             /* G560 max presentable width (HDMI 1080p) */
+    uint32_t max_hz;            /* = ZD_DISPLAY_MAX_HZ (60) */
+    uint64_t tick_rate_hz;      /* monotonic clock rate; 0 => pacing untouched */
 };
 
 /* ops must provide all three hooks. failure_limit 0 selects the default
@@ -125,5 +164,49 @@ int zd_display_service_present_rect(struct zd_display_service *service,
                                     struct zd_rect rect,
                                     uint32_t stride_bytes,
                                     const void *pixels, uint64_t now_tick);
+
+/* ---- G560-LOCKED presentation model (honest, software) ----
+ * These layer the G560-native target, refresh cap, power/clock policy and
+ * honesty flags on top of the scanout service. They never change the present
+ * gating contract above (which still owns degraded/paced/suspended state). */
+
+/* Set the G560-honest presentation target. Rejects resolutions the G560 cannot
+ * present (no 4K; HDMI external caps at 1080p) and clamps the refresh to the
+ * G560's real 60Hz. Returns -ZD_EINVAL on an unsupported resolution. */
+int zd_display_service_set_target(struct zd_display_service *service,
+                                 uint32_t w, uint32_t h, uint32_t hz);
+
+/* Always-full-power mode (default ON: no battery). Locking (on=1) clears eco and
+ * restores the G560-native 1366x768@60 target; releasing (on=0) only lets an
+ * explicit set_eco() opt into the low-resource mode. */
+int zd_display_service_set_power_mode(struct zd_display_service *service,
+                                     uint8_t on);
+
+/* Low-resource / power mode (720p@30). Returns -ZD_EPERM while the always-full-
+ * power lock is held. */
+int zd_display_service_set_eco(struct zd_display_service *service, uint8_t on);
+
+/* Feed the current CPU frequency (Hz) to the clock governor. Picks a clock tier
+ * and scales render-ahead depth (LOW1/MED2/HIGH4/TURBO8); the refresh target
+ * stays clamped to the G560 60Hz. A value of 0 is "no feed" (tier 0). */
+int zd_display_service_set_clock_hz(struct zd_display_service *service,
+                                  uint64_t hz);
+
+/* G560 built-in deep-color (10-bit X2R10G10B10), software-rendered. The G560
+ * 2010 panel is SDR, so hdr_capable stays 0 and the HDMI connector stays 8-bit;
+ * this is a reported + SW-rendered capability, not a hardware scan-out claim. */
+int zd_display_service_set_deep_color(struct zd_display_service *service,
+                                     uint8_t on);
+
+/* Set the monotonic clock rate (ticks/second) so set_target / clock governor can
+ * translate the 60Hz cap into the service's pacing interval. tick_rate 0 leaves
+ * any caller-set pacing untouched (default). */
+int zd_display_service_set_tick_rate(struct zd_display_service *service,
+                                    uint64_t ticks_per_sec);
+
+/* HW video decode is never available on the G560's integrated graphics, so this
+ * honestly returns 0 for every codec — the media stack must use SW / lower-res. */
+uint8_t zd_display_service_hw_decode_supported(const struct zd_display_service *service,
+                                             uint32_t codec);
 
 #endif

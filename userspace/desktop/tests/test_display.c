@@ -372,6 +372,113 @@ static void test_metrics_integration(void) {
     ZD_CHECK(zd_metrics_get(&met, ZD_METRIC_FRAMES_REFUSED) == 1);
 }
 
+/* G560-LOCKED honest model: native 1366x768@60, refresh capped at the G560's
+ * real 60Hz, software backend, no HW video decode. */
+static void test_g560_default_target_is_native_60hz(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    ZD_CHECK_EQ(service.target_w, ZD_DISPLAY_G560_W);
+    ZD_CHECK_EQ(service.target_h, ZD_DISPLAY_G560_H);
+    ZD_CHECK_EQ(service.target_hz, ZD_DISPLAY_PRESENT_HZ);
+    ZD_CHECK_EQ(service.max_hz, ZD_DISPLAY_MAX_HZ);
+    ZD_CHECK_EQ(service.backend, ZD_DISPLAY_BACKEND_SOFTWARE);
+    ZD_CHECK_EQ(service.power_mode, 1u);   /* always full power (no battery) */
+    ZD_CHECK_EQ(service.hw_decode, 0u);    /* G560 integrated: no HW decode */
+    ZD_CHECK_EQ(service.hdr_capable, 0u);  /* 2010 SDR panel: no HDR */
+    ZD_CHECK_EQ(service.deep_color, 0u);
+}
+
+static void test_g560_refresh_capped_at_60hz(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    /* 1080p@60 over HDMI is a valid external mode. */
+    ZD_CHECK_OK(zd_display_service_set_target(&service, 1920, 1080, 60));
+    ZD_CHECK_EQ(service.target_w, 1920u);
+    ZD_CHECK_EQ(service.target_hz, 60u);
+    /* A 144Hz request is clamped down to the G560 hardware 60Hz (no high-refresh). */
+    ZD_CHECK_OK(zd_display_service_set_target(&service, 1920, 1080, 144));
+    ZD_CHECK_EQ(service.target_hz, 60u);
+    /* Anything above the ceiling is still clamped to 60. */
+    ZD_CHECK_OK(zd_display_service_set_target(&service, 1920, 1080, 500));
+    ZD_CHECK_EQ(service.target_hz, 60u);
+    /* The G560 cannot present 4K — rejected (no opportunistic upscale). */
+    ZD_CHECK_ERR(zd_display_service_set_target(&service, 3840, 2160, 60),
+                 ZD_EINVAL);
+    ZD_CHECK_ERR(zd_display_service_set_target(&service, 1024, 2160, 60),
+                 ZD_EINVAL);
+}
+
+static void test_g560_always_full_power_and_eco(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    ZD_CHECK_EQ(service.power_mode, 1u);   /* default full power */
+    /* Eco is incompatible with the always-power lock. */
+    ZD_CHECK_ERR(zd_display_service_set_eco(&service, 1), ZD_EPERM);
+    ZD_CHECK_EQ(service.eco, 0u);
+    /* Release the lock to opt into low-resource mode deliberately. */
+    ZD_CHECK_OK(zd_display_service_set_power_mode(&service, 0));
+    ZD_CHECK_OK(zd_display_service_set_eco(&service, 1));
+    ZD_CHECK_EQ(service.eco, 1u);
+    ZD_CHECK_EQ(service.target_w, ZD_DISPLAY_ECO_W);
+    ZD_CHECK_EQ(service.target_h, ZD_DISPLAY_ECO_H);
+    ZD_CHECK_EQ(service.target_hz, ZD_DISPLAY_ECO_HZ);
+    /* Re-lock full power: eco cleared, G560-native 1366x768@60 restored. */
+    ZD_CHECK_OK(zd_display_service_set_power_mode(&service, 1));
+    ZD_CHECK_EQ(service.eco, 0u);
+    ZD_CHECK_EQ(service.target_w, ZD_DISPLAY_G560_W);
+    ZD_CHECK_EQ(service.target_hz, ZD_DISPLAY_PRESENT_HZ);
+}
+
+static void test_g560_clock_governor_scales_render_ahead(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    /* LOW clock (<1GHz): shallowest render-ahead. */
+    zd_display_service_set_clock_hz(&service, 500000000ull);
+    ZD_CHECK_EQ(service.clock_tier, 0u);
+    ZD_CHECK_EQ(service.render_ahead_max, 1u);
+    /* TURBO clock (>=3GHz): deepest render-ahead. Refresh stays at the G560 60Hz
+     * ceiling regardless of clock. */
+    zd_display_service_set_clock_hz(&service, 3500000000ull);
+    ZD_CHECK_EQ(service.clock_tier, 3u);
+    ZD_CHECK_EQ(service.render_ahead_max, 8u);
+    ZD_CHECK_EQ(service.target_hz, ZD_DISPLAY_MAX_HZ);
+    /* A high-refresh target is clamped even when the clock is fast. */
+    zd_display_service_set_target(&service, 1920, 1080, 240);
+    zd_display_service_set_clock_hz(&service, 3500000000ull);
+    ZD_CHECK_EQ(service.target_hz, 60u);
+}
+
+static void test_g560_deep_color_software_only(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    /* Built-in 10-bit deep-color is reported + software-rendered; no HDR claim. */
+    ZD_CHECK_OK(zd_display_service_set_deep_color(&service, 1));
+    ZD_CHECK_EQ(service.deep_color, 1u);
+    ZD_CHECK_EQ(service.hdr_capable, 0u);
+    ZD_CHECK_OK(zd_display_service_set_deep_color(&service, 0));
+    ZD_CHECK_EQ(service.deep_color, 0u);
+}
+
+static void test_g560_hw_decode_unsupported(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    /* G560 integrated graphics has no HW video decode — honest 0 for any codec. */
+    ZD_CHECK_EQ(zd_display_service_hw_decode_supported(&service, 1), 0u);
+    ZD_CHECK_EQ(zd_display_service_hw_decode_supported(&service, 99), 0u);
+}
+
 void zd_test_display_suite(void) {
     zd_test_current = "display";
     test_init_validation();
@@ -381,5 +488,11 @@ void zd_test_display_suite(void) {
     test_pacing();
     test_failure_suspension_and_recovery();
     test_metrics_integration();
+    test_g560_default_target_is_native_60hz();
+    test_g560_refresh_capped_at_60hz();
+    test_g560_always_full_power_and_eco();
+    test_g560_clock_governor_scales_render_ahead();
+    test_g560_deep_color_software_only();
+    test_g560_hw_decode_unsupported();
     zd_test_current = "main";
 }
