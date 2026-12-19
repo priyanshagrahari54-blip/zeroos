@@ -78,3 +78,41 @@ window, reader mode, speed dial, session restore persistence.
 Engine state ~250 KB pools (DOM+layout+cache+http inline); page body cap
 64 KiB; disk cache 256 MB cold tier with lazy RAM index (seek-free
 lookups, <1 s cold start on the 5400rpm HDD).
+
+## Round 2 — modern platform lock (user-confirmed)
+
+### Graphics
+- WebGL2 (OpenGL ES 3.0) + WebGPU (WGSL, compute, storage buffers) — both
+- G560 GMA 4500MHD has no ES 3.0 hardware: **software WebGL2 fallback**
+  (SSE2-optimized), hardware GL 2.1 path where available
+- GPU-accelerated Canvas 2D + compositing (ZERO render-idle preserved)
+- Target: 3D games + Maps/design apps at 60fps
+- **Hybrid GPU process**: separate GPU process for heavy 3D/games,
+  in-process for normal browsing (RAM + safety balance)
+
+### JS + platform
+- **ES2024 full** (classes, async/await, generators, modules, proxies,
+  BigInt, optional chaining)
+- **3-tier JIT**: bytecode interpreter -> baseline JIT -> optimizing JIT
+  (profiling + recompile of hot code), pure C + asm, with hardening
+- **WASM 2.0 + SIMD + threads + reference types**
+- **Modern CSS full**: Grid, Flexbox, custom properties, cascade layers,
+  container queries, animations
+- **Full modern API set with zero-overhead design**: Fetch, Service
+  Workers, IndexedDB, IntersectionObserver, Web Storage, SSE, WebSockets
+  — all lazy-init, shared fixed arenas, 0 CPU at idle, <256 MB total
+- Browser auto-update: **notify + manual**
+
+### Security
+- **TLS 1.2 + 1.3** (audited library embed)
+- **Full modern headers**: CSP3 + COOP/COEP/CORP + HSTS + SRI + XCTO
+- **Single-process** core (user choice for lowest RAM) — compensated by
+  full JIT hardening, WASM sandbox, strict CSP
+- **Certificate Transparency + OCSP stapling + CRLite**
+- **Passkeys (WebAuthn/FIDO2) + encrypted password vault** (vault.c)
+- **Full JIT hardening**: CFI + constant blinding + W^X + ASLR
+
+### Media
+- **DRM (EME/Widevine-class)** — Netflix/Prime Video
+- **WebCodecs + MediaSource** adaptive bitrate streaming
+- 1080p60 smooth + 4K best-effort; H.264/AAC + VP9/Opus + AV1
