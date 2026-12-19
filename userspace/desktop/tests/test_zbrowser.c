@@ -1,0 +1,500 @@
+/* ZBrowser stack host tests: webhttp + webcache + webdom + weblayout +
+ * webpolicy + webengine end-to-end (fake transport). */
+#include <string.h>
+#include "test_harness.h"
+#include <zeroos/desktop/webhttp.h>
+#include <zeroos/desktop/webcache.h>
+#include <zeroos/desktop/webdom.h>
+#include <zeroos/desktop/weblayout.h>
+#include <zeroos/desktop/webpolicy.h>
+#include <zeroos/desktop/webengine.h>
+#include <zeroos/desktop/compositor.h>
+
+/* ---- fake transport: scripted responses per connection ---- */
+
+#define FAKE_MAX_RESP 8
+#define FAKE_RESP_LEN 4096
+
+struct fake_io {
+    char resp[FAKE_MAX_RESP][FAKE_RESP_LEN];
+    uint32_t read_pos[FAKE_MAX_RESP];
+    int resp_count;
+    int cur_resp;          /* response index for the live connection */
+    char captured[1024];   /* last request written */
+    int connects, closes, resolves;
+    int fail_resolve;
+};
+
+static int fake_connect(void *ctx, const char *host, uint16_t port) {
+    struct fake_io *f = (struct fake_io *)ctx;
+    (void)host;
+    (void)port;
+    f->connects++;
+    return f->connects - 1; /* conn id */
+}
+
+static int fake_write(void *ctx, int conn, const void *buf, uint32_t len) {
+    struct fake_io *f = (struct fake_io *)ctx;
+    uint32_t n = len < 1000 ? len : 1000;
+    (void)conn;
+    memcpy(f->captured, buf, n);
+    f->captured[n] = 0;
+    return (int)len;
+}
+
+static int fake_read(void *ctx, int conn, void *buf, uint32_t cap) {
+    struct fake_io *f = (struct fake_io *)ctx;
+    const char *src;
+    uint32_t left, take, want = 40; /* small chunks: stress the parser */
+    (void)conn;
+    if (f->cur_resp >= f->resp_count)
+        return -2; /* EOF */
+    src = f->resp[f->cur_resp];
+    left = (uint32_t)strlen(src) - f->read_pos[f->cur_resp];
+    if (!left)
+        return -2;
+    take = want < cap ? want : cap;
+    if (take > left)
+        take = left;
+    memcpy(buf, src + f->read_pos[f->cur_resp], take);
+    f->read_pos[f->cur_resp] += take;
+    return (int)take;
+}
+
+static void fake_close(void *ctx, int conn) {
+    struct fake_io *f = (struct fake_io *)ctx;
+    (void)conn;
+    f->closes++;
+}
+
+static int fake_resolve(void *ctx, const char *host, uint32_t *addr) {
+    struct fake_io *f = (struct fake_io *)ctx;
+    (void)host;
+    f->resolves++;
+    if (f->fail_resolve)
+        return -1;
+    *addr = 0x7f000001u;
+    return 0;
+}
+
+static void fake_add(struct fake_io *f, const char *resp) {
+    if (f->resp_count < FAKE_MAX_RESP) {
+        strncpy(f->resp[f->resp_count], resp, FAKE_RESP_LEN - 1);
+        f->resp[f->resp_count][FAKE_RESP_LEN - 1] = 0;
+        f->resp_count++;
+    }
+}
+
+static int pump_until_done(struct zd_webhttp *h, uint64_t *now) {
+    int r, guard = 0;
+    do {
+        r = zd_webhttp_pump(h, *now);
+        *now += 1;
+    } while (r == 0 && ++guard < 10000);
+    return r;
+}
+
+/* ---- suites ---- */
+
+static void zt_http_basics(void) {
+    struct fake_io f;
+    struct zd_webhttp h;
+    struct zd_webhttp_request req;
+    char body[256];
+    uint64_t now = 1000;
+
+    memset(&f, 0, sizeof(f));
+    fake_add(&f, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                 "Content-Type: text/html\r\nConnection: keep-alive\r\n"
+                 "\r\nhello");
+    zd_webhttp_init(&h, fake_connect, fake_read, fake_write, fake_close,
+                    fake_resolve, &f);
+    memset(&req, 0, sizeof(req));
+    req.url = "http://example.com/page";
+    req.sink = (uint8_t *)body;
+    req.sink_cap = sizeof(body);
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    ZD_CHECK_EQ(h.status, 200u);
+    ZD_CHECK_EQ(h.sink_len, 5u);
+    ZD_CHECK(memcmp(body, "hello", 5) == 0);
+    ZD_CHECK(strstr(h.request, "GET /page HTTP/1.1") != 0);
+    ZD_CHECK(strstr(h.request, "Host: example.com") != 0);
+    /* keep-alive: connection pooled, not closed */
+    ZD_CHECK_EQ(f.connects, 1);
+    ZD_CHECK_EQ(f.closes, 0);
+
+    /* second request reuses the pooled connection */
+    fake_add(&f, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                 "Connection: close\r\n\r\nhi");
+    f.cur_resp = 1;
+    req.url = "http://example.com/next";
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    ZD_CHECK_EQ(h.sink_len, 2u);
+    ZD_CHECK_EQ(f.connects, 1);          /* reused! */
+    ZD_CHECK_EQ(h.stats.conn_reuses, 1u);
+    ZD_CHECK_EQ(f.closes, 1);            /* "Connection: close" honoured */
+}
+
+static void zt_http_chunked_and_redirect(void) {
+    struct fake_io f;
+    struct zd_webhttp h;
+    struct zd_webhttp_request req;
+    char body[256];
+    uint64_t now = 5000;
+
+    memset(&f, 0, sizeof(f));
+    fake_add(&f, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                 "\r\n5\r\nhello\r\n3\r\n123\r\n0\r\n\r\n");
+    fake_add(&f, "HTTP/1.1 302 Found\r\nLocation: /moved\r\n"
+                 "Content-Length: 0\r\n\r\n");
+    zd_webhttp_init(&h, fake_connect, fake_read, fake_write, fake_close,
+                    fake_resolve, &f);
+    memset(&req, 0, sizeof(req));
+    req.url = "http://example.com/chunk";
+    req.sink = (uint8_t *)body;
+    req.sink_cap = sizeof(body);
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    ZD_CHECK_EQ(h.sink_len, 8u);
+    ZD_CHECK(memcmp(body, "hello123", 8) == 0);
+
+    f.cur_resp = 1;
+    req.url = "http://example.com/r";
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_REDIRECT);
+    ZD_CHECK(strcmp(zd_webhttp_location(&h), "/moved") == 0);
+
+    /* relative resolution + downgrade policy */
+    {
+        char out[256];
+        ZD_CHECK_OK(zd_webhttp_resolve_relative("http://a.com/x/y",
+                                                "/z", out, sizeof(out)));
+        ZD_CHECK(strcmp(out, "http://a.com/z") == 0);
+        ZD_CHECK_OK(zd_webhttp_resolve_relative("https://a.com/x/y",
+                                                "p", out, sizeof(out)));
+        ZD_CHECK(strcmp(out, "https://a.com/x/p") == 0);
+        ZD_CHECK_ERR(zd_webhttp_redirect_allowed("https://a.com/", "http://b.com/", 1, 0), ZD_EPERM);
+        ZD_CHECK_ERR(zd_webhttp_redirect_allowed("http://a.com/", "http://b.com/", 9, 0), ZD_ENOSPC);
+        ZD_CHECK_OK(zd_webhttp_redirect_allowed("http://a.com/", "http://b.com/", 1, 0));
+    }
+    /* DNS cache: one resolve, then hits */
+    {
+        uint32_t addr = 0;
+        ZD_CHECK_OK(zd_webhttp_dns_lookup(&h, "example.com", &addr, now));
+        ZD_CHECK_OK(zd_webhttp_dns_lookup(&h, "example.com", &addr, now));
+        ZD_CHECK_EQ(f.resolves, 1); /* one resolve; everything else is cache hits */
+    }
+}
+
+static void zt_cache(void) {
+    struct zd_webcache c;
+    struct zd_webcache_store_req sr;
+    const struct zd_webcache_entry *e = 0;
+    uint32_t len = 0;
+    const uint8_t *body;
+
+    zd_webcache_init(&c);
+    ZD_CHECK_EQ(zd_webcache_probe(&c, "http://a/1", 10, 0),
+                ZD_WEBCACHE_MISS);
+    memset(&sr, 0, sizeof(sr));
+    sr.url = "http://a/1";
+    sr.status = 200;
+    sr.etag = "\"v1\"";
+    sr.max_age_secs = 60;
+    sr.body = (const uint8_t *)"page-body";
+    sr.body_len = 9;
+    sr.now_ms = 10;
+    ZD_CHECK_OK(zd_webcache_store(&c, &sr, &e));
+    ZD_CHECK_EQ(zd_webcache_probe(&c, "http://a/1", 11, 0),
+                ZD_WEBCACHE_FRESH);
+    body = zd_webcache_body(&c, e, &len);
+    ZD_CHECK_EQ(len, 9u);
+    ZD_CHECK(memcmp(body, "page-body", 9) == 0);
+    /* after max-age it goes stale */
+    ZD_CHECK_EQ(zd_webcache_probe(&c, "http://a/1", 10 + 61000, 0),
+                ZD_WEBCACHE_STALE);
+    /* 304 revalidation refreshes */
+    ZD_CHECK_OK(zd_webcache_revalidated(&c, "http://a/1", 60, "\"v2\"",
+                                        0, 100000));
+    ZD_CHECK_EQ(zd_webcache_probe(&c, "http://a/1", 100001, 0),
+                ZD_WEBCACHE_FRESH);
+    /* no-store is refused */
+    sr.no_store = 1;
+    ZD_CHECK_OK(zd_webcache_store(&c, &sr, 0));
+    /* eviction: fill past the budget */
+    {
+        char big[40000];
+        uint32_t i;
+        memset(big, 'x', sizeof(big));
+        for (i = 0; i < 4; ++i) {
+            char url[64];
+            sprintf(url, "http://a/big%u", i);
+            sr.url = url;
+            sr.no_store = 0;
+            sr.body = (const uint8_t *)big;
+            sr.body_len = sizeof(big);
+            sr.now_ms = 100 + i;
+            zd_webcache_store(&c, &sr, 0);
+        }
+        ZD_CHECK(c.stats.evictions >= 1);
+    }
+    /* control parsing */
+    {
+        uint32_t age = 0;
+        uint8_t ns = 0;
+        ZD_CHECK_EQ(zd_webcache_parse_control("max-age=42, private",
+                                              &age, &ns), 1);
+        ZD_CHECK_EQ(age, 42u);
+        ZD_CHECK_EQ(ns, 1);
+        ZD_CHECK_EQ(zd_webcache_parse_control("no-cache", &age, &ns), 0);
+    }
+    /* private mode disables */
+    zd_webcache_set_disabled(&c, 1);
+    ZD_CHECK_EQ(zd_webcache_probe(&c, "http://a/1", 200000, 0),
+                ZD_WEBCACHE_MISS);
+}
+
+static void zt_dom(void) {
+    struct zd_webdom d;
+    const char *html =
+        "<html><head><title>Hi &amp; Bye</title>"
+        "<script>alert(1)</script></head><body>"
+        "<h1 onclick=\"evil()\">Title</h1>"
+        "<p>Hello <b>world</b> <a href=\"http://ok/\">link</a>"
+        "<a href=\"javascript:evil()\">bad</a></p>"
+        "<img src=\"http://img/x.png\" alt=\"pic\">"
+        "<ul><li>one<li>two</ul>"
+        "<p>broken <b>nesting</p></body></html>";
+    char title[32];
+    const char *v = 0;
+
+    zd_webdom_init(&d);
+    ZD_CHECK_EQ(zd_webdom_parse(&d, html, (uint32_t)strlen(html), 1u << 30), 1);
+    ZD_CHECK_OK(zd_webdom_title(&d, title, sizeof(title)));
+    ZD_CHECK(strcmp(title, "Hi & Bye") == 0);
+    /* onclick dropped */
+    {
+        uint16_t i;
+        int found_h1 = 0;
+        for (i = 0; i < d.node_count; ++i) {
+            const struct zd_webdom_node *n = zd_webdom_node(&d, i);
+            if (n->kind == ZD_WEBDOM_ELEMENT && n->tag == ZD_TAG_H1) {
+                found_h1 = 1;
+                ZD_CHECK_ERR(zd_webdom_attr_get(&d, i, "onclick", &v),
+                             ZD_ENOENT);
+            }
+        }
+        ZD_CHECK(found_h1);
+    }
+    /* javascript: href dropped, http href kept */
+    ZD_CHECK_EQ(zd_webdom_link_count(&d), 2u); /* a[href] + img[src] */
+    {
+        uint16_t a1 = zd_webdom_link_at(&d, 0);
+        ZD_CHECK(zd_webdom_attr_get(&d, a1, "href", &v) == 0);
+        ZD_CHECK(strcmp(v, "http://ok/") == 0);
+    }
+    /* script body is inert */
+    {
+        uint16_t i;
+        for (i = 0; i < d.node_count; ++i) {
+            const struct zd_webdom_node *n = zd_webdom_node(&d, i);
+            if (n->kind == ZD_WEBDOM_ELEMENT && n->tag == ZD_TAG_SCRIPT)
+                ZD_CHECK(n->flags & ZD_WEBDOM_F_INERT);
+        }
+    }
+    ZD_CHECK(d.stats.dropped_attrs >= 2); /* onclick + javascript href */
+    /* incremental parse equals one-shot */
+    {
+        struct zd_webdom inc;
+        zd_webdom_init(&inc);
+        while (zd_webdom_parse(&inc, html, (uint32_t)strlen(html), 24) == 0)
+            ;
+        ZD_CHECK_EQ(inc.node_count, d.node_count);
+    }
+}
+
+static void zt_layout(void) {
+    struct zd_webdom d;
+    struct zd_weblayout lo;
+    struct zd_weblayout_viewport vp;
+    const char *html =
+        "<h1>Head</h1><p>Some paragraph text that should wrap when the "
+        "viewport is narrow enough to force wrapping behaviour.</p>"
+        "<a href=\"http://x/\">click</a><hr><ul><li>item</li></ul>";
+
+    zd_webdom_init(&d);
+    ZD_CHECK_EQ(zd_webdom_parse(&d, html, (uint32_t)strlen(html), 1u << 30), 1);
+    zd_weblayout_init(&lo);
+    vp.width = 320;
+    vp.height = 200;
+    vp.base_scale = 1;
+    ZD_CHECK_OK(zd_weblayout_run(&lo, &d, &vp));
+    ZD_CHECK(lo.op_count > 4);
+    ZD_CHECK(zd_weblayout_content_height(&lo) > 40);
+    ZD_CHECK(lo.stats.wraps >= 1);
+    /* find-in-page */
+    ZD_CHECK_EQ(zd_weblayout_find(&lo, &d, "paragraph"), 1u);
+    ZD_CHECK_EQ(zd_weblayout_find(&lo, &d, "zzz"), 0u);
+    /* link hit test: click the link's box */
+    {
+        uint32_t i;
+        int32_t hit = -2;
+        for (i = 0; i < lo.op_count; ++i) {
+            const struct zd_weblayout_op *op = &lo.ops[i];
+            if (op->kind == ZD_WL_OP_TEXT && op->link >= 0) {
+                hit = zd_weblayout_hit_test(&lo, op->x + 1, op->y + 1, 0);
+                break;
+            }
+        }
+        ZD_CHECK(hit >= 0);
+    }
+    /* themes differ */
+    ZD_CHECK(zd_weblayout_theme_light().bg !=
+             zd_weblayout_theme_aurora().bg);
+}
+
+static void zt_policy(void) {
+    struct zd_webpolicy p;
+    zd_webpolicy_init(&p);
+    zd_webpolicy_load_defaults(&p);
+    ZD_CHECK_EQ(zd_webpolicy_blocked(&p, "https://x.doubleclick.net/ad"), 1);
+    ZD_CHECK_EQ(zd_webpolicy_blocked(&p, "https://site.com/pagead/js"), 1);
+    ZD_CHECK_EQ(zd_webpolicy_blocked(&p, "https://ok.example.com/"), 0);
+    /* mixed content */
+    ZD_CHECK_ERR(zd_webpolicy_check_fetch(&p, "https://a.com",
+                                          "http://cdn.com/x.js", -1, 1),
+                 ZD_EPERM);
+    ZD_CHECK_OK(zd_webpolicy_check_fetch(&p, "https://a.com",
+                                         "https://cdn.com/x.js", -1, 1));
+    /* permissions: ASK fails closed for popups */
+    ZD_CHECK_ERR(zd_webpolicy_check_fetch(&p, "https://a.com",
+                                          "https://a.com/pop", ZD_WP_POPUPS,
+                                          1),
+                 ZD_EPERM);
+    ZD_CHECK_OK(zd_webpolicy_grant(&p, "https://a.com", ZD_WP_POPUPS,
+                                   ZD_WP_ALLOW));
+    ZD_CHECK_OK(zd_webpolicy_check_fetch(&p, "https://a.com",
+                                         "https://a.com/pop", ZD_WP_POPUPS,
+                                         1));
+    /* private mode refuses grants */
+    zd_webpolicy_set_private(&p, 1);
+    ZD_CHECK_ERR(zd_webpolicy_grant(&p, "https://b.com", ZD_WP_COOKIES,
+                                    ZD_WP_ALLOW),
+                 ZD_EPERM);
+}
+
+static void zt_engine(void) {
+    struct fake_io f;
+    struct zd_webengine e;
+    struct zd_webengine_config cfg;
+    uint32_t slot = 0, slot2 = 0;
+    uint64_t now = 10000;
+    uint32_t guard = 0;
+
+    memset(&f, 0, sizeof(f));
+    {
+        static const char *b1 =
+            "<html><title>Test Page</title><body><p>hello engine</p></body></html>";
+        static const char *b2 =
+            "<html><title>Second</title><body>second</body></html>";
+        char r1[640], r2[640];
+        sprintf(r1,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+                "Cache-Control: max-age=60\r\nContent-Length: %u\r\n\r\n%s",
+                (unsigned)strlen(b1), b1);
+        sprintf(r2,
+                "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\n"
+                "Content-Length: %u\r\n\r\n%s",
+                (unsigned)strlen(b2), b2);
+        fake_add(&f, r1);
+        fake_add(&f, r2);
+    }
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.connect = fake_connect;
+    cfg.read = fake_read;
+    cfg.write = fake_write;
+    cfg.close = fake_close;
+    cfg.resolve = fake_resolve;
+    cfg.io_ctx = &f;
+    zd_webengine_init(&e, &cfg);
+
+    ZD_CHECK_OK(zd_webengine_new_tab(&e, &slot));
+    ZD_CHECK_OK(zd_webengine_new_tab(&e, &slot2));
+    ZD_CHECK(slot != slot2);
+    ZD_CHECK_OK(zd_webengine_close_tab(&e, slot2));
+
+    /* blocked tracker domain */
+    ZD_CHECK_ERR(zd_webengine_navigate(&e, slot, "https://doubleclick.net/x",
+                                       now),
+                 ZD_EPERM);
+    /* real fetch */
+    ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://site.test/page",
+                                      now));
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_READY);
+    ZD_CHECK(strcmp(zd_webengine_title(&e, slot), "Test Page") == 0);
+    ZD_CHECK(e.stats.layouts >= 1);
+
+    /* cache hit: navigating away and back must not hit the network */
+    {
+        int connects_before = f.connects;
+        f.cur_resp = 1;
+        ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://site.test/other",
+                                          now));
+        guard = 0;
+        while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+            now += 10;
+        ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_READY);
+        ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://site.test/page",
+                                          now));
+        guard = 0;
+        while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+            now += 10;
+        ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_READY);
+        ZD_CHECK_EQ(f.connects, connects_before); /* served from cache */
+        ZD_CHECK(e.stats.cache_hits >= 1);
+    }
+    /* back navigation */
+    ZD_CHECK_OK(zd_webengine_back(&e, now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    /* zoom + scroll + find (current page after back() is the second) */
+    zd_webengine_zoom(&e, 3);
+    zd_webengine_scroll(&e, 100);
+    ZD_CHECK_EQ(zd_webengine_find(&e, "second"), 1u);
+    /* renderer crash + recovery */
+    zd_webengine_renderer_crash(&e, now);
+    ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_FAILED);
+    ZD_CHECK_OK(zd_webengine_recover(&e, now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_READY);
+    ZD_CHECK(e.stats.crashes == 1);
+    ZD_CHECK(e.stats.recoveries == 1);
+    /* paint does not crash */
+    {
+        uint32_t pixels[320 * 200];
+        struct zd_bitmap bm;
+        bm.pixels = pixels;
+        bm.width = 320;
+        bm.height = 200;
+        bm.stride_px = 320;
+        zd_webengine_paint(&e, &bm, 0);
+    }
+}
+
+void zd_test_zbrowser_suite(void) {
+    ZD_RUN(zt_http_basics);
+    ZD_RUN(zt_http_chunked_and_redirect);
+    ZD_RUN(zt_cache);
+    ZD_RUN(zt_dom);
+    ZD_RUN(zt_layout);
+    ZD_RUN(zt_policy);
+    ZD_RUN(zt_engine);
+}
