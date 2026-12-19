@@ -70,9 +70,11 @@ static int j_keyword(const char *s, uint32_t n, uint16_t *kind) {
         {"var", ZJS_TOK_KW_VAR}, {"let", ZJS_TOK_KW_LET},
         {"const", ZJS_TOK_KW_CONST}, {"if", ZJS_TOK_KW_IF},
         {"else", ZJS_TOK_KW_ELSE}, {"while", ZJS_TOK_KW_WHILE},
+        {"for", ZJS_TOK_KW_FOR}, {"break", ZJS_TOK_KW_BREAK},
+        {"continue", ZJS_TOK_KW_CONTINUE},
         {"function", ZJS_TOK_KW_FUNCTION}, {"return", ZJS_TOK_KW_RETURN},
         {"true", ZJS_TOK_KW_TRUE}, {"false", ZJS_TOK_KW_FALSE},
-        {"null", ZJS_TOK_KW_NULL}, {"undefined", ZJS_TOK_KW_UNDEFINED},
+        {"null", ZJS_TOK_KW_NULL}, {"undefined", ZJS_TOK_KW_UNDEF},
         {"class", ZJS_TOK_KW_CLASS}, {"new", ZJS_TOK_KW_NEW},
         {"this", ZJS_TOK_KW_THIS}
     };
@@ -209,10 +211,37 @@ int zjs_next(struct zjs *j, struct zjs_token *tok) {
     case ';': tok->kind = ZJS_TOK_SEMI; break;
     case ',': tok->kind = ZJS_TOK_COMMA; break;
     case '.': tok->kind = ZJS_TOK_DOT; break;
-    case '+': tok->kind = ZJS_TOK_PLUS; break;
-    case '-': tok->kind = ZJS_TOK_MINUS; break;
+    case ':': tok->kind = ZJS_TOK_COLON; break;
+    case '?': tok->kind = ZJS_TOK_QUESTION; break;
+    case '+':
+        if (j->pos < j->src_len && j->src[j->pos] == '+') {
+            j->pos++;
+            tok->kind = ZJS_TOK_INC;
+            tok->len = 2;
+        } else if (j->pos < j->src_len && j->src[j->pos] == '=') {
+            j->pos++;
+            tok->kind = ZJS_TOK_PLUS_ASSIGN;
+            tok->len = 2;
+        } else {
+            tok->kind = ZJS_TOK_PLUS;
+        }
+        break;
+    case '-':
+        if (j->pos < j->src_len && j->src[j->pos] == '-') {
+            j->pos++;
+            tok->kind = ZJS_TOK_DEC;
+            tok->len = 2;
+        } else if (j->pos < j->src_len && j->src[j->pos] == '=') {
+            j->pos++;
+            tok->kind = ZJS_TOK_MINUS_ASSIGN;
+            tok->len = 2;
+        } else {
+            tok->kind = ZJS_TOK_MINUS;
+        }
+        break;
     case '*': tok->kind = ZJS_TOK_STAR; break;
     case '/': tok->kind = ZJS_TOK_SLASH; break;
+    case '%': tok->kind = ZJS_TOK_MOD; break;
     case '=':
         if (j->pos < j->src_len && j->src[j->pos] == '=') {
             j->pos++;

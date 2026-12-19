@@ -1,12 +1,6 @@
-/* ZBrowser JavaScript engine (Phase 2) — public API + bytecode ISA.
- *
- * 3-tier design (locked spec): bytecode interpreter -> baseline JIT ->
- * optimizing JIT.  Freestanding C11, zero-heap: values, objects and the
- * code arena are fixed pools inside `struct zjs`; the JIT emits into an
- * executable arena with W^X discipline (RW while building, RX after).
- *
- * Sprint 1 scope (this scaffold): lexer + value model + arena.
- */
+/* ZBrowser JavaScript engine — REAL working core.
+ * Lexer -> single-pass Pratt parser -> bytecode -> stack VM.
+ * Freestanding C11, zero-heap, fixed pools. */
 #ifndef ZEROOS_DESKTOP_ZJS_H
 #define ZEROOS_DESKTOP_ZJS_H
 
@@ -16,13 +10,17 @@
 #define ZJS_SRC_MAX      65536u
 #define ZJS_STRINGS      2048
 #define ZJS_STR_ARENA    32768u
-#define ZJS_OBJECTS      1024
-#define ZJS_PROPS        4096
+#define ZJS_OBJECTS      256
+#define ZJS_PROPS        8      /* per object */
+#define ZJS_GLOBALS      128
+#define ZJS_ARR_ARENA    4096
 #define ZJS_CODE_ARENA   32768u
-#define ZJS_STACK        1024
-#define ZJS_FRAMES       64
+#define ZJS_STACK        512
+#define ZJS_FRAMES       32
+#define ZJS_LOCALS       64
+#define ZJS_NATIVES      32
+#define ZJS_PRINT_CAP    512
 
-/* Value model: tagged 64-bit (double-compat payload for numbers). */
 enum zjs_type {
     ZJS_T_UNDEFINED = 0,
     ZJS_T_NULL,
@@ -30,108 +28,159 @@ enum zjs_type {
     ZJS_T_NUMBER,
     ZJS_T_STRING,
     ZJS_T_OBJECT,
-    ZJS_T_FUNCTION
+    ZJS_T_FUNCTION,
+    ZJS_T_NATIVE,
+    ZJS_T_ARRAY
 };
 
 struct zjs_val {
-    uint8_t type;              /* enum zjs_type */
+    uint8_t type;
     uint8_t _pad[7];
     union {
         double number;
         uint32_t boolean;
-        uint32_t str;          /* string table index */
-        uint32_t obj;          /* object table index */
+        uint32_t str;
+        uint32_t obj;
     } u;
 };
 
-/* Bytecode ISA (Sprint 1 core set). */
 enum zjs_op {
     ZJS_OP_NOP = 0,
     ZJS_OP_PUSH_UNDEF, ZJS_OP_PUSH_NULL, ZJS_OP_PUSH_TRUE,
-    ZJS_OP_PUSH_FALSE, ZJS_OP_PUSH_NUM,   /* idx -> number pool */
-    ZJS_OP_PUSH_STR,                      /* idx -> string table */
-    ZJS_OP_POP, ZJS_OP_DUP,
+    ZJS_OP_PUSH_FALSE, ZJS_OP_PUSH_NUM, ZJS_OP_PUSH_STR,
+    ZJS_OP_POP, ZJS_OP_DUP, ZJS_OP_DUP2, ZJS_OP_SWAP,
+    ZJS_OP_GET_THIS,
     ZJS_OP_ADD, ZJS_OP_SUB, ZJS_OP_MUL, ZJS_OP_DIV, ZJS_OP_MOD,
     ZJS_OP_EQ, ZJS_OP_NE, ZJS_OP_LT, ZJS_OP_LE, ZJS_OP_GT, ZJS_OP_GE,
     ZJS_OP_NOT, ZJS_OP_NEG,
     ZJS_OP_JMP, ZJS_OP_JMP_IF_FALSE, ZJS_OP_JMP_IF_TRUE,
-    ZJS_OP_CALL, ZJS_OP_RET,
+    ZJS_OP_JMP_IF_FALSE_KEEP, ZJS_OP_JMP_IF_TRUE_KEEP,
+    ZJS_OP_CALL, ZJS_OP_CALL_NEW, ZJS_OP_RET,
     ZJS_OP_GET_LOCAL, ZJS_OP_SET_LOCAL,
     ZJS_OP_GET_GLOBAL, ZJS_OP_SET_GLOBAL,
     ZJS_OP_GET_PROP, ZJS_OP_SET_PROP,
+    ZJS_OP_GET_ELEM, ZJS_OP_SET_ELEM,
     ZJS_OP_NEW_OBJECT, ZJS_OP_NEW_ARRAY,
+    ZJS_OP_PUSH_FUNC,           /* u32 code_off, arity, locals */
+    ZJS_OP_HALT,
     ZJS_OP_COUNT
 };
 
 struct zjs_frame {
-    uint32_t ip;
-    uint32_t base;             /* stack base of locals */
-    uint32_t code_off;
+    uint32_t ip, base, code_end;
+    uint8_t is_new;            /* frame created by `new` */
+};
+
+struct zjs; /* forward: natives reference the engine */
+
+struct zjs_obj {
+    uint8_t kind;              /* OBJECT / FUNCTION / NATIVE / ARRAY */
+    uint8_t used;
+    uint16_t prop_count;
+    uint32_t code_off, arity, locals;
+    int32_t native;
+    uint32_t proto;            /* prototype obj idx, UINT32_MAX = none */
+    uint32_t arr_off, arr_len;
+    struct {
+        uint32_t name;         /* string idx */
+        struct zjs_val value;
+    } props[ZJS_PROPS];
+};
+
+struct zjs_native {
+    uint32_t name;
+    int32_t used;
+    struct zjs_val (*fn)(struct zjs *j, const struct zjs_val *args,
+                         uint32_t argc);
+};
+
+struct zjs_global {
+    uint32_t name;
+    struct zjs_val value;
+    uint8_t used;
 };
 
 struct zjs_stats {
-    uint32_t lex_tokens, parse_nodes, bytecode_ops, vm_ops,
-             jit_compiles, jit_hits, errors;
+    uint32_t lex_tokens, bytecode_ops, vm_ops, calls, errors;
 };
 
 struct zjs {
-    /* source + lexer cursor */
     char src[ZJS_SRC_MAX];
-    uint32_t src_len, pos;
-    uint32_t line;
-    /* string table */
+    uint32_t src_len, pos, line;
     uint32_t str_off[ZJS_STRINGS];
     uint16_t str_len[ZJS_STRINGS];
     char str_arena[ZJS_STR_ARENA];
     uint32_t str_count, str_used;
-    /* number pool (bytecode immediates) */
     double numbers[256];
     uint32_t number_count;
-    /* code arena */
     uint8_t code[ZJS_CODE_ARENA];
     uint32_t code_len;
-    /* VM */
     struct zjs_val stack[ZJS_STACK];
     uint32_t sp;
     struct zjs_frame frames[ZJS_FRAMES];
     uint32_t frame_count;
+    struct zjs_obj objects[ZJS_OBJECTS];
+    uint32_t obj_count;
+    struct zjs_val arr_arena[ZJS_ARR_ARENA];
+    uint32_t arr_used;
+    struct zjs_global globals[ZJS_GLOBALS];
+    struct zjs_native natives[ZJS_NATIVES];
+    uint32_t native_count;
+    char print[ZJS_PRINT_CAP];
+    uint32_t print_len;
     struct zjs_stats stats;
     int last_error;
 };
 
-void zjs_init(struct zjs *j);
-/* Load source (copied into the arena).  0 or -ZD_ENOSPC. */
-int zjs_load(struct zjs *j, const char *src, uint32_t len);
+typedef struct zjs_val (*zjs_native_fn)(struct zjs *j,
+                                        const struct zjs_val *args,
+                                        uint32_t argc);
 
-/* ---- lexer (Sprint 1) ---- */
+void zjs_init(struct zjs *j);
+int zjs_load(struct zjs *j, const char *src, uint32_t len);
+int zjs_intern(struct zjs *j, const char *s, uint32_t len);
+
+/* Register a host function under `name`.  0 / -ZD_ENOSPC. */
+int zjs_register_native(struct zjs *j, const char *name, zjs_native_fn fn);
+
+/* Compile + run `src`.  `result` gets the completion value (last
+ * expression / return of top-level code).  0, or -ZD_EINVAL syntax /
+ * -ZD_EBUSY runtime error (j->last_error). */
+int zjs_eval(struct zjs *j, const char *src, uint32_t len,
+             struct zjs_val *result);
+int zjs_get_global(struct zjs *j, const char *name, struct zjs_val *out);
+int zjs_set_global(struct zjs *j, const char *name, struct zjs_val v);
+
+/* truthiness + to-number helpers (shared with natives/tests) */
+int zjs_truthy(struct zjs_val v);
+double zjs_number(struct zjs *j, struct zjs_val v);
+
+/* ---- lexer ---- */
 enum zjs_tok {
     ZJS_TOK_EOF = 0, ZJS_TOK_ERROR,
     ZJS_TOK_NUM, ZJS_TOK_STR, ZJS_TOK_IDENT,
     ZJS_TOK_LP, ZJS_TOK_RP, ZJS_TOK_LB, ZJS_TOK_RB,
     ZJS_TOK_LBR, ZJS_TOK_RBR, ZJS_TOK_SEMI, ZJS_TOK_COMMA, ZJS_TOK_DOT,
-    ZJS_TOK_PLUS, ZJS_TOK_MINUS, ZJS_TOK_STAR, ZJS_TOK_SLASH,
+    ZJS_TOK_PLUS, ZJS_TOK_MINUS, ZJS_TOK_STAR, ZJS_TOK_SLASH, ZJS_TOK_MOD,
     ZJS_TOK_ASSIGN, ZJS_TOK_EQ, ZJS_TOK_NE, ZJS_TOK_LT, ZJS_TOK_LE,
     ZJS_TOK_GT, ZJS_TOK_GE, ZJS_TOK_NOT, ZJS_TOK_AND, ZJS_TOK_OR,
+    ZJS_TOK_INC, ZJS_TOK_DEC, ZJS_TOK_PLUS_ASSIGN, ZJS_TOK_MINUS_ASSIGN,
+    ZJS_TOK_COLON, ZJS_TOK_QUESTION,
     ZJS_TOK_KW_VAR, ZJS_TOK_KW_LET, ZJS_TOK_KW_CONST,
-    ZJS_TOK_KW_IF, ZJS_TOK_KW_ELSE, ZJS_TOK_KW_WHILE,
+    ZJS_TOK_KW_IF, ZJS_TOK_KW_ELSE, ZJS_TOK_KW_WHILE, ZJS_TOK_KW_FOR,
     ZJS_TOK_KW_FUNCTION, ZJS_TOK_KW_RETURN, ZJS_TOK_KW_TRUE,
-    ZJS_TOK_KW_FALSE, ZJS_TOK_KW_NULL, ZJS_TOK_KW_UNDEFINED,
-    ZJS_TOK_KW_CLASS, ZJS_TOK_KW_NEW, ZJS_TOK_KW_THIS
+    ZJS_TOK_KW_FALSE, ZJS_TOK_KW_NULL, ZJS_TOK_KW_UNDEF,
+    ZJS_TOK_KW_CLASS, ZJS_TOK_KW_NEW, ZJS_TOK_KW_THIS,
+    ZJS_TOK_KW_BREAK, ZJS_TOK_KW_CONTINUE
 };
 
 struct zjs_token {
-    uint16_t kind;             /* enum zjs_tok */
-    uint32_t start, len;       /* span in src */
-    uint32_t str_idx;          /* NUM/STR/IDENT interned index */
-    double number;             /* NUM literal */
+    uint16_t kind;
+    uint32_t start, len, str_idx;
+    double number;
 };
 
-/* Scan the next token.  Always advances on non-EOF. */
 int zjs_next(struct zjs *j, struct zjs_token *tok);
-/* Peek without consuming. */
 int zjs_peek(struct zjs *j, struct zjs_token *tok);
-
-/* Intern a string; returns index or -ZD_ENOSPC. */
-int zjs_intern(struct zjs *j, const char *s, uint32_t len);
 
 #endif /* ZEROOS_DESKTOP_ZJS_H */
