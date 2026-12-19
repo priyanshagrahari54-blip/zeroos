@@ -187,7 +187,7 @@ A feature is complete only when it has an appropriate build and verification pat
 
 ## Release hygiene and reproducibility
 
-`make repro-check` closes six items from
+`make repro-check` closes the items from
 `docs/ZEROOS_MASTER/ZEROOS_REMAINING_GAP_CLOSURE.md` section A that can be
 settled without hardware. Each one is a command that actually ran against the
 built artifacts; the target fails if any of them does not hold:
@@ -200,6 +200,23 @@ built artifacts; the target fails if any of them does not hold:
 | `zeroos_build_revision` present in the ELF | the image names the git revision it was built from |
 | `KERNEL_OBJS` stable across two `make -p` reads | link order is explicit, not glob-derived |
 | two `build_iso.py` runs byte-identical | image creation is deterministic |
+| `tools/release_symbols.py ELF MAP` | every map symbol exists in the ELF at the same address and every ELF global symbol is in the map |
+| clean-tree rebuild byte-identical to the reference build | the image is reproducible across build directories/machines |
+| `tools/sbom.py` deterministic and covering all tracked files | the release SBOM is complete and reproducible |
+| release ISO staging reproducible under a pinned `SOURCE_DATE_EPOCH` | the shipped image bytes are reproducible |
+| no tracked build artifacts | generated files stay out of git (matches ``.gitignore``) |
+
+Section A provenance artifacts:
+
+- `LICENSE` - project license (MIT); `docs/ZEROOS_MASTER/THIRD_PARTY.md` -
+  third-party component, license, compatibility and provenance record.
+- `make sbom` - writes `$(BUILD)/zeroos-sbom.json`, deterministically (sorted
+  keys, no timestamps). `tools/sbom.py --check FILE` verifies a stored SBOM;
+  `--digest-only` prints the source digest.
+- `make release-symbols` - runs `tools/release_symbols.py $(KERNEL)
+  $(BUILD)/zeroos.map`.
+- `make offline-check` - rebuilds in a loopback-only network namespace
+  (`unshare -rn`) and compares the result byte-for-byte with the online build.
 
 Provenance is generated into `$(BUILD)/build_info.c` and linked into the kernel
 as `zeroos_build_revision`, `zeroos_build_toolchain` and `zeroos_build_cflags`.

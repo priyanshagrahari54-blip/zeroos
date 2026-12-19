@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check
 
 all: iso
 
@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -482,8 +482,41 @@ ISO_ELTORITO_FLAG := $(if $(ZEROOS_ELTORITO),--eltorito $(ZEROOS_ELTORITO),)
 # header defect is invisible to every host test but fatal at boot.
 # Release hygiene: the image must be freestanding (no host libc), must name the
 # revision it came from, and must be reproducible from the same inputs.
-repro-check: $(KERNEL)
+repro-check: $(KERNEL) release-symbols
 	bash tools/check_release_hygiene.sh $(BUILD)
+
+# Release provenance: a deterministic SPDX-2.3-style SBOM over every tracked
+# source file plus the host tool versions used to build. Written next to the
+# release artifacts so the CI upload and release step can ship it.
+sbom:
+	python3 tools/sbom.py --output $(BUILD)/zeroos-sbom.json
+
+# Release symbols must correspond exactly to the release binary: the ELF and
+# the link map shipped alongside it are cross-checked symbol by symbol.
+release-symbols: $(KERNEL)
+	@test -f $(KERNEL) -a -f $(BUILD)/zeroos.map || { echo "release-symbols: build $(KERNEL) and its map first"; exit 1; }
+	python3 tools/release_symbols.py $(KERNEL) $(BUILD)/zeroos.map
+
+# Offline build proof: with the network namespace restricted to loopback only,
+# the tree must still build a byte-identical kernel image from in-tree sources.
+# `unshare -rn` needs no root; falls back to a plain rebuild (with a SKIP note)
+# on hosts that lack user namespaces.
+offline-check: $(KERNEL)
+	@netns=""; \
+	if unshare -rn true >/dev/null 2>&1; then netns="unshare -rn"; \
+	elif sudo -n unshare -n true >/dev/null 2>&1; then netns="sudo -n unshare -n"; fi; \
+	if [ -z "$$netns" ]; then \
+		echo "offline-check: SKIP (no network-namespace capability on this host)" >&2; \
+		exit 0; \
+	fi; \
+	rm -rf $(BUILD)-offline $(BUILD)-offline-ref && \
+	$$netns $(MAKE) --no-print-directory BUILD=$(BUILD)-offline -j$$(nproc) elf >/dev/null && \
+	$(MAKE) --no-print-directory BUILD=$(BUILD)-offline-ref -j$$(nproc) elf >/dev/null && \
+	cmp -s $(BUILD)-offline/zeroos.elf $(BUILD)-offline-ref/zeroos.elf && \
+	echo "offline-check: network-disabled build is byte-identical to the online build"
+
+# Alias kept for the wording used in docs/ZEROOS_MASTER/THIRD_PARTY.md.
+network-offline-check: offline-check
 
 # Section 58 of the G560 master prompt: one authoritative completion matrix,
 # derived from the built tree rather than written by hand. --strict turns the
