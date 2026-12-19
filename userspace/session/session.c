@@ -487,11 +487,19 @@ static int session_paint_desktop(struct zd_display_service *display,
             band.y = y0;
             band.w = panel_w;
             band.h = rows;
-            if (zd_display_service_damage(display, band) != 0)
+            if (zd_display_service_mark_dirty(display, band) != 0)
                 return fail("desktop strip damage", 0);
-            sys_result = zd_display_service_present_rect(
-                display, band, (uint32_t)panel_w * 4U, strip_pixels,
-                session_ticks(0));
+            {
+                /* The new present() clips to the dirty band, so point the
+                 * frame base "above" the single-strip buffer such that the
+                 * band's top row lands on strip_pixels. */
+                const uint8_t *frame_base =
+                    (const uint8_t *)strip_pixels -
+                    (size_t)y0 * (size_t)panel_w * sizeof(uint32_t);
+                sys_result = zd_display_service_present(
+                    display, frame_base, (uint32_t)panel_w * 4U,
+                    session_ticks(0));
+            }
             if (sys_result != 0)
                 return fail("desktop strip present", sys_result);
         }
@@ -549,12 +557,13 @@ int session_main(void) {
     display_ops.query_info = session_query_info;
     display_ops.present = session_present;
     display_ops.ticks = session_ticks;
+    display_ops.now = 0;
     display_ops.context = 0;
     if (zd_display_service_init(&display, &display_ops, 0) != 0)
         return fail("display service init", 0);
-    attach_result = zd_display_service_attach(&display);
+    attach_result = zd_display_service_probe(&display);
     if (attach_result != 0 && attach_result != -ZD_ENOENT)
-        return fail("display service attach", attach_result);
+        return fail("display service probe", attach_result);
     if (live && display.state != ZD_DISPLAY_LIVE)
         return fail("live display not adopted", display.state);
     if (!live && display.state != ZD_DISPLAY_DEGRADED)
@@ -641,7 +650,7 @@ int session_main(void) {
     say("ZEROOS: session compositor frame path passed.");
 
     /* 4. Scanout submit of the composited damage through the service. */
-    if (zd_display_service_damage(
+    if (zd_display_service_mark_dirty(
             &display,
             (struct zd_rect){10, 10, SESSION_WINDOW_W, SESSION_WINDOW_H}) !=
         0)
