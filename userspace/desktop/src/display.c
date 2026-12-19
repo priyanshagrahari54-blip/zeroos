@@ -54,23 +54,31 @@ static uint8_t ring_coalesced(struct zd_display_service *s, uint32_t key) {
     return 0;
 }
 
-static void latency_record(struct zd_display_service *s, uint64_t interval_us) {
-    if (!s->ops.now)
-        return;  /* tick-based latency only; sampler degrades gracefully */
-    s->latency_samples[s->latency_idx] = (uint32_t)(interval_us & 0xffffffffu);
+/* Record the inter-present interval (in ticks) into the rolling window and
+ * refresh the p50/p95 percentiles. Percentiles are kept in ticks; when a tick
+ * rate is known they are also converted to microseconds so the numbers are
+ * human-readable. The sampler runs regardless of ops.now — the interval comes
+ * from the now_tick argument already supplied by the caller. */
+static void latency_record(struct zd_display_service *s, uint64_t interval_ticks) {
+    uint32_t buf[ZD_DISPLAY_LAT_SAMPLES];
+    uint32_t i, j, tmp;
+    s->latency_samples[s->latency_idx] = (uint32_t)(interval_ticks & 0xffffffffu);
     s->latency_idx = (s->latency_idx + 1) % ZD_DISPLAY_LAT_SAMPLES;
-    s->latency_sum += interval_us;
+    s->latency_sum += interval_ticks;
     s->latency_count++;
-    if (s->latency_count >= ZD_DISPLAY_LAT_SAMPLES) {
-        uint32_t buf[ZD_DISPLAY_LAT_SAMPLES];
-        uint32_t i, j, tmp;
-        for (i = 0; i < ZD_DISPLAY_LAT_SAMPLES; ++i)
-            buf[i] = s->latency_samples[i];
-        for (i = 0; i < ZD_DISPLAY_LAT_SAMPLES; ++i)
-            for (j = i + 1; j < ZD_DISPLAY_LAT_SAMPLES; ++j)
-                if (buf[j] < buf[i]) { tmp = buf[i]; buf[i] = buf[j]; buf[j] = tmp; }
-        s->latency_p50 = buf[ZD_DISPLAY_LAT_SAMPLES / 2];
-        s->latency_p95 = buf[(ZD_DISPLAY_LAT_SAMPLES * 95) / 100];
+    if (s->latency_count < ZD_DISPLAY_LAT_SAMPLES)
+        return;  /* window not full yet; percentiles stabilise after warm-up */
+    for (i = 0; i < ZD_DISPLAY_LAT_SAMPLES; ++i)
+        buf[i] = s->latency_samples[i];
+    for (i = 0; i < ZD_DISPLAY_LAT_SAMPLES; ++i)
+        for (j = i + 1; j < ZD_DISPLAY_LAT_SAMPLES; ++j)
+            if (buf[j] < buf[i]) { tmp = buf[i]; buf[i] = buf[j]; buf[j] = tmp; }
+    s->latency_p50 = buf[ZD_DISPLAY_LAT_SAMPLES / 2];
+    s->latency_p95 = buf[(ZD_DISPLAY_LAT_SAMPLES * 95) / 100];
+    if (s->tick_rate_hz) {
+        uint64_t us_per_tick = 1000000ULL / s->tick_rate_hz;
+        s->latency_p50_us = s->latency_p50 * us_per_tick;
+        s->latency_p95_us = s->latency_p95 * us_per_tick;
     }
 }
 
@@ -133,7 +141,10 @@ int zd_display_service_init(struct zd_display_service *service,
     service->latency_count = 0;
     service->latency_p50 = 0;
     service->latency_p95 = 0;
-    service->urgent_latency_saved_us = 0;
+    service->latency_p50_us = 0;
+    service->latency_p95_us = 0;
+    service->urgent_latency_saved = 0;
+    service->last_vsync_slot = UINT64_MAX;  /* first present starts a fresh vsync */
     service->ra_pending = 0;
 
     service->cursor_x = 0; service->cursor_y = 0;
@@ -239,6 +250,9 @@ int zd_display_service_reset(struct zd_display_service *service) {
     if (!service)
         return -ZD_EINVAL;
     service->consecutive_failures = 0;
+    service->last_vsync_slot = UINT64_MAX;  /* restart the vsync grid */
+    service->last_present_tick = 0;
+    service->ra_pending = 0;
     if (service->state == ZD_DISPLAY_SUSPENDED)
         service->state = ZD_DISPLAY_ATTACHING;
     r = zd_display_service_probe(service);
@@ -399,7 +413,7 @@ int zd_display_service_mark_dirty(struct zd_display_service *service,
 static int present_submit(struct zd_display_service *service, uint32_t x, uint32_t y,
                          uint32_t w, uint32_t h, uint32_t stride_bytes,
                          const void *rect_ptr, uint64_t now_tick,
-                         uint8_t is_urgent) {
+                         uint8_t is_urgent, uint8_t is_buffered) {
     uint32_t bpp = service->mode_bpp ? service->mode_bpp : service->info.bpp;
     uint64_t frame_bytes, raw, compressed;
     int result = service->ops.present(service->ops.context, x, y, w, h,
@@ -434,20 +448,17 @@ static int present_submit(struct zd_display_service *service, uint32_t x, uint32
     service->stats.frames_displayed++;
     service->stats.frames_delivered++;
     zd_metrics_add(service->metrics, ZD_METRIC_FRAMES_PRESENTED, 1);
-    if (service->opt_flags & ZD_DISPLAY_OPT_RENDER_AHEAD)
+    if (is_buffered)
         service->stats.frames_buffered++;
     if (is_urgent) {
         service->stats.frames_urgent++;
         if (service->has_presented)
-            service->urgent_latency_saved_us +=
+            service->urgent_latency_saved +=
                 (now_tick > service->last_present_tick)
                     ? (now_tick - service->last_present_tick) : 0u;
     }
     if (service->has_presented)
         latency_record(service, now_tick - service->last_present_tick);
-    if (service->opt_flags & ZD_DISPLAY_OPT_RENDER_AHEAD)
-        service->ra_pending = (service->render_ahead_max > service->ra_pending)
-                                  ? service->render_ahead_max : service->ra_pending;
     service->last_present_tick = now_tick;
     service->has_presented = 1;
     service->consecutive_failures = 0;
@@ -462,8 +473,13 @@ static int do_present(struct zd_display_service *service, const void *frame_base
                      uint8_t is_mailbox) {
     uint32_t x, y, w, h, bytes_pp;
     const uint8_t *rect_ptr;
+    uint8_t  submit = 0;
+    uint8_t  buffered = 0;
+    uint8_t  urgent = (uint8_t)(bypass_pacing && !is_mailbox);
+    uint64_t min;
     if (!service || !frame_base)
         return -ZD_EINVAL;
+    min = service->min_present_interval_ticks;
     if (service->state == ZD_DISPLAY_DEGRADED) {
         service->stats.presents_refused_degraded++;
         zd_metrics_add(service->metrics, ZD_METRIC_FRAMES_REFUSED, 1);
@@ -482,31 +498,60 @@ static int do_present(struct zd_display_service *service, const void *frame_base
         zd_metrics_add(service->metrics, ZD_METRIC_FRAMES_REFUSED, 1);
         return -ZD_EAGAIN;  /* nothing to show: idle no-op */
     }
-    if (!bypass_pacing && service->min_present_interval_ticks && service->has_presented) {
-        uint64_t elapsed = now_tick - service->last_present_tick;
-        if (elapsed < service->min_present_interval_ticks) {
+
+    /* Pacing decision against the vsync grid (only when a tick rate is known).
+     * The grid is defined by min_present_interval_ticks = tick_rate/target.
+     * Each vsync boundary retires the previous in-flight frames; within a
+     * boundary, render-ahead queues up to render_ahead_max extra frames, and a
+     * burst beyond that is a genuine missed-vsync (backpressure) rather than a
+     * silent coalesce. Urgent and mailbox always bypass the budget. */
+    if (bypass_pacing) {
+        submit = 1;
+    } else if (min == 0) {
+        submit = 1;
+    } else {
+        uint64_t slot = now_tick / min;
+        uint8_t ra_on = (service->opt_flags & ZD_DISPLAY_OPT_RENDER_AHEAD) ? 1u : 0u;
+        if (slot != service->last_vsync_slot) {
+            service->ra_pending = 0;            /* retire previous vsync's frames */
+            service->last_vsync_slot = slot;
+            submit = 1;
+        } else if (ra_on && service->ra_pending < service->render_ahead_max) {
+            buffered = 1;
+            service->ra_pending++;
+            submit = 1;
+        } else if (ra_on) {
+            service->stats.frames_missed++;
+            service->stats.presents_refused_paced++;
+            return -ZD_EAGAIN;   /* burst exceeded render-ahead depth */
+        } else {
             service->stats.presents_refused_paced++;
             service->stats.frames_coalesced++;
             zd_metrics_add(service->metrics, ZD_METRIC_FRAMES_REFUSED, 1);
-            return -ZD_EAGAIN;  /* sub-budget: coalesced */
+            return -ZD_EAGAIN;   /* sub-budget: harmless coalesce */
         }
     }
-    if (is_mailbox && service->has_presented &&
-        now_tick == service->last_present_tick) {
-        service->stats.frames_stale_dropped++;
+
+    if (submit) {
+        if (!buffered)
+            service->ra_pending++;   /* this vsync frame is in-flight until retire */
+        x = (uint32_t)service->pending_damage.x;
+        y = (uint32_t)service->pending_damage.y;
+        w = (uint32_t)service->pending_damage.w;
+        h = (uint32_t)service->pending_damage.h;
+        bytes_pp = (service->mode_bpp ? service->mode_bpp : service->info.bpp) / 8U;
+        if (bytes_pp == 0) bytes_pp = 4;
+        rect_ptr = (const uint8_t *)frame_base + (uint64_t)y * stride_bytes +
+                   (uint64_t)x * bytes_pp;
+        if (is_mailbox) {
+            if (service->has_presented && now_tick == service->last_present_tick)
+                service->stats.frames_stale_dropped++;
+            service->stats.frames_mailbox_presented++;
+        }
+        return present_submit(service, x, y, w, h, stride_bytes, rect_ptr, now_tick,
+                             urgent, buffered);
     }
-    if (is_mailbox)
-        service->stats.frames_mailbox_presented++;
-    x = (uint32_t)service->pending_damage.x;
-    y = (uint32_t)service->pending_damage.y;
-    w = (uint32_t)service->pending_damage.w;
-    h = (uint32_t)service->pending_damage.h;
-    bytes_pp = (service->mode_bpp ? service->mode_bpp : service->info.bpp) / 8U;
-    if (bytes_pp == 0) bytes_pp = 4;
-    rect_ptr = (const uint8_t *)frame_base + (uint64_t)y * stride_bytes +
-               (uint64_t)x * bytes_pp;
-    return present_submit(service, x, y, w, h, stride_bytes, rect_ptr, now_tick,
-                         is_mailbox ? 0u : bypass_pacing);
+    return -ZD_EAGAIN;
 }
 
 int zd_display_service_present(struct zd_display_service *service,
@@ -559,6 +604,14 @@ int zd_display_service_set_cursor(struct zd_display_service *service, int32_t x,
                                  int32_t y, uint8_t on) {
     if (!service)
         return -ZD_EINVAL;
+    /* Clamp the cursor to the live scanout so an out-of-range pointer can never
+     * produce an invalid overlay coordinate. */
+    if (service->state == ZD_DISPLAY_LIVE && service->width) {
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x > (int32_t)service->width - 1) x = (int32_t)service->width - 1;
+        if (y > (int32_t)service->height - 1) y = (int32_t)service->height - 1;
+    }
     service->cursor_x = x; service->cursor_y = y;
     service->cursor_on = on ? 1u : 0u;
     service->cursor_dirty = 1;
@@ -568,6 +621,8 @@ int zd_display_service_set_cursor(struct zd_display_service *service, int32_t x,
 int zd_display_service_set_target(struct zd_display_service *service, uint32_t w,
                                  uint32_t h, uint32_t hz) {
     if (!service)
+        return -ZD_EINVAL;
+    if (w == 0 || h == 0 || hz == 0)
         return -ZD_EINVAL;
     /* G560 honesty: no 4K — the panel is 1366x768; HDMI external caps at 1080p. */
     if (w > service->max_w || h > ZD_DISPLAY_G560_MAX_H)
@@ -621,6 +676,7 @@ int zd_display_service_set_clock_hz(struct zd_display_service *service, uint64_t
     if (!service)
         return -ZD_EINVAL;
     service->clock_hz = hz;
+    service->stats.clock_governor_runs++;
     if (hz < 1000000000ULL)
         tier = 0;
     else if (hz < 2000000000ULL)
@@ -632,6 +688,7 @@ int zd_display_service_set_clock_hz(struct zd_display_service *service, uint64_t
     service->clock_tier = tier;
     ra = (tier == 0) ? 1u : (tier == 1) ? 2u : (tier == 2) ? 4u : 8u;
     service->render_ahead_max = ra;
+    service->stats.clock_governor_adjustments++;
     /* Refresh stays clamped to the G560 60Hz ceiling (no high-refresh). */
     if (service->target_hz > service->max_hz)
         service->target_hz = service->max_hz;

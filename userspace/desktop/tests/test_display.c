@@ -502,6 +502,151 @@ static void test_g560_pressure_adaptive_res(void) {
     ZD_CHECK_EQ(service.target_w, ZD_DISPLAY_G560_W); /* restore native */
 }
 
+/* ---------------- maturity / stability ---------------- */
+
+static void test_render_ahead_overload_misses(void) {
+    /* A burst beyond render-ahead depth is a genuine missed-vsync (backpressure),
+     * not a silent coalesce. With depth 1, only the first frame in a vsync
+     * window is shown; the rest are counted as missed. */
+    struct zd_display_service service;
+    struct fake_display fake;
+    uint8_t fb[1024 * 768 * 4];
+    uint32_t i;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    zd_display_service_set_tick_rate(&service, 1000);
+    zd_display_service_set_target(&service, 1024, 768, 60);
+    zd_display_service_set_render_ahead(&service, 1);  /* depth 1 */
+    for (i = 0; i < 3; ++i) {  /* all within vsync slot 0 */
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4});
+        zd_display_service_present(&service, fb, 1024 * 4, (uint64_t)i);
+    }
+    ZD_CHECK_EQ(service.stats.frames_presented, 1u);
+    ZD_CHECK_EQ(service.stats.frames_missed, 2u);
+    ZD_CHECK_EQ(service.stats.frames_coalesced, 0u);
+}
+
+static void test_soak_60hz_exact(void) {
+    /* A steady 60fps producer hitting the vsync grid exactly: every frame is
+     * delivered, none coalesced, none missed — the stable-60Hz guarantee. */
+    struct zd_display_service service;
+    struct fake_display fake;
+    uint8_t fb[1024 * 768 * 4];
+    uint32_t i;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    zd_display_service_set_tick_rate(&service, 1000);
+    zd_display_service_set_target(&service, 1024, 768, 60);
+    for (i = 0; i < 1000; ++i) {
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4});
+        ZD_CHECK_OK(zd_display_service_present(&service, fb, 1024 * 4, (uint64_t)i * 16));
+    }
+    ZD_CHECK_EQ(service.stats.frames_presented, 1000u);
+    ZD_CHECK_EQ(service.stats.frames_missed, 0u);
+    ZD_CHECK_EQ(service.stats.frames_coalesced, 0u);
+}
+
+static void test_soak_120hz_render_ahead(void) {
+    /* A 120fps producer into a 60Hz display: render-ahead depth 2 absorbs the
+     * burst (2 frames per vsync window) so nothing is ever missed. */
+    struct zd_display_service service;
+    struct fake_display fake;
+    uint8_t fb[1024 * 768 * 4];
+    uint32_t i;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    zd_display_service_set_tick_rate(&service, 1000);
+    zd_display_service_set_target(&service, 1024, 768, 60);
+    zd_display_service_set_render_ahead(&service, 2);
+    for (i = 0; i < 2000; ++i) {
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4});
+        ZD_CHECK_OK(zd_display_service_present(&service, fb, 1024 * 4, (uint64_t)i * 8));
+    }
+    ZD_CHECK_EQ(service.stats.frames_presented, 2000u);
+    ZD_CHECK_EQ(service.stats.frames_missed, 0u);
+    ZD_CHECK(service.stats.frames_buffered > 0);
+    ZD_CHECK(service.stats.frames_delivered > 0);
+}
+
+static void test_latency_sampler(void) {
+    /* The rolling-window latency sampler must actually populate p50/p95 once the
+     * window is warm, and convert to microseconds when a tick rate is known. */
+    struct zd_display_service service;
+    struct fake_display fake;
+    uint8_t fb[1024 * 768 * 4];
+    uint32_t i;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    zd_display_service_set_tick_rate(&service, 1000);
+    zd_display_service_set_target(&service, 1024, 768, 60);
+    for (i = 0; i < 20; ++i) {  /* one new vsync every 16 ticks */
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4});
+        zd_display_service_present(&service, fb, 1024 * 4, (uint64_t)i * 16);
+    }
+    ZD_CHECK(service.latency_p50 > 0);
+    ZD_CHECK_EQ(service.latency_p50, 16u);     /* 16 ticks between vsyncs */
+    ZD_CHECK_EQ(service.latency_p95, 16u);
+    ZD_CHECK_EQ(service.latency_p50_us, 16000u);  /* 16 ticks * 1000 us/tick */
+}
+
+static void test_malformed_inputs_and_bounds(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops bad;
+    uint8_t fb[16];
+    fill_valid_info(&fake);
+    ZD_CHECK_EQ(zd_display_service_init(0, make_ops_p(&fake), 0), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_display_service_init(&service, 0, 0), -ZD_EINVAL);
+    bad = make_ops(&fake);
+    bad.present = 0;
+    ZD_CHECK_EQ(zd_display_service_init(&service, &bad, 0), -ZD_EINVAL);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    ZD_CHECK_EQ(zd_display_service_present(0, fb, 4, 0), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_display_service_present(&service, 0, 4, 0), -ZD_EINVAL);
+    ZD_CHECK_ERR(zd_display_service_set_mode(&service, 0, 0, 32), ZD_EINVAL);
+    ZD_CHECK_ERR(zd_display_service_set_mode(&service, 100, 100, 9), ZD_EINVAL);
+    ZD_CHECK_ERR(zd_display_service_set_mode(&service, 3840, 2160, 32), ZD_EINVAL);
+    ZD_CHECK_ERR(zd_display_service_set_target(&service, 0, 768, 60), ZD_EINVAL);
+    ZD_CHECK_OK(zd_display_service_set_target(&service, 1920, 1080, 500));
+    ZD_CHECK_EQ(service.target_hz, 60u);  /* 500Hz clamped to G560 60Hz */
+    ZD_CHECK_ERR(zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4}),
+                 ZD_EINVAL);  /* before probe: no geometry */
+    zd_display_service_probe(&service);
+    zd_display_service_set_cursor(&service, 999999, 999999, 1);
+    ZD_CHECK_EQ(service.cursor_x, (int32_t)(service.width - 1));
+    ZD_CHECK_EQ(service.cursor_y, (int32_t)(service.height - 1));
+}
+
+static void test_reset_recovery_stress(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    uint8_t fb[1024 * 768 * 4];
+    uint32_t cycle;
+    fill_valid_info(&fake);
+    fake.present_result = -ZD_ENODEV;
+    zd_display_service_init(&service, make_ops_p(&fake), 2);
+    zd_display_service_probe(&service);
+    for (cycle = 0; cycle < 5; ++cycle) {
+        uint32_t i;
+        for (i = 0; i < 3; ++i) {
+            zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 8, 8});
+            zd_display_service_present(&service, fb, 1024 * 4, (uint64_t)i * 100);
+        }
+        ZD_CHECK_EQ(service.state, ZD_DISPLAY_SUSPENDED);
+        fake.present_result = 0;
+        ZD_CHECK_OK(zd_display_service_reset(&service));
+        ZD_CHECK_EQ(service.state, ZD_DISPLAY_LIVE);
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 8, 8});
+        ZD_CHECK_OK(zd_display_service_present(&service, fb, 1024 * 4, 500));
+        ZD_CHECK_EQ(service.stats.frames_presented, (uint64_t)(cycle + 1));
+        fake.present_result = -ZD_ENODEV;  /* re-arm for next cycle */
+    }
+}
+
 /* ---------------- suite ---------------- */
 
 void zd_test_display_suite(void) {
@@ -530,5 +675,11 @@ void zd_test_display_suite(void) {
     test_g560_deep_color_software_only();
     test_g560_hw_decode_unsupported();
     test_g560_pressure_adaptive_res();
+    test_render_ahead_overload_misses();
+    test_soak_60hz_exact();
+    test_soak_120hz_render_ahead();
+    test_latency_sampler();
+    test_malformed_inputs_and_bounds();
+    test_reset_recovery_stress();
     zd_test_current = "main";
 }

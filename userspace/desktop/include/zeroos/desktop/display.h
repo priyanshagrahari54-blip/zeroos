@@ -174,6 +174,7 @@ struct zd_display_service {
     uint64_t tick_rate_hz;   /* 0 => pacing untouched */
     uint64_t min_present_interval_ticks;
     uint64_t last_present_tick;
+    uint64_t last_vsync_slot;/* vsync-grid bookkeeping for render-ahead retire */
     uint32_t has_presented;
     uint32_t pressure;       /* 0 none, 1 low, 2 thermal */
     uint8_t  priority;       /* current submit priority */
@@ -192,14 +193,16 @@ struct zd_display_service {
     struct zd_display_ctx ctx[ZD_DISPLAY_MAX_CTX];
     uint32_t ctx_count;
 
-    /* latency sampler (rolling window, us) */
+    /* latency sampler (rolling window, in ticks; *_us derived when tick_rate known) */
     uint32_t latency_samples[ZD_DISPLAY_LAT_SAMPLES];
     uint32_t latency_idx;
     uint64_t latency_sum;
     uint32_t latency_count;
-    uint64_t latency_p50;
-    uint64_t latency_p95;
-    uint64_t urgent_latency_saved_us;
+    uint64_t latency_p50;     /* ticks */
+    uint64_t latency_p95;     /* ticks */
+    uint64_t latency_p50_us;  /* 0 until tick_rate_hz is set */
+    uint64_t latency_p95_us;
+    uint64_t urgent_latency_saved; /* tick-delta saved vs a paced present */
 
     /* render-ahead headroom */
     uint32_t ra_pending;
@@ -268,10 +271,13 @@ int zd_display_service_mark_dirty(struct zd_display_service *service,
 
 /* ---------------- presentation ---------------- */
 
-/* Pace one frame against the target timeline. Flushes the pending ring only on
- * a vsync boundary (>= one frame budget since the last displayed frame);
- * sub-budget calls are coalesced (no redundant work). Returns 1 when a frame was
- * actually displayed, 0 when coalesced. Honours degraded/suspended. */
+/* Pace one frame against the target timeline. Flushes the pending damage only
+ * on a vsync boundary (>= one frame budget since the last displayed frame);
+ * sub-budget calls are coalesced (no redundant work) and render-ahead absorbs
+ * brief bursts without dropping. Returns 0 on a displayed frame, or a negative
+ * -ZD_E* code: -ZD_ENOENT (degraded), -ZD_ESTATE (suspended/not-live),
+ * -ZD_EAGAIN (coalesced / idle / missed-vsync backpressure), -ZD_EINVAL (bad
+ * input). Honours degraded/suspended. */
 int zd_display_service_present(struct zd_display_service *service,
                               const void *frame_base, uint32_t stride_bytes,
                               uint64_t now_tick);

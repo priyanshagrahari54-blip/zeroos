@@ -81,7 +81,9 @@ hardware video-decode backend, and the service never claims 4K or high-refresh.
   drops only stale frames within the same tick (`frames_stale_dropped`,
   `frames_mailbox_presented`).
 - **Urgent fast-path** — `present_urgent` bypasses pacing and is recorded in
-  `frames_urgent` and `urgent_latency_saved_us`.
+  `frames_urgent` and `urgent_latency_saved` (ticks; `latency_p50`/`latency_p95`
+  are kept in ticks with `latency_p50_us`/`latency_p95_us` derived once a tick rate
+  is known).
 - **Priority queue** — `set_priority` selects `INTERACTIVE`/`BACKGROUND`.
 - **Idle no-op skip** — when nothing is dirty, `present` returns `-ZD_EAGAIN`
   without touching the backend (`frames_idle_skipped`, `presents_refused_empty`).
