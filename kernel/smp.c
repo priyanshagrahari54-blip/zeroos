@@ -89,8 +89,13 @@ static int trampoline_prepare(void) {
         copy[i]=source[i];
 
     uint64_t physical=(uint64_t)trampoline_page;
-    if ((physical&0xfffULL)!=0 || physical>=0x100000ULL)
+    if ((physical&0xfffULL)!=0 || physical>=0x100000ULL) {
+        /* Unreachable with the current allocator, but never leak the page
+         * if a future allocator returns an unusable frame. */
+        page_free(trampoline_page);
+        trampoline_page=0;
         return -1;
+    }
 
     uint64_t offset=trampoline_offset(ap_trampoline_cr3);
     *(uint64_t *)(copy+offset)=vmm_root();

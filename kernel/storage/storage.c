@@ -267,7 +267,7 @@ static void storage_run_user_probe(void) {
         storage_fail("user probe teardown");
     }
     klog("ZEROOS: storage userspace probe reaped; descriptors and mappings released (pinned=0, fdtables=%u).",
-         vfs_fdtable_count());
+         (unsigned)vfs_fdtable_count());
 }
 
 static void storage_main(void *argument) {
@@ -278,7 +278,7 @@ static void storage_main(void *argument) {
     if (crc_self_test()!=0)
         storage_fail("CRC32/CRC32C self-test");
     klog("ZEROOS: storage CRC32/CRC32C self-test passed.");
-    block_init();
+    (void)block_init();
     block_watchdog_start();
     if (storage_selftest_block()!=0)
         storage_fail("block layer self-test");
@@ -286,8 +286,8 @@ static void storage_main(void *argument) {
     if (storage_selftest_gpt()!=0)
         storage_fail("GPT validation self-test");
     klog("ZEROOS: storage GPT validation/recovery self-test passed.");
-    pc_init();
-    vfs_init();
+    (void)pc_init();
+    (void)vfs_init();
     pc_flusher_start();
     if (storage_selftest_fs()!=0)
         storage_fail("VFS/ZJFS/page-cache self-test");
@@ -295,7 +295,7 @@ static void storage_main(void *argument) {
     if (storage_selftest_crash()!=0)
         storage_fail("crash-consistency self-test");
     klog("ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed.");
-    pci_init();
+    (void)pci_init();
     int sata=ahci_probe_all();
     int nvme=nvme_probe_all();
     klog("ZEROOS: storage discovery: sata_disks=%d nvme_namespaces=%d.",sata,nvme);
@@ -307,7 +307,7 @@ static void storage_main(void *argument) {
             continue;
         static struct gpt_result table;
         if (gpt_scan(disk,&table)==0)
-            gpt_register(disk,&table);
+            (void)gpt_register(disk,&table);
     }
     if (sata==0 && nvme==0)
         klog("ZEROOS: storage: no storage devices present (ramdisk-only certification).");
@@ -350,7 +350,4 @@ int storage_finished(void) {
 
 int storage_certification_complete(void) {
     return __atomic_load_n(&storage_certified,__ATOMIC_ACQUIRE);
-}
-
-void storage_service_step(void) {
 }

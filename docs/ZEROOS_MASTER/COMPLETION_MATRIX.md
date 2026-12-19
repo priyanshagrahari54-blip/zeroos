@@ -16,7 +16,9 @@ SPEC_ONLY < FOUNDATION < PARTIAL < IMPLEMENTED < INTEGRATED
 `FOUNDATION` means source exists but is **not linked into the kernel** -
 host-side logic, however well tested, is not part of the running OS.
 `G560_VALIDATED` is never awarded by this tool: it requires a recorded
-result from the physical machine under `docs/ZEROOS_MASTER/hardware/`.
+result from the physical machine under `docs/ZEROOS_MASTER/hardware/`. That
+directory is an optional operator drop-in and is absent from the
+repository until a real hardware run is recorded.
 
 | Area | Status | Evidence |
 | --- | --- | --- |

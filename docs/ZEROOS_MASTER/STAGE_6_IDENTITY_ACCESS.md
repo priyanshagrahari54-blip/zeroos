@@ -187,8 +187,9 @@ pass condition; a timeout (the reset plan was never issued) fails the gate.
 
 ## 8. Evidence
 
-* `tests/access_core_test.c` — 154 checks (built by `make access-core-test`,
-  part of `hardware-core-test`).
+* `tests/access_core_test.c` — 154 checks (compiled and run inline by
+  `make hardware-core-test`, which builds `$(BUILD)/access-core-test`; the
+  same binary is required by `tools/stage6_security_update_recovery_cert.sh`).
 * `tests/shutdown_activity_test.c` — 130 checks (`make shutdown-activity-test`,
   in `make check:` and CI): all four active-work classes, the fixed phase per
   class, internal-versus-external admission after refusal, out-of-order

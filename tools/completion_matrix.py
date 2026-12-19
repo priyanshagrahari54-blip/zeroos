@@ -573,7 +573,9 @@ def render(rows, build_dir):
            "`FOUNDATION` means source exists but is **not linked into the kernel** -",
            "host-side logic, however well tested, is not part of the running OS.",
            "`G560_VALIDATED` is never awarded by this tool: it requires a recorded",
-           f"result from the physical machine under `{HW_REPORT_DIR}/`.",
+           f"result from the physical machine under `{HW_REPORT_DIR}/`. That",
+           "directory is an optional operator drop-in and is absent from the",
+           "repository until a real hardware run is recorded.",
            "",
            "| Area | Status | Evidence |",
            "| --- | --- | --- |"]

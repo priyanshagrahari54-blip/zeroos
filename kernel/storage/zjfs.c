@@ -174,15 +174,32 @@ static int zj_write_batch(struct zj_fs *fs, const uint64_t *blocks,
     for (uint32_t base=0; base<n; base+=ZJ_IO_BATCH) {
         struct block_request *requests[ZJ_IO_BATCH];
         uint32_t count=n-base<ZJ_IO_BATCH ? n-base : ZJ_IO_BATCH;
+        uint32_t submitted=0;
         for (uint32_t i=0; i<count; ++i) {
             struct block_request *r=block_request_alloc(fs->device,BLOCK_PRIO_NORMAL,1);
             requests[i]=r;
+            if (!r) {
+                if (!first_error)
+                    first_error=-SE_NOMEM;
+                continue;
+            }
             r->op=BLOCK_OP_WRITE;
             r->lba=blocks[base+i]*fs->spb;
-            (void)block_request_add_buffer(r,(uint64_t)datas[base+i],ZJ_BLOCK_SIZE);
+            if (block_request_add_buffer(r,(uint64_t)datas[base+i],ZJ_BLOCK_SIZE)!=0) {
+                block_request_free(r);
+                requests[i]=0;
+                if (!first_error)
+                    first_error=-SE_INVAL;
+                continue;
+            }
             block_submit(fs->device,r);
+            ++submitted;
         }
+        if (!submitted && !first_error)
+            first_error=-SE_NOMEM;
         for (uint32_t i=0; i<count; ++i) {
+            if (!requests[i])
+                continue;
             int rc=block_wait(requests[i]);
             if (rc && !first_error)
                 first_error=rc;

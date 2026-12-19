@@ -345,7 +345,7 @@ int vmm_map_range(uint64_t virtual_address, uint64_t physical_address,
                          physical_address+i*VMM_PAGE_SIZE,flags)!=0) {
             while (i>0) {
                 --i;
-                vmm_unmap_page(virtual_address+i*VMM_PAGE_SIZE);
+                (void)vmm_unmap_page(virtual_address+i*VMM_PAGE_SIZE);
             }
             return -1;
         }

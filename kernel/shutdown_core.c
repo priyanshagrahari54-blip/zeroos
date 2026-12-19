@@ -153,6 +153,7 @@ int zeroos_shutdown_activity_self_test(void) {
                 zeroos_shutdown_activity_phase(kind) == phase ? 2U : 0U;
             uint32_t abandoned =
                 zeroos_shutdown_activity_phase_run(&activity, phase);
+            total_abandoned += abandoned;
             if (abandoned != expected_here)
                 return -1;
         }
@@ -200,6 +201,7 @@ int zeroos_shutdown_activity_self_test(void) {
                                            ZEROOS_SHUTDOWN_REVOKE_CAPS) != 1U ||
         !activity.quiesced[ZEROOS_ACTIVITY_IPC])
         return -1;
-    (void)total_abandoned;
+    if (total_abandoned == 0U)
+        return -1;
     return 0;
 }

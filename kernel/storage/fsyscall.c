@@ -115,6 +115,11 @@ static int fs_file(struct process *process, uint64_t fd, struct vfs_file **out) 
 
 static int64_t fs_transfer(struct vfs_file *file, uint64_t user, uint64_t length,
                            int writing, int positional, uint64_t offset) {
+    /* Documented short-count contract (docs/ZEROOS_MASTER/VFS.md, Limits):
+     * a transfer larger than ZEROOS_FILE_MAX_TRANSFER is truncated to the
+     * ceiling and the caller observes the shortened byte count. This is a
+     * bounded, explicit clamp - not a silent over-read: the copy loops below
+     * never touch more than `length` user bytes. */
     if (length>ZEROOS_FILE_MAX_TRANSFER)
         length=ZEROOS_FILE_MAX_TRANSFER;
     if (length==0)

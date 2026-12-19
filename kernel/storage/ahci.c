@@ -592,6 +592,25 @@ static const struct block_device_ops ahci_ops={
 
 /* ----------------------------------------------------------- bring-up */
 
+/* Release the DMA memory a failed port bring-up allocated. The port must
+ * not stay armed: stop the engine first so it cannot write into freed
+ * command tables. */
+static void ahci_port_release(struct ahci_port *port) {
+    if (!port)
+        return;
+    (void)ahci_port_stop(port);
+    port_write(port,PX_CLB,0);
+    port_write(port,PX_CLBU,0);
+    port_write(port,PX_FB,0);
+    port_write(port,PX_FBU,0);
+    if (port->clb)
+        page_free_contiguous(port->clb,6);
+    port->clb=0;
+    port->fis=0;
+    port->tables=0;
+    port->present=0;
+}
+
 static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
     struct ahci_port *port=&hba->ports[index];
     port->hba=hba;
@@ -613,8 +632,10 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
     memset(port->clb,0,6U*ZEROOS_PAGE_SIZE);
     port->fis=port->clb+2048U;
     port->tables=port->clb+ZEROOS_PAGE_SIZE;
-    if (!(hba->cap&CAP_S64A) && (uint64_t)port->clb+6U*ZEROOS_PAGE_SIZE>0x100000000ULL)
+    if (!(hba->cap&CAP_S64A) && (uint64_t)port->clb+6U*ZEROOS_PAGE_SIZE>0x100000000ULL) {
+        ahci_port_release(port);
         return -SE_NOMEM;
+    }
     port_write(port,PX_CLB,(uint32_t)(uint64_t)port->clb);
     port_write(port,PX_CLBU,(uint32_t)((uint64_t)port->clb>>32));
     port_write(port,PX_FB,(uint32_t)(uint64_t)port->fis);
@@ -631,30 +652,39 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
             port_write(port,PX_CMD,port_read(port,PX_CMD)|CMD_SUD);
         (void)ahci_wait(port->regs,PX_SSTS,0xfU,3U,50);
         uint32_t det=port_read(port,PX_SSTS)&0xfU;
-        if (det==0)
+        if (det==0) {
+            ahci_port_release(port);
             return -SE_NODEV;               /* empty port */
-        if (det!=3U && ahci_comreset(port)!=0)
+        }
+        if (det!=3U && ahci_comreset(port)!=0) {
+            ahci_port_release(port);
             return -SE_NODEV;
+        }
     }
     uint32_t sig=port_read(port,PX_SIG);
     if (sig!=0x00000101U) {
         klog("ZEROOS: ahci%u port %u: signature 0x%x not an ATA disk (ATAPI/PM unsupported).",
              hba->index,index,sig);
+        ahci_port_release(port);
         return -SE_NODEV;
     }
     if (ahci_port_start(port)!=0) {
         klog("ZEROOS: ahci%u port %u: start failed.",hba->index,index);
+        ahci_port_release(port);
         return -SE_IO;
     }
     port->present=1;
 
     uint16_t *identify=(uint16_t *)page_alloc_zero();
-    if (!identify)
+    if (!identify) {
+        ahci_port_release(port);
         return -SE_NOMEM;
+    }
     int rc=ahci_exec_polled(port,ATA_CMD_IDENTIFY,identify,512);
     if (rc) {
         klog("ZEROOS: ahci%u port %u: IDENTIFY failed (%d).",hba->index,index,rc);
         page_free(identify);
+        ahci_port_release(port);
         return rc;
     }
     char model[41];
@@ -675,6 +705,7 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
     if (!lba48 || sectors==0 || (sector_size!=512U && sector_size!=4096U)) {
         klog("ZEROOS: ahci%u port %u: unsupported device (lba48=%d sector=%u).",
              hba->index,index,lba48,sector_size);
+        ahci_port_release(port);
         return -SE_NODEV;
     }
     port->ncq=ncq;
@@ -682,8 +713,10 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
         port->slots=ncq_depth;
 
     struct block_device *device=block_device_alloc();
-    if (!device)
+    if (!device) {
+        ahci_port_release(port);
         return -SE_NOSPC;
+    }
     ksnprintf(device->name,sizeof(device->name),"sata%u",ahci_disk_count++);
     device->ops=&ahci_ops;
     device->driver_data=port;
@@ -702,6 +735,7 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
     if (rc) {
         port->device=0;
         device->in_use=0;
+        ahci_port_release(port);
         return rc;
     }
     port_write(port,PX_IE,IS_ENABLE);
@@ -747,7 +781,7 @@ static int ahci_hba_init(struct pci_device *pci) {
             hba->vector=vector;
             pci_enable_device(pci,1);
         } else if (vector>=0) {
-            irq_vector_free(vector);
+            (void)irq_vector_free(vector);
         }
     }
     ++ahci_hba_count;

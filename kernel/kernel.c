@@ -59,7 +59,14 @@ static void serial_init(void) {
 }
 
 static void serial_putc(char c) {
-    while ((inb(COM1+5)&0x20)==0) {}
+    /* Bounded transmit-ready wait: a missing UART must not hang the boot or a
+     * panic diagnostic forever. The cap matches the lock-free diagnostic
+     * writer in kernel/sync.c. */
+    uint64_t spin = 0;
+    while ((inb(COM1+5)&0x20)==0) {
+        if (++spin > 2000000ULL)
+            break;
+    }
     outb(COM1,(uint8_t)c);
 }
 
@@ -1653,7 +1660,7 @@ static void scheduler_self_test(void) {
     serial_write_u64(fairness_b_id);
     serial_write_public(").\n");
 
-    task_debug_validate();
+    (void)task_debug_validate();
     if (task_set_priority(task_current(),ZEROOS_TASK_PRIORITY_DEFAULT)!=0 ||
         task_set_affinity(task_current(),1ULL)!=0 ||
         task_set_affinity(task_current(),2ULL)==0)

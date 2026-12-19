@@ -114,6 +114,21 @@ before its test binaries or the linked kernel exist.
 The gates honour `BUILD=`, so `make BUILD=build-fault check` certifies the
 tree you asked for rather than a stale `./build`.
 
+### Kernel build switches
+
+Every `-D` switch the kernel source tests is reachable from the build:
+
+| Switch | How to set it | Purpose |
+|---|---|---|
+| `ZEROOS_BOOT_CERTIFICATION` | `make check` or `make ZEROOS_CERTIFICATION=1` | finite-probe session, runtime lock-order reporting |
+| `ZEROOS_LOCK_DIAGNOSTICS` | `make ZEROOS_LOCK_DIAGNOSTICS=1` | report lock-order violations in a non-certification build |
+| `ZEROOS_HOST_TEST` | host suites (`make <x>-test`) | compile the sync/IO primitives for the host |
+| `ZEROOS_TEST_REBOOT_ACTIVE` | `make iso-reboot-active` | guest gate for a reset during active work |
+| `ZEROOS_TEST_POWER_OFF` | `make iso-poweroff` | guest gate for the ordered power-off |
+| `ZEROOS_TEST_SMP_FAILED_DISPATCH` | `EXTRA_CFLAGS=-D...` (CI) | force an AP start failure to prove the retry path |
+| `ZEROOS_TEST_ENTROPY_STARVATION` | `EXTRA_CFLAGS=-D...` (CI) | fail-closed entropy gate with one sample source |
+| `ZEROOS_TEST_SCHEDULER_PANIC_DIAGNOSTICS` | `EXTRA_CFLAGS=-D...` (CI) | scheduler panic diagnostic gate |
+
 ### What the gates actually execute
 
 Stages 1-5 used to be `grep` checks over source files: a marker string in a

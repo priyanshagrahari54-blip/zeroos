@@ -164,6 +164,20 @@ static int nvme_wait_ready(struct nvme_controller *c, uint32_t ready) {
     }
 }
 
+static void nvme_queue_free(struct nvme_queue *q) {
+    if (!q)
+        return;
+    if (q->sq)
+        page_free(q->sq);
+    if (q->cq)
+        page_free(q->cq);
+    if (q->prp_lists)
+        page_free_contiguous(q->prp_lists,q->depth);
+    q->sq=0;
+    q->cq=0;
+    q->prp_lists=0;
+}
+
 static int nvme_queue_alloc(struct nvme_queue *q, struct nvme_controller *c,
                             uint32_t id, uint32_t depth, int prp) {
     memset(q,0,sizeof(*q));
@@ -174,12 +188,16 @@ static int nvme_queue_alloc(struct nvme_queue *q, struct nvme_controller *c,
     spinlock_init_rank(&q->lock,LOCK_RANK_BLOCK_CHANNEL);
     q->sq=(struct nvme_sqe *)page_alloc_zero();
     q->cq=(struct nvme_cqe *)page_alloc_zero();
-    if (!q->sq || !q->cq)
+    if (!q->sq || !q->cq) {
+        nvme_queue_free(q);
         return -SE_NOMEM;
+    }
     if (prp) {
         q->prp_lists=(uint64_t *)page_alloc_contiguous(depth);
-        if (!q->prp_lists)
+        if (!q->prp_lists) {
+            nvme_queue_free(q);
             return -SE_NOMEM;
+        }
     }
     return 0;
 }
@@ -529,7 +547,7 @@ static void nvme_setup_interrupts(struct nvme_controller *c) {
             if (vector<0)
                 break;
             q->vector=vector;
-            pci_msix_set_entry(pci,c->msix_table,(uint16_t)q->msix_entry,
+            (void)pci_msix_set_entry(pci,c->msix_table,(uint16_t)q->msix_entry,
                                (uint8_t)vector,0);
             ++ok;
         }
@@ -540,7 +558,7 @@ static void nvme_setup_interrupts(struct nvme_controller *c) {
         }
         for (uint32_t i=0; i<c->io_queue_count; ++i) {
             if (c->io[i].vector>=0)
-                irq_vector_free(c->io[i].vector);
+                (void)irq_vector_free(c->io[i].vector);
             c->io[i].vector=-1;
             c->io[i].msix_entry=0;
         }
@@ -553,8 +571,43 @@ static void nvme_setup_interrupts(struct nvme_controller *c) {
             return;
         }
         if (vector>=0)
-            irq_vector_free(vector);
+            (void)irq_vector_free(vector);
     }
+}
+
+/* Release every resource a partially-initialized controller acquired. Safe
+ * on any failure point: fields not yet allocated are still zero (and
+ * nvme_queue_free accepts an all-zero queue). The controller slot is not
+ * counted in nvme_count until the end, so it is reused by the next probe. */
+static void nvme_controller_teardown(struct nvme_controller *c) {
+    if (!c)
+        return;
+    /* Quiesce the controller before freeing the queues it DMAs into: a
+     * disabled controller stops touching the admin/I/O queue memory. */
+    if (c->bar && (nvme_read32(c,NVME_REG_CC)&1U)) {
+        nvme_write32(c,NVME_REG_CC,nvme_read32(c,NVME_REG_CC)&~1U);
+        (void)nvme_wait_ready(c,0);
+    }
+    for (uint32_t i=0; i<NVME_MAX_IO_QUEUES; ++i) {
+        struct nvme_queue *q=&c->io[i];
+        if (q->sq && q->vector>=0)
+            (void)irq_vector_free(q->vector);
+        q->vector=-1;
+        nvme_queue_free(q);
+    }
+    if (c->msi_vector>=0) {
+        pci_disable_msi(c->pci);
+        (void)irq_vector_free(c->msi_vector);
+        c->msi_vector=-1;
+    }
+    if (c->msix_table)
+        pci_msix_enable(c->pci,0);
+    nvme_queue_free(&c->admin);
+    if (c->identify)
+        page_free(c->identify);
+    c->identify=0;
+    c->pci=0;
+    c->bar=0;
 }
 
 static int nvme_controller_init(struct pci_device *pci) {
@@ -579,24 +632,30 @@ static int nvme_controller_init(struct pci_device *pci) {
     uint32_t version=nvme_read32(c,NVME_REG_VS);
     if (((c->cap>>37)&1U)==0 || ((c->cap>>48)&0xfU)>0) {
         klog("ZEROOS: nvme%u: unsupported command set or minimum page size.",c->index);
+        nvme_controller_teardown(c);
         return -SE_NODEV;
     }
+    int rc=0;
     c->identify=(uint8_t *)page_alloc_zero();
     if (!c->identify ||
-        nvme_queue_alloc(&c->admin,c,0,NVME_ADMIN_DEPTH,0)!=0)
-        return -SE_NOMEM;
+        nvme_queue_alloc(&c->admin,c,0,NVME_ADMIN_DEPTH,0)!=0) {
+        rc=-SE_NOMEM;
+        goto fail;
+    }
     uint32_t cpus=smp_online_count();
     c->io_queue_count=cpus<NVME_MAX_IO_QUEUES ? cpus : NVME_MAX_IO_QUEUES;
     if (c->io_queue_count==0)
         c->io_queue_count=1;
     uint32_t depth=mqes<NVME_IO_DEPTH ? mqes : NVME_IO_DEPTH;
     for (uint32_t i=0; i<c->io_queue_count; ++i)
-        if (nvme_queue_alloc(&c->io[i],c,i+1U,depth,1)!=0)
-            return -SE_NOMEM;
-    int rc=nvme_enable(c);
+        if (nvme_queue_alloc(&c->io[i],c,i+1U,depth,1)!=0) {
+            rc=-SE_NOMEM;
+            goto fail;
+        }
+    rc=nvme_enable(c);
     if (rc) {
         klog("ZEROOS: nvme%u: enable failed (%d).",c->index,rc);
-        return rc;
+        goto fail;
     }
     struct nvme_sqe command;
     memset(&command,0,sizeof(command));
@@ -604,7 +663,7 @@ static int nvme_controller_init(struct pci_device *pci) {
     command.prp1=(uint64_t)c->identify;
     command.cdw10=1;
     if ((rc=nvme_admin(c,&command,0))!=0)
-        return rc;
+        goto fail;
     char model[41];
     for (uint32_t i=0; i<40; ++i) {
         char ch=(char)c->identify[24+i];
@@ -631,7 +690,8 @@ static int nvme_controller_init(struct pci_device *pci) {
         c->nsid=1;
     if (c->nsid==0) {
         klog("ZEROOS: nvme%u: no active namespace.",c->index);
-        return -SE_NODEV;
+        rc=-SE_NODEV;
+        goto fail;
     }
     memset(&command,0,sizeof(command));
     command.cdw0=NVME_ADMIN_IDENTIFY;
@@ -639,7 +699,7 @@ static int nvme_controller_init(struct pci_device *pci) {
     command.prp1=(uint64_t)c->identify;
     command.cdw10=0;
     if ((rc=nvme_admin(c,&command,0))!=0)
-        return rc;
+        goto fail;
     uint64_t nsze=*(uint64_t *)c->identify;
     uint32_t flbas=c->identify[26]&0xfU;
     uint32_t lbaf=*(uint32_t *)(c->identify+128U+flbas*4U);
@@ -648,7 +708,8 @@ static int nvme_controller_init(struct pci_device *pci) {
     if (nsze==0 || lbads<9U || lbads>12U || metadata) {
         klog("ZEROOS: nvme%u: namespace %u format unsupported (lbads=%u ms=%u).",
              c->index,c->nsid,lbads,metadata);
-        return -SE_NODEV;
+        rc=-SE_NODEV;
+        goto fail;
     }
     uint32_t sector_size=1U<<lbads;
 
@@ -658,7 +719,7 @@ static int nvme_controller_init(struct pci_device *pci) {
     command.cdw11=((c->io_queue_count-1U)<<16)|(c->io_queue_count-1U);
     uint32_t granted=0;
     if ((rc=nvme_admin(c,&command,&granted))!=0)
-        return rc;
+        goto fail;
     uint32_t sq_granted=(granted&0xffffU)+1U, cq_granted=(granted>>16)+1U;
     uint32_t allowed=sq_granted<cq_granted ? sq_granted : cq_granted;
     if (allowed<c->io_queue_count)
@@ -667,11 +728,13 @@ static int nvme_controller_init(struct pci_device *pci) {
     nvme_setup_interrupts(c);
     if ((rc=nvme_create_io_queues(c))!=0) {
         klog("ZEROOS: nvme%u: I/O queue creation failed (%d).",c->index,rc);
-        return rc;
+        goto fail;
     }
     struct block_device *device=block_device_alloc();
-    if (!device)
-        return -SE_NOSPC;
+    if (!device) {
+        rc=-SE_NOSPC;
+        goto fail;
+    }
     ksnprintf(device->name,sizeof(device->name),"nvme%un1",c->index);
     device->ops=&nvme_ops;
     device->driver_data=c;
@@ -687,16 +750,21 @@ static int nvme_controller_init(struct pci_device *pci) {
                   (polled ? BLOCK_DEV_POLLED : 0U);
     device->timeout_ticks=timer_frequency_hz()*5U;
     c->device=device;
+    rc=block_register(device);
+    if (rc) {
+        c->device=0;
+        device->in_use=0;
+        goto fail;
+    }
     ++nvme_count;
     klog("ZEROOS: nvme%u: version=%u.%u model=\"%s\" nsid=%u lba=%u io_queues=%u depth=%u mdts_bytes=%u vwc=%d irq=%s.",
          c->index,version>>16,(version>>8)&0xffU,model,c->nsid,sector_size,
          c->io_queue_count,depth,max_transfer,vwc,
          c->io[0].vector>=0 ? "msix" : (c->msi_vector>=0 ? "msi" : "polled"));
-    rc=block_register(device);
-    if (rc) {
-        c->device=0;
-        device->in_use=0;
-    }
+    return 0;
+
+fail:
+    nvme_controller_teardown(c);
     return rc;
 }
 
@@ -743,7 +811,7 @@ int nvme_test_mask_irq(struct block_device *device, int masked) {
     if (!c->msix_table)
         return -SE_NOTSUP;
     for (uint32_t i=0; i<c->io_queue_count; ++i)
-        pci_msix_set_entry(c->pci,c->msix_table,(uint16_t)c->io[i].msix_entry,
+        (void)pci_msix_set_entry(c->pci,c->msix_table,(uint16_t)c->io[i].msix_entry,
                            (uint8_t)c->io[i].vector,masked);
     return 0;
 }

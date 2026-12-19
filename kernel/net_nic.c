@@ -575,6 +575,24 @@ static void net_resolve_gateway(void) {
 
 /* ---- device attach ---- */
 
+/* Free the rx/tx DMA rings a failed attach allocated. The BAR mapping is
+ * owned by the PCI layer (pci_map_bar has no unmap counterpart), so only
+ * the page-backed rings are released; present stays 0 so no packet path
+ * can touch the device. */
+static void rtl8139_release_buffers(void) {
+    if (rtl_device.rx_buf) {
+        page_free_contiguous(rtl_device.rx_buf, RTL_RX_PAGES);
+        rtl_device.rx_buf = 0;
+    }
+    for (uint32_t i = 0; i < RTL_TX_DESCS; ++i) {
+        if (rtl_device.tx_buf[i]) {
+            page_free(rtl_device.tx_buf[i]);
+            rtl_device.tx_buf[i] = 0;
+        }
+    }
+    rtl_device.present = 0;
+}
+
 static int rtl8139_attach(struct pci_device *pci) {
     uint64_t base;
     uint32_t i;
@@ -620,6 +638,7 @@ static int rtl8139_attach(struct pci_device *pci) {
         rtl_device.tx_buf[i] = (uint8_t *)page_alloc_zero();
         if (!rtl_device.tx_buf[i]) {
             klog("ZEROOS: net0: tx buffer allocation failed.");
+            rtl8139_release_buffers();
             return -1;
         }
     }
@@ -672,7 +691,7 @@ int net_nic_probe_all(void) {
             continue;
         }
         net_arp_cache_init(&arp_cache);
-        netif_set_link(&net_interface, 1);
+        (void)netif_set_link(&net_interface, 1);
         klog("ZEROOS: net0: rtl8139 attached at %u:%u.%u mac=%x:%x:%x:%x:%x:%x "
              "media=0x%x.",
              pci->bus, pci->slot, pci->function, rtl_device.mac[0],
@@ -760,7 +779,7 @@ static void net_task(void *argument) {
                 task_sleep_ticks(5U);
                 continue;
             }
-            dhcp_client_start(&dhcp, 0x5A05C0DEU, (uint32_t)now);
+            (void)dhcp_client_start(&dhcp, 0x5A05C0DEU, (uint32_t)now);
             arp_deadline = now;
             klog("ZEROOS: net0: link up, starting dhcp.");
         }
@@ -786,7 +805,7 @@ static void net_task(void *argument) {
             net_local_ipv4 = 0;
             net_socket_bridge_set_ipv4(0);
             net_gateway_resolved = 0;
-            dhcp_client_start(&dhcp, dhcp.xid, (uint32_t)now);
+            (void)dhcp_client_start(&dhcp, dhcp.xid, (uint32_t)now);
             break;
         default:
             break;

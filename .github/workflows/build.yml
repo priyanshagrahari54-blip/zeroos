@@ -137,6 +137,15 @@ jobs:
       - name: Verify lock policy inventory and LOCKING.md freshness
         run: python3 tools/test_lock_inventory.py
 
+      - name: Verify ABI compatibility evidence
+        run: python3 tools/test_abi_compatibility.py
+
+      - name: Verify Stage 6 verification core against openssl
+        run: python3 tools/test_verify_core_interop.py
+
+      - name: Verify Section AG final gap audit
+        run: python3 tools/test_final_gap_audit.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update
