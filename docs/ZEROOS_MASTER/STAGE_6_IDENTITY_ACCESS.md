@@ -13,7 +13,7 @@ claimed.
 | Shutdown orchestrator | `kernel/shutdown.{h,c}` | Maps the 8-phase order onto real kernel steps (refuse work, bounded drain, barrier flush, socket close, display stop, capability revoke). |
 | Syscall ABI | `kernel/syscall.h`, `userspace/include/zeroos/syscall.h`, `kernel/syscall.c` | `ZEROOS_SYS_SESSION_OPEN/CTL/INFO` (63-65), `ZEROOS_ABI_FEATURE_SESSION`, and capability gates on IPC/shmem/socket/filesystem syscalls. |
 | Ring-3 certification | `userspace/session/session.c` §11 | End-to-end login, capability denial, lock/unlock, revocation on lock/logout. |
-| Host test | `tests/access_core_test.c` | 154 explicit checks over the pure core (valid, boundary and malformed inputs). |
+| Host test | `tests/access_core_test.c` | 213 explicit checks over the pure core (valid, boundary and malformed inputs). |
 
 ## 2. Identity model
 
@@ -41,8 +41,35 @@ claimed.
   password".
 * Account database: 8 accounts, names up to 32 printable bytes, per-account
   failure counter and lockout after 5 failures for 30 ticks
-  (`zeroos_access_userdb_*`). The database is kernel-side only; persisting it
-  to a filesystem is not implemented and is tracked in gap-closure item J.
+  (`zeroos_access_userdb_*`). The database is kernel-side only and lives in
+  kernel memory; it is not persisted to a filesystem across reboot.
+
+### 3.1 Lost-credential recovery (gap closure J)
+
+The one defined recovery path for a lost password is the out-of-band,
+root-only record reset `zeroos_access_userdb_recover_password(db, actor_uid,
+name, record, &account)` in `kernel/access_core.c`:
+
+* Fail-closed on the actor: `actor_uid` must be 0, so the account owner (and
+  any other non-root process) is refused with `ZEROOS_ACCESS_EPERM` before
+  any account state is touched.
+* Fail-closed on the input: the replacement record must decode cleanly
+  through `zeroos_access_password_decode` (magic, iteration bounds, reserved
+  tail); a malformed record is `ZEROOS_ACCESS_EINVAL` and changes nothing.
+* An unknown account is `ZEROOS_ACCESS_ENOENT`; a NULL database or record is
+  `ZEROOS_ACCESS_EINVAL`.
+* On success it replaces the stored record, re-enables authentication, clears
+  the failure counter and any active lockout window (a locked account is not
+  left unreachable after the reset), and increments `recovery_resets` so the
+  event is observable. The replacement credential works immediately, even
+  inside the pre-reset lockout window; the old password stops working.
+
+The reset is kernel-side only today: `zeroos_access_userdb_recover_password`
+is not exposed through a syscall, so the Stage 6.7 recovery environment
+(`userspace/desktop/src/recovery.c`, which runs root-identity) cannot call it
+directly yet; the syscall surface for an operator UI is a follow-on. There is
+no self-service "forgot password" bypass from the login path by design — the
+reset is an administrator action, never a login-time shortcut.
 
 ## 4. Session lifecycle and capabilities
 
@@ -66,6 +93,24 @@ Capability classes: `FILES`, `IPC`, `NET`, `DISPLAY`, `POWER` (`ALL` = union).
 * `ZEROOS_SYS_SESSION_INFO(&info)` reports the binding (`bound`, state, uid,
   gid, granted mask, effective mask, handle); unbound processes report
   `bound = 0`.
+* **Fast user switching (gap closure J).** At most one ACTIVE session owns
+  the console: the unique ACTIVE session whose granted mask includes
+  `ZEROOS_SESSION_CAP_DISPLAY` (`zeroos_session_console_slot()` in
+  `kernel/access_core.c`). A second DISPLAY session opened while another owns
+  the console is admitted into the table but starts `LOCKED` (live,
+  authenticated, zero effective capabilities), and `UNLOCK` refuses it with
+  `-EPERM` while the console is owned. `ZEROOS_SYS_SESSION_CTL(handle,
+  ZEROOS_SESSION_ACTION_SWITCH)` (action 4, also accepted as an ABI feature
+  bit `ZEROOS_ABI_FEATURE_SESSION_SWITCH`, ABI minor 4) brings the calling
+  session owner's session to the console: the outgoing owner stays live and
+  keeps its identity but is locked (effective mask zero, delegated
+  IPC/shared-memory handles revoked by `access_revoke_slot_holders()`), and
+  the target becomes ACTIVE. Both directions need no re-authentication and
+  add no capability. A logged-out session or one without a DISPLAY grant is
+  refused as a switch target (`-EINVAL`); a forged handle is `-EBADF`.
+  Logging out the console owner releases the console; a subsequent UNLOCK or
+  switch of another DISPLAY session, or a fresh DISPLAY login, becomes the
+  console owner.
 * Gate points: `access_session_cap()` is checked by the IPC channel/grant/send
   path, shared-memory create/grant/map, the UDP socket syscalls (`NET`) and
   the filesystem dispatch (`FILES`, except `GETCRED`/`SETCRED`).
@@ -187,7 +232,7 @@ pass condition; a timeout (the reset plan was never issued) fails the gate.
 
 ## 8. Evidence
 
-* `tests/access_core_test.c` — 154 checks (compiled and run inline by
+* `tests/access_core_test.c` — 213 checks (compiled and run inline by
   `make hardware-core-test`, which builds `$(BUILD)/access-core-test`; the
   same binary is required by `tools/stage6_security_update_recovery_cert.sh`).
 * `tests/shutdown_activity_test.c` — 130 checks (`make shutdown-activity-test`,
@@ -226,13 +271,21 @@ pass condition; a timeout (the reset plan was never issued) fails the gate.
 ## 9. Not claimed
 
 * The account database is not persisted across reboot; there is no
-  password-management UI or credential-recovery flow yet.
+  password-management UI yet. The lost-credential recovery path is the
+  root-only record reset in §3.1 (host-tested and in the boot self-test);
+  the desktop recovery environment is its operator surface, but there is no
+  dedicated UI dialog for it.
 * The Ring-3 desktop `/bin/login` user experience is not productised: the
   certification proves the syscall ABI and enforcement, not a graphical
   login screen.
-* Fast user switching remains open (gap closure J); per-message peer identity
-  stamping and IPC state-machine fuzzing are closed by `tests/ipc_fuzz_test.c`
-  and §5 above; filesystem parser fuzzing remains open under gap closure L.
+* Fast user switching is implemented and tested at the kernel session level
+  (§4, `tests/access_core_test.c`, `access_kernel_policy_self_test()` and the
+  Ring-3 `SWITCH` path in `userspace/session/session.c` §11): one console
+  owner at a time, concurrent live sessions, switch without re-auth. There is
+  no graphical user-picker UI yet (the `SWITCH` syscall is the mechanism).
+* Per-message peer identity stamping and IPC state-machine fuzzing are closed
+  by `tests/ipc_fuzz_test.c` and §5 above; filesystem parser fuzzing remains
+  open under gap closure L.
 * Guest-boot evidence for the two new milestones is produced by CI only; in
   this environment there is no QEMU/GRUB/xorriso, so only the build,
   host-test, ABI-consistency, cert-script and matrix gates were run locally.

@@ -395,7 +395,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_TIME |
                       ZEROOS_ABI_FEATURE_NET |
                       ZEROOS_ABI_FEATURE_SESSION |
-                      ZEROOS_ABI_FEATURE_IPC_PEER,
+                      ZEROOS_ABI_FEATURE_IPC_PEER |
+                      ZEROOS_ABI_FEATURE_SESSION_SWITCH,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         /* Versioned handshake: the caller passes its buffer capacity in rsi.

@@ -317,6 +317,45 @@ int zeroos_access_authenticate(struct zeroos_access_userdb *db,
     return ZEROOS_ACCESS_OK;
 }
 
+/* Lost-credential recovery. This is the one defined way back into an account
+ * whose password is gone: an out-of-band, root-only reset of the stored
+ * record. It never asks for the old password (that is what was lost), never
+ * bypasses the record validator, and clears the failure counter and lockout
+ * window so a locked account is not left unreachable after the reset. */
+int zeroos_access_userdb_recover_password(
+    struct zeroos_access_userdb *db, uint32_t actor_uid, const char *name,
+    const uint8_t record[ZEROOS_ACCESS_PASSWORD_RECORD],
+    struct zeroos_access_account **out_account) {
+    struct zeroos_access_account *account = 0;
+    uint32_t i;
+
+    if (!db || !account_name_ok(name) || !record)
+        return ZEROOS_ACCESS_EINVAL;
+    /* Fail closed on the actor before touching any account state. */
+    if (actor_uid != 0)
+        return ZEROOS_ACCESS_EPERM;
+    if (zeroos_access_password_decode(record, 0, 0, 0) != ZEROOS_ACCESS_OK)
+        return ZEROOS_ACCESS_EINVAL;
+    for (i = 0; i < ZEROOS_ACCESS_MAX_USERS; ++i) {
+        if (!db->accounts[i].used)
+            continue;
+        if (access_streq(db->accounts[i].name, name, ZEROOS_ACCESS_USERNAME_MAX)) {
+            account = &db->accounts[i];
+            break;
+        }
+    }
+    if (!account)
+        return ZEROOS_ACCESS_ENOENT;
+    memcpy(account->password, record, ZEROOS_ACCESS_PASSWORD_RECORD);
+    account->auth_enabled = 1;
+    account->failures = 0;
+    account->locked_until = 0;
+    ++account->recovery_resets;
+    if (out_account)
+        *out_account = account;
+    return ZEROOS_ACCESS_OK;
+}
+
 /* ------------------------------------------------------------------ sessions */
 
 void zeroos_session_table_init(struct zeroos_session_table *table) {
@@ -338,6 +377,19 @@ static int session_name_ok(const char *name) {
     return 0;
 }
 
+int32_t zeroos_session_console_slot(const struct zeroos_session_table *table) {
+    uint32_t i;
+    if (!table)
+        return -1;
+    for (i = 0; i < ZEROOS_ACCESS_MAX_SESSIONS; ++i) {
+        const struct zeroos_session *session = &table->sessions[i];
+        if (session->state == ZEROOS_SESSION_ACTIVE &&
+            (session->capabilities & ZEROOS_SESSION_CAP_DISPLAY) != 0)
+            return (int32_t)i;
+    }
+    return -1;
+}
+
 int zeroos_session_open(struct zeroos_session_table *table, const char *name,
                         uint32_t uid, uint32_t gid, uint64_t capabilities,
                         uint32_t now, uint32_t *slot_out) {
@@ -345,14 +397,14 @@ int zeroos_session_open(struct zeroos_session_table *table, const char *name,
     if (!table || !session_name_ok(name) ||
         (capabilities & ~ZEROOS_SESSION_CAP_ALL) != 0)
         return ZEROOS_ACCESS_EINVAL;
+    while (name[length])
+        ++length;
     for (i = 0; i < ZEROOS_ACCESS_MAX_SESSIONS; ++i) {
         struct zeroos_session *session = &table->sessions[i];
         if (session->state == ZEROOS_SESSION_ACTIVE ||
             session->state == ZEROOS_SESSION_LOCKED)
             continue;
         uint32_t next_generation;
-        while (name[length])
-            ++length;
         /* The generation counter survives slot reuse: it is read before the
          * slot is cleared so a handle minted for a previous occupant can
          * never alias a new session. */
@@ -361,7 +413,14 @@ int zeroos_session_open(struct zeroos_session_table *table, const char *name,
             next_generation = 1U;
         memset(session, 0, sizeof(*session));
         session->generation = next_generation;
-        session->state = ZEROOS_SESSION_ACTIVE;
+        /* Fast user switching: at most one ACTIVE session owns the console.
+         * A second DISPLAY session is authenticated and live in the table
+         * but starts LOCKED (zero effective capabilities) until a switch
+         * brings it to the console. */
+        session->state = ((capabilities & ZEROOS_SESSION_CAP_DISPLAY) != 0 &&
+                          zeroos_session_console_slot(table) >= 0)
+                             ? ZEROOS_SESSION_LOCKED
+                             : ZEROOS_SESSION_ACTIVE;
         session->uid = uid;
         session->gid = gid;
         session->name_len = (uint16_t)length;
@@ -404,7 +463,36 @@ int zeroos_session_unlock(struct zeroos_session_table *table, uint32_t slot) {
         return ZEROOS_ACCESS_EBADF;
     if (session->state == ZEROOS_SESSION_LOGGED_OUT)
         return ZEROOS_ACCESS_EPERM;
+    if ((session->capabilities & ZEROOS_SESSION_CAP_DISPLAY) != 0 &&
+        zeroos_session_console_slot(table) >= 0 &&
+        (uint32_t)zeroos_session_console_slot(table) != slot)
+        return ZEROOS_ACCESS_EPERM;       /* console owned: switch instead */
     session->state = ZEROOS_SESSION_ACTIVE;
+    return ZEROOS_ACCESS_OK;
+}
+
+int zeroos_session_switch_console(struct zeroos_session_table *table,
+                                  uint32_t to_slot) {
+    struct zeroos_session *target;
+    int32_t owner;
+    if (!table || to_slot >= ZEROOS_ACCESS_MAX_SESSIONS)
+        return ZEROOS_ACCESS_EBADF;
+    target = &table->sessions[to_slot];
+    if (target->state == ZEROOS_SESSION_FREE)
+        return ZEROOS_ACCESS_EBADF;
+    if (target->state == ZEROOS_SESSION_LOGGED_OUT ||
+        (target->capabilities & ZEROOS_SESSION_CAP_DISPLAY) == 0)
+        return ZEROOS_ACCESS_EINVAL;
+    owner = zeroos_session_console_slot(table);
+    if (owner == (int32_t)to_slot)
+        return ZEROOS_ACCESS_OK;          /* already on the console */
+    if (owner >= 0) {
+        /* The outgoing owner stays live and keeps its identity, but leaves
+         * the console: LOCKED means its effective capability mask is zero
+         * until it switches back. */
+        table->sessions[owner].state = ZEROOS_SESSION_LOCKED;
+    }
+    target->state = ZEROOS_SESSION_ACTIVE;
     return ZEROOS_ACCESS_OK;
 }
 
@@ -668,6 +756,62 @@ int zeroos_access_core_self_test(void) {
     AC_CHECK(zeroos_access_authenticate(&db, "alice", "correct horse", 13,
                                         2 + ZEROOS_ACCESS_LOCKOUT_TICKS + 1,
                                         &account) == ZEROOS_ACCESS_OK);
+
+    /* Lost-credential recovery: root-only, fail-closed, clears the lockout. */
+    AC_CHECK(zeroos_access_userdb_recover_password(&db, 1000, "alice", record,
+                                                   0) == ZEROOS_ACCESS_EPERM);
+    AC_CHECK(zeroos_access_userdb_recover_password(&db, 0, "carol", record,
+                                                   0) == ZEROOS_ACCESS_ENOENT);
+    {
+        uint8_t bad_record[ZEROOS_ACCESS_PASSWORD_RECORD];
+        memset(bad_record, 0, sizeof(bad_record));
+        AC_CHECK(zeroos_access_userdb_recover_password(&db, 0, "alice",
+                                                       bad_record, 0) ==
+                 ZEROOS_ACCESS_EINVAL);
+    }
+    AC_CHECK(zeroos_access_userdb_recover_password(&db, 0, "alice", record,
+                                                   &account) ==
+             ZEROOS_ACCESS_OK);
+    AC_CHECK(account != 0 && account->recovery_resets == 1 &&
+             account->failures == 0 && account->locked_until == 0 &&
+             account->auth_enabled == 1);
+    AC_CHECK(zeroos_access_authenticate(&db, "alice", "correct horse", 13, 40,
+                                        &account) == ZEROOS_ACCESS_OK);
+
+    /* Fast user switching: one console owner, concurrent sessions. */
+    {
+        struct zeroos_session_table switch_table;
+        uint32_t first = 0, second = 0;
+        zeroos_session_table_init(&switch_table);
+        AC_CHECK(zeroos_session_console_slot(&switch_table) == -1);
+        AC_CHECK(zeroos_session_open(&switch_table, "alice", 1000, 1000,
+                                     ZEROOS_SESSION_CAP_FILES |
+                                     ZEROOS_SESSION_CAP_DISPLAY, 40,
+                                     &first) == ZEROOS_ACCESS_OK);
+        AC_CHECK(zeroos_session_console_slot(&switch_table) == (int32_t)first);
+        AC_CHECK(zeroos_session_open(&switch_table, "bob", 1001, 1000,
+                                     ZEROOS_SESSION_CAP_FILES |
+                                     ZEROOS_SESSION_CAP_DISPLAY, 41,
+                                     &second) == ZEROOS_ACCESS_OK);
+        AC_CHECK(switch_table.sessions[second].state == ZEROOS_SESSION_LOCKED);
+        AC_CHECK(zeroos_session_effective_caps(&switch_table, second) == 0);
+        AC_CHECK(zeroos_session_unlock(&switch_table, second) ==
+                 ZEROOS_ACCESS_EPERM);
+        AC_CHECK(zeroos_session_switch_console(&switch_table, second) ==
+                 ZEROOS_ACCESS_OK);
+        AC_CHECK(zeroos_session_console_slot(&switch_table) == (int32_t)second);
+        AC_CHECK(switch_table.sessions[first].state == ZEROOS_SESSION_LOCKED);
+        AC_CHECK(zeroos_session_switch_console(&switch_table, first) ==
+                 ZEROOS_ACCESS_OK);
+        AC_CHECK(zeroos_session_console_slot(&switch_table) == (int32_t)first);
+        AC_CHECK(zeroos_session_switch_console(&switch_table, 99) ==
+                 ZEROOS_ACCESS_EBADF);
+        AC_CHECK(zeroos_session_logout(&switch_table, first) ==
+                 ZEROOS_ACCESS_OK);
+        AC_CHECK(zeroos_session_console_slot(&switch_table) == -1);
+        AC_CHECK(zeroos_session_switch_console(&switch_table, first) ==
+                 ZEROOS_ACCESS_EINVAL);
+    }
 
     /* Sessions: open, capability checks, lock suspends, logout revokes. */
     zeroos_session_table_init(&sessions);

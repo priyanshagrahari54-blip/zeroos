@@ -239,6 +239,207 @@ int main(void) {
     check(zeroos_access_authenticate(&db, "alice", "s3cret", 6, 51, &account) == 0,
           "success resets the failure counter");
 
+    /* --- Lost-credential recovery path (gap closure J). --- */
+    {
+        uint8_t fresh[ZEROOS_ACCESS_PASSWORD_RECORD];
+        make_record(fresh, "recovered-pass");
+        /* Only root may recover a credential; the account owner cannot. */
+        check(zeroos_access_userdb_recover_password(&db, 1000, "alice", fresh, 0) ==
+              ZEROOS_ACCESS_EPERM, "non-root recovery refused");
+        check(zeroos_access_authenticate(&db, "alice", "s3cret", 6, 52, &account) == 0,
+              "refused recovery leaves the old credential valid");
+        /* A malformed replacement record is refused and changes nothing. */
+        {
+            uint8_t bad[ZEROOS_ACCESS_PASSWORD_RECORD];
+            memset(bad, 0, sizeof(bad));
+            check(zeroos_access_userdb_recover_password(&db, 0, "alice", bad, 0) ==
+                  ZEROOS_ACCESS_EINVAL, "malformed recovery record refused");
+            check(zeroos_access_authenticate(&db, "alice", "s3cret", 6, 53, &account) == 0,
+                  "malformed recovery leaves the old credential valid");
+        }
+        check(zeroos_access_userdb_recover_password(&db, 0, "nobody", fresh, 0) ==
+              ZEROOS_ACCESS_ENOENT, "recovery of unknown account");
+        check(zeroos_access_userdb_recover_password(0, 0, "alice", fresh, 0) ==
+              ZEROOS_ACCESS_EINVAL, "recovery NULL database");
+        check(zeroos_access_userdb_recover_password(&db, 0, "alice", 0, 0) ==
+              ZEROOS_ACCESS_EINVAL, "recovery NULL record");
+        /* Lock the account first: recovery must clear the lockout as well as
+         * replace the password (a lost credential is usually also locked). */
+        for (i = 0; i < ZEROOS_ACCESS_LOCKOUT_MAX; ++i)
+            check(zeroos_access_authenticate(&db, "alice", "wrong", 5, 60, &account) ==
+                  ZEROOS_ACCESS_EAUTH, "lock before recovery");
+        check(zeroos_access_authenticate(&db, "alice", "s3cret", 6, 61, &account) ==
+              ZEROOS_ACCESS_ELOCKED, "account locked before recovery");
+        check(zeroos_access_userdb_recover_password(&db, 0, "alice", fresh,
+                                                    &account) == 0,
+              "root recovery succeeds");
+        check(account && account->uid == 1000 &&
+              account->recovery_resets == 1 && account->failures == 0 &&
+              account->locked_until == 0 && account->auth_enabled == 1,
+              "recovery clears lockout and counts the reset");
+        /* The old password is gone; the replacement works immediately, even
+         * inside the lockout window that was armed before recovery. */
+        check(zeroos_access_authenticate(&db, "alice", "s3cret", 6, 62, &account) ==
+              ZEROOS_ACCESS_EAUTH, "old password rejected after recovery");
+        check(zeroos_access_authenticate(&db, "alice", "recovered-pass", 14, 62,
+                                         &account) == 0,
+              "new password accepted after recovery");
+        check(zeroos_access_userdb_recover_password(&db, 0, "alice", record,
+                                                    &account) == 0 &&
+              account && account->recovery_resets == 2,
+              "recovery is repeatable and counted");
+        check(zeroos_access_authenticate(&db, "alice", "s3cret", 6, 63, &account) == 0,
+              "restored password works again");
+    }
+
+    /* --- Fast user switching: one console owner, concurrent sessions. --- */
+    {
+        struct zeroos_session_table switch_table;
+        uint32_t console = 0, desktop = 0, background = 0;
+        zeroos_session_table_init(&switch_table);
+        /* The first DISPLAY session becomes the console owner. */
+        check(zeroos_session_open(&switch_table, "alice", 1000, 1000,
+                                  ZEROOS_SESSION_CAP_FILES |
+                                  ZEROOS_SESSION_CAP_DISPLAY,
+                                  100, &console) == 0 &&
+              console == 0, "console session opens ACTIVE");
+        check(zeroos_session_console_slot(&switch_table) == 0,
+              "first display session owns the console");
+        /* A second user logs in while the first is logged in: the session is
+         * created LOCKED (live, authenticated, zero effective capabilities). */
+        check(zeroos_session_open(&switch_table, "bob", 1001, 1000,
+                                  ZEROOS_SESSION_CAP_FILES |
+                                  ZEROOS_SESSION_CAP_DISPLAY,
+                                  101, &desktop) == 0 &&
+              desktop == 1, "second user session opens");
+        check(switch_table.sessions[desktop].state == ZEROOS_SESSION_LOCKED,
+              "second display session starts locked");
+        check(zeroos_session_effective_caps(&switch_table, desktop) == 0,
+              "background session has no effective capabilities");
+        check(zeroos_session_has_cap(&switch_table, desktop,
+                                     ZEROOS_SESSION_CAP_FILES) == ZEROOS_ACCESS_EPERM,
+              "background session cannot use files");
+        /* A non-display session (service) is unaffected by console ownership. */
+        check(zeroos_session_open(&switch_table, "svc", 1002, 1000,
+                                  ZEROOS_SESSION_CAP_FILES, 102,
+                                  &background) == 0 &&
+              switch_table.sessions[background].state == ZEROOS_SESSION_ACTIVE,
+              "non-display session stays active");
+        /* A third user session is also admitted (concurrency is not capped at
+         * two) and also starts off-console. */
+        {
+            uint32_t third = 0;
+            check(zeroos_session_open(&switch_table, "carol", 1003, 1003,
+                                      ZEROOS_SESSION_CAP_FILES |
+                                      ZEROOS_SESSION_CAP_DISPLAY,
+                                      103, &third) == 0 &&
+                  third != console && third != desktop,
+                  "console ownership does not block concurrency");
+            check(switch_table.sessions[third].state == ZEROOS_SESSION_LOCKED,
+                  "third display session starts locked");
+            /* Unlocking another DISPLAY session cannot steal the console
+             * while a console owner is active. */
+            check(zeroos_session_unlock(&switch_table, desktop) ==
+                  ZEROOS_ACCESS_EPERM,
+                  "cannot unlock a second display session onto the console");
+            check(zeroos_session_switch_console(&switch_table, third) == 0,
+                  "third session can take the console");
+            check(zeroos_session_console_slot(&switch_table) == (int32_t)third,
+                  "third session owns the console");
+            check(switch_table.sessions[console].state == ZEROOS_SESSION_LOCKED,
+                  "previous console owner locked by the third switch");
+            check(zeroos_session_logout(&switch_table, third) == 0,
+                  "logout the third session");
+        }
+        /* Switch: bob takes the console, alice is locked and keeps her
+         * identity so she can switch back without re-authenticating. */
+        check(zeroos_session_switch_console(&switch_table, desktop) == 0,
+              "switch console to bob");
+        check(switch_table.sessions[desktop].state == ZEROOS_SESSION_ACTIVE,
+              "switched-in session is active");
+        check(switch_table.sessions[console].state == ZEROOS_SESSION_LOCKED,
+              "switched-out session stays locked");
+        check(zeroos_session_effective_caps(&switch_table, console) == 0,
+              "switched-out session has no effective capabilities");
+        check(zeroos_session_console_slot(&switch_table) == (int32_t)desktop,
+              "console owner moved");
+        check(zeroos_session_has_cap(&switch_table, desktop,
+                                     ZEROOS_SESSION_CAP_DISPLAY) == 0,
+              "switched-in session may use the console");
+        check(zeroos_session_has_cap(&switch_table, desktop,
+                                     ZEROOS_SESSION_CAP_FILES) == 0,
+              "switched-in session keeps its own grants");
+        check(switch_table.sessions[desktop].uid == 1001 &&
+              switch_table.sessions[console].uid == 1000,
+              "identities preserved across the switch");
+        check(zeroos_session_switch_console(&switch_table, desktop) == 0,
+              "switch to the current owner is idempotent");
+        /* Both directions: no re-authentication, no hidden capability. */
+        check(zeroos_session_switch_console(&switch_table, console) == 0,
+              "switch back to alice");
+        check(zeroos_session_console_slot(&switch_table) == (int32_t)console &&
+              switch_table.sessions[desktop].state == ZEROOS_SESSION_LOCKED,
+              "console returns to alice");
+        /* A session without DISPLAY can never be switched to the console. */
+        check(zeroos_session_switch_console(&switch_table, background) ==
+              ZEROOS_ACCESS_EINVAL, "non-display session refused as switch target");
+        check(zeroos_session_console_slot(&switch_table) == (int32_t)console,
+              "refused switch leaves the console owner unchanged");
+        check(zeroos_session_switch_console(&switch_table, 99) ==
+              ZEROOS_ACCESS_EBADF, "out-of-range switch target");
+        check(zeroos_session_switch_console(0, 0) == ZEROOS_ACCESS_EBADF,
+              "NULL table switch target");
+        /* A logged-out session is not a switch target. */
+        check(zeroos_session_logout(&switch_table, desktop) == 0,
+              "logout switched-out session");
+        check(zeroos_session_switch_console(&switch_table, desktop) ==
+              ZEROOS_ACCESS_EINVAL, "logged-out session is not switchable");
+        /* Logging out the console owner frees the console: a locked DISPLAY
+         * session may then unlock (it becomes the console owner), and the
+         * next fresh DISPLAY login also becomes the console owner. */
+        check(zeroos_session_logout(&switch_table, console) == 0,
+              "logout the console owner");
+        check(zeroos_session_console_slot(&switch_table) == -1,
+              "logout releases the console");
+        {
+            uint32_t unlock_slot = 0;
+            check(zeroos_session_open(&switch_table, "erin", 1005, 1005,
+                                      ZEROOS_SESSION_CAP_FILES |
+                                      ZEROOS_SESSION_CAP_DISPLAY,
+                                      105, &unlock_slot) == 0 &&
+                  switch_table.sessions[unlock_slot].state ==
+                      ZEROOS_SESSION_ACTIVE,
+                  "first display session after logout owns the console");
+            check(zeroos_session_lock(&switch_table, unlock_slot) == 0 &&
+                  zeroos_session_console_slot(&switch_table) == -1,
+                  "locking the console owner frees the console");
+            check(zeroos_session_unlock(&switch_table, unlock_slot) == 0 &&
+                  zeroos_session_console_slot(&switch_table) ==
+                      (int32_t)unlock_slot,
+                  "unlock reclaims a free console");
+            zeroos_session_logout(&switch_table, unlock_slot);
+        }
+        {
+            uint32_t fresh_slot = 0;
+            check(zeroos_session_open(&switch_table, "dave", 1004, 1004,
+                                      ZEROOS_SESSION_CAP_FILES |
+                                      ZEROOS_SESSION_CAP_DISPLAY,
+                                      104, &fresh_slot) == 0 &&
+                  zeroos_session_console_slot(&switch_table) ==
+                      (int32_t)fresh_slot,
+                  "console free after logout is reclaimed");
+            zeroos_session_logout(&switch_table, fresh_slot);
+        }
+        {
+            uint32_t empty = 7;
+            zeroos_session_table_init(&switch_table);
+            check(zeroos_session_console_slot(&switch_table) == -1,
+                  "no console owner on an empty table");
+            check(zeroos_session_switch_console(&switch_table, empty) ==
+                  ZEROOS_ACCESS_EBADF, "free slot is not a switch target");
+        }
+    }
+
     /* Session table: open, capabilities, lock/unlock, revoke, logout. */
     zeroos_session_table_init(&sessions);
     check(zeroos_session_open(&sessions, "alice", 1000, 1000,

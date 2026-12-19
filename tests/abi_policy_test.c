@@ -94,6 +94,8 @@ int main(void) {
     CHECK(sizeof(struct zeroos_ipc_sender_info) == 32U);
     CHECK(ZEROOS_SYS_IPC_PEER_INFO == 66U);
     CHECK(ZEROOS_ABI_FEATURE_IPC_PEER == (1ULL << 17));
+    CHECK(ZEROOS_ABI_FEATURE_SESSION_SWITCH == (1ULL << 18));
+    CHECK(ZEROOS_SESSION_ACTION_SWITCH == 4U);
 
     /* No implicit padding: sum of declared member sizes equals struct size. */
     NO_IMPLICIT_PADDING(struct zeroos_display_info,

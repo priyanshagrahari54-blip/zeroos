@@ -148,6 +148,7 @@ struct zeroos_access_account {
     uint32_t gid;
     uint32_t failures;
     uint32_t locked_until; /* monotonic ticks while locked, 0 when free */
+    uint32_t recovery_resets; /* credential resets applied via recovery path */
     char name[ZEROOS_ACCESS_USERNAME_MAX];
     uint8_t password[ZEROOS_ACCESS_PASSWORD_RECORD];
 };
@@ -180,6 +181,29 @@ int zeroos_access_authenticate(struct zeroos_access_userdb *db,
                                const char *name, const char *password,
                                uint32_t length, uint32_t now,
                                struct zeroos_access_account **out_account);
+
+/* ---- 4a. credential recovery (lost password) -------------------------
+ *
+ * The single defined recovery path for a lost credential. It is an
+ * out-of-band administrator action (root / the Stage 6 recovery environment),
+ * never a self-service bypass from the login path, and it fails closed:
+ *
+ *   - actor_uid must be 0; any other actor (including the account owner)
+ *     gets _EPERM;
+ *   - the replacement record must decode cleanly (a malformed record is
+ *     refused, never written into the account);
+ *   - an unknown account name is _ENOENT;
+ *   - on success the password record is replaced, auth is re-enabled, the
+ *     failure counter and any lockout window are cleared (a lost credential
+ *     would otherwise leave the account locked), and recovery_resets is
+ *     incremented so the event is observable.
+ *
+ * Returns 0 (with *out_account filled when non-NULL), _EINVAL, _EPERM or
+ * _ENOENT. */
+int zeroos_access_userdb_recover_password(
+    struct zeroos_access_userdb *db, uint32_t actor_uid, const char *name,
+    const uint8_t record[ZEROOS_ACCESS_PASSWORD_RECORD],
+    struct zeroos_access_account **out_account);
 
 /* ---- 5. sessions ----------------------------------------------------- */
 
@@ -225,17 +249,40 @@ void zeroos_session_table_init(struct zeroos_session_table *table);
 
 /* Open a session for uid/gid with the given capability mask (0 is allowed:
  * a session with no capabilities can do nothing). Returns 0 and writes the
- * slot index to *slot_out. */
+ * slot index to *slot_out.
+ *
+ * Console rule (fast user switching): at most one ACTIVE session may hold
+ * ZEROOS_SESSION_CAP_DISPLAY. A session that requests DISPLAY while another
+ * ACTIVE session already owns the console is created LOCKED: it is
+ * authenticated and live in the table, but off-screen with an effective
+ * capability mask of zero until a switch brings it to the console. */
 int zeroos_session_open(struct zeroos_session_table *table, const char *name,
                         uint32_t uid, uint32_t gid, uint64_t capabilities,
                         uint32_t now, uint32_t *slot_out);
+
+/* The slot that currently owns the console (the unique ACTIVE session whose
+ * granted mask includes DISPLAY), or -1 when no session is on the console. */
+int32_t zeroos_session_console_slot(const struct zeroos_session_table *table);
 
 /* Lock a session: it leaves ACTIVE and its capabilities are suspended (the
  * mask is retained so unlock restores it, but checks fail while locked). */
 int zeroos_session_lock(struct zeroos_session_table *table, uint32_t slot);
 
-/* Unlock a session back to ACTIVE. */
+/* Unlock a session back to ACTIVE. Refused (_EPERM) when the session grants
+ * DISPLAY and another session currently owns the console: the console must
+ * be handed over with zeroos_session_switch_console() instead. */
 int zeroos_session_unlock(struct zeroos_session_table *table, uint32_t slot);
+
+/* Fast user switching: move the console to `to_slot`. Both sessions stay
+ * live and keep their identities: the current console owner (if any) is
+ * locked so its effective capabilities drop to zero, and the target is
+ * unlocked and becomes the console owner. No authentication is repeated and
+ * no capability is added. `to_slot` must be a live session (ACTIVE or
+ * LOCKED) that grants DISPLAY; switching to the current console owner is an
+ * idempotent success. Returns 0, _EBADF (free slot) or _EINVAL (logged out
+ * or no DISPLAY grant). */
+int zeroos_session_switch_console(struct zeroos_session_table *table,
+                                  uint32_t to_slot);
 
 /* Log a session out: state becomes LOGGED_OUT and capabilities are zeroed
  * permanently (a logged-out session can never be re-activated; open a new

@@ -105,6 +105,13 @@ int shmem_process_revoke_handles(struct process *owner) {
     (void)owner;
     return 0;
 }
+/* No live process table in the host harness: the switch revocation sweep
+ * finds no holders (and the synthetic processes are not in the table). */
+uint32_t process_count(void) { return 0; }
+struct process *process_at(uint32_t index) {
+    (void)index;
+    return 0;
+}
 
 int main(void) {
     /* The core self-test is pure and re-runnable. */

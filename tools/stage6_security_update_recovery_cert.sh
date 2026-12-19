@@ -127,7 +127,9 @@ require_marker "stage6-security-cert" \
   "zeroos_access_authenticate" \
   "zeroos_access_password_verify" \
   "zeroos_access_check" \
+  "zeroos_access_userdb_recover_password" \
   "zeroos_session_open" \
+  "zeroos_session_switch_console" \
   "zeroos_session_logout" \
   "zeroos_shutdown_init"
 
@@ -168,7 +170,8 @@ require_marker "stage6-security-cert" \
   "ZEROOS: session identity and capability gating passed." \
   "session locked files denied" \
   "session logged-out files denied" \
-  "session revoked handle dead"
+  "session revoked handle dead" \
+  "ZEROOS_SESSION_ACTION_SWITCH"
 
 require_marker "stage6-security-cert" \
   "$repo_root/kernel/power.c" -- \
@@ -180,6 +183,8 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
   access_session_ctl \
   access_check_ipc_grant \
   zeroos_access_authenticate \
+  zeroos_access_userdb_recover_password \
+  zeroos_session_switch_console \
   zeroos_shutdown_init \
   shutdown_prepare
 

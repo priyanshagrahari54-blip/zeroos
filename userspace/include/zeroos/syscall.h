@@ -12,7 +12,7 @@
  * (new feature bit or appended structure field) and older callers stay valid.
  * The handshake compares the major field only. */
 #define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
-#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 3U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 4U
 #define ZEROOS_SYSCALL_ABI_VERSION \
     ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
 #define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
@@ -181,6 +181,7 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_NET (1ULL << 15)
 #define ZEROOS_ABI_FEATURE_SESSION (1ULL << 16)
 #define ZEROOS_ABI_FEATURE_IPC_PEER (1ULL << 17)
+#define ZEROOS_ABI_FEATURE_SESSION_SWITCH (1ULL << 18)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -728,6 +729,16 @@ static inline int64_t zeroos_socket_close(uint64_t handle) {
  * regained); unlocks are refused for logged-out sessions. Returns -EPERM
  * while the session is ACTIVE or LOCKED, or for a non-root process. */
 #define ZEROOS_SESSION_ACTION_DETACH 3U
+/* Switch: fast user switching. Bring the caller's own session to the
+ * console. At most one ACTIVE session owns the console (DISPLAY capability);
+ * a second DISPLAY session opens LOCKED, and this action moves the
+ * console to its session. The outgoing owner stays live and is locked (zero
+ * effective capabilities, delegated handles revoked) so it can switch back
+ * without re-authenticating. Only the session owner may call it; no
+ * authentication is repeated and no capability is added. Returns -EBADF for
+ * a free/forged handle, -EINVAL for a logged-out session or one that did not
+ * request ZEROOS_SESSION_CAP_DISPLAY. */
+#define ZEROOS_SESSION_ACTION_SWITCH 4U
 #define ZEROOS_SESSION_STATE_FREE       0U
 #define ZEROOS_SESSION_STATE_ACTIVE     1U
 #define ZEROOS_SESSION_STATE_LOCKED     2U

@@ -98,23 +98,69 @@ static int session_decode(const struct process *owner, uint64_t handle,
     return 0;
 }
 
+/* Revoke every delegated handle held by processes bound to `slot` with
+ * generation `generation`. Used when fast user switching locks the outgoing
+ * console owner: its session is already LOCKED (no capability check can
+ * pass), and this closes its existing handle grants too. Runs outside
+ * access_lock because the IPC/shmem revoke paths take their own locks. */
+static void access_revoke_slot_holders(uint32_t slot, uint32_t generation) {
+    uint32_t count = process_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        struct process *process = process_at(i);
+        if (!process)
+            continue;
+        if (process->session_slot == (int32_t)slot &&
+            process->session_generation == generation)
+            (void)access_revoke_process_caps(process);
+    }
+}
+
 int access_session_ctl(struct process *owner, uint64_t handle, uint32_t action) {
     uint32_t slot = 0;
     uint64_t flags;
     int result;
+    int32_t previous_console = -1;
+    uint32_t previous_generation = 0;
+    int32_t opened_console;
 
     if (!owner)
         return -ZEROOS_EPERM;
     if (action != ZEROOS_SESSION_ACTION_LOCK &&
         action != ZEROOS_SESSION_ACTION_UNLOCK &&
         action != ZEROOS_SESSION_ACTION_LOGOUT &&
-        action != ZEROOS_SESSION_ACTION_DETACH)
+        action != ZEROOS_SESSION_ACTION_DETACH &&
+        action != ZEROOS_SESSION_ACTION_SWITCH)
         return -ZEROOS_EINVAL;
     flags = spin_lock_irqsave(&access_lock);
     result = session_decode(owner, handle, &slot);
     if (result != 0) {
         spin_unlock_irqrestore(&access_lock, flags);
         return result;
+    }
+    if (action == ZEROOS_SESSION_ACTION_SWITCH) {
+        /* Fast user switching: bring the caller's own session (which must
+         * be live and have requested DISPLAY) to the console. The outgoing
+         * console owner is locked, never logged out, so it can switch back
+         * without re-authenticating; no capability is added by the switch. */
+        opened_console = zeroos_session_console_slot(&session_table);
+        previous_console = opened_console;
+        if (opened_console >= 0)
+            previous_generation =
+                session_table.sessions[opened_console].generation;
+        result = zeroos_session_switch_console(&session_table, slot);
+        if (result != ZEROOS_ACCESS_OK) {
+            spin_unlock_irqrestore(&access_lock, flags);
+            if (result == ZEROOS_ACCESS_EPERM)
+                return -ZEROOS_EPERM;
+            if (result == ZEROOS_ACCESS_EINVAL)
+                return -ZEROOS_EINVAL;
+            return -ZEROOS_EBADF;
+        }
+        spin_unlock_irqrestore(&access_lock, flags);
+        if (previous_console >= 0 && previous_console != (int32_t)slot)
+            access_revoke_slot_holders((uint32_t)previous_console,
+                                       previous_generation);
+        return 0;
     }
     if (action == ZEROOS_SESSION_ACTION_DETACH) {
         /* Only a root process may detach, and only once its session is
@@ -392,18 +438,29 @@ int access_kernel_policy_self_test(void) {
     static struct process actor;
     static struct process peer;
     static struct process other;
+    static struct process desk_a;
+    static struct process desk_b;
+    static struct process desk_peer;
     static struct zeroos_session_info info;
     uint64_t handle = 0;
     uint64_t other_handle = 0;
+    uint64_t desk_a_handle = 0;
+    uint64_t desk_b_handle = 0;
 
     if (!access_session_initialized)
         return -1;
     memset(&actor, 0, sizeof(actor));
     memset(&peer, 0, sizeof(peer));
     memset(&other, 0, sizeof(other));
+    memset(&desk_a, 0, sizeof(desk_a));
+    memset(&desk_b, 0, sizeof(desk_b));
+    memset(&desk_peer, 0, sizeof(desk_peer));
     actor.session_slot = -1;
     peer.session_slot = -1;
     other.session_slot = -1;
+    desk_a.session_slot = -1;
+    desk_b.session_slot = -1;
+    desk_peer.session_slot = -1;
     other.uid = 1000;
     other.gid = 1000;
 
@@ -519,6 +576,96 @@ int access_kernel_policy_self_test(void) {
     if (access_session_ctl(&actor, handle, ZEROOS_SESSION_ACTION_LOCK) !=
         -ZEROOS_EPERM)
         return -1;
+
+    /* Fast user switching: two concurrent DISPLAY sessions, one console
+     * owner at a time, switched by the owning process without re-auth. */
+    if (access_session_open(&desk_a, "alice", 5, 0, 0,
+                            ZEROOS_SESSION_CAP_FILES |
+                            ZEROOS_SESSION_CAP_DISPLAY, &desk_a_handle) != 0 ||
+        desk_a_handle == 0)
+        return -1;
+    if (access_session_cap(&desk_a, ZEROOS_SESSION_CAP_DISPLAY) != 0)
+        return -1;
+    /* The second user logs in while the first owns the console: live in the
+     * table, but on no console and with zero effective capabilities. */
+    if (access_session_open(&desk_b, "bob", 3, 0, 0,
+                            ZEROOS_SESSION_CAP_FILES |
+                            ZEROOS_SESSION_CAP_DISPLAY, &desk_b_handle) != 0 ||
+        desk_b_handle == 0 || desk_b_handle == desk_a_handle)
+        return -1;
+    if (access_session_info(&desk_b, &info) != 0 ||
+        info.bound != 1 || info.state != ZEROOS_SESSION_STATE_LOCKED ||
+        info.capabilities != 0)
+        return -1;
+    if (access_session_cap(&desk_b, ZEROOS_SESSION_CAP_DISPLAY) != -ZEROOS_EPERM)
+        return -1;
+    /* A locked display session cannot unlock itself onto the console. */
+    if (access_session_ctl(&desk_b, desk_b_handle,
+                           ZEROOS_SESSION_ACTION_UNLOCK) != -ZEROOS_EPERM)
+        return -1;
+    /* A child that inherited the binding is gated but cannot switch. */
+    desk_peer.session_slot = desk_b.session_slot;
+    desk_peer.session_generation = desk_b.session_generation;
+    desk_peer.session_owner = 0;
+    if (access_session_ctl(&desk_peer, desk_b_handle,
+                           ZEROOS_SESSION_ACTION_SWITCH) != -ZEROOS_EPERM)
+        return -1;
+    /* Bob switches the console to himself: alice stays live and keeps her
+     * identity but is locked with zero capabilities. */
+    if (access_session_ctl(&desk_b, desk_b_handle,
+                           ZEROOS_SESSION_ACTION_SWITCH) != 0)
+        return -1;
+    if (access_session_info(&desk_b, &info) != 0 ||
+        info.state != ZEROOS_SESSION_STATE_ACTIVE ||
+        info.capabilities != (ZEROOS_SESSION_CAP_FILES |
+                              ZEROOS_SESSION_CAP_DISPLAY))
+        return -1;
+    if (access_session_info(&desk_a, &info) != 0 ||
+        info.state != ZEROOS_SESSION_STATE_LOCKED || info.capabilities != 0 ||
+        info.uid != 0)
+        return -1;
+    if (access_session_cap(&desk_a, ZEROOS_SESSION_CAP_FILES) != -ZEROOS_EPERM)
+        return -1;
+    /* Switching back is the same call from alice's process. */
+    if (access_session_ctl(&desk_a, desk_a_handle,
+                           ZEROOS_SESSION_ACTION_SWITCH) != 0)
+        return -1;
+    if (access_session_info(&desk_a, &info) != 0 ||
+        info.state != ZEROOS_SESSION_STATE_ACTIVE)
+        return -1;
+    if (access_session_info(&desk_b, &info) != 0 ||
+        info.state != ZEROOS_SESSION_STATE_LOCKED)
+        return -1;
+    /* A forged handle and a bad action stay refused. */
+    if (access_session_ctl(&desk_a, desk_a_handle + 256ULL,
+                           ZEROOS_SESSION_ACTION_SWITCH) != -ZEROOS_EBADF)
+        return -1;
+    /* Switching away from the console, then logging out, releases it. */
+    if (access_session_ctl(&desk_b, 0, ZEROOS_SESSION_ACTION_SWITCH) !=
+        -ZEROOS_EBADF)
+        return -1;
+    if (access_session_ctl(&desk_a, desk_a_handle,
+                           ZEROOS_SESSION_ACTION_LOGOUT) != 0)
+        return -1;
+    /* After the console owner logs out, the locked display session may take
+     * the console through the switch action (no re-authentication). */
+    if (access_session_ctl(&desk_b, desk_b_handle,
+                           ZEROOS_SESSION_ACTION_SWITCH) != 0)
+        return -1;
+    if (access_session_info(&desk_b, &info) != 0 ||
+        info.state != ZEROOS_SESSION_STATE_ACTIVE)
+        return -1;
+    /* A session that did not request DISPLAY is refused as a switch target;
+     * `other` holds a FILES-only session and is refused from its own owner. */
+    if (access_session_ctl(&other, other_handle,
+                           ZEROOS_SESSION_ACTION_SWITCH) != -ZEROOS_EINVAL)
+        return -1;
+    if (access_session_info(&desk_b, &info) != 0 ||
+        info.state != ZEROOS_SESSION_STATE_ACTIVE)
+        return -1;        /* a refused switch leaves the console owner intact */
+    access_process_release(&desk_peer);
+    access_process_release(&desk_a);
+    access_process_release(&desk_b);
 
     /* Release on teardown clears the binding and frees the slot for reuse. */
     access_process_release(&actor);

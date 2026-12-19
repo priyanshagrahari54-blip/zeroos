@@ -1194,6 +1194,65 @@ int session_main(void) {
             if (rc != 0)
                 return fail("session detach 2", rc);
         }
+        /* Fast user switching (gap closure J): a DISPLAY session owns the
+         * console, LOCK releases it, UNLOCK reclaims a free console, SWITCH
+         * on the current owner is an idempotent success, and a logged-out
+         * session or one without DISPLAY is refused as a switch target. */
+        {
+            uint64_t switch_handle = 0;
+            rc = zeroos_session_open(name, 4, 0, 0,
+                                     ZEROOS_SESSION_CAP_FILES |
+                                     ZEROOS_SESSION_CAP_DISPLAY,
+                                     &switch_handle);
+            if (rc != 0)
+                return fail("switch console open", rc);
+            rc = zeroos_session_info(&sinfo);
+            if (rc != 0 || sinfo.state != ZEROOS_SESSION_STATE_ACTIVE ||
+                sinfo.granted != (ZEROOS_SESSION_CAP_FILES |
+                                  ZEROOS_SESSION_CAP_DISPLAY))
+                return fail("switch console owner", rc);
+            /* Already the console owner: switching to self is a no-op. */
+            rc = zeroos_session_ctl(switch_handle,
+                                    ZEROOS_SESSION_ACTION_SWITCH);
+            if (rc != 0)
+                return fail("switch console idempotent", rc);
+            /* Locking the console owner releases the console. */
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_LOCK);
+            if (rc != 0)
+                return fail("switch console lock", rc);
+            /* With the console free, unlock reclaims it. */
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_UNLOCK);
+            if (rc != 0)
+                return fail("switch console unlock", rc);
+            rc = zeroos_session_info(&sinfo);
+            if (rc != 0 || sinfo.state != ZEROOS_SESSION_STATE_ACTIVE ||
+                (sinfo.capabilities & ZEROOS_SESSION_CAP_DISPLAY) == 0)
+                return fail("switch console reclaimed", rc);
+            /* A logged-out session cannot be switched back to. */
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_LOGOUT);
+            if (rc != 0)
+                return fail("switch console logout", rc);
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_SWITCH);
+            if (rc != -ZEROOS_EINVAL)
+                return fail("switch logged-out refused", rc);
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_DETACH);
+            if (rc != 0)
+                return fail("switch console detach", rc);
+            /* A session without DISPLAY has no console claim to switch. */
+            rc = zeroos_session_open(name, 4, 0, 0, ZEROOS_SESSION_CAP_FILES,
+                                     &switch_handle);
+            if (rc != 0)
+                return fail("switch non-display open", rc);
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_SWITCH);
+            if (rc != -ZEROOS_EINVAL)
+                return fail("switch non-display refused", rc);
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_LOGOUT);
+            if (rc != 0)
+                return fail("switch non-display logout", rc);
+            rc = zeroos_session_ctl(switch_handle, ZEROOS_SESSION_ACTION_DETACH);
+            if (rc != 0)
+                return fail("switch non-display detach", rc);
+        }
         say("ZEROOS: session identity and capability gating passed.\n");
     }
 
