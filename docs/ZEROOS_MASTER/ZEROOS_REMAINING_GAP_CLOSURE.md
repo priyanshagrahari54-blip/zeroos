@@ -161,13 +161,13 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Define ownership and permission bits. Inodes carry uid/gid/mode; `vfs_permission` applies owner/group/other with root bypass, `vfs_chmod` is owner-or-root, `vfs_chown` is root-only (`kernel/storage/vfs.c`); `zeroos_access_check` mirrors the same rule set and `zeroos_access_sanitize_mode` strips setuid/setgid for non-root, both host-tested.
 - [x] Define ACL behavior if supported. No ACLs are supported; access is the fixed uid/gid/mode model above, and `access_session_cap(..., FILES)` gates all filesystem syscalls for session-bound processes.
 - [x] Define symlink-following rules for privileged operations. `zeroos_access_follow_symlink` bounds symlink hops and fails closed on loops/exhaustion (host-tested); the VFS resolve path enforces the same hop bound.
-- [ ] Prevent symlink/path races in security-sensitive operations.
-- [ ] Define special-file policy.
-- [ ] Define device-node creation authority.
-- [ ] Define mount-option security.
-- [ ] Prevent untrusted filesystem metadata from causing kernel memory corruption. (zJFS dinode validation/checksum rejects malformed records; full malicious-image suite still open.)
-- [ ] Fuzz path parsing and directory records.
-- [ ] Test malicious filesystem images.
+- [x] Prevent symlink/path races in security-sensitive operations. No symlink object exists (VFS has REG/DIR only, no `symlink`/`readlink` syscall, ZJFS reserves no link type); `vfs_resolve` snapshots each component into `vfs_path.name` once, holds the parent inode for the whole operation and rejects non-REG/DIR dinodes at read time, and `fs_copy_path` copies the user path once with a hard bound (`docs/ZEROOS_MASTER/VFS.md` section 2 "Symlink and path-race policy").
+- [x] Define special-file policy. Only regular files and directories exist; `vfs_mkdir` and create mask the mode to 0777, `vfs_chmod` keeps the inode type (`(inode->mode&VFS_S_IFMT)|(mode&07777U)`), directory hard links are EPERM, and ZJFS rejects any non-REG/DIR dinode (EUCLEAN) — certified by `storage_selftest_malicious` (`kernel/storage/test_fs_malicious.c`) and `tools/storage/malicious_images.py`; documented in `docs/ZEROOS_MASTER/VFS.md`.
+- [x] Define device-node creation authority. No syscall creates device nodes (`MKNOD`/`MKFIFO`/`SYMLINK` absent from the table in `VFS.md` section 7); block devices are kernel objects reached through `block_open`/`block_rw`, not the filesystem namespace, so there is no user authority to grant (`docs/ZEROOS_MASTER/VFS.md` "Special-file and device-node policy").
+- [x] Define mount-option security. `vfs_mount` accepts only flag `0` or `VFS_SB_RDONLY` (any other bit → EINVAL), validates a live device with sector size, requires an absolute single-component mount point ≤31 bytes, bounds the mount table at 8, has no user mount syscall, and forces EROFS on read-only mounts (`kernel/storage/vfs.c`, `docs/ZEROOS_MASTER/VFS.md` "Mount-option security", certified by `storage_selftest_malicious` `mg_policy_cases`).
+- [x] Prevent untrusted filesystem metadata from causing kernel memory corruption. ZJFS validates superblock geometry (`zj_super_valid`), dinode type/size/blocks plus directory `size%4096==0 && size/4096<=blocks` (`zj_valid_dinode`), directory records (`zj_rec_valid`), block pointers (range + ≥`data_start`) and journal targets (range, outside journal, count ≤ `ZJ_DESC_MAX`) before use (`docs/ZEROOS_MASTER/ZJFS.md` section 7a); boot `storage_selftest_malicious` mounts forged images for each class and the host mirror `tools/storage/malicious_images.py` checks them against `zjfs.py`.
+- [x] Fuzz path parsing and directory records. `storage_selftest_malicious` `mg_path_cases` drives 300 deterministic adversarial paths (`.`/`..`/slashes/high bytes/NUL-free, up to 319 bytes) plus ENAMETOOLONG/EINVAL/`..`-containment checks, and `mg_directory_cases` mutates every directory-record field (`rec_len`, `name_len`, inode, magic, owner, CRC); `tools/storage/malicious_images.py` fuzzes 200 single/multi-byte flips over metadata and directory records with no uncaught parser exception allowed.
+- [x] Test malicious filesystem images. `kernel/storage/test_fs_malicious.c` (`storage_selftest_malicious`, boot milestone `ZEROOS: storage malicious-image metadata self-test passed.`) and `tools/storage/malicious_images.py` cover forged superblocks/dinodes/directory records/block pointers/cross-links/journal transactions; guarded by `tools/test_zjfs_malicious_images.py` (CI step + `make zjfs-malicious-test`, `tools/stage3_storage_cert.sh`).
 
 ## M. STORAGE RELIABILITY
 - [x] Detect media errors. Every failed completion is classified in `block_health_classify()` (`kernel/storage/block_health.h`) and accounted in `block_complete_internal()` as `media_errors`; the per-device health line is logged as `ZEROOS: block health <dev>: state=… media_errors=… degraded=…` (`block_report`). Kernel self-test `tb_health`, host test `tests/block_health_test.c`, boot milestone `ZEROOS: block health .*media_errors=`.
@@ -488,7 +488,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | --- | --- | --- |
 | Placeholders (TODO/FIXME/XXX/HACK/STUB, `#if 0`, unreachable, panic placeholders) | PASS | 0 token(s), 0 conditional, 0 panic placeholder(s) |
 | Empty success paths | PASS | 1641 functions scanned, 2 empty body, 1 success-only returns |
-| Ignored return values in privileged code | PASS | 578 non-void header declarations, 196 explicit `(void)` casts, 229 uncast statement calls, 88 allow-list entries (all justified below) |
+| Ignored return values in privileged code | PASS | 579 non-void header declarations, 196 explicit `(void)` casts, 229 uncast statement calls, 88 allow-list entries (all justified below) |
 | Unchecked user-controlled lengths | PASS | 46 user-copy sites, 36 validated in the same function |
 | Unchecked allocation results | PASS | 80 allocation sites, 72 checked immediately |
 | Missing cleanup on error branches | PASS | 49 allocating functions, 32 free in-function, 14 publish to a struct field |
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 82 spin-loop constructs, 44 halt/park loops, 10 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 118 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 68 doc files, 297 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 68 doc files, 299 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions

@@ -23,38 +23,38 @@ repository until a real hardware run is recorded.
 | Area | Status | Evidence |
 | --- | --- | --- |
 | Boot | QEMU_CERTIFIED | source: 3/3; linked: kernel_main; boot gate asserts 1 milestone(s) |
-| Kernel | QEMU_CERTIFIED | source: 4/4; linked: kernel_main; host-tested by resource-core-test; boot gate asserts 2 milestone(s) |
+| Kernel | QEMU_CERTIFIED | source: 4/4; linked: kernel_main; host test binary not built; boot gate asserts 2 milestone(s) |
 | Memory | QEMU_CERTIFIED | source: 3/3; linked: vmm_; reached from the boot path: vmm_; boot gate asserts 2 milestone(s) |
-| Syscall ABI | QEMU_CERTIFIED | source: 5/5; linked: abi_copy_size, abi_handshake_check; reached from the boot path: abi_policy_self_test; host-tested by abi-policy-test; boot gate asserts 1 milestone(s) |
+| Syscall ABI | QEMU_CERTIFIED | source: 5/5; linked: abi_copy_size, abi_handshake_check; reached from the boot path: abi_policy_self_test; host test binary not built; boot gate asserts 1 milestone(s) |
 | Reclamation | QEMU_CERTIFIED | source: 5/5; linked: deferred_reclaim_enqueue, deferred_reclaim_quiescent, deferred_reclaim_shutdown; reached from the boot path: deferred_reclaim_init, deferred_reclaim_self_test; host-tested by deferred-work-test; boot gate asserts 1 milestone(s) |
 | Lock policy | QEMU_CERTIFIED | source: 5/5; linked: spinlock_bind_tracker, spinlock_metrics, spinlock_rank_policy_self_test, spinlock_set_diagnostics; reached from the boot path: spinlock_rank_policy_self_test, spinlock_set_diagnostics; host-tested by lock-core-test; boot gate asserts 2 milestone(s) |
-| Scheduler | QEMU_CERTIFIED | source: 2/2; linked: scheduler_; linked into the image but NOT called from the boot path; host-tested by resource-core-test; boot gate asserts 2 milestone(s) |
+| Scheduler | QEMU_CERTIFIED | source: 2/2; linked: scheduler_; linked into the image but NOT called from the boot path; host test binary not built; boot gate asserts 2 milestone(s) |
 | IPC | QEMU_CERTIFIED | source: 3/3; linked: ipc_; reached from the boot path: ipc_; host-tested by ipc-fuzz-test; boot gate asserts 1 milestone(s) |
 | Process | QEMU_CERTIFIED | source: 4/4; linked: process_, thread_; reached from the boot path: process_, thread_; boot gate asserts 1 milestone(s) |
 | ELF | QEMU_CERTIFIED | source: 2/2; linked: elf_; reached from the boot path: elf_; boot gate asserts 1 milestone(s) |
-| Dynamic linker | QEMU_CERTIFIED | source: 2/2; linked: elf_dynload_apply, zeroos_dyn_parse; reached from the boot path: elf_dynload_; host-tested by elf-dynamic-test; boot gate asserts 1 milestone(s) |
+| Dynamic linker | QEMU_CERTIFIED | source: 2/2; linked: elf_dynload_apply, zeroos_dyn_parse; reached from the boot path: elf_dynload_; host test binary not built; boot gate asserts 1 milestone(s) |
 | Storage | QEMU_CERTIFIED | source: 3/3; linked: ahci_, block_; linked into the image but NOT called from the boot path; host-tested by storage_probe.elf; boot gate asserts 1 milestone(s) |
 | Storage reliability | QEMU_CERTIFIED | source: 4/4; linked: block_device_health; host-tested by block-health-test; boot gate asserts 7 milestone(s) |
-| Filesystem | QEMU_CERTIFIED | source: 1/1; linked: zjfs_; reached from the boot path: zjfs_; boot gate asserts 1 milestone(s) |
-| VFS | QEMU_CERTIFIED | source: 1/1; linked: vfs_; reached from the boot path: vfs_; boot gate asserts 2 milestone(s) |
+| Filesystem | QEMU_CERTIFIED | source: 2/2; linked: storage_selftest_malicious, zjfs_; reached from the boot path: zjfs_; boot gate asserts 2 milestone(s) |
+| VFS | QEMU_CERTIFIED | source: 1/1; linked: vfs_; reached from the boot path: vfs_; boot gate asserts 3 milestone(s) |
 | PCI | QEMU_CERTIFIED | source: 1/1; linked: pci_; reached from the boot path: pci_; boot gate asserts 1 milestone(s) |
-| USB | TESTED | source: 1/1; linked: usb_; linked into the image but NOT called from the boot path; host-tested by usb-core-test |
-| Input | QEMU_CERTIFIED | source: 4/4; linked: input_; reached from the boot path: input_; host-tested by input-core-test, scancode-core-test, mouse-core-test; boot gate asserts 2 milestone(s) |
-| Display | QEMU_CERTIFIED | source: 2/2; linked: fb_; reached from the boot path: fb_; host-tested by display-core-test; boot gate asserts 2 milestone(s) |
+| USB | IMPLEMENTED | source: 1/1; linked: usb_; linked into the image but NOT called from the boot path; host test binary not built |
+| Input | QEMU_CERTIFIED | source: 4/4; linked: input_; reached from the boot path: input_; host test binary not built; boot gate asserts 2 milestone(s) |
+| Display | QEMU_CERTIFIED | source: 2/2; linked: fb_; reached from the boot path: fb_; host test binary not built; boot gate asserts 2 milestone(s) |
 | UI | TESTED | source: 3/3; host-tested by desktop-tests; no boot-gate coverage for: desktop session |
-| Networking | QEMU_CERTIFIED | source: 6/6; linked: net_, net_socket_bridge_, netif_; reached from the boot path: net_, net_socket_bridge_; host-tested by net-core-test, net-stack-test, netif-test, net-socket-test, net-socket-bridge-test, net-route-test, net-transport-test, net-l2-test, net-arp-test, net-ipv6-test, net-conntrack-test; boot gate asserts 2 milestone(s) |
-| Entropy | QEMU_CERTIFIED | source: 2/2; linked: random_init, zeroos_random_; reached from the boot path: random_init, random_self_test; host-tested by random-core-test; boot gate asserts 1 milestone(s) |
+| Networking | QEMU_CERTIFIED | source: 6/6; linked: net_, net_socket_bridge_, netif_; reached from the boot path: net_, net_socket_bridge_; host test binary not built; boot gate asserts 2 milestone(s) |
+| Entropy | QEMU_CERTIFIED | source: 2/2; linked: random_init, zeroos_random_; reached from the boot path: random_init, random_self_test; host test binary not built; boot gate asserts 1 milestone(s) |
 | Wi-Fi | SPEC_ONLY | no source in the tree |
-| Audio | TESTED | source: 1/1; linked: audio_; linked into the image but NOT called from the boot path; host-tested by audio-core-test |
+| Audio | IMPLEMENTED | source: 1/1; linked: audio_; linked into the image but NOT called from the boot path; host test binary not built |
 | Bluetooth | TESTED | source: 1/1; host-tested by desktop-tests |
 | Video | TESTED | source: 1/1; host-tested by desktop-tests |
 | Browser | TESTED | source: 1/1; host-tested by desktop-tests |
 | Windows compatibility | IMPLEMENTED | source: 1/1 |
 | Android | SPEC_ONLY | no source in the tree |
 | Package manager | TESTED | source: 2/2; host-tested by desktop-tests |
-| Signed trust | QEMU_CERTIFIED | source: 2/2; linked: verify_core, zeroos_ed25519_, zeroos_verify_; reached from the boot path: zeroos_verify_core_self_test; host-tested by verify-core-test, desktop-tests; boot gate asserts 1 milestone(s) |
-| Security | QEMU_CERTIFIED | source: 12/12; linked: access_session_, sandbox_, shutdown_prepare, zeroos_access_, zeroos_random_, zeroos_shutdown_activity_, zeroos_verify_; reached from the boot path: access_system_init, random_init, shutdown_self_test; host-tested by crypto-core-test, verify-core-test, access-core-test, access-kernel-policy-test, shutdown-activity-test, desktop-tests; boot gate asserts 3 milestone(s) |
-| Recovery | QEMU_CERTIFIED | source: 4/4; linked: display_present_admissible, shutdown_prepare, zeroos_shutdown_activity_; host-tested by shutdown-activity-test, desktop-tests; boot gate asserts 1 milestone(s) |
+| Signed trust | QEMU_CERTIFIED | source: 2/2; linked: verify_core, zeroos_ed25519_, zeroos_verify_; reached from the boot path: zeroos_verify_core_self_test; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
+| Security | QEMU_CERTIFIED | source: 12/12; linked: access_session_, sandbox_, shutdown_prepare, zeroos_access_, zeroos_random_, zeroos_shutdown_activity_, zeroos_verify_; reached from the boot path: access_system_init, random_init, shutdown_self_test; host-tested by desktop-tests; boot gate asserts 3 milestone(s) |
+| Recovery | QEMU_CERTIFIED | source: 4/4; linked: display_present_admissible, shutdown_prepare, zeroos_shutdown_activity_; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Updates | TESTED | source: 2/2; host-tested by desktop-tests |
 | ZERO AI | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Control Center | TESTED | source: 1/1; host-tested by desktop-tests |
@@ -63,9 +63,9 @@ repository until a real hardware run is recorded.
 | Study | TESTED | source: 2/2; host-tested by desktop-tests |
 | Backup | TESTED | source: 2/2; host-tested by desktop-tests |
 | Accessibility | TESTED | source: 2/2; host-tested by desktop-tests |
-| Power | QEMU_CERTIFIED | source: 4/4; linked: acpi_, power_; reached from the boot path: acpi_, power_; host-tested by desktop-tests, power-core-test; boot gate asserts 2 milestone(s) |
+| Power | QEMU_CERTIFIED | source: 4/4; linked: acpi_, power_; reached from the boot path: acpi_, power_; host-tested by desktop-tests; boot gate asserts 2 milestone(s) |
 | Thermal | TESTED | source: 1/1; host-tested by desktop-tests |
-| Performance | TESTED | source: 2/2; linked: resource_; linked into the image but NOT called from the boot path; host-tested by resource-core-test |
+| Performance | IMPLEMENTED | source: 2/2; linked: resource_; linked into the image but NOT called from the boot path; host test binary not built |
 | G560 hardware | SPEC_ONLY | no source in the tree |
 | QEMU | QEMU_CERTIFIED | source: 2/2; boot gate asserts 1 milestone(s) |
 | Release | IMPLEMENTED | source: 3/3 |

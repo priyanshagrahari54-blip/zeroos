@@ -21,7 +21,8 @@ and must update both implementations and this document.
 
 **Non-goals (version 1, PARTIAL where noted):**
 - File-data checksums (PARTIAL).
-- Extents, symlinks, xattrs, quotas.
+- Extents, symlinks, xattrs, quotas (symlinks are also absent from the
+  VFS; see VFS.md §2 "Symlink and path-race policy").
 - Snapshots (architecture in STORAGE.md §8).
 - Online fsck, TRIM (PARTIAL).
 
@@ -210,6 +211,56 @@ Exit codes: 0 clean, 1 repaired, 2 fatal, 3 cannot open.
 transaction is pending, because a read-only check will not modify the
 device. The self-tests always check after remount or with `repair=1`.
 
+## 7a. Untrusted metadata validation (section L)
+
+ZJFS assumes every byte on the device may be hostile (removable media,
+corrupted image, another OS writing the disk). Validation is layered so a
+malformed record is rejected before any field can index a table or drive a
+loop:
+
+- **Superblock (`zj_super_valid`).** Magic, version, block size, inode
+  size, `features_incompat == 0`, CRC bound to the block number, and the
+  full geometry contract: `256 <= total_blocks <= device_blocks`,
+  `inode_count` a positive multiple of 16, `journal_start == 1` and
+  `16 <= journal_blocks <= total_blocks/2`, and the exact chain
+  `inode_bitmap` → `block_bitmap` → `inode_table` → `data_start ==
+  inode_table_start + inode_table_blocks` with `data_start + 2 < total`.
+  Also `root_ino == 1`, `free_blocks/free_inodes <= limits` and
+  `orphan_head < inode_count`. The backup superblock (last block) must
+  additionally have `total_blocks == device_blocks`, so a backup from a
+  different-sized device is refused too. Invalid primary → the backup is
+  tried; both invalid → mount fails with EUCLEAN (no auto-format).
+- **Inode (`zj_valid_dinode`).** `mode` must be REG or DIR only — every
+  other type (symlink, char/block device, FIFO, socket) is rejected, so a
+  hostile image cannot introduce a special file. `tindirect == 0`,
+  `size <= ZJ_MAX_FILE_BLOCKS * 4096`, `blocks <= total_blocks`. A
+  **directory** must be `size % 4096 == 0` and `size / 4096 <= blocks`:
+  directories have no holes, and without this a crafted dinode could
+  claim a multi-gigabyte directory backed by one block. A zero-mode inode
+  referenced by a directory entry is reported ESTALE (stale entry), a
+  non-zero invalid one EUCLEAN; the inode CRC over bytes 0..251 bound to
+  the inode number is checked first.
+- **Directory record (`zj_rec_valid`).** `rec_len >= 16`, 8-byte aligned,
+  `offset + rec_len <= 4096`; a live record needs `name_len != 0` and
+  `8 + name_len <= rec_len`; `ino < inode_count`. Records must tile the
+  block exactly, and the directory block CRC (bound to the block number)
+  is verified on read. A hole in a directory block map (`block == 0`) is
+  corruption (EUCLEAN), not an empty directory.
+- **Block pointers.** Every data/indirect pointer is checked to be
+  in-range and to point at or beyond `data_start` (never at the
+  superblock, journal, bitmaps or inode table). The indirect block carries
+  its owner inode at offset 4088 plus the metadata CRC, so a cross-linked
+  or wrong-owner indirect block is refused. The kernel refuses a data
+  read through a bad pointer with EUCLEAN; `fsck` reports a cross-linked
+  block as fatal.
+- **Journal (`zj_replay`).** The JSB, descriptor and commit record are
+  each validated (magic, CRC bound to its journal slot, sequence, count)
+  and a transaction whose `count > ZJ_DESC_MAX` is discarded. After the
+  commit CRC over the images matches, every target is checked to be
+  `< total_blocks` and outside the journal; a target out of range fails
+  the replay with EUCLEAN (mount refused). A torn commit (bad magic or
+  `data_crc` mismatch) is discarded without touching the target blocks.
+
 ## 8. Crash testing
 
 `test_fs.c` performs 8 seeded crash rounds on a RAM disk. Each round:
@@ -223,6 +274,62 @@ device. The self-tests always check after remount or with `repair=1`.
 4. Verifies that every fsynced file is intact and that the namespace is
    in a pre- or post-operation state.
 5. Unmounts and runs a full check, which must be clean.
+
+### Hostile-image certification
+
+`kernel/storage/test_fs_malicious.c` (`storage_selftest_malicious`, run at
+boot after the functional suite, before the crash rounds) mounts a freshly
+formatted ramdisk and, for each case, restores the on-disk state with
+`ramdisk_poke` before the next one:
+
+- **superblock:** 16 forged-field variants (magic, version, block size,
+  inode size, `features_incompat`, `total_blocks` too large/small,
+  misaligned `inode_count`, oversized `journal_blocks`, wrong
+  `journal_start`, `inode_bitmap_start`, `data_start`, `root_ino`,
+  `orphan_head`, `free_blocks`), a stale CRC, and a backup whose
+  `total_blocks` disagrees with the device — each refused by `probe` and
+  `mount`; plus a positive control where a destroyed primary falls back
+  to a valid backup and serves the tree;
+- **ERROR state:** the image mounts read-only, refuses create/unlink with
+  EROFS, reads correctly, then `zjfs_check(repair=1)` clears ERROR and a
+  remount is read-write again;
+- **dinodes:** symlink/char/block/FIFO/socket modes on both a file and a
+  directory, a free slot (ESTALE), `tindirect`, oversize size, `blocks`
+  over the volume, a directory size that is unaligned or exceeds its
+  blocks, a stale checksum, and a root inode that is not a directory
+  (mount refused with EUCLEAN);
+- **block pointers:** direct and indirect pointers aimed at the journal,
+  the backup superblock, the inode table or past the device; an indirect
+  block with a wrong owner or stale CRC; each read returns EUCLEAN while
+  an untouched sibling file still reads;
+- **cross-link:** a file's block pointing at a directory block reads
+  bounded, and `fsck` reports it fatal;
+- **directory records:** `rec_len` zero/below-header/unaligned/past-block,
+  `name_len` zero/overlong, out-of-range inode, bad magic, wrong owner
+  and a stale CRC — lookup and readdir return EUCLEAN, and fsck reports
+  the damage;
+- **journal:** targets past the volume, far past, and inside the journal
+  are refused at mount (EUCLEAN); a descriptor count of 0xffff is
+  discarded; bad commit magic and a stale `data_crc` are discarded with
+  the target block untouched; a well-formed transaction is applied
+  exactly to its target and nothing else;
+- **path parsing:** 300 deterministic pseudo-random paths (`.`/`..`/`a`
+  `/`/`b`/high bytes, up to 319 bytes) always return 0 or negative errno,
+  257 bytes → ENAMETOOLONG, NULL → EINVAL, `..` never escapes the mount
+  root, repeated slashes collapse, relative paths are EINVAL;
+- **policy:** NULL device, relative/nested/over-long mount points and an
+  unknown mount flag → EINVAL/ENAMETOOLONG; a read-only mount reports
+  `VFS_SB_RDONLY`, serves reads and refuses writes; mkdir/open/chmod
+  with device type bits in the mode keep REG/DIR; a directory hard link
+  is EPERM; readdir of the root shows only REG/DIR inodes.
+
+The host mirror `tools/storage/malicious_images.py` builds the same
+classes of hostile images against `tools/storage/zjfs.py` (plus a
+deterministic byte-flip fuzz over the metadata region) and requires that
+every parse outcome is either clean or a `zjfs.Corrupt`/OSError — never
+an uncaught parser exception — and that the CLI exits 0/1/2/3 with no
+traceback. `tools/test_zjfs_malicious_images.py` guards both suites, the
+kernel invariants and the CI wiring.
 
 CI additionally kills QEMU after each of two boots on real AHCI and NVMe
 disks. The host fsck must then be clean, with or without a pending

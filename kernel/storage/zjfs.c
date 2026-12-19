@@ -989,6 +989,10 @@ static int zj_write_inode(struct zj_fs *fs, struct vfs_inode *inode) {
 }
 
 static int zj_valid_dinode(struct zj_fs *fs, const struct zj_dinode *d) {
+    /* Only regular files and directories exist in format version 1: any
+     * other type (symlink, character/block device, FIFO, socket) on disk is
+     * rejected before it can reach the VFS, so untrusted media can never
+     * smuggle a special file past the create-time type policy. */
     if (!VFS_S_ISREG(d->mode) && !VFS_S_ISDIR(d->mode))
         return 0;
     if (d->tindirect)
@@ -996,6 +1000,14 @@ static int zj_valid_dinode(struct zj_fs *fs, const struct zj_dinode *d) {
     if (d->size>ZJ_MAX_FILE_BLOCKS*ZJ_BLOCK_SIZE)
         return 0;
     if (d->blocks>fs->sb.total_blocks)
+        return 0;
+    /* A directory has no holes and every block holds records: its size must
+     * be block-aligned and cannot exceed the blocks it actually owns.
+     * Without this a hostile dinode could claim a multi-gigabyte directory
+     * backed by one block and make every lookup/readdir/fsck walk millions
+     * of empty indices. */
+    if (VFS_S_ISDIR(d->mode) &&
+        (d->size%ZJ_BLOCK_SIZE || d->size/ZJ_BLOCK_SIZE>d->blocks))
         return 0;
     return 1;
 }

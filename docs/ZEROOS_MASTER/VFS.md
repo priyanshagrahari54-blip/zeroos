@@ -48,6 +48,37 @@ The lock order is normative and specified in STORAGE.md §6.
 - A mount root cannot be unlinked, removed or renamed (EBUSY).
 - Cross-mount `rename` and `link` return EXDEV.
 
+### Symlink and path-race policy (section L)
+
+ZEROOS has no symbolic-link object: the VFS inode modes are `VFS_S_IFREG`
+and `VFS_S_IFDIR`, ZJFS format version 1 reserves no symlink type, and no
+syscall creates one (`VFS.md` §7 has no `symlink`, `readlink`, `mknod` or
+`mount` call). The symlink-race class therefore cannot arise:
+
+- **No link following.** `vfs_resolve()` (and the create/remove/rename/link
+  variants) compares path components against directory records only. A
+  directory record whose inode carries any type other than REG or DIR is
+  rejected at read time in ZJFS (`zj_valid_dinode` / `zjop_read_inode`
+  → EUCLEAN), so even a hostile image cannot introduce a link to follow.
+- **Names are snapshotted once.** `vfs_resolve()` copies each component
+  into `struct vfs_path.name[256]` before any operation runs, and
+  `vfs_lookup_child()` resolves the parent inode under the dcache; the
+  operations (`vfs_mkdir`, `vfs_unlink`, `vfs_rmdir`, `vfs_rename`,
+  `vfs_link`, `vfs_chmod`, `vfs_chown`, `vfs_open`) all act on that held
+  parent inode and held name, not on a re-walkable path string. A concurrent
+  rename/remove between resolve and use cannot redirect the operation to
+  a different object: the inode is pinned by reference count for the
+  duration.
+- **User paths are copied once** by `fs_copy_path()` with the
+  `ZEROOS_PATH_MAX` bound before the VFS sees them; no component is
+  re-read from user memory mid-operation (no TOCTOU on the path buffer).
+- **`..` cannot escape.** `..` resolution stops at the mount root and
+  requires search permission on every component traversed.
+
+The only path-shaped security-sensitive operations are therefore immune to
+`rename`-based substitution because they hold inode references, and to
+link-following because links do not exist.
+
 ## 3. Credentials and permissions
 
 - Each process has a uid and gid, both inherited from the parent. Boot
@@ -57,10 +88,77 @@ The lock order is normative and specified in STORAGE.md §6.
 - Directory writes (create, unlink, rename) require w+x on the parent
   directory.
 - New inodes take the caller's uid and gid and the requested mode, with
-  bits beyond 0777 cleared.
+  bits beyond 0777 cleared (`vfs_mkdir` and the create path mask `& 0777`).
+  `vfs_chmod` masks to `07777` and keeps the inode's existing type bits
+  (`(inode->mode & VFS_S_IFMT) | (mode & 07777U)`), so a mode argument can
+  never turn a regular file into a device node or a directory.
+  `tests/access_core_test.c` / the access policy checks strip setuid and
+  setgid for non-root callers.
 - `chmod` requires the owner or root and returns EPERM otherwise.
 - `chown` requires root and clears the setuid and setgid bits.
 - `SETCRED` requires root. A non-root process can never regain uid 0.
+
+### Special-file and device-node policy (section L)
+
+ZEROOS supports exactly two filesystem object types: regular files and
+directories. There are no character devices, block devices, FIFOs, sockets
+or symlinks in the VFS, and format version 1 reserves no type for them.
+
+- **Creation authority:** no syscall creates a special file. `OPEN` with
+  `O_CREAT` and `MKDIR` create regular files and directories respectively;
+  mode bits above 0777 (including all type bits in a mode argument) are
+  ignored by the VFS and by ZJFS (`mode & 0777`). `MKNOD`, `MKFIFO` and
+  `SYMLINK` do not exist in the syscall table (`VFS.md` §7), so there is
+  no user authority to grant or deny: device nodes simply cannot be created,
+  by root or by anyone else.
+- **Device access is not through the filesystem.** Block devices are kernel
+  objects (`struct block_device`, `STORAGE.md` §2) reachable only through
+  kernel-internal APIs (`block_open`, `block_rw`); the filesystem namespace
+  is not a device namespace. Drivers and the storage manager run in the
+  kernel and access devices by their registered names (`ahci0`, `nvme0`,
+  `ramfs0`, partitions `diskNpM`).
+- **Hard links** are permitted only to regular files: `vfs_link` returns
+  EPERM for a directory (and ZJFS `zjop_link` enforces the same invariant).
+  A directory hard link cannot create a cycle or alias a parent.
+- **Hostile images:** a dinode whose mode is anything other than REG or DIR
+  is rejected before it reaches the VFS (`zjop_read_inode` → EUCLEAN for a
+  non-free slot, ESTALE for a zero mode). A root inode that is not a
+  directory refuses the mount with EUCLEAN. `storage_selftest_malicious`
+  certifies all of these at boot (see `ZJFS.md` §8 and `STORAGE.md` §10).
+- **Read-only mount** (`VFS_SB_RDONLY`) prevents creation of any file type
+  on that superblock.
+
+### Mount-option security (section L)
+
+Mount is a kernel-internal operation (`vfs_mount(device, path, flags)`);
+there is no user `MOUNT` syscall in the table (`VFS.md` §7). The option
+surface is therefore closed by construction:
+
+- **Accepted flags:** only `0` and `VFS_SB_RDONLY`. `vfs_mount` rejects any
+  other bit with EINVAL (`flags & ~VFS_SB_RDONLY`). There are no
+  `suid`, `dev`, `exec`, `noatime`, `nodiratime`, `sync` or remount
+  options: ZJFS implements none of those behaviors, and unknown bits are
+  refused rather than silently ignored.
+- **Mount arguments:** the device must be a live block device whose root
+  has an `ops` table and a non-zero sector size, else EINVAL. The mount
+  point must be absolute, single-component, at most 31 bytes, with no
+  embedded `/`, and unique (a second mount on the same path fails; the root
+  path `/` cannot be used as a mount point). The mount table is bounded at
+  `VFS_MAX_MOUNTS` (8).
+- **Read-only enforcement:** a read-only mount sets `VFS_SB_RDONLY`;
+  `vfs_sb_writable()` returns EROFS for every modification (create, mkdir,
+  unlink, rename, link, chmod, chown, truncate, write, mmap write). A
+  read-only *device* also forces read-only.
+- **ERROR and read-only mounts vs the journal:** reopening a volume with a
+  pending journal on a writable device replays the journal even for a
+  read-only mount (so the on-disk state is consistent); a read-only
+  *device* with a pending transaction is refused rather than presented
+  inconsistently. An ERROR-flagged volume mounts read-only until
+  `fsck --repair` clears the flag (`ZJFS.md` §6).
+- **Mount policy at boot:** `storage_mount_policy` mounts partitions with
+  flags `0`; user data volumes are never mounted `exec`/`suid` (no such
+  flags exist). The boot order and the mount path set are covered by
+  `STORAGE.md` §4 "Mount policy".
 
 ## 4. Timestamps
 

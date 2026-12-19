@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check
 
 all: iso
 
@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -50,6 +50,11 @@ final-gap-audit:
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
+
+# Section L filesystem security: hostile image handling, mount policy and
+# path/directory-record validation, kernel invariants plus the host suite.
+zjfs-malicious-test:
+	python3 tools/test_zjfs_malicious_images.py
 
 # Stage certification gates. Every gate receives $(BUILD) and declares the
 # targets that produce the artifacts it consumes.

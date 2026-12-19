@@ -48,7 +48,7 @@ LOCKING_DOC = ROOT / "docs/ZEROOS_MASTER/LOCKING.md"
 
 # Certification fixtures are shipped kernel code, so they are inventoried,
 # but they deliberately block on kcompletion while holding locks.
-TEST_FILES = {"test_block.c", "test_fs.c"}
+TEST_FILES = {"test_block.c", "test_fs.c", "test_fs_malicious.c"}
 
 NORETURN = {
     "kernel_panic", "ksync_panic", "task_context_panic", "halt_exception",

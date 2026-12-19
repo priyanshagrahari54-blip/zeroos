@@ -1133,8 +1133,21 @@ int vfs_chown(const struct vfs_cred *cred, const char *path, uint32_t uid, uint3
 
 /* --------------------------------------------------------------- mounts */
 
+/* The only mount flag the kernel accepts is VFS_SB_RDONLY. The parser is
+ * deliberately closed: a caller cannot request suid/dev/exec/atime-style
+ * behaviour because ZJFS implements none of it, and unknown bits fail with
+ * EINVAL rather than being silently ignored. Mount is a kernel-internal
+ * call (no user syscall exists), so the policy is: kernel calls mount with
+ * flags == 0 or VFS_SB_RDONLY, and storage_mount_policy only ever passes 0.
+ * A read-only flag on a device with a pending journal is refused by ZJFS
+ * (EROFS) rather than replayed or ignored. */
 int vfs_mount(struct block_device *device, const char *path, uint32_t flags) {
+    if (!device || !block_root(device) || !block_root(device)->ops ||
+        block_root(device)->sector_size==0)
+        return -SE_INVAL;
     if (!path || path[0]!='/')
+        return -SE_INVAL;
+    if (flags&~VFS_SB_RDONLY)
         return -SE_INVAL;
     const char *name=path+1;
     uint64_t len=kstrnlen(name,32);

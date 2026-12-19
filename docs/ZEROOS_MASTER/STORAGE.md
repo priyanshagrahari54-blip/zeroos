@@ -338,6 +338,24 @@ Other rules:
   - The journal commit carries a CRC over all images, which detects torn
     commits.
   - File data is **not** checksummed (**PARTIAL**, documented in ZJFS.md).
+- **Untrusted filesystem metadata** (section L): ZJFS validates the
+  superblock geometry, every dinode type/size/blocks field, every
+  directory record, every block pointer and every journal target before
+  use (`ZJFS.md` §7a). A hostile image is either refused at mount
+  (EUCLEAN) or served with per-record errors; it cannot cause an
+  out-of-bounds index, an unbounded loop or a kernel write to a metadata
+  block through a file pointer. Boot certification runs
+  `storage_selftest_malicious` (`test_fs_malicious.c`) over forged
+  superblocks, dinodes, directory records, block pointers, cross-links
+  and journal transactions, plus a path-parsing fuzz; the host mirror
+  `tools/storage/malicious_images.py` does the same against `zjfs.py`
+  and adds a byte-flip fuzz. See `ZJFS.md` §8 "Hostile-image
+  certification".
+- **Symlinks / device nodes / mount options** (section L): the VFS has
+  only regular files and directories; no syscall creates a special file
+  or mounts; `vfs_mount` accepts only flag `0` and `VFS_SB_RDONLY`. The
+  policy is documented in `VFS.md` §2 ("Symlink and path-race policy",
+  "Special-file and device-node policy", "Mount-option security").
 - **Encryption** (architecture only, **PARTIAL**; not implemented):
   - Per-volume, key-wrapped encryption between the filesystem and the
     block layer. The unit is a 4 KiB block, AES-XTS with tweak = block
@@ -433,6 +451,7 @@ All of the following run at boot and are fatal on failure
 | `test_gpt.c` | 14 corruption cases (signature, header CRC, entry CRC, size, MyLBA, usable range, entry geometry ×3, entry range ×2, overlap, backup-only damage, both damaged) and recovery source |
 | `test_fs.c` | basic I/O, large file (double-indirect) and truncate, namespace ops, unlink-while-open, permissions, fragmentation workload, sparse file (2 MiB hole), ENOSPC, metadata exhaustion (64-inode volume), memory pressure (32-page cache), concurrency, 1,000-entry indirect directory, device I/O errors (abort to RO, ERROR flag, fsck repair), device degradation/disappearance/return, corruption detection (bad metadata CRC, primary SB fallback, no valid SB), unmount + fsck |
 | crash rounds (`test_fs.c`) | 8 seeded power cuts at increasing write counts with drop/tear policies during metadata **and** writeback; each is followed by remount (replay) and a full check that must be clean |
+| `test_fs_malicious.c` | hostile-image suite: forged superblock fields/geometry and backup mismatch, ERROR-state read-only + repair, symlink/device/FIFO/socket dinodes, free-slot ESTALE, oversize dinode/directory invariants, metadata-aimed direct/indirect pointers, wrong-owner/stale indirect block, cross-linked block, malformed directory records (`rec_len`/`name_len`/owner/magic/CRC), journal targets out of range/in-journal/huge count/torn commit/replay, mount flag and special-file policy, 300-path parsing fuzz |
 | `test_driver.c` (real hardware) | read-only checks on every disk. On disks with a scratch partition: pattern write/verify, queued I/O depth, lost-interrupt poll recovery, reset with 16 requests in flight, partition-bound and read-only enforcement, flush |
 | persistence | `/data` boot counter incremented and fsynced; host-seeded file CRC; clean unmount → CLEAN superblock → remount |
 | worker | periodic commit fires with no other trigger |
@@ -454,6 +473,11 @@ total) with no lost request.
   blocks, and walks it back after remount), a 1,500-block large file through
   the double-indirect block, and a sparse file with a 1,024-block hole.
   Run by `tools/stage3_storage_cert.sh` and therefore by `make check`.
+- `tools/storage/malicious_images.py [--fuzz N]` — malicious-image host
+  suite over `zjfs.py`: forged superblocks, dinodes, directory records,
+  block pointers, cross-links, crafted journal transactions and a
+  deterministic byte-flip fuzz; also run by
+  `tools/stage3_storage_cert.sh` and `make zjfs-malicious-test`.
 - `tests/block_health_test.c` (`make block-health-test`) — the pure
   classification/retry/degraded/flush-timeout policy, 64 host checks.
 

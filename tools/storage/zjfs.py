@@ -511,7 +511,8 @@ class FS:
         else:
             i = Inode.unpack(ino, piece)
             if not (i.is_dir() or i.is_reg()) or i.tindirect or \
-                    i.size > MAX_FILE_BLOCKS * BS or i.blocks > self.s["total_blocks"]:
+                    i.size > MAX_FILE_BLOCKS * BS or i.blocks > self.s["total_blocks"] or \
+                    (i.is_dir() and (i.size % BS or i.size // BS > i.blocks)):
                 result = Corrupt("inode %d invalid" % ino)
             else:
                 result = i

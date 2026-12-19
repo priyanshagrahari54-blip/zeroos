@@ -292,6 +292,9 @@ static void storage_main(void *argument) {
     if (storage_selftest_fs()!=0)
         storage_fail("VFS/ZJFS/page-cache self-test");
     klog("ZEROOS: storage VFS/ZJFS/page-cache self-test passed.");
+    if (storage_selftest_malicious()!=0)
+        storage_fail("hostile filesystem image self-test");
+    klog("ZEROOS: storage malicious filesystem image self-test passed.");
     if (storage_selftest_crash()!=0)
         storage_fail("crash-consistency self-test");
     klog("ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed.");

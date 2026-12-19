@@ -11,10 +11,12 @@ kernel_elf="$(cert_resolve_build "$build_dir")/zeroos.elf"
 
 require_marker "stage3-storage-cert" \
   "$repo_root/kernel/storage/storage.c" "$repo_root/kernel/kernel.c" \
-  "$repo_root/kernel/storage/test_block.c" "$repo_root/kernel/storage/test_fs.c" -- \
+  "$repo_root/kernel/storage/test_block.c" "$repo_root/kernel/storage/test_fs.c" \
+  "$repo_root/kernel/storage/test_fs_malicious.c" -- \
   "ZEROOS: storage block layer scheduler/fault/timeout self-test passed." \
   "ZEROOS: storage GPT validation/recovery self-test passed." \
   "ZEROOS: storage VFS/ZJFS/page-cache self-test passed." \
+  "ZEROOS: storage malicious-image metadata self-test passed." \
   "ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed." \
   "ZEROOS: storage stack certification passed" \
   "ZEROOS: storage Stage 3 certification complete." \
@@ -27,11 +29,15 @@ require_marker "stage3-storage-cert" \
 
 require_symbols "stage3-storage-cert" "$kernel_elf" \
   block_device_alloc block_add_partition block_complete \
-  block_device_health
+  block_device_health storage_selftest_malicious
 
 # Host reliability suite: data / metadata exhaustion, fragmentation, many
 # directory entries, large and sparse files, all with a full fsck.
 python3 "$repo_root/tools/storage/reliability_test.py" >/dev/null
+
+# Host malicious-image suite: forged superblocks/dinodes/directory records,
+# metadata-aimed block pointers, crafted journal transactions and byte fuzz.
+python3 "$repo_root/tools/storage/malicious_images.py" --fuzz 50 >/dev/null
 
 # Real executable check: build a GPT/ZJFS image on the host, write and read
 # data back, corrupt the primary superblock and confirm fsck recovers it.

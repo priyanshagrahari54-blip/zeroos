@@ -105,6 +105,9 @@ jobs:
       - name: Verify ZJFS ordered-data writeback failure handling
         run: python3 tools/test_zjfs_ordered_writeback.py
 
+      - name: Verify malicious ZJFS images and filesystem security policy
+        run: python3 tools/test_zjfs_malicious_images.py
+
       - name: Verify VFS forced unmount preserves live references
         run: python3 tools/test_vfs_forced_unmount_refs.py
 
