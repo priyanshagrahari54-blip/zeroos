@@ -482,7 +482,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case ZEROOS_SYS_WAIT: {
         uint64_t status_address=frame->rsi;
         uint64_t timeout=frame->r10;
-        uint64_t deadline=0;
+        uint64_t start_tick=0;
         int result=-ZEROOS_EINTR;
 
         if ((frame->rdx&~ZEROOS_WAIT_VALID_FLAGS)!=0 ||
@@ -492,11 +492,12 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_error(ZEROOS_EFAULT);
             break;
         }
-        if (timeout) {
-            deadline=timer_ticks()+timeout;
-            if (deadline<timer_ticks())
-                deadline=~0ULL;
+        if (timeout>0x7fffffffffffffffULL) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
         }
+        if (timeout)
+            start_tick=timer_ticks();
         for (;;) {
             struct process *child=0;
             int claim_result=process_child_reap_claim(process,frame->rdi,
@@ -520,7 +521,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                         result=-ZEROOS_EBUSY;
                         break;
                     }
-                    if (timeout && (long long)(deadline-timer_ticks())<=0) {
+                    if (timeout && (timer_ticks()-start_tick)>=timeout) {
                         result=-ZEROOS_ETIMEDOUT;
                         break;
                     }
@@ -568,7 +569,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 }
                 continue;
             }
-            if ((long long)(deadline-timer_ticks())<=0) {
+            if ((timer_ticks()-start_tick)>=timeout) {
                 result=-ZEROOS_ETIMEDOUT;
                 break;
             }
