@@ -432,6 +432,17 @@ static const uint32_t *session_pixel_source(void *context,
  * stalls or fails on real hardware. Contracts still run afterwards and are
  * fatal in certification builds, keeping CI strict.
  */
+/* Section AA helper: predicate for the minimized fuzzer crash retention
+ * exercise; the crashing input is any buffer containing "bug". */
+static int tm_bug_pred(void *context, const char *data, uint32_t len) {
+    uint32_t i;
+    (void)context;
+    for (i = 0; i + 3U <= len; ++i)
+        if (data[i] == 'b' && data[i + 1U] == 'u' && data[i + 2U] == 'g')
+            return 1;
+    return 0;
+}
+
 static int session_paint_desktop(struct zd_display_service *display,
                                   const struct zeroos_display_info *info,
                                   int live) {
@@ -1573,6 +1584,87 @@ int session_main(void) {
             zd_ops_bug_report(&ops, report, sizeof(report)) != 0)
             return fail("ops support bundle and bug report", 0);
         say("ZEROOS: observability and operations policy passed.");
+    }
+
+    /* 6k. Test infrastructure policy (Section AA), exercised from Ring 3 over
+     * the freestanding core: unique test identifiers, declared prerequisites,
+     * expected output, timeout and seed, machine-readable results, distinct
+     * infrastructure and product failures, QEMU command-line and hardware
+     * identity recording, minimized fuzzer crash retention, versioned
+     * regression corpus, flaky quarantine with owner and issue, CI artifact
+     * retention and a certification gate no documentation flag can bypass. */
+    {
+        static struct zd_tm tm;
+        char rec[192];
+        const struct zd_tm_crash *cr;
+
+        zd_tm_init(&tm);
+        if (zd_tm_artifact_retention_days(&tm) == 0U)
+            return fail("tm default retention", 0);
+        if (zd_tm_define(&tm, "zeroos.boot.cert") != 0 ||
+            zd_tm_define(&tm, "zeroos.boot.cert") != -16)
+            return fail("tm unique identifiers", 0);
+        if (zd_tm_complete(&tm, "zeroos.boot.cert") != 0 ||
+            zd_tm_set_prereqs(&tm, "zeroos.boot.cert", "qemu,iso") != 0 ||
+            zd_tm_set_expected(&tm, "zeroos.boot.cert", "boot: ok") != 0 ||
+            zd_tm_set_timeout(&tm, "zeroos.boot.cert", 60000) != 0 ||
+            zd_tm_set_seed(&tm, "zeroos.boot.cert", 0x5EED1234U) != 0 ||
+            zd_tm_complete(&tm, "zeroos.boot.cert") != 1 ||
+            zd_tm_seed(&tm, "zeroos.boot.cert") != 0x5EED1234U)
+            return fail("tm declared metadata", 0);
+        /* Machine-readable result with product vs infrastructure failure. */
+        if (zd_tm_emit(&tm, "zeroos.boot.cert", ZD_TM_PRODUCT_FAIL, 10, 1,
+                       rec, sizeof(rec)) != 0 ||
+            tm.stats.infra_failures != 1U ||
+            tm.stats.product_failures != 0U)
+            return fail("tm infra versus product failure", 0);
+        if (zd_tm_emit(&tm, "zeroos.boot.cert", ZD_TM_PASS, 25, 0, rec,
+                       sizeof(rec)) != 0)
+            return fail("tm machine readable result", 0);
+        if (rec[0] != '{' || tm.stats.results_emitted != 2U)
+            return fail("tm result record emitted", 0);
+        if (zd_tm_record_qemu(&tm, "zeroos.boot.cert",
+                              "qemu-system-x86_64 -cdrom zeroos.iso") != 0 ||
+            zd_tm_qemu_cmdline(&tm, "zeroos.boot.cert") == 0)
+            return fail("tm qemu command recording", 0);
+        if (zd_tm_record_hardware(&tm, "QEMU q35") != 0 ||
+            zd_tm_hardware_identity(&tm) == 0 ||
+            zd_tm_attach_hardware(&tm, "zeroos.boot.cert") != 0)
+            return fail("tm hardware identity recording", 0);
+        /* Certification gate: real evidence certifies; a documentation-only
+         * flag is refused and counted. */
+        if (zd_tm_certify(&tm, "zeroos.boot.cert", 0) != 1 ||
+            zd_tm_certify(&tm, "zeroos.boot.cert", 1) != 0 ||
+            tm.stats.certification_refusals != 1U)
+            return fail("tm certification not bypassable", 0);
+        /* Minimized fuzzer crashing input retention with seed. */
+        if (zd_tm_fuzz_record_crash(&tm, "noise-bug-noise", 15, 77,
+                                    tm_bug_pred, 0) != 0)
+            return fail("tm fuzzer crash retention", 0);
+        cr = zd_tm_crash(&tm, 0);
+        if (!cr || cr->len > 15U || cr->seed != 77U ||
+            zd_tm_crash_count(&tm) != 1U)
+            return fail("tm minimized crashing input", 0);
+        /* Versioned regression corpus. */
+        if (zd_tm_corpus_register(&tm, "boot", 1, 8) != 0 ||
+            zd_tm_corpus_bump(&tm, "boot", 2) != 0 ||
+            zd_tm_corpus_version(&tm, "boot") != 2)
+            return fail("tm regression corpus versioning", 0);
+        /* Flaky quarantine requires owner and issue, and still records the
+         * failure; a quarantined test cannot certify. */
+        if (zd_tm_quarantine(&tm, "zeroos.boot.cert", "", "BUG-1") != -22 ||
+            zd_tm_quarantine(&tm, "zeroos.boot.cert", "team", "BUG-1") != 0 ||
+            zd_tm_is_quarantined(&tm, "zeroos.boot.cert") != 1 ||
+            zd_tm_certify(&tm, "zeroos.boot.cert", 0) != 0 ||
+            zd_tm_unquarantine(&tm, "zeroos.boot.cert") != 0 ||
+            zd_tm_certify(&tm, "zeroos.boot.cert", 0) != 1)
+            return fail("tm flaky quarantine with owner and issue", 0);
+        /* CI artifact retention policy. */
+        if (zd_tm_artifact_retention(&tm, 14) != 0 ||
+            zd_tm_artifact_add(&tm, "serial.log", 2048) != 0 ||
+            zd_tm_artifact_expired(&tm, "serial.log", 20) != 1)
+            return fail("tm ci artifact retention", 0);
+        say("ZEROOS: test infrastructure policy passed.");
     }
 
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding

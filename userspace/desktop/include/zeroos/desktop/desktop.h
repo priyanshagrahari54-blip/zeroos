@@ -71,5 +71,6 @@
 #include <zeroos/desktop/privacy_policy.h>
 #include <zeroos/desktop/portability.h>
 #include <zeroos/desktop/observability.h>
+#include <zeroos/desktop/testmeta.h>
 
 #endif

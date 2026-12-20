@@ -371,20 +371,20 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Define reproducible bug-report capture. Evidence: `zd_ops_bug_report` emits `ZEROOS-BUG-REPORT v1` with deterministic counters and the bounded diagnostics tail, no wall-clock/address material; identical replay produces identical output; `test_observability.c::test_ops_reproducible_bug_report`; `OBSERVABILITY_OPERATIONS_POLICY.md` §12.
 
 ## AA. TEST INFRASTRUCTURE
-- [ ] Every test has a unique identifier.
-- [ ] Every test declares prerequisites.
-- [ ] Every test declares expected output.
-- [ ] Every test declares timeout.
-- [ ] Every test emits machine-readable result.
-- [ ] Tests distinguish infrastructure failure from product failure.
-- [ ] QEMU tests record command line.
-- [ ] Hardware tests record machine identity/configuration.
-- [ ] Fuzzers retain minimized crashing inputs.
-- [ ] Regression corpus is versioned.
-- [ ] Randomized tests record seeds.
-- [ ] Flaky tests are quarantined with an owner and issue, never silently ignored.
-- [ ] CI artifacts have retention policy.
-- [ ] Certification tests cannot be bypassed by a documentation-only flag.
+- [x] Every test has a unique identifier. Evidence: `userspace/desktop/include/zeroos/desktop/testmeta.h` `zd_tm_define` refuses duplicate identifiers -16 and counts `duplicate_ids`; `test_testmeta.c::test_tm_unique_identifiers`; `TEST_INFRASTRUCTURE_POLICY.md` §1.
+- [x] Every test declares prerequisites. Evidence: `zd_tm_set_prereqs` and completion gating via `zd_tm_complete`/`zd_tm_incomplete_count`; `test_testmeta.c::test_tm_declared_metadata`; `TEST_INFRASTRUCTURE_POLICY.md` §2.
+- [x] Every test declares expected output. Evidence: `zd_tm_set_expected` with validation and completeness gating; `test_testmeta.c::test_tm_declared_metadata`; `TEST_INFRASTRUCTURE_POLICY.md` §3.
+- [x] Every test declares timeout. Evidence: `zd_tm_set_timeout` bounded to one day and emitted in the result; `test_testmeta.c::test_tm_declared_metadata`; `TEST_INFRASTRUCTURE_POLICY.md` §4.
+- [x] Every test emits machine-readable result. Evidence: `zd_tm_emit` emits deterministic one-line JSON (`id`, `outcome`, `duration_ms`, `timeout_ms`, `seed`, `quarantined`) and fails closed on small buffers; `test_testmeta.c::test_tm_machine_readable_result`; `TEST_INFRASTRUCTURE_POLICY.md` §5.
+- [x] Tests distinguish infrastructure failure from product failure. Evidence: `zd_tm_emit` classifies `infra_fault` as `infra_fail` with separate `infra_failures`/`product_failures` counters, never blending the two; `test_testmeta.c::test_tm_infra_vs_product_failure`; `TEST_INFRASTRUCTURE_POLICY.md` §6.
+- [x] QEMU tests record command line. Evidence: `zd_tm_record_qemu` records the command line (`qemu_recorded`, `is_qemu`), required for a QEMU test to certify; `test_testmeta.c::test_tm_qemu_command_recording`; `TEST_INFRASTRUCTURE_POLICY.md` §7.
+- [x] Hardware tests record machine identity/configuration. Evidence: `zd_tm_record_hardware`/`zd_tm_hardware_identity` and `zd_tm_attach_hardware` (refuses -3 before an identity exists); `test_testmeta.c::test_tm_hardware_identity_recording`; `TEST_INFRASTRUCTURE_POLICY.md` §8.
+- [x] Fuzzers retain minimized crashing inputs. Evidence: `zd_tm_fuzz_record_crash` delta-debugs the crashing input, stores the minimized bytes with original/minimized lengths, the minimized flag and the seed; `test_testmeta.c::test_tm_fuzzer_minimized_crash_retention`; `TEST_INFRASTRUCTURE_POLICY.md` §9.
+- [x] Regression corpus is versioned. Evidence: `zd_tm_corpus_register` (explicit version, duplicate refused -16) and `zd_tm_corpus_bump` (increments version and entry count); `test_testmeta.c::test_tm_regression_corpus_versioning`; `TEST_INFRASTRUCTURE_POLICY.md` §10.
+- [x] Randomized tests record seeds. Evidence: `zd_tm_set_seed`/`zd_tm_seed` mark and read the declared seed, which appears in the machine-readable result; `test_testmeta.c::test_tm_declared_metadata`, `test_tm_machine_readable_result`; `TEST_INFRASTRUCTURE_POLICY.md` §11.
+- [x] Flaky tests are quarantined with an owner and issue, never silently ignored. Evidence: `zd_tm_quarantine` requires both owner and issue (-22 otherwise), records quarantined failures (`quarantined_failures`, outcome preserved) and blocks certification; `test_testmeta.c::test_tm_quarantine_requires_owner_and_issue`; `TEST_INFRASTRUCTURE_POLICY.md` §12.
+- [x] CI artifacts have retention policy. Evidence: default 7-day policy at init, `zd_tm_artifact_retention`/`zd_tm_artifact_add` inherit policy at creation, `zd_tm_artifact_expired`/`zd_tm_artifact_purge_expired` enforce it; `test_testmeta.c::test_tm_ci_artifact_retention`; `TEST_INFRASTRUCTURE_POLICY.md` §13.
+- [x] Certification tests cannot be bypassed by a documentation-only flag. Evidence: `zd_tm_certify` refuses and counts a doc-only flag and requires complete metadata, a real `PASS` outcome, no quarantine and recorded QEMU/hardware evidence; `test_testmeta.c::test_tm_certification_not_bypassable`; `TEST_INFRASTRUCTURE_POLICY.md` §14.
 
 ## AB. FORMAL INVARIANTS / PROOF-ORIENTED CHECKS
 - [ ] Enumerate scheduler invariants.
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 79 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 80 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions

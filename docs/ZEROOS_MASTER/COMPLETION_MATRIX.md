@@ -63,6 +63,7 @@ repository until a real hardware run is recorded.
 | Gaming | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Study | TESTED | source: 2/2; host-tested by desktop-tests |
 | Backup | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
+| Test infrastructure | QEMU_CERTIFIED | source: 1/1; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Observability | QEMU_CERTIFIED | source: 2/2; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Accessibility | TESTED | source: 2/2; host-tested by desktop-tests |
 | Power | QEMU_CERTIFIED | source: 4/4; linked: acpi_, power_; reached from the boot path: acpi_, power_; host-tested by desktop-tests, power-core-test; boot gate asserts 2 milestone(s) |

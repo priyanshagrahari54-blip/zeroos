@@ -188,6 +188,9 @@ jobs:
       - name: Verify Section Z observability operations policy
         run: python3 tools/test_observability_policy.py
 
+      - name: Verify Section AA test infrastructure policy
+        run: python3 tools/test_testmeta_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update
