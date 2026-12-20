@@ -62,5 +62,7 @@
 #include <zeroos/desktop/i18n.h>
 #include <zeroos/desktop/watchdog.h>
 #include <zeroos/desktop/ux.h>
+#include <zeroos/desktop/budgets.h>
+#include <zeroos/desktop/reliability.h>
 
 #endif

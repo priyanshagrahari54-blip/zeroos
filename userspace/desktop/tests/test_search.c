@@ -301,6 +301,44 @@ static void test_provider_registry_limits(void) {
     ZD_CHECK_ERR(zd_search_add_provider(&search, 0), ZD_EINVAL);
 }
 
+static void test_index_runaway_guard(void) {
+    struct zd_search search;
+    uint32_t index;
+    uint64_t before;
+    char key[32];
+
+    zd_search_init(&search);
+    /* Event limit: 5 mutations per tick, then -ZD_EAGAIN until the tick
+     * advances (no unbounded mutation burst in one frame). */
+    zd_search_index_set_guard(&search, 2, 5);
+    for (index = 0; index < 5U; ++index) {
+        snprintf(key, sizeof(key), "file:guard/%u", index);
+        ZD_CHECK_OK(zd_search_index_upsert(&search, ZD_INDEX_FILE, key,
+                                           key));
+    }
+    snprintf(key, sizeof(key), "file:guard/extra");
+    ZD_CHECK_ERR(zd_search_index_upsert(&search, ZD_INDEX_FILE, key, key),
+                 ZD_EAGAIN);
+    ZD_CHECK_EQ(search.index_events_rejected, 1ULL);
+    zd_search_index_advance_tick(&search);
+    ZD_CHECK_OK(zd_search_index_upsert(&search, ZD_INDEX_FILE, key, key));
+    /* Slice ceiling: a caller asking for 1024 documents gets at most the
+     * ceiling (2) processed per step. */
+    before = search.index_stats.docs_tokenized;
+    ZD_CHECK(zd_search_index_step(&search, 1024) >= 0);
+    ZD_CHECK(search.index_stats.docs_tokenized - before <= 2ULL);
+    ZD_CHECK_EQ(search.index_stats.full_scans, 0U);
+    /* 0 disables both guards: default behaviour is unchanged. */
+    zd_search_index_set_guard(&search, 0, 0);
+    for (index = 0; index < 10U; ++index) {
+        snprintf(key, sizeof(key), "file:free/%u", index);
+        ZD_CHECK_OK(zd_search_index_upsert(&search, ZD_INDEX_FILE, key, key));
+    }
+    ZD_CHECK_EQ(search.index_events_rejected, 1ULL);
+    zd_search_index_set_guard(0, 1, 1);
+    zd_search_index_advance_tick(0);
+}
+
 void zd_test_search_suite(void) {
     printf(" suite: universal search\n");
     ZD_RUN(test_parser);
@@ -308,4 +346,5 @@ void zd_test_search_suite(void) {
     ZD_RUN(test_query_pipeline);
     ZD_RUN(test_ranking_semantics);
     ZD_RUN(test_provider_registry_limits);
+    ZD_RUN(test_index_runaway_guard);
 }

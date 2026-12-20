@@ -139,6 +139,11 @@ struct zd_search {
     } listeners[ZD_SEARCH_MAX_LISTENERS];
     const struct zd_window *const *app_windows; /* optional live app list */
     uint32_t app_window_count;
+    /* Runaway-indexing guard (Section R): optional ceilings; 0 = disabled. */
+    uint32_t index_slice_ceiling;     /* max documents per step call */
+    uint32_t index_event_limit;       /* max index events per tick */
+    uint32_t index_events_this_tick;
+    uint64_t index_events_rejected;
 };
 
 void zd_search_init(struct zd_search *search);
@@ -166,6 +171,17 @@ int zd_search_index_touch(struct zd_search *search, const char *key,
 int zd_search_index_step(struct zd_search *search, uint32_t budget_documents);
 void zd_search_index_set_paused(struct zd_search *search, uint32_t paused);
 uint32_t zd_search_index_cancel(struct zd_search *search);
+/* Runaway-indexing guard: clamp every index step to at most `max_documents`
+ * documents regardless of the caller's budget (0 disables the ceiling).
+ * Limits index mutations (upsert/remove/touch) to `max_events` per tick;
+ * excess mutations are refused with -ZD_EAGAIN and counted in
+ * index_events_rejected. 0 disables the event limit. */
+void zd_search_index_set_guard(struct zd_search *search,
+                               uint32_t max_documents_per_step,
+                               uint32_t max_events_per_tick);
+/* Reset the per-tick event budget (the shell calls this on each scheduler
+ * tick; the indexer never polls on its own). */
+void zd_search_index_advance_tick(struct zd_search *search);
 
 /* Query: fan out providers for the intent, rank and merge. results_out
  * receives up to capacity entries ordered by descending score. meta

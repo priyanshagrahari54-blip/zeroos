@@ -780,6 +780,95 @@ int session_main(void) {
         say("ZEROOS: session display and input UX policy passed.");
     }
 
+    /* 6c. Desktop reliability policy (Section R), exercised from Ring 3 over
+     * the freestanding core: shell/WM/compositor restart is budgeted with
+     * backoff, unsaved state is discarded unless the app opted in, a storm of
+     * notifications backs off instead of flooding the center, runaway
+     * indexing is bounded per tick and per slice, and the thumbnail cache is
+     * byte-bounded with LRU eviction. */
+    {
+        static struct zd_restart restart;
+        static struct zd_budgets budgets;
+        static struct zd_notify storm;
+        static struct zd_search indexer;
+        struct zd_notify_post post;
+        zd_notification_id nid = 0;
+        uint64_t delay = 0;
+        uint32_t gen = 0, i;
+        uint64_t bytes = 0;
+
+        zd_restart_init(&restart);
+        if (zd_restart_request(&restart, ZD_RESTART_SHELL, 1000, &delay) != 1 ||
+            delay != ZD_RESTART_BASE_BACKOFF_NS)
+            return fail("reliability shell restart", 0);
+        if (zd_restart_complete(&restart, ZD_RESTART_SHELL, 1000 + delay) != 0)
+            return fail("reliability shell restart complete", 0);
+        if (zd_restart_request(&restart, ZD_RESTART_WM, 0, &delay) != 1 ||
+            zd_restart_note_reattach(&restart) != 0 ||
+            zd_restart_request(&restart, ZD_RESTART_COMPOSITOR, 0, &delay) != 1)
+            return fail("reliability wm and compositor restart", 0);
+        if (zd_restart_unsaved_state(&restart, 1, 0) != 0 ||
+            zd_restart_unsaved_state(&restart, 1, 1) != 1)
+            return fail("reliability unsaved state policy", 0);
+        if (zd_restart_degraded(&restart) != 0)
+            return fail("reliability degraded default", 0);
+
+        zd_notify_init(&storm);
+        zd_notify_set_policy(&storm, 2, storm.rate_window_ns, 3);
+        post.app_id = "flood";
+        post.category = 0;
+        post.dedupe_key = 0;
+        post.title = "t";
+        post.body = "b";
+        post.priority = ZD_NOTIFY_NORMAL;
+        post.ttl_ns = 0;
+        if (zd_notify_post(&storm, &post, 100, &nid) != 0 ||
+            zd_notify_post(&storm, &post, 100, &nid) != 0)
+            return fail("reliability notify prefill", 0);
+        for (i = 0; i < 3U; ++i)
+            if (zd_notify_post(&storm, &post, 100, &nid) != -ZD_EAGAIN)
+                return fail("reliability notify storm refusal", 0);
+        if (storm.stats.backoff_events == 0 ||
+            zd_notify_storm_backoff_active(&storm, 100) != 1U)
+            return fail("reliability notify storm backoff", 0);
+
+        zd_search_init(&indexer);
+        zd_search_index_set_guard(&indexer, 4, 2);
+        if (zd_search_index_upsert(&indexer, ZD_INDEX_FILE, "file:a", "a") != 0 ||
+            zd_search_index_upsert(&indexer, ZD_INDEX_FILE, "file:b", "b") != 0 ||
+            zd_search_index_upsert(&indexer, ZD_INDEX_FILE, "file:c", "c") !=
+                -ZD_EAGAIN)
+            return fail("reliability index event guard", 0);
+        zd_search_index_advance_tick(&indexer);
+        if (zd_search_index_step(&indexer, 1024) < 0 ||
+            indexer.index_stats.full_scans != 0U)
+            return fail("reliability index slice guard", 0);
+
+        zd_budgets_init(&budgets);
+        if (zd_budget_set_limits(&budgets, ZD_BUDGET_THUMBNAIL, 250, 3) != 0)
+            return fail("reliability thumbnail budget", 0);
+        for (i = 1; i <= 3; ++i) {
+            if (zd_budget_reserve_generation(&budgets, ZD_BUDGET_THUMBNAIL,
+                                             i, 100, &gen) != 0 ||
+                zd_budget_commit(&budgets, ZD_BUDGET_THUMBNAIL, i, 100,
+                                 gen) != 0)
+                return fail("reliability thumbnail generate", 0);
+            /* Touch the first entry so the LRU victim is the second. */
+            if (i == 2U &&
+                zd_budget_lookup(&budgets, ZD_BUDGET_THUMBNAIL, 1,
+                                 &bytes) != 1)
+                return fail("reliability thumbnail touch", 0);
+            zd_budgets_advance_tick(&budgets);
+        }
+        if (zd_budget_used(&budgets, ZD_BUDGET_THUMBNAIL) > 250ULL ||
+            zd_budget_lookup(&budgets, ZD_BUDGET_THUMBNAIL, 1, &bytes) != 1)
+            return fail("reliability thumbnail lru", 0);
+        if (zd_budget_reserve_generation(&budgets, ZD_BUDGET_ICON, 9, 4000000,
+                                         &gen) != -28)
+            return fail("reliability icon oversize refusal", 0);
+        say("ZEROOS: session desktop reliability policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

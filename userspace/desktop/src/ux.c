@@ -70,9 +70,8 @@ void zd_ux_init(struct zd_ux_policy *policy) {
 
     policy->reduced_motion = 0;
     policy->high_contrast = 0;
-}
 
-/* ---- cursor ---- */
+}
 
 enum zd_ux_cursor_mode zd_ux_cursor_resolve(struct zd_ux_policy *policy,
                                             uint32_t hardware_supported) {
