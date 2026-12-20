@@ -597,9 +597,20 @@ static void process_thread_probe_monitor_step(void) {
              * next charge fail with -EBUSY and leaves the aggregate unchanged;
              * clearing the ceiling restores charging. */
             {
+                /* Raise usage by one first so `usage-1` is a real ceiling
+                 * (zero means "no ceiling" in this table, so a usage of 1
+                 * would make the below-usage probe a no-op). */
                 uint64_t usage=process_user_usage(0,PROC_ACCT_CHILDREN);
                 if (usage==0 ||
-                    process_user_set_limit(0,PROC_ACCT_CHILDREN,usage-1)!=
+                    process_account_charge(process_probe_parent,
+                                           PROC_ACCT_CHILDREN,1)!=0)
+                    process_thread_probe_fail("per-user usage probe setup failed");
+                ++usage;
+                if (process_account_get(process_probe_parent,
+                                        PROC_ACCT_CHILDREN)!=2 ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage)
+                    process_thread_probe_fail("per-user usage did not track the charge");
+                if (process_user_set_limit(0,PROC_ACCT_CHILDREN,usage-1)!=
                         -ZEROOS_EBUSY)
                     process_thread_probe_fail("per-user ceiling below usage was accepted");
                 if (process_user_set_limit(0,PROC_ACCT_CHILDREN,usage)!=0 ||
@@ -610,12 +621,18 @@ static void process_thread_probe_monitor_step(void) {
                         -ZEROOS_EBUSY ||
                     process_user_usage(0,PROC_ACCT_CHILDREN)!=usage ||
                     process_account_get(process_probe_parent,
-                                        PROC_ACCT_CHILDREN)!=1)
+                                        PROC_ACCT_CHILDREN)!=2)
                     process_thread_probe_fail("per-user ceiling was not enforced");
                 if (process_user_set_limit(0,PROC_ACCT_CHILDREN,0)!=0 ||
                     process_user_limit(0,PROC_ACCT_CHILDREN)!=0 ||
                     process_user_usage(0,PROC_ACCT_CHILDREN)!=usage)
                     process_thread_probe_fail("per-user resource ceiling reset failed");
+                if (process_account_release(process_probe_parent,
+                                            PROC_ACCT_CHILDREN,1)!=0 ||
+                    process_account_get(process_probe_parent,
+                                        PROC_ACCT_CHILDREN)!=1 ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage-1)
+                    process_thread_probe_fail("per-user usage release failed");
             }
 
             /* Runaway containment: a CPU ceiling of 1 tick raises the
