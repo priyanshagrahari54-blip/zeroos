@@ -107,6 +107,8 @@ static uint64_t kvsnprintf(char *buffer, uint64_t size, const char *format,
     while (*format) {
         char c=*format++;
         int width=0;
+        uint64_t width_limit = size < 0x7fffffffULL ?
+                              size : 0x7fffffffULL;
         char pad=' ';
         int longness=0;
         if (c!='%') {
@@ -117,8 +119,20 @@ static uint64_t kvsnprintf(char *buffer, uint64_t size, const char *format,
             pad='0';
             ++format;
         }
-        while (*format>='0' && *format<='9')
-            width=width*10+(*format++-'0');
+        {
+            uint64_t parsed_width=0;
+            while (*format>='0' && *format<='9') {
+                uint64_t digit=(uint64_t)(*format-'0');
+                if (parsed_width > width_limit/10ULL ||
+                    (parsed_width == width_limit/10ULL &&
+                     digit > width_limit%10ULL))
+                    parsed_width=width_limit;
+                else
+                    parsed_width=parsed_width*10ULL+digit;
+                ++format;
+            }
+            width=(int)parsed_width;
+        }
         while (*format=='l') {
             ++longness;
             ++format;
@@ -139,8 +153,11 @@ static uint64_t kvsnprintf(char *buffer, uint64_t size, const char *format,
         case 'd': {
             int64_t value=longness ? __builtin_va_arg(args,int64_t)
                                    : (int64_t)__builtin_va_arg(args,int);
-            kfmt_number(&out,value<0 ? (uint64_t)(-value) : (uint64_t)value,
-                        10,value<0,width,pad);
+            /* -(INT64_MIN) is not representable in int64_t. Convert
+             * through -(value + 1), then add the final unit unsigned. */
+            uint64_t magnitude = value < 0 ?
+                (uint64_t)(-(value + 1)) + 1ULL : (uint64_t)value;
+            kfmt_number(&out,magnitude,10,value<0,width,pad);
             break;
         }
         case 'u':

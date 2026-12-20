@@ -40,6 +40,7 @@ void zd_compositor_init(struct zd_compositor *compositor, struct zd_wm *wm,
                                     compositor->policy.low_power,
                                     compositor->policy.max_fps_low_power);
     compositor->cache_budget_bytes = 4ULL * 1024ULL * 1024ULL;
+    compositor->deep_idle_ns = 2000000000ULL; /* 2 s -> instant-on */
 }
 
 void zd_compositor_set_policy(struct zd_compositor *compositor,
@@ -76,6 +77,24 @@ int zd_compositor_set_contrast(struct zd_compositor *compositor,
 
 uint64_t zd_compositor_frame_interval_ns(const struct zd_compositor *c) {
     return c ? c->frame_interval_ns : 0;
+}
+
+void zd_compositor_set_deep_idle(struct zd_compositor *compositor,
+                                 uint64_t idle_ns) {
+    if (compositor)
+        compositor->deep_idle_ns = idle_ns;
+}
+
+uint64_t zd_compositor_next_wake_ns(const struct zd_compositor *compositor,
+                                    uint64_t now_ns) {
+    if (!compositor)
+        return now_ns;
+    if (compositor->damage_count == 0)
+        return UINT64_MAX; /* nothing to draw: sleep until an event */
+    if (compositor->last_present_ns == 0 ||
+        now_ns - compositor->last_present_ns >= compositor->deep_idle_ns)
+        return now_ns; /* deep idle: instant-on */
+    return compositor->next_present_ns;
 }
 
 int zd_compositor_set_pixel_source(struct zd_compositor *compositor,
@@ -387,8 +406,12 @@ int zd_compositor_begin_frame(struct zd_compositor *compositor,
         return -ZD_EAGAIN;
     }
     if (now_ns < compositor->next_present_ns) {
-        ++compositor->stats.frames_skipped_paced;
-        return -ZD_EAGAIN;
+        /* deep idle: first interaction after quiet presents instantly */
+        if (compositor->last_present_ns != 0 &&
+            now_ns - compositor->last_present_ns < compositor->deep_idle_ns) {
+            ++compositor->stats.frames_skipped_paced;
+            return -ZD_EAGAIN;
+        }
     }
     return 0;
 }
@@ -638,6 +661,7 @@ int zd_compositor_present(struct zd_compositor *compositor,
     compositor->damage_count = 0;
     compositor->damage_pixels_pending = 0;
     compositor->next_present_ns = now_ns + compositor->frame_interval_ns;
+    compositor->last_present_ns = now_ns;
 
     for (listener = 0; listener < compositor->listener_count; ++listener)
         compositor->listeners[listener].on_present(

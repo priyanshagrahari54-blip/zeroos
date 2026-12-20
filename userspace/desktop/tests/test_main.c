@@ -82,6 +82,8 @@ void zd_test_capsule_suite(void);
 void zd_test_control_center_suite(void);
 void zd_test_nlp_suite(void);
 void zd_test_trust_suite(void);
+void zd_test_theme_suite(void);
+void zd_test_draw_suite(void);
 
 int main(void) {
     printf("ZEROOS desktop platform core tests\n");
@@ -143,6 +145,8 @@ int main(void) {
     zd_test_control_center_suite();
     zd_test_nlp_suite();
     zd_test_trust_suite();
+    zd_test_theme_suite();
+    zd_test_draw_suite();
     zd_test_budgets_suite();
     zd_test_reliability_suite();
     zd_test_pkg_policy_suite();
