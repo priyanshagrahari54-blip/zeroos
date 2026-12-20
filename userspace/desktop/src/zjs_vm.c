@@ -187,6 +187,11 @@ static int obj_new(struct zjs *j, uint8_t kind, uint32_t *idx_out) {
             o->used = 1;
             o->kind = kind;
             o->proto = UINT32_MAX;
+            o->jit_off = -1;
+            o->call_count = 0;
+            o->code_end = 0;
+            if (i >= j->obj_count)
+                j->obj_count = i + 1; /* high-water mark for iteration */
             *idx_out = i;
             return 0;
         }
@@ -929,11 +934,15 @@ static void compile_function(struct zjs_c *c, uint32_t name,
     emit(c, ZJS_OP_PUSH_UNDEF);
     emit(c, ZJS_OP_RET);
     patch_u32(c, body_jmp, j->code_len);
+    {
+        uint32_t body_end = j->code_len;
 
-    emit(c, ZJS_OP_PUSH_FUNC);
-    emit_u32(c, code_off);
-    emit_u32(c, argc);
-    emit_u32(c, c->nlocals);
+        emit(c, ZJS_OP_PUSH_FUNC);
+        emit_u32(c, code_off);
+        emit_u32(c, argc);
+        emit_u32(c, c->nlocals);
+        emit_u32(c, body_end);
+    }
     if (name) {
         /* class method: proto on stack under the function */
         emit(c, ZJS_OP_SET_PROP);
@@ -1139,14 +1148,17 @@ static int parse_stmt(struct zjs_c *c) {
                 /* synthesize an empty constructor */
                 uint32_t skip_j = emit_jump(c, ZJS_OP_JMP);
                 uint32_t stub = c->j->code_len;
+                uint32_t stub_end;
                 emit(c, ZJS_OP_PUSH_UNDEF);
                 emit(c, ZJS_OP_RET);
+                stub_end = c->j->code_len;
                 patch_u32(c, skip_j, c->j->code_len);
                 emit(c, ZJS_OP_DUP);
                 emit(c, ZJS_OP_PUSH_FUNC);
                 emit_u32(c, stub);
                 emit_u32(c, 0);
                 emit_u32(c, 1);
+                emit_u32(c, stub_end);
                 emit(c, ZJS_OP_SET_PROP);
                 emit_u32(c, ctor_name);
                 emit(c, ZJS_OP_POP);
@@ -1197,7 +1209,8 @@ static int parse_stmt(struct zjs_c *c) {
 
 /* ============================= VM ============================= */
 
-static int vm_run(struct zjs *j, struct zjs_val *result) {
+static int vm_run(struct zjs *j, struct zjs_val *result,
+                  uint32_t stop_depth) {
     uint32_t ip = j->frames[j->frame_count - 1].ip;
 
 #define PUSH(v)                                                                \
@@ -1276,139 +1289,19 @@ static int vm_run(struct zjs *j, struct zjs_val *result) {
             PUSH(j->stack[b]);
             break;
         }
-        case ZJS_OP_ADD: {
-            struct zjs_val b = POPP(), a = POPP();
-            if (a.type == ZJS_T_STRING || b.type == ZJS_T_STRING) {
-                char buf[64];
-                char out[160];
-                uint32_t n = 0, i;
-                const char *sa = "";
-                const char *sb = "";
-                uint32_t la = 0, lb = 0;
-                if (a.type == ZJS_T_STRING && a.u.str < j->str_count) {
-                    sa = j->str_arena + j->str_off[a.u.str];
-                    la = j->str_len[a.u.str];
-                } else if (a.type == ZJS_T_NUMBER) {
-                    la = j_num_str(a.u.number, buf, sizeof(buf));
-                    sa = buf;
-                } else if (a.type == ZJS_T_BOOL) {
-                    sa = a.u.boolean ? "true" : "false";
-                    la = a.u.boolean ? 4u : 5u;
-                }
-                for (i = 0; i < la && n + 1 < sizeof(out); ++i)
-                    out[n++] = sa[i];
-                if (b.type == ZJS_T_STRING && b.u.str < j->str_count) {
-                    sb = j->str_arena + j->str_off[b.u.str];
-                    lb = j->str_len[b.u.str];
-                } else if (b.type == ZJS_T_BOOL) {
-                    sb = b.u.boolean ? "true" : "false";
-                    lb = b.u.boolean ? 4u : 5u;
-                } else if (b.type == ZJS_T_NUMBER) {
-                    char buf2[64];
-                    lb = j_num_str(b.u.number, buf2, sizeof(buf2));
-                    for (i = 0; i < lb && n + 1 < sizeof(out); ++i)
-                        out[n++] = buf2[i];
-                    out[n] = 0;
-                    {
-                        int idx = zjs_intern(j, out, n);
-                        if (idx < 0)
-                            goto oops;
-                        PUSH(mk_str((uint32_t)idx));
-                        break;
-                    }
-                }
-                for (i = 0; i < lb && n + 1 < sizeof(out); ++i)
-                    out[n++] = sb[i];
-                out[n] = 0;
-                {
-                    int idx = zjs_intern(j, out, n);
-                    if (idx < 0)
-                        goto oops;
-                    PUSH(mk_str((uint32_t)idx));
-                }
-            } else {
-                PUSH(mk_num(zjs_number(j, a) + zjs_number(j, b)));
-            }
-            break;
-        }
+        case ZJS_OP_ADD:
         case ZJS_OP_SUB:
         case ZJS_OP_MUL:
         case ZJS_OP_DIV:
-        case ZJS_OP_MOD: {
-            struct zjs_val b = POPP(), a = POPP();
-            double x = zjs_number(j, a), y = zjs_number(j, b), r = 0;
-            if (op == ZJS_OP_SUB)
-                r = x - y;
-            else if (op == ZJS_OP_MUL)
-                r = x * y;
-            else if (op == ZJS_OP_DIV)
-                r = y != 0 ? x / y : 0.0 / 0.0;
-            else
-                r = y != 0 ? x - (double)(int64_t)(x / y) * y : 0.0 / 0.0;
-            PUSH(mk_num(r));
-            break;
-        }
+        case ZJS_OP_MOD:
         case ZJS_OP_EQ:
-        case ZJS_OP_NE: {
-            struct zjs_val b = POPP(), a = POPP();
-            int eq;
-            if (a.type == ZJS_T_STRING && b.type == ZJS_T_STRING)
-                eq = str_eq(j, a.u.str, b.u.str);
-            else if (a.type != b.type)
-                eq = 0;
-            else
-                switch (a.type) {
-                case ZJS_T_NUMBER:
-                    eq = a.u.number == b.u.number;
-                    break;
-                case ZJS_T_BOOL:
-                    eq = a.u.boolean == b.u.boolean;
-                    break;
-                case ZJS_T_UNDEFINED:
-                case ZJS_T_NULL:
-                    eq = 1;
-                    break;
-                default:
-                    eq = a.u.obj == b.u.obj;
-                    break;
-                }
-            if (op == ZJS_OP_NE)
-                eq = !eq;
-            PUSH(mk_bool(eq));
-            break;
-        }
+        case ZJS_OP_NE:
         case ZJS_OP_LT:
         case ZJS_OP_LE:
         case ZJS_OP_GT:
         case ZJS_OP_GE: {
             struct zjs_val b = POPP(), a = POPP();
-            double x, y;
-            int r = 0;
-            if (a.type == ZJS_T_STRING && b.type == ZJS_T_STRING &&
-                a.u.str < j->str_count && b.u.str < j->str_count) {
-                uint32_t i = 0, la = j->str_len[a.u.str],
-                         lb = j->str_len[b.u.str];
-                const char *sa = j->str_arena + j->str_off[a.u.str];
-                const char *sb = j->str_arena + j->str_off[b.u.str];
-                int cmp = 0;
-                while (i < la && i < lb && !cmp)
-                    cmp = (unsigned char)sa[i] - (unsigned char)sb[i], ++i;
-                if (!cmp)
-                    cmp = la < lb ? -1 : (la > lb ? 1 : 0);
-                r = op == ZJS_OP_LT ? cmp < 0
-                    : op == ZJS_OP_LE ? cmp <= 0
-                    : op == ZJS_OP_GT ? cmp > 0
-                                      : cmp >= 0;
-                PUSH(mk_bool(r));
-                break;
-            }
-            x = zjs_number(j, a);
-            y = zjs_number(j, b);
-            r = op == ZJS_OP_LT ? x < y
-                : op == ZJS_OP_LE ? x <= y
-                : op == ZJS_OP_GT ? x > y
-                                  : x >= y;
-            PUSH(mk_bool(r));
+            PUSH(zjs_vm_binop(j, op, a, b));
             break;
         }
         case ZJS_OP_NOT: {
@@ -1465,82 +1358,16 @@ static int vm_run(struct zjs *j, struct zjs_val *result) {
         case ZJS_OP_CALL:
         case ZJS_OP_CALL_NEW: {
             uint32_t argc;
+            struct zjs_val res;
             if (ip + 4 > j->code_len)
                 goto oops;
             argc = j->code[ip] | ((uint32_t)j->code[ip + 1] << 8) |
                    ((uint32_t)j->code[ip + 2] << 16) |
                    ((uint32_t)j->code[ip + 3] << 24);
             ip += 4;
-            if (op == ZJS_OP_CALL_NEW) {
-                /* [callee, args...] -> [this, callee, args...] */
-                uint32_t callee_idx = j->sp - argc - 1;
-                struct zjs_val callee, tmp[64];
-                struct zjs_obj *ctor;
-                uint32_t inst, k;
-                if (argc > 64 || j->sp < argc + 1)
-                    goto oops;
-                callee = j->stack[callee_idx];
-                if (callee.type != ZJS_T_FUNCTION)
-                    goto oops;
-                ctor = obj_get(j, callee.u.obj);
-                if (!ctor || obj_new(j, ZJS_T_OBJECT, &inst) < 0)
-                    goto oops;
-                {
-                    struct zjs_val *proto =
-                        obj_slot(j, ctor, zjs_intern(j, "prototype", 9), 0);
-                    if (proto && proto->type == ZJS_T_OBJECT)
-                        j->objects[inst].proto = proto->u.obj;
-                }
-                for (k = 0; k < argc; ++k)
-                    tmp[k] = j->stack[callee_idx + 1 + k];
-                j->stack[callee_idx] = mk_obj(ZJS_T_OBJECT, inst);
-                j->stack[callee_idx + 1] = callee;
-                for (k = 0; k < argc; ++k)
-                    j->stack[callee_idx + 2 + k] = tmp[k];
-                j->sp = callee_idx + 2 + argc;
-                /* fall through to the normal call path below */
-            }
-            /* CALL: [this, callee, args...] */
-            {
-                uint32_t argc2 = argc;
-                uint32_t callee_idx = j->sp - argc2 - 2;
-                struct zjs_val callee;
-                struct zjs_obj *f;
-                if (j->sp < argc2 + 2)
-                    goto oops;
-                callee = j->stack[callee_idx + 1];
-                if (callee.type == ZJS_T_NATIVE) {
-                    struct zjs_val res = mk_undef();
-                    if (callee.u.obj < ZJS_NATIVES &&
-                        j->natives[callee.u.obj].used) {
-                        res = j->natives[callee.u.obj].fn(
-                            j, &j->stack[callee_idx + 2], argc2);
-                    }
-                    j->sp = callee_idx;
-                    PUSH(res);
-                    break;
-                }
-                if (callee.type != ZJS_T_FUNCTION)
-                    goto oops;
-                f = obj_get(j, callee.u.obj);
-                if (!f)
-                    goto oops;
-                if (j->frame_count >= ZJS_FRAMES)
-                    goto oops;
-                j->frames[j->frame_count].ip = ip;
-                j->frames[j->frame_count].base = callee_idx;
-                j->frames[j->frame_count].is_new = (op == ZJS_OP_CALL_NEW);
-                j->frame_count++;
-                {
-                    uint32_t slots =
-                        f->locals > f->arity ? f->locals : f->arity;
-                    uint32_t k;
-                    for (k = argc2; k < slots; ++k)
-                        PUSH(mk_undef());
-                }
-                ip = f->code_off;
-                j->stats.calls++;
-            }
+            if (zjs_vm_call(j, argc, op == ZJS_OP_CALL_NEW, &res) < 0)
+                goto oops;
+            (void)res;
             break;
         }
         case ZJS_OP_RET: {
@@ -1552,15 +1379,16 @@ static int vm_run(struct zjs *j, struct zjs_val *result) {
             j->frame_count--;
             b = j->frames[j->frame_count].base;
             was_new = j->frames[j->frame_count].is_new;
-            if (j->frame_count == 0) {
-                *result = v;
-                j->sp = 0;
-                return 0;
-            }
             /* `new` yields the instance unless ctor returned an object */
             if (was_new && v.type != ZJS_T_OBJECT &&
                 v.type != ZJS_T_FUNCTION && b < j->sp)
                 v = j->stack[b];
+            if (j->frame_count == stop_depth) {
+                *result = v;
+                j->sp = b;
+                PUSH(v);
+                return 0;
+            }
             ip = j->frames[j->frame_count].ip;
             j->sp = b;
             PUSH(v);
@@ -1748,9 +1576,9 @@ static int vm_run(struct zjs *j, struct zjs_val *result) {
             break;
         }
         case ZJS_OP_PUSH_FUNC: {
-            uint32_t code_off, arity, locals, idx;
+            uint32_t code_off, arity, locals, code_end, idx;
             struct zjs_obj *f;
-            if (ip + 12 > j->code_len)
+            if (ip + 16 > j->code_len)
                 goto oops;
             code_off = j->code[ip] | ((uint32_t)j->code[ip + 1] << 8) |
                        ((uint32_t)j->code[ip + 2] << 16) |
@@ -1761,11 +1589,16 @@ static int vm_run(struct zjs *j, struct zjs_val *result) {
             locals = j->code[ip + 8] | ((uint32_t)j->code[ip + 9] << 8) |
                      ((uint32_t)j->code[ip + 10] << 16) |
                      ((uint32_t)j->code[ip + 11] << 24);
-            ip += 12;
+            code_end = j->code[ip + 12] |
+                       ((uint32_t)j->code[ip + 13] << 8) |
+                       ((uint32_t)j->code[ip + 14] << 16) |
+                       ((uint32_t)j->code[ip + 15] << 24);
+            ip += 16;
             if (obj_new(j, ZJS_T_FUNCTION, &idx) < 0)
                 goto oops;
             f = &j->objects[idx];
             f->code_off = code_off;
+            f->code_end = code_end;
             f->arity = arity;
             f->locals = locals;
             PUSH(mk_obj(ZJS_T_FUNCTION, idx));
@@ -1786,7 +1619,469 @@ oops:
     return -ZD_EBUSY;
 }
 
+
+/* =================== shared ops (VM + JIT slow paths) =================== */
+
+struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
+                            struct zjs_val a, struct zjs_val b) {
+    if (op == ZJS_OP_ADD &&
+        (a.type == ZJS_T_STRING || b.type == ZJS_T_STRING)) {
+        char buf[64], out[160];
+        uint32_t n = 0, i;
+        const char *sa = "";
+        const char *sb = "";
+        uint32_t la = 0, lb = 0;
+        if (a.type == ZJS_T_STRING && a.u.str < j->str_count) {
+            sa = j->str_arena + j->str_off[a.u.str];
+            la = j->str_len[a.u.str];
+        } else if (a.type == ZJS_T_NUMBER) {
+            la = j_num_str(a.u.number, buf, sizeof(buf));
+            sa = buf;
+        } else if (a.type == ZJS_T_BOOL) {
+            sa = a.u.boolean ? "true" : "false";
+            la = a.u.boolean ? 4u : 5u;
+        }
+        if (b.type == ZJS_T_STRING && b.u.str < j->str_count) {
+            sb = j->str_arena + j->str_off[b.u.str];
+            lb = j->str_len[b.u.str];
+        } else if (b.type == ZJS_T_NUMBER) {
+            lb = j_num_str(b.u.number, buf, sizeof(buf));
+            sb = buf;
+        } else if (b.type == ZJS_T_BOOL) {
+            sb = b.u.boolean ? "true" : "false";
+            lb = b.u.boolean ? 4u : 5u;
+        }
+        for (i = 0; i < la && n + 1 < sizeof(out); ++i)
+            out[n++] = sa[i];
+        for (i = 0; i < lb && n + 1 < sizeof(out); ++i)
+            out[n++] = sb[i];
+        out[n] = 0;
+        {
+            int idx = zjs_intern(j, out, n);
+            return mk_str(idx < 0 ? 0 : (uint32_t)idx);
+        }
+    }
+    if (op == ZJS_OP_EQ || op == ZJS_OP_NE) {
+        int eq;
+        if (a.type == ZJS_T_STRING && b.type == ZJS_T_STRING)
+            eq = str_eq(j, a.u.str, b.u.str);
+        else if (a.type != b.type)
+            eq = 0;
+        else
+            switch (a.type) {
+            case ZJS_T_NUMBER:
+                eq = a.u.number == b.u.number;
+                break;
+            case ZJS_T_BOOL:
+                eq = a.u.boolean == b.u.boolean;
+                break;
+            case ZJS_T_UNDEFINED:
+            case ZJS_T_NULL:
+                eq = 1;
+                break;
+            default:
+                eq = a.u.obj == b.u.obj;
+                break;
+            }
+        return mk_bool(op == ZJS_OP_NE ? !eq : eq);
+    }
+    if (op == ZJS_OP_LT || op == ZJS_OP_LE || op == ZJS_OP_GT ||
+        op == ZJS_OP_GE) {
+        if (a.type == ZJS_T_STRING && b.type == ZJS_T_STRING &&
+            a.u.str < j->str_count && b.u.str < j->str_count) {
+            uint32_t i = 0, la = j->str_len[a.u.str],
+                     lb = j->str_len[b.u.str];
+            const char *sa = j->str_arena + j->str_off[a.u.str];
+            const char *sb = j->str_arena + j->str_off[b.u.str];
+            int cmp = 0;
+            while (i < la && i < lb && !cmp)
+                cmp = (unsigned char)sa[i] - (unsigned char)sb[i], ++i;
+            if (!cmp)
+                cmp = la < lb ? -1 : (la > lb ? 1 : 0);
+            return mk_bool(op == ZJS_OP_LT ? cmp < 0
+                           : op == ZJS_OP_LE ? cmp <= 0
+                           : op == ZJS_OP_GT ? cmp > 0
+                                             : cmp >= 0);
+        }
+        {
+            double x = zjs_number(j, a), y = zjs_number(j, b);
+            return mk_bool(op == ZJS_OP_LT ? x < y
+                           : op == ZJS_OP_LE ? x <= y
+                           : op == ZJS_OP_GT ? x > y
+                                             : x >= y);
+        }
+    }
+    {
+        double x = zjs_number(j, a), y = zjs_number(j, b), r = 0;
+        switch (op) {
+        case ZJS_OP_ADD:
+            r = x + y;
+            break;
+        case ZJS_OP_SUB:
+            r = x - y;
+            break;
+        case ZJS_OP_MUL:
+            r = x * y;
+            break;
+        case ZJS_OP_DIV:
+            r = y != 0 ? x / y : 0.0 / 0.0;
+            break;
+        default:
+            r = y != 0 ? x - (double)(int64_t)(x / y) * y : 0.0 / 0.0;
+            break;
+        }
+        return mk_num(r);
+    }
+}
+
+int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
+                struct zjs_val *result) {
+    uint32_t callee_idx, depth, slots, k;
+    struct zjs_val callee, res = mk_undef();
+    struct zjs_obj *f;
+
+    if (!j || j->sp < argc + (is_new ? 1 : 2))
+        return -ZD_EINVAL;
+    callee_idx = j->sp - argc - (is_new ? 1 : 2);
+    if (is_new) {
+        /* [callee, args...] -> [this=inst, callee, args...] */
+        struct zjs_val tmp[64];
+        struct zjs_obj *ctor;
+        uint32_t inst;
+        if (argc > 64)
+            return -ZD_EINVAL;
+        callee = j->stack[callee_idx];
+        if (callee.type != ZJS_T_FUNCTION)
+            return -ZD_EINVAL;
+        ctor = obj_get(j, callee.u.obj);
+        if (!ctor || obj_new(j, ZJS_T_OBJECT, &inst) < 0)
+            return -ZD_EBUSY;
+        {
+            struct zjs_val *proto =
+                obj_slot(j, ctor, (uint32_t)zjs_intern(j, "prototype", 9), 0);
+            if (proto && proto->type == ZJS_T_OBJECT)
+                j->objects[inst].proto = proto->u.obj;
+        }
+        for (k = 0; k < argc; ++k)
+            tmp[k] = j->stack[callee_idx + 1 + k];
+        j->stack[callee_idx] = mk_obj(ZJS_T_OBJECT, inst);
+        j->stack[callee_idx + 1] = callee;
+        for (k = 0; k < argc; ++k)
+            j->stack[callee_idx + 2 + k] = tmp[k];
+        j->sp = callee_idx + 2 + argc;
+    }
+    callee = j->stack[callee_idx + 1];
+    if (callee.type == ZJS_T_NATIVE) {
+        if (callee.u.obj < ZJS_NATIVES && j->natives[callee.u.obj].used)
+            res = j->natives[callee.u.obj].fn(j, &j->stack[callee_idx + 2],
+                                              argc);
+        j->sp = callee_idx;
+        if (j->sp < ZJS_STACK)
+            j->stack[j->sp++] = res;
+        *result = res;
+        return 0;
+    }
+    if (callee.type != ZJS_T_FUNCTION)
+        return -ZD_EINVAL;
+    f = obj_get(j, callee.u.obj);
+    if (!f)
+        return -ZD_EINVAL;
+    f->call_count++;
+    j->stats.calls++;
+    /* tier promotion: compile once hot */
+    if (f->jit_off < 0 && j->jit_code && !j->jit_force_interp &&
+        f->call_count >= ZJS_JIT_THRESHOLD) {
+        int32_t no;
+        if (zjs_jit_compile(j, f->code_off, f->code_end, &no) == 0)
+            f->jit_off = no;
+    }
+    depth = j->frame_count;
+    if (depth >= ZJS_FRAMES)
+        return -ZD_EBUSY;
+    j->frames[depth].ip = f->code_off;
+    j->frames[depth].base = callee_idx;
+    j->frames[depth].is_new = (uint8_t)(is_new != 0);
+    j->frame_count = depth + 1;
+    slots = f->locals > f->arity ? f->locals : f->arity;
+    for (k = argc; k < slots; ++k) {
+        if (j->sp >= ZJS_STACK) {
+            j->frame_count = depth;
+            return -ZD_EBUSY;
+        }
+        j->stack[j->sp++] = mk_undef();
+    }
+    if (f->jit_off >= 0 && !j->jit_force_interp && j->jit_code) {
+        zjs_jit_fn fn = (zjs_jit_fn)(void *)(j->jit_code + (uint32_t)f->jit_off);
+        j->stats.jit_entries++;
+        fn(j, &res);
+    } else {
+        int rv = vm_run(j, &res, depth);
+        if (rv < 0) {
+            j->frame_count = depth;
+            j->sp = callee_idx;
+            return rv;
+        }
+    }
+    if (is_new && res.type != ZJS_T_OBJECT && res.type != ZJS_T_FUNCTION &&
+        callee_idx < j->sp + 1)
+        res = j->stack[callee_idx]; /* ctor return ignored: use instance */
+    j->frame_count = depth;
+    j->sp = callee_idx;
+    if (j->sp < ZJS_STACK)
+        j->stack[j->sp++] = res;
+    *result = res;
+    return 0;
+}
+
+/* ---- JIT slow-path helpers (exact VM opcode semantics) ---- */
+
+static void jh_sync(struct zjs *j, struct zjs_val *top) {
+    j->sp = (uint32_t)(top - j->stack);
+}
+
+void zjs_jh_binop(struct zjs *j, struct zjs_val *top, uint8_t op) {
+    struct zjs_val a, b, r;
+    jh_sync(j, top);
+    if (j->sp < 2)
+        return;
+    b = j->stack[--j->sp];
+    a = j->stack[--j->sp];
+    r = zjs_vm_binop(j, op, a, b);
+    j->stack[j->sp++] = r;
+    j->stats.jit_slowcalls++;
+}
+
+void zjs_jh_neg(struct zjs *j, struct zjs_val *top) {
+    struct zjs_val a;
+    jh_sync(j, top);
+    if (!j->sp)
+        return;
+    a = j->stack[j->sp - 1];
+    j->stack[j->sp - 1] = mk_num(-zjs_number(j, a));
+    j->stats.jit_slowcalls++;
+}
+
+void zjs_jh_not(struct zjs *j, struct zjs_val *top) {
+    struct zjs_val a;
+    int t;
+    jh_sync(j, top);
+    if (!j->sp)
+        return;
+    a = j->stack[j->sp - 1];
+    t = a.type == ZJS_T_STRING
+            ? (a.u.str < j->str_count ? j->str_len[a.u.str] != 0 : 0)
+            : zjs_truthy(a);
+    j->stack[j->sp - 1] = mk_bool(!t);
+    j->stats.jit_slowcalls++;
+}
+
+int zjs_jh_truthy(struct zjs *j, struct zjs_val *slot) {
+    int t = slot->type == ZJS_T_STRING
+                ? (slot->u.str < j->str_count ? j->str_len[slot->u.str] != 0
+                                              : 0)
+                : zjs_truthy(*slot);
+    j->stats.jit_slowcalls++;
+    return t;
+}
+
+void zjs_jh_get_global(struct zjs *j, struct zjs_val *top, uint32_t name) {
+    struct zjs_global *g;
+    jh_sync(j, top);
+    g = glob_find(j, name, 0);
+    j->stack[j->sp++] = g ? g->value : mk_undef();
+}
+
+void zjs_jh_set_global(struct zjs *j, struct zjs_val *top, uint32_t name) {
+    struct zjs_global *g;
+    jh_sync(j, top);
+    if (!j->sp)
+        return;
+    g = glob_find(j, name, 1);
+    if (g)
+        g->value = j->stack[j->sp - 1];
+}
+
+void zjs_jh_get_prop(struct zjs *j, struct zjs_val *top, uint32_t name) {
+    struct zjs_val o;
+    struct zjs_val *slot = 0;
+    jh_sync(j, top);
+    if (!j->sp)
+        return;
+    o = j->stack[--j->sp];
+    if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
+        struct zjs_obj *ob = obj_get(j, o.u.obj);
+        if (ob)
+            slot = obj_slot(j, ob, name, 0);
+    }
+    j->stack[j->sp++] = slot ? *slot : mk_undef();
+}
+
+void zjs_jh_set_prop(struct zjs *j, struct zjs_val *top, uint32_t name) {
+    struct zjs_val v, o;
+    jh_sync(j, top);
+    if (j->sp < 2)
+        return;
+    v = j->stack[--j->sp];
+    o = j->stack[--j->sp];
+    if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
+        struct zjs_obj *ob = obj_get(j, o.u.obj);
+        struct zjs_val *slot = ob ? obj_slot(j, ob, name, 1) : 0;
+        if (slot)
+            *slot = v;
+    }
+    j->stack[j->sp++] = v;
+}
+
+void zjs_jh_get_elem(struct zjs *j, struct zjs_val *top) {
+    struct zjs_val k, o, out = mk_undef();
+    jh_sync(j, top);
+    if (j->sp < 2)
+        return;
+    k = j->stack[--j->sp];
+    o = j->stack[--j->sp];
+    if (o.type == ZJS_T_ARRAY && o.u.obj < ZJS_OBJECTS) {
+        struct zjs_obj *arr = &j->objects[o.u.obj];
+        uint32_t idx = (uint32_t)zjs_number(j, k);
+        if (arr->used && idx < arr->arr_len)
+            out = j->arr_arena[arr->arr_off + idx];
+    } else if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
+        struct zjs_obj *ob = obj_get(j, o.u.obj);
+        uint32_t n;
+        if (k.type == ZJS_T_STRING) {
+            n = k.u.str;
+        } else {
+            char buf[32];
+            int ix = zjs_intern(
+                j, buf, j_num_str(zjs_number(j, k), buf, sizeof(buf)));
+            n = ix < 0 ? 0xffffffffu : (uint32_t)ix;
+        }
+        if (ob && n != 0xffffffffu) {
+            struct zjs_val *slot = obj_slot(j, ob, n, 0);
+            if (slot)
+                out = *slot;
+        }
+    } else if (o.type == ZJS_T_STRING && o.u.str < j->str_count) {
+        uint32_t idx = (uint32_t)zjs_number(j, k);
+        if (idx < j->str_len[o.u.str]) {
+            int ix = zjs_intern(
+                j, j->str_arena + j->str_off[o.u.str] + idx, 1);
+            if (ix >= 0)
+                out = mk_str((uint32_t)ix);
+        }
+    }
+    j->stack[j->sp++] = out;
+}
+
+void zjs_jh_set_elem(struct zjs *j, struct zjs_val *top) {
+    struct zjs_val v, k, o;
+    jh_sync(j, top);
+    if (j->sp < 3)
+        return;
+    v = j->stack[--j->sp];
+    k = j->stack[--j->sp];
+    o = j->stack[--j->sp];
+    if (o.type == ZJS_T_ARRAY && o.u.obj < ZJS_OBJECTS) {
+        struct zjs_obj *arr = &j->objects[o.u.obj];
+        uint32_t idx = (uint32_t)zjs_number(j, k);
+        if (arr->used && idx < ZJS_ARR_ARENA) {
+            if (arr->arr_len < idx + 1) {
+                uint32_t k2;
+                for (k2 = arr->arr_len; k2 <= idx; ++k2)
+                    j->arr_arena[arr->arr_off + k2] = mk_undef();
+                arr->arr_len = idx + 1;
+            }
+            j->arr_arena[arr->arr_off + idx] = v;
+        }
+    } else if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
+        struct zjs_obj *ob = obj_get(j, o.u.obj);
+        uint32_t n;
+        if (k.type == ZJS_T_STRING) {
+            n = k.u.str;
+        } else {
+            char buf[32];
+            int ix = zjs_intern(
+                j, buf, j_num_str(zjs_number(j, k), buf, sizeof(buf)));
+            n = ix < 0 ? 0xffffffffu : (uint32_t)ix;
+        }
+        if (ob && n != 0xffffffffu) {
+            struct zjs_val *slot = obj_slot(j, ob, n, 1);
+            if (slot)
+                *slot = v;
+        }
+    }
+    j->stack[j->sp++] = v;
+}
+
+void zjs_jh_new_object(struct zjs *j, struct zjs_val *top) {
+    uint32_t idx;
+    jh_sync(j, top);
+    if (obj_new(j, ZJS_T_OBJECT, &idx) < 0) {
+        j->stats.errors++;
+        return;
+    }
+    j->stack[j->sp++] = mk_obj(ZJS_T_OBJECT, idx);
+}
+
+void zjs_jh_new_array(struct zjs *j, struct zjs_val *top) {
+    uint32_t idx;
+    jh_sync(j, top);
+    if (obj_new(j, ZJS_T_ARRAY, &idx) < 0) {
+        j->stats.errors++;
+        return;
+    }
+    j->objects[idx].arr_off = j->arr_used;
+    j->objects[idx].arr_len = 0;
+    if (j->arr_used + 256 <= ZJS_ARR_ARENA)
+        j->arr_used += 256;
+    j->stack[j->sp++] = mk_obj(ZJS_T_ARRAY, idx);
+}
+
+void zjs_jh_push_func(struct zjs *j, struct zjs_val *top,
+                      uint32_t code_off, uint32_t arity,
+                      uint32_t locals, uint32_t code_end) {
+    uint32_t idx;
+    struct zjs_obj *f;
+    jh_sync(j, top);
+    if (obj_new(j, ZJS_T_FUNCTION, &idx) < 0) {
+        j->stats.errors++;
+        return;
+    }
+    f = &j->objects[idx];
+    f->code_off = code_off;
+    f->code_end = code_end;
+    f->arity = arity;
+    f->locals = locals;
+    j->stack[j->sp++] = mk_obj(ZJS_T_FUNCTION, idx);
+}
+
+void zjs_jh_call(struct zjs *j, struct zjs_val *top,
+                 uint32_t argc, int is_new) {
+    struct zjs_val res = mk_undef();
+    int32_t callee_idx;
+
+    jh_sync(j, top);
+    callee_idx = (int32_t)j->sp - (int32_t)argc - (is_new ? 1 : 2);
+    if (zjs_vm_call(j, argc, is_new, &res) < 0) {
+        j->stats.errors++;
+        /* keep the stack shape the native continuation expects */
+        if (callee_idx >= 0 && (uint32_t)callee_idx < ZJS_STACK) {
+            j->sp = (uint32_t)callee_idx;
+            j->stack[j->sp++] = mk_undef();
+        }
+    }
+}
+
+void zjs_jh_get_this(struct zjs *j, struct zjs_val *top) {
+    uint32_t b;
+    struct zjs_val v;
+    jh_sync(j, top);
+    b = j->frames[j->frame_count - 1].base;
+    v = b < j->sp ? j->stack[b] : mk_undef();
+    j->stack[j->sp++] = v;
+}
+
 /* ============================= eval ============================= */
+
 
 int zjs_eval(struct zjs *j, const char *src, uint32_t len,
              struct zjs_val *result) {
@@ -1832,7 +2127,21 @@ int zjs_eval(struct zjs *j, const char *src, uint32_t len,
         for (k = 0; k <= c.nlocals; ++k)
             j->stack[j->sp++] = mk_undef();
     }
-    r = vm_run(j, &res);
+    /* tier 2: compile + run the top level natively when possible */
+    if (j->jit_code && !j->jit_force_interp) {
+        int32_t no;
+        zjs_jit_invalidate(j);
+        if (zjs_jit_compile(j, 0, j->code_len, &no) == 0) {
+            zjs_jit_fn fn =
+                (zjs_jit_fn)(void *)(j->jit_code + (uint32_t)no);
+            j->stats.jit_entries++;
+            fn(j, &res);
+            if (result)
+                *result = res;
+            return 0;
+        }
+    }
+    r = vm_run(j, &res, 0);
     if (result)
         *result = res;
     return r;

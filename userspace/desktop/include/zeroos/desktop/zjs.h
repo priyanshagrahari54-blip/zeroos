@@ -15,8 +15,9 @@
 #define ZJS_GLOBALS      128
 #define ZJS_ARR_ARENA    4096
 #define ZJS_CODE_ARENA   32768u
-#define ZJS_STACK        512
-#define ZJS_FRAMES       32
+#define ZJS_STACK        2048
+#define ZJS_FRAMES       256
+#define ZJS_JIT_THRESHOLD 4u   /* calls before tier-2 promotion */
 #define ZJS_LOCALS       64
 #define ZJS_NATIVES      32
 #define ZJS_PRINT_CAP    512
@@ -61,7 +62,7 @@ enum zjs_op {
     ZJS_OP_GET_PROP, ZJS_OP_SET_PROP,
     ZJS_OP_GET_ELEM, ZJS_OP_SET_ELEM,
     ZJS_OP_NEW_OBJECT, ZJS_OP_NEW_ARRAY,
-    ZJS_OP_PUSH_FUNC,           /* u32 code_off, arity, locals */
+    ZJS_OP_PUSH_FUNC,           /* u32 code_off, arity, locals, code_end */
     ZJS_OP_HALT,
     ZJS_OP_COUNT
 };
@@ -78,7 +79,10 @@ struct zjs_obj {
     uint8_t used;
     uint16_t prop_count;
     uint32_t code_off, arity, locals;
+    uint32_t code_end;         /* bytecode extent for JIT */
     int32_t native;
+    uint32_t call_count;       /* hot-call counter for tier promotion */
+    int32_t jit_off;           /* native offset in jit buffer, -1 = none */
     uint32_t proto;            /* prototype obj idx, UINT32_MAX = none */
     uint32_t arr_off, arr_len;
     struct {
@@ -102,6 +106,7 @@ struct zjs_global {
 
 struct zjs_stats {
     uint32_t lex_tokens, bytecode_ops, vm_ops, calls, errors;
+    uint32_t jit_compiles, jit_entries, jit_slowcalls;
 };
 
 struct zjs {
@@ -130,6 +135,10 @@ struct zjs {
     uint32_t print_len;
     struct zjs_stats stats;
     int last_error;
+    /* baseline JIT (tier 2): host-supplied executable arena */
+    uint8_t *jit_code;
+    uint32_t jit_cap, jit_used;
+    int jit_force_interp;      /* A/B testing + fallback */
 };
 
 typedef struct zjs_val (*zjs_native_fn)(struct zjs *j,
@@ -154,6 +163,49 @@ int zjs_set_global(struct zjs *j, const char *name, struct zjs_val v);
 /* truthiness + to-number helpers (shared with natives/tests) */
 int zjs_truthy(struct zjs_val v);
 double zjs_number(struct zjs *j, struct zjs_val v);
+
+/* ---- baseline JIT (tier 2): bytecode -> x86-64 ---- */
+/* Attach an executable arena.  `exec_buf` must be writable AND
+ * executable memory of `cap` bytes supplied by the host (ZEROOS
+ * maps it, hosted tests mmap it).  Compiled code is invalidated on
+ * every zjs_eval.  0 / -ZD_EINVAL. */
+int zjs_jit_init(struct zjs *j, void *exec_buf, uint32_t cap);
+void zjs_jit_invalidate(struct zjs *j);       /* drop all native code */
+/* Compile bytecode [code_off, code_end) into the arena.  0, or
+ * -ZD_ENOSPC (arena full) / -ZD_EINVAL.  Internal use + tests. */
+int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
+                    int32_t *native_off);
+typedef void (*zjs_jit_fn)(struct zjs *j, struct zjs_val *result);
+
+/* engine-side primitives shared by the VM and JIT slow paths */
+struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
+                            struct zjs_val a, struct zjs_val b);
+/* stack: [this, callee, args...] ; runs callee (native if compiled,
+ * else interpreted); leaves the call result as one value.  0 / err. */
+int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
+                struct zjs_val *result);
+
+/* JIT slow-path helpers: `top` = one past the stack top (j->sp is
+ * synced to it around every helper call).  Implement the exact VM
+ * semantics of the corresponding opcodes. */
+void zjs_jh_binop(struct zjs *j, struct zjs_val *top, uint8_t op);
+void zjs_jh_neg(struct zjs *j, struct zjs_val *top);
+void zjs_jh_not(struct zjs *j, struct zjs_val *top);
+int zjs_jh_truthy(struct zjs *j, struct zjs_val *slot);
+void zjs_jh_get_global(struct zjs *j, struct zjs_val *top, uint32_t name);
+void zjs_jh_set_global(struct zjs *j, struct zjs_val *top, uint32_t name);
+void zjs_jh_get_prop(struct zjs *j, struct zjs_val *top, uint32_t name);
+void zjs_jh_set_prop(struct zjs *j, struct zjs_val *top, uint32_t name);
+void zjs_jh_get_elem(struct zjs *j, struct zjs_val *top);
+void zjs_jh_set_elem(struct zjs *j, struct zjs_val *top);
+void zjs_jh_new_object(struct zjs *j, struct zjs_val *top);
+void zjs_jh_new_array(struct zjs *j, struct zjs_val *top);
+void zjs_jh_push_func(struct zjs *j, struct zjs_val *top,
+                      uint32_t code_off, uint32_t arity,
+                      uint32_t locals, uint32_t code_end);
+void zjs_jh_call(struct zjs *j, struct zjs_val *top,
+                 uint32_t argc, int is_new);
+void zjs_jh_get_this(struct zjs *j, struct zjs_val *top);
 
 /* ---- lexer ---- */
 enum zjs_tok {
