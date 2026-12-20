@@ -220,6 +220,23 @@ static void test_negative_states(void) {
     }
 }
 
+/* Same ClientHello, but the leaf is a P-256 key: CertificateVerify uses
+ * ecdsa_secp256r1_sha256 and zx509 walks an ECDSA leaf under an RSA root. */
+static void test_ec_leaf_handshake(void) {
+    static uint8_t fin[64];
+    struct ztls13_conn *c = &g_conn2;
+    struct zx509_cert leaf;
+    ZD_CHECK_OK(zx509_parse(&leaf, ZT13_EC_LEAF_DER, sizeof(ZT13_EC_LEAF_DER)));
+    ZD_CHECK(leaf.key_is_ec == 1 && leaf.sig_is_ecdsa == 0);
+    ZD_CHECK_OK(ztls13_client_init(c, ZT13_HOST, ZT13_ROOT_DER, ZT13_ROOT_LEN, ZT13_NOW, ZT13_ENTROPY));
+    ZD_CHECK(ztls13_client_hello(c, g_buf, sizeof(g_buf)) == (int)(5 + sizeof(ZT13_CLIENT_HELLO)));
+    ZD_CHECK_OK(ztls13_handshake_record(c, ZT13_SH_REC, sizeof(ZT13_SH_REC), fin, sizeof(fin)));
+    ZD_CHECK_OK(ztls13_handshake_record(c, ZT13_CCS_REC, sizeof(ZT13_CCS_REC), fin, sizeof(fin)));
+    ZD_CHECK_OK(ztls13_handshake_record(c, ZT13_EC_REC1, sizeof(ZT13_EC_REC1), fin, sizeof(fin)));
+    ZD_CHECK(ztls13_handshake_record(c, ZT13_EC_REC2, sizeof(ZT13_EC_REC2), fin, sizeof(fin)) == (int)sizeof(ZT13_CLIENT_FIN_REC));
+    ZD_CHECK(ztls13_state(c) == ZTLS13_CONNECTED);
+}
+
 void zd_test_ztls13_suite(void) {
     zd_test_current = "ztls13";
     ZD_RUN(test_client_hello_golden);
@@ -233,4 +250,5 @@ void zd_test_ztls13_suite(void) {
     ZD_RUN(test_negative_tampered_record);
     ZD_RUN(test_negative_server_hello);
     ZD_RUN(test_negative_states);
+    ZD_RUN(test_ec_leaf_handshake);
 }

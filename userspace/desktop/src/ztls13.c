@@ -4,6 +4,7 @@
 #include <zeroos/desktop/zx25519.h>
 #include <zeroos/desktop/zaes_gcm.h>
 #include <zeroos/desktop/zrsa.h>
+#include <zeroos/desktop/zecdsa.h>
 
 #define HS_CLIENT_HELLO 1
 #define HS_SERVER_HELLO 2
@@ -13,6 +14,7 @@
 #define HS_FINISHED 20
 
 #define SIG_RSA_PSS_RSAE_SHA256 0x0804
+#define SIG_ECDSA_SECP256R1_SHA256 0x0403
 #define GROUP_X25519 0x001d
 #define SUITE_AES128_GCM_SHA256 0x1301
 #define EXT_SERVER_NAME 0
@@ -158,11 +160,12 @@ int ztls13_client_hello(struct ztls13_conn *c, uint8_t *out, uint32_t cap) {
     put16(p, 4); p += 2;
     put16(p, 2); p += 2;
     put16(p, GROUP_X25519); p += 2;
-    /* signature_algorithms: rsa_pss_rsae_sha256 */
+    /* signature_algorithms: rsa_pss_rsae_sha256, ecdsa_secp256r1_sha256 */
     put16(p, EXT_SIGNATURE_ALGORITHMS); p += 2;
+    put16(p, 6); p += 2;
     put16(p, 4); p += 2;
-    put16(p, 2); p += 2;
     put16(p, SIG_RSA_PSS_RSAE_SHA256); p += 2;
+    put16(p, SIG_ECDSA_SECP256R1_SHA256); p += 2;
     /* supported_versions: TLS 1.3 only */
     put16(p, EXT_SUPPORTED_VERSIONS); p += 2;
     put16(p, 3); p += 2;
@@ -392,15 +395,17 @@ static int handle_certificate(struct ztls13_conn *c, const uint8_t *b, uint32_t 
     return 0;
 }
 
-/* Verifies CertificateVerify over the transcript through Certificate. */
+/* Verifies CertificateVerify over the transcript through Certificate.  The
+ * scheme must match the leaf key type: RSA-PSS for RSA, ECDSA P-256 for EC. */
 static int handle_cert_verify(struct ztls13_conn *c, const uint8_t *b, uint32_t n) {
     static const char ctx_str[] = "TLS 1.3, server CertificateVerify";
     uint8_t ctx[64 + sizeof(ctx_str) + 1 + ZSHA256_DIGEST], digest[32], th[32];
-    uint32_t sig_len, i, off = 0;
+    uint32_t sig_len, i, off = 0, alg;
     struct zsha256 d;
     int r;
-    if (n < 4 || get16(b) != SIG_RSA_PSS_RSAE_SHA256)
+    if (n < 4)
         return -ZD_EINVAL;
+    alg = get16(b);
     sig_len = get16(b + 2);
     if (sig_len != n - 4)
         return -ZD_EINVAL;
@@ -419,8 +424,17 @@ static int handle_cert_verify(struct ztls13_conn *c, const uint8_t *b, uint32_t 
     zsha256_init(&d);
     zsha256_update(&d, ctx, off);
     zsha256_final(&d, digest);
-    if (zrsa_verify_pss_sha256(&c->chain[0].pub, b + 4, sig_len, digest, 32) != 0)
-        return -ZD_EPERM;
+    if (c->chain[0].key_is_ec) {
+        if (alg != SIG_ECDSA_SECP256R1_SHA256)
+            return -ZD_EINVAL;
+        if (zecdsa_p256_verify_der(c->chain[0].ec_x, c->chain[0].ec_y, digest, b + 4, sig_len) != 0)
+            return -ZD_EPERM;
+    } else {
+        if (alg != SIG_RSA_PSS_RSAE_SHA256)
+            return -ZD_EINVAL;
+        if (zrsa_verify_pss_sha256(&c->chain[0].pub, b + 4, sig_len, digest, 32) != 0)
+            return -ZD_EPERM;
+    }
     c->state = ZTLS13_WAIT_FIN;
     return 0;
 }

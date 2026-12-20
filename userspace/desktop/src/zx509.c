@@ -6,6 +6,7 @@
 
 #include <zeroos/desktop/zx509.h>
 #include <zeroos/desktop/zsha.h>
+#include <zeroos/desktop/zecdsa.h>
 
 #define DER_MAX_ITEMS 256 /* per SEQUENCE/SET walk */
 
@@ -96,6 +97,9 @@ static struct dr dr_sub(const uint8_t *v, uint32_t l) {
 
 static const uint8_t OID_RSA_ENC[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
 static const uint8_t OID_SHA256_RSA[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b};
+static const uint8_t OID_EC_PUBKEY[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
+static const uint8_t OID_P256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+static const uint8_t OID_ECDSA_SHA256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02};
 static const uint8_t OID_CN[] = {0x55, 0x04, 0x03};
 static const uint8_t OID_SAN[] = {0x55, 0x1d, 0x11};
 static const uint8_t OID_BC[] = {0x55, 0x1d, 0x13};
@@ -196,18 +200,35 @@ static void name_cn(const uint8_t *v, uint32_t l, const uint8_t **cn, uint32_t *
 
 /* ---- certificate parsing ------------------------------------------------- */
 
-static int parse_spki(struct dr *spki, struct zrsa_pub *pub) {
+static int parse_spki(struct dr *spki, struct zx509_cert *c) {
     const uint8_t *av, *bv, *nv, *ev;
     uint32_t al, bl, nl, el;
     struct dr alg, bits, key;
-    uint8_t bt;
     if (dr_expect(spki, 0x30, &av, &al, NULL, NULL) != 0)
         return -ZD_EINVAL;
     alg = dr_sub(av, al);
     if (dr_expect(&alg, 0x06, &av, &al, NULL, NULL) != 0)
         return -ZD_EINVAL;
+    if (OID_IS(av, al, OID_EC_PUBKEY)) {
+        /* parameters: the P-256 named curve OID, nothing else */
+        const uint8_t *cv;
+        uint32_t cl;
+        if (dr_expect(&alg, 0x06, &cv, &cl, NULL, NULL) != 0 || !OID_IS(cv, cl, OID_P256))
+            return -ZD_EINVAL;
+        if (!dr_is_empty(&alg))
+            return -ZD_EINVAL;
+        if (dr_expect(spki, 0x03, &bv, &bl, NULL, NULL) != 0)
+            return -ZD_EINVAL;
+        /* unused bits = 0, uncompressed point 0x04 || X || Y, nothing else */
+        if (bl != 66 || bv[0] != 0x00 || bv[1] != 0x04)
+            return -ZD_EINVAL;
+        zd_memcpy(c->ec_x, bv + 2, 32);
+        zd_memcpy(c->ec_y, bv + 34, 32);
+        c->key_is_ec = 1;
+        return dr_is_empty(spki) ? 0 : -ZD_EINVAL;
+    }
     if (!OID_IS(av, al, OID_RSA_ENC))
-        return -ZD_EINVAL; /* RSA only */
+        return -ZD_EINVAL;
     /* parameters: NULL, tolerated but must be present and empty */
     {
         uint8_t t;
@@ -221,10 +242,8 @@ static int parse_spki(struct dr *spki, struct zrsa_pub *pub) {
     if (bl < 2 || bv[0] != 0x00)
         return -ZD_EINVAL; /* no unused bits allowed for a key */
     bits = dr_sub(bv + 1, bl - 1);
-    bt = 0;
     if (dr_expect(&bits, 0x30, &bv, &bl, NULL, NULL) != 0)
         return -ZD_EINVAL;
-    (void)bt;
     key = dr_sub(bv, bl);
     if (dr_expect(&key, 0x02, &nv, &nl, NULL, NULL) != 0)
         return -ZD_EINVAL;
@@ -234,7 +253,7 @@ static int parse_spki(struct dr *spki, struct zrsa_pub *pub) {
         return -ZD_EINVAL;
     if (nv[0] & 0x80 || ev[0] & 0x80)
         return -ZD_EINVAL; /* negative RSA parameters */
-    if (zrsa_pub_init(pub, nv, nl, ev, el) != 0)
+    if (zrsa_pub_init(&c->pub, nv, nl, ev, el) != 0)
         return -ZD_EINVAL;
     return 0;
 }
@@ -405,7 +424,11 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
         uint32_t ol;
         if (dr_expect(&alg, 0x06, &ov, &ol, NULL, NULL) != 0)
             return -ZD_EINVAL;
-        if (!OID_IS(ov, ol, OID_SHA256_RSA))
+        if (OID_IS(ov, ol, OID_SHA256_RSA))
+            out->sig_is_ecdsa = 0;
+        else if (OID_IS(ov, ol, OID_ECDSA_SHA256))
+            out->sig_is_ecdsa = 1;
+        else
             return -ZD_EINVAL;
     }
     /* signatureValue BIT STRING */
@@ -447,8 +470,15 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
         uint32_t ol;
         if (dr_expect(&alg, 0x06, &ov, &ol, NULL, NULL) != 0)
             return -ZD_EINVAL;
-        if (!OID_IS(ov, ol, OID_SHA256_RSA))
+        if (OID_IS(ov, ol, OID_SHA256_RSA)) {
+            if (out->sig_is_ecdsa)
+                return -ZD_EINVAL;
+        } else if (OID_IS(ov, ol, OID_ECDSA_SHA256)) {
+            if (!out->sig_is_ecdsa)
+                return -ZD_EINVAL;
+        } else {
             return -ZD_EINVAL;
+        }
     }
     /* issuer Name (keep TLV) */
     if (dr_expect(&tbs_r, 0x30, &bsv, &bsl, &out->issuer, &out->issuer_len) != 0)
@@ -492,7 +522,7 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
         if (dr_expect(&tbs_r, 0x30, &spv, &spl, NULL, NULL) != 0)
             return -ZD_EINVAL;
         spki = dr_sub(spv, spl);
-        if (parse_spki(&spki, &out->pub) != 0)
+        if (parse_spki(&spki, out) != 0)
             return -ZD_EINVAL;
         if (!dr_is_empty(&spki))
             return -ZD_EINVAL;
@@ -608,9 +638,15 @@ static int valid_at(const struct zx509_cert *c, int64_t now) {
 /* Is child signed by issuer (name chaining is checked by the caller)? */
 static int signed_by(const struct zx509_cert *child, const struct zx509_cert *issuer) {
     uint8_t digest[32];
-    if (issuer->pub.n_len == 0)
-        return 0;
     zsha256_hash(child->tbs, child->tbs_len, digest);
+    if (issuer->key_is_ec) {
+        /* ECDSA signatures only verify under an EC issuer key */
+        if (!child->sig_is_ecdsa)
+            return 0;
+        return zecdsa_p256_verify_der(issuer->ec_x, issuer->ec_y, digest, child->sig, child->sig_len) == 0;
+    }
+    if (child->sig_is_ecdsa || issuer->pub.n_len == 0)
+        return 0;
     return zrsa_verify_pkcs1_sha256(&issuer->pub, child->sig, child->sig_len, digest) == 0;
 }
 

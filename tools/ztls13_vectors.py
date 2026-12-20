@@ -12,7 +12,7 @@ import datetime, hashlib, hmac, struct, os
 from cryptography import x509
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa, padding, x25519
+from cryptography.hazmat.primitives.asymmetric import rsa, padding, x25519, ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 HOST = b"ztls.test"
@@ -46,7 +46,7 @@ def build_client_hello(random, x_pub, host):
     exts = b""
     exts += struct.pack(">HH", 0, len(sni_data)) + sni_data
     exts += bytes.fromhex("000a00040002001d")
-    exts += bytes.fromhex("000d00040002" + "0804")
+    exts += bytes.fromhex("000d00060004" + "08040403")
     exts += bytes.fromhex("002b000302" + "0304")
     exts += struct.pack(">HHHH", 0x33, 38, 36, 0x1d) + struct.pack(">H", 32) + x_pub
     body = bytes([3, 3]) + random + bytes([0]) + bytes.fromhex("00021301") + bytes([1, 0])
@@ -82,8 +82,13 @@ def flight(host, client_random, cx_pub, sx_pub, shared, server_random, leaf, lea
     rec1 = seal(s_key, s_iv, 0, 22, ee + cert_msg)
     th_cert = sha(ch + sh + ee + cert_msg)
     context = b" " * 64 + b"TLS 1.3, server CertificateVerify" + b"\x00" + th_cert
-    sig = leaf_key.sign(context, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
-    cv = hs(15, bytes.fromhex("0804") + struct.pack(">H", len(sig)) + sig)
+    if isinstance(leaf_key, ec.EllipticCurvePrivateKey):
+        sig = leaf_key.sign(context, ec.ECDSA(hashes.SHA256()))  # DER ECDSA-Sig-Value
+        alg = "0403"
+    else:
+        sig = leaf_key.sign(context, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+        alg = "0804"
+    cv = hs(15, bytes.fromhex(alg) + struct.pack(">H", len(sig)) + sig)
     th_cv = sha(ch + sh + ee + cert_msg + cv)
     s_fin_key = expand_label(s_hs, b"finished", b"", 32)
     s_fin = hs(20, hmac.new(s_fin_key, th_cv, hashlib.sha256).digest())
@@ -92,7 +97,7 @@ def flight(host, client_random, cx_pub, sx_pub, shared, server_random, leaf, lea
     # Negative flights, sealed with the real server keys.  Each is wrong in
     # one place only, so the client must fail at exactly that check.
     bad_sig = bytearray(sig); bad_sig[-1] ^= 1
-    cv_bad = hs(15, bytes.fromhex("0804") + struct.pack(">H", len(bad_sig)) + bytes(bad_sig))
+    cv_bad = hs(15, bytes.fromhex(alg) + struct.pack(">H", len(bad_sig)) + bytes(bad_sig))
     rec2_badsig = seal(s_key, s_iv, 1, 22, cv_bad + s_fin)
     rec2_badfin = seal(s_key, s_iv, 1, 22, cv + hs(20, bytes(32)))
 
@@ -147,6 +152,18 @@ def main():
     root_der = root.public_bytes(serialization.Encoding.DER)
     leaf_der = leaf.public_bytes(serialization.Encoding.DER)
 
+    # EC leaf (P-256) signed by the RSA root: exercises the ECDSA certificate
+    # path in zx509 and the 0x0403 CertificateVerify in the client.
+    ec_key = ec.generate_private_key(ec.SECP256R1())
+    ec_leaf = (x509.CertificateBuilder()
+               .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ztls.test")]))
+               .issuer_name(root_name).public_key(ec_key.public_key()).serial_number(3)
+               .not_valid_before(nb).not_valid_after(na)
+               .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+               .add_extension(x509.SubjectAlternativeName([x509.DNSName("ztls.test")]), critical=False)
+               .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+               .sign(root_key, hashes.SHA256()))
+    ec_flight = flight(HOST, client_random, cx_pub, sx_pub, shared, server_random, ec_leaf, ec_key)
     f = flight(HOST, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key)
     other = flight(OTHER_HOST, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key)
     ch, sh_rec, ccs_rec = f["ch"], f["sh_rec"], f["ccs_rec"]
@@ -184,6 +201,9 @@ def main():
     out.append(carr("ZT13_OTHER_CH", other["ch"]))
     out.append(carr("ZT13_OTHER_REC1", other["rec1"]))
     out.append(carr("ZT13_OTHER_REC2", other["rec2"]))
+    out.append(carr("ZT13_EC_LEAF_DER", ec_leaf.public_bytes(serialization.Encoding.DER)))
+    out.append(carr("ZT13_EC_REC1", ec_flight["rec1"]))
+    out.append(carr("ZT13_EC_REC2", ec_flight["rec2"]))
     out.append(carr("ZT13_ROOT_DER", root_der))
     out.append(carr("ZT13_LEAF_DER", leaf_der))
     out.append("#define ZT13_ROOT_LEN %d\n" % len(root_der))

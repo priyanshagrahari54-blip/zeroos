@@ -5,14 +5,16 @@
  * TLS client.  Scope of this module:
  *   - strict DER reader (definite lengths, minimal length encoding, every
  *     TLV bounded by its parent)
- *   - RSA SubjectPublicKeyInfo only; signatures sha256WithRSAEncryption only
+ *   - SubjectPublicKeyInfo: RSA (rsaEncryption) or P-256 (ecPublicKey,
+ *     prime256v1); signatures sha256WithRSAEncryption or ecdsa-with-SHA256,
+ *     and a child's signature type must match its issuer's key type
  *   - validity window against a caller-supplied now_unix (no clock calls)
  *   - BasicConstraints (CA flag, pathLen), ExtendedKeyUsage (serverAuth),
  *     SubjectAltName dNSName, CN fallback when no SAN (legacy)
  *   - hostname matching per RFC 6125: exact, or a single leftmost "*" label
  *   - chain of at most ZX509_MAX_CHAIN certificates ending at a trust anchor
  *     from ca_pool (matched byte-exactly or by issuer name + signature)
- * Not implemented here (explicit gaps): ECDSA/Ed25519 keys and signatures,
+ * Not implemented here (explicit gaps): Ed25519 and other curves,
  * RSASSA-PSS certificate signatures, name constraints, policy processing,
  * CRL/OCSP (see zocsp/zcrlite), IP-address SAN matching.
  *
@@ -38,7 +40,11 @@ struct zx509_cert {
     uint32_t sig_len;
     int64_t not_before; /* seconds since 1970-01-01T00:00:00Z */
     int64_t not_after;
-    struct zrsa_pub pub; /* subject public key (RSA) */
+    struct zrsa_pub pub; /* subject public key when key_is_ec == 0 */
+    int key_is_ec;       /* P-256 subject key: coordinates in ec_x / ec_y */
+    uint8_t ec_x[32];
+    uint8_t ec_y[32];
+    int sig_is_ecdsa;    /* signature algorithm: ecdsa-with-SHA256 */
     int is_ca;           /* BasicConstraints cA = TRUE */
     int has_bc;          /* BasicConstraints present */
     int32_t path_len;    /* pathLenConstraint, -1 when absent */

@@ -11,8 +11,9 @@
  * Supported subset (everything else is rejected, never silently ignored):
  *   - cipher suite TLS_AES_128_GCM_SHA256 (0x1301) only
  *   - key exchange x25519 (0x001d) only, no PSK, no session resumption
- *   - server authentication with RSA certificates and rsa_pss_rsae_sha256
- *     CertificateVerify (0x0804); chain validation via zx509
+ *   - server authentication with RSA certificates (rsa_pss_rsae_sha256,
+ *     0x0804) or P-256 certificates (ecdsa_secp256r1_sha256, 0x0403);
+ *     chain validation via zx509
  *   - no HelloRetryRequest, no client certificates, no 0-RTT, no KeyUpdate
  *     (a KeyUpdate handshake message after the handshake is returned to the
  *     caller as type 22 and must be handled by the caller; not implemented)
