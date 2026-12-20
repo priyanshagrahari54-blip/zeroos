@@ -166,7 +166,11 @@ Every dynamic-section pointer must land inside one of the image's own
    `SPAWN`);
 3. acquisition pass (v2): with `FS_INTERP`, read `/lib/ld-zeroos.so`
    from the VFS into a kernel buffer (the caller's interpreter buffers
-   must be empty); with `FS_NEEDED`, run `elf_dynamic_missing_needed`
+   must be empty); with `FS_NEEDED`, run `elf_dynamic_missing_needed`.
+   These paths resolve against the volatile namespace root (`/`, a
+   kernel-created zjfs RAM disk mounted by the storage task alongside
+   `/ram`), because the VFS only resolves absolute paths through a
+   mounted superblock.
    and — for each still-unmatched `DT_NEEDED` — validate the name and
    read `/lib/<name>` from the VFS, parsing each result with the
    library policy (soname required). Every acquired image joins the
