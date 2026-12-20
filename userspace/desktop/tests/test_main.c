@@ -76,6 +76,7 @@ void zd_test_ztls12_suite(void);
 void zd_test_zct_suite(void);
 void zd_test_zocsp_suite(void);
 void zd_test_zcrlite_suite(void);
+void zd_test_zh2conn_suite(void);
 
 int main(void) {
     printf("ZEROOS desktop platform core tests\n");
@@ -149,6 +150,7 @@ int main(void) {
     zd_test_zct_suite();
     zd_test_zocsp_suite();
     zd_test_zcrlite_suite();
+    zd_test_zh2conn_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");
