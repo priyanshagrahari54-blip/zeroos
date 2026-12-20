@@ -1876,6 +1876,78 @@ int session_main(void) {
         say("ZEROOS: release and supply-chain security policy passed.");
     }
 
+    /* 6o. Installer and first-boot policy (Section AE), exercised from Ring 3
+     * over the freestanding core: disk partitioning plan, destructive
+     * confirmation, target disk identity validation, bootloader and filesystem
+     * creation transactions, interrupted-install recovery, resumable and
+     * idempotent first-boot initialization, default user and secure defaults,
+     * first-boot resource budget and bounded first-boot indexing that is never
+     * a synchronous full-disk pass. */
+    {
+        static struct zd_ins inst;
+
+        zd_ins_init(&inst);
+        if (zd_ins_plan_add(&inst, "esp", ZD_INS_PART_ESP, 2048, 2048) != 0 ||
+            zd_ins_plan_add(&inst, "root", ZD_INS_PART_ROOT, 4096, 10000) !=
+                0 ||
+            zd_ins_plan_validate(&inst, 20000) != 0 ||
+            zd_ins_plan_parts(&inst) != 2U)
+            return fail("ins partitioning plan", 0);
+        /* Target disk identity validation and destructive confirmation. */
+        if (zd_ins_disk_record(&inst, "ZEROOS-DISK", "SN-BOOT", 20000, 512) !=
+                0 ||
+            zd_ins_disk_validate(&inst) != 0 ||
+            zd_ins_confirm_destructive(&inst, "SN-WRONG", "SN-BOOT") != -3 ||
+            zd_ins_confirm_destructive(&inst, "SN-BOOT", "SN-BOOT") != 0)
+            return fail("ins disk identity and destructive confirmation", 0);
+        /* Bootloader and filesystem transactions commit, and an interrupted
+         * install is recovered deterministically. */
+        if (zd_ins_bootloader_prepare(&inst, "/boot/limine.bin") != 0 ||
+            zd_ins_bootloader_interrupt(&inst) != 0 ||
+            zd_ins_filesystem_prepare(&inst) != 0 ||
+            zd_ins_filesystem_interrupt(&inst) != 0 ||
+            zd_ins_recover_interrupted(&inst) != 0 ||
+            inst.bootloader.state != ZD_INS_TXN_COMMITTED ||
+            inst.filesystem.state != ZD_INS_TXN_COMMITTED ||
+            inst.plan.parts[0].formatted != 1U ||
+            inst.stats.interrupted_recoveries < 2U)
+            return fail("ins interrupted install recovery", 0);
+        /* First-boot initialization: ordered, resumable, idempotent. */
+        if (zd_ins_firstboot_step(&inst, ZD_INS_BOOT_USER) != -22 ||
+            zd_ins_firstboot_step(&inst, ZD_INS_BOOT_TIMEZONE) != 0 ||
+            zd_ins_firstboot_step(&inst, ZD_INS_BOOT_USER) != 0 ||
+            zd_ins_firstboot_step(&inst, ZD_INS_BOOT_TIMEZONE) != 0 ||
+            inst.stats.firstboot_idempotent_hits != 1U)
+            return fail("ins first boot resumable and idempotent", 0);
+        /* Default user creation and secure default settings. */
+        if (zd_ins_default_user(&inst, "root", 1) != -22 ||
+            zd_ins_default_user(&inst, "user", 0) != 0 ||
+            inst.default_user[0] == 0 ||
+            zd_ins_default_security(&inst, 0, 1, 1) != -3 ||
+            zd_ins_default_security(&inst, 1, 1, 1) != 0 ||
+            zd_ins_default_security_settings(&inst) < 2U)
+            return fail("ins default user and secure defaults", 0);
+        /* First-boot resource budget. */
+        if (zd_ins_first_boot_budget(&inst, 8U * 1024U * 1024U) != 0 ||
+            zd_ins_first_boot_budget(&inst, ZD_INS_FIRST_BOOT_BYTES + 1U) !=
+                -22)
+            return fail("ins first boot resource budget", 0);
+        /* First-boot indexing runs in bounded batches, never a full synchronous
+         * disk pass; completion still requires at least one batch. */
+        if (zd_ins_index_sync_full(&inst) != -3 ||
+            inst.stats.sync_full_refusals != 1U ||
+            zd_ins_index_batch(&inst, inst.index_budget + 1U) != -28 ||
+            zd_ins_index_batch(&inst, inst.index_budget) != 0 ||
+            zd_ins_index_complete(&inst) != 1)
+            return fail("ins bounded first boot indexing", 0);
+        if (zd_ins_firstboot_step(&inst, ZD_INS_BOOT_SECURITY) != 0 ||
+            zd_ins_firstboot_step(&inst, ZD_INS_BOOT_INDEX) != 0 ||
+            zd_ins_firstboot_step(&inst, ZD_INS_BOOT_COMPLETE) != 0 ||
+            zd_ins_firstboot_complete(&inst) != 1)
+            return fail("ins first boot completes", 0);
+        say("ZEROOS: installer and first-boot policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

@@ -425,18 +425,18 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Recovery images are independently verified. Evidence: `zd_rel_recovery_register` requires a registered isolated key, `zd_rel_recovery_verify` matches the image digest against the expected digest and refuses revoked signers, counted `recovery_verifications`; `test_release_trust.c::test_rel_recovery_image_independent_verify`; `RELEASE_SUPPLY_CHAIN_SECURITY.md` §10.
 
 ## AE. INSTALLER / FIRST BOOT
-- [ ] Define disk partitioning policy.
-- [ ] Define destructive-operation confirmation.
-- [ ] Validate target disk identity.
-- [ ] Define bootloader installation transaction.
-- [ ] Define filesystem creation transaction.
-- [ ] Define interrupted-install recovery.
-- [ ] Define first-boot initialization.
-- [ ] Ensure initialization is resumable/idempotent.
-- [ ] Define default user creation.
-- [ ] Define default security settings.
-- [ ] Define first-boot resource usage.
-- [ ] Do not index entire disk synchronously during first boot.
+- [x] Define disk partitioning policy. Evidence: `userspace/desktop/include/zeroos/desktop/installer.h` `zd_ins_plan_add` refuses overlapping ranges, `zd_ins_plan_validate` requires ESP + root inside the disk, `zd_ins_plan_parts`; `test_installer.c::test_ins_partitioning_policy`; `INSTALLER_FIRST_BOOT_POLICY.md` §1.
+- [x] Define destructive-operation confirmation. Evidence: `zd_ins_confirm_destructive` requires the exact disk serial as both confirmation and target, refuses mismatches -3 and empty tokens -22, counted `confirmation_refusals`; `test_installer.c::test_ins_destructive_confirmation`; `INSTALLER_FIRST_BOOT_POLICY.md` §2.
+- [x] Validate target disk identity. Evidence: `zd_ins_disk_record` validates model/serial/geometry (sector size 512 or 4096), `zd_ins_disk_validate` refuses -3 mismatches and counts checks/refusals; `test_installer.c::test_ins_disk_identity_validation`; `INSTALLER_FIRST_BOOT_POLICY.md` §3.
+- [x] Define bootloader installation transaction. Evidence: `zd_ins_bootloader_prepare` requires a recorded disk identity, `zd_ins_bootloader_commit` commits and counts, `zd_ins_bootloader_interrupt`/`zd_ins_bootloader_rollback` interrupt and roll back; `test_installer.c::test_ins_bootloader_transaction`; `INSTALLER_FIRST_BOOT_POLICY.md` §4.
+- [x] Define filesystem creation transaction. Evidence: `zd_ins_filesystem_prepare` requires a plan, `zd_ins_filesystem_commit` commits and only then marks partitions formatted, `zd_ins_filesystem_interrupt`; `test_installer.c::test_ins_filesystem_transaction`; `INSTALLER_FIRST_BOOT_POLICY.md` §5.
+- [x] Define interrupted-install recovery. Evidence: `zd_ins_recover_interrupted` resumes interrupted bootloader/filesystem transactions deterministically and idempotently, counted `interrupted_recoveries`; `test_installer.c::test_ins_interrupted_install_recovery`; `INSTALLER_FIRST_BOOT_POLICY.md` §6.
+- [x] Define first-boot initialization. Evidence: ordered `zd_ins_firstboot_step` sequence (timezone, user, security, index, complete) refusing skips -22, `zd_ins_firstboot_complete`/`zd_ins_firstboot_state`; `test_installer.c::test_ins_first_boot_initialization`; `INSTALLER_FIRST_BOOT_POLICY.md` §7.
+- [x] Ensure initialization is resumable/idempotent. Evidence: first-boot state persists for resume and re-running a completed step is a no-op counted in `firstboot_idempotent_hits`, with no state regression; `test_installer.c::test_ins_first_boot_resumable_idempotent`; `INSTALLER_FIRST_BOOT_POLICY.md` §8.
+- [x] Define default user creation. Evidence: `zd_ins_default_user` records the name and admin flag, refuses empty/overlong/root; the user step fills a default name; `test_installer.c::test_ins_default_user_creation`; `INSTALLER_FIRST_BOOT_POLICY.md` §9.
+- [x] Define default security settings. Evidence: init defaults enable firewall, lock screen and auto updates; `zd_ins_default_security` refuses -3 disabling the firewall; `zd_ins_default_security_settings`; `test_installer.c::test_ins_default_security_settings`; `INSTALLER_FIRST_BOOT_POLICY.md` §10.
+- [x] Define first-boot resource usage. Evidence: default budget `ZD_INS_FIRST_BOOT_BYTES`, bounded `zd_ins_first_boot_budget` (0 or above cap refused -22) and `zd_ins_first_boot_resources`; `test_installer.c::test_ins_first_boot_resource_usage`; `INSTALLER_FIRST_BOOT_POLICY.md` §11.
+- [x] Do not index entire disk synchronously during first boot. Evidence: `zd_ins_index_sync_full` is always refused -3 and counted `sync_full_refusals`, `zd_ins_index_batch` accepts only bounded batches up to the budget and total cap; `test_installer.c::test_ins_first_boot_bounded_indexing`; `INSTALLER_FIRST_BOOT_POLICY.md` §12.
 
 ## AF. SHUTDOWN / REBOOT
 - [x] Define service shutdown ordering. Fixed 8-phase order in `kernel/access_core.h` (`STOP_NEW_WORK, DRAIN_WORKERS, CANCEL_TIMERS, FLUSH_STORAGE, CLOSE_NETWORK, STOP_DISPLAY, REVOKE_CAPS, POWER_OFF`), implemented in `kernel/shutdown.c`, invoked by `power_shutdown()` and self-tested on the boot path.
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 83 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 84 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions
