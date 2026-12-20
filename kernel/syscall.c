@@ -741,7 +741,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                     syscall_child_final_thread_transition_pending(child)) {
                     /* The final thread publishes process exit before its
                      * thread object reaches the reapable state. Release the
-                     * exclusive claim before sleeping; cancellation wakes
+                     * exclusive claim before the wait; cancellation wakes
                      * any sibling waiter that was waiting behind this reaper. */
                     if (process_reap_cancel(child)!=0) {
                         result=-ZEROOS_EBUSY;
@@ -751,7 +751,37 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                         result=-ZEROOS_ETIMEDOUT;
                         break;
                     }
-                    if (task_sleep_ticks(1)!=0) {
+                    uint64_t transition_flags=0;
+                    uint64_t transition_until=start_tick+timeout;
+                    int transition_result;
+                    if (timeout)
+                        transition_result=process_child_wait_prepare_until(
+                            process,frame->rdi,transition_until,
+                            &transition_flags);
+                    else
+                        transition_result=process_child_wait_prepare(
+                            process,frame->rdi,&transition_flags);
+                    if (transition_result<0) {
+                        result=transition_result;
+                        break;
+                    }
+                    if (transition_result>0) {
+                        result=timeout ? -ZEROOS_ETIMEDOUT : -ZEROOS_EAGAIN;
+                        break;
+                    }
+                    int transition_commit=wait_queue_commit(transition_flags);
+                    if (timeout) {
+                        int transition_finish=wait_queue_finish_timeout(
+                            &process->child_waiters);
+                        if (transition_commit!=0 || transition_finish<0) {
+                            result=-ZEROOS_EINTR;
+                            break;
+                        }
+                        if (transition_finish>0) {
+                            result=-ZEROOS_ETIMEDOUT;
+                            break;
+                        }
+                    } else if (transition_commit!=0) {
                         result=-ZEROOS_EINTR;
                         break;
                     }
@@ -779,29 +809,43 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 result=-ZEROOS_EAGAIN;
                 break;
             }
-            if (!timeout) {
+            {
                 uint64_t wait_flags=0;
-                int wait_result=process_child_wait_prepare(process,frame->rdi,
-                                                           &wait_flags);
+                int wait_result;
+                if (timeout && (timer_ticks()-start_tick)>=timeout) {
+                    result=-ZEROOS_ETIMEDOUT;
+                    break;
+                }
+                uint64_t wait_until=start_tick+timeout;
+                if (timeout)
+                    wait_result=process_child_wait_prepare_until(
+                        process,frame->rdi,wait_until,&wait_flags);
+                else
+                    wait_result=process_child_wait_prepare(
+                        process,frame->rdi,&wait_flags);
                 if (wait_result<0) {
                     result=wait_result;
                     break;
                 }
                 if (wait_result>0)
                     continue;
-                if (wait_queue_commit(wait_flags)!=0) {
+                int commit_result=wait_queue_commit(wait_flags);
+                if (timeout) {
+                    int finish_result=wait_queue_finish_timeout(
+                        &process->child_waiters);
+                    if (finish_result<0 || commit_result!=0) {
+                        result=-ZEROOS_EINTR;
+                        break;
+                    }
+                    if (finish_result>0) {
+                        result=-ZEROOS_ETIMEDOUT;
+                        break;
+                    }
+                } else if (commit_result!=0) {
                     result=-ZEROOS_EINTR;
                     break;
                 }
                 continue;
-            }
-            if ((timer_ticks()-start_tick)>=timeout) {
-                result=-ZEROOS_ETIMEDOUT;
-                break;
-            }
-            if (task_sleep_ticks(1)!=0) {
-                result=-ZEROOS_EINTR;
-                break;
             }
         }
         if (result!=0)

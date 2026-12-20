@@ -14,10 +14,17 @@ require_marker "stage2-userspace-cert" \
   "ZEROOS: capability IPC queue/backpressure self-test passed." \
   "ZEROOS: capability IPC negative/timeout semantics passed." \
   "ZEROOS: IPC pipe blocked-writer wakeup passed." \
+  "ZEROOS: IPC pipe concurrent-reader wakeup passed." \
+  "ZEROOS: IPC pipe concurrent-writer wakeup passed." \
+  "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." \
+  "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." \
   "ZEROOS: IPC capability generation/revocation stress passed." \
   "ZEROOS: blocking child wait/wakeup path passed." \
+  "ZEROOS: timed child wait timeout semantics passed." \
   "ZEROOS: event and pipe IPC foundations self-test passed." \
   "ZEROOS: IPC pipe partial-write byte ordering passed." \
+  "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." \
+  "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." \
   "ZEROOS: blocking event wait/wake path passed." \
   "ZEROOS: blocking IPC close-wakeup path passed." \
   "ZEROOS: blocking IPC send-wakeup path passed." \
@@ -56,5 +63,7 @@ require_symbols "stage2-userspace-cert" "$kernel_elf" \
 python3 "$repo_root/userspace/tests/abi_consistency.py"
 gcc -std=c11 -Wall -Wextra -Werror -m64 -I"$repo_root/userspace/include" \
   -fsyntax-only "$repo_root/userspace/tests/abi_compile.c"
+python3 "$repo_root/tools/test_stage2_ipc_pipe_contract.py"
+python3 "$repo_root/tools/test_stage2_timed_wait_contract.py"
 
 echo "stage2-userspace-cert: PASS"

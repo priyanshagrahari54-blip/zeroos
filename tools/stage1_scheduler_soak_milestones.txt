@@ -1,0 +1,12 @@
+# Dedicated Stage 1 scheduler-soak guest gate. The long soak must not also
+# require unrelated Stage 2+ user-space milestones before its 900-second QEMU
+# wall-clock budget expires; check_scheduler_soak_log.py validates the detailed
+# soak progress, counters, CPU coverage, and ordering.
+ZEROOS: SMP CPU topology: discovered=4 online=4.
+ZEROOS: scheduler certification passed.
+ZEROOS: per-CPU scheduler ownership verified.
+ZEROOS: scheduler SMP soak started (workers=4, target_ticks=60000).
+ZEROOS: scheduler SMP soak passed.
+ZEROOS: scheduler SMP soak result elapsed_ticks=
+ZEROOS: CPU hot-offline queue evacuation and parking passed.
+never:ZEROOS PANIC:

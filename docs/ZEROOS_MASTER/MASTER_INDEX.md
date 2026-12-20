@@ -18,6 +18,9 @@
 - Preserve the full Stage 0–10 product scope. No completion percentage increase. Require candidate source regressions, native build, clean `make check`, QEMU, storage persistence, production ISO/smoke and Stage 1 before merge; then repeat on post-merge main and verify release digest.
 
 ---
+> **Audit snapshot — 2026-12-16:** branch `arena/f6b6f951-zeroos`, HEAD `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`. Local ELF build, reproducibility, host-test evidence, and current limitations are summarized in [`ZEROOS_COMPREHENSIVE_AUDIT_2026-12-16.md`](./ZEROOS_COMPREHENSIVE_AUDIT_2026-12-16.md). No QEMU or physical-hardware validation was run locally. Entries below are historical evidence snapshots, not live status.
+>
+> **Stage 1 closure work:** active requirement/evidence ledger and tracked plan at [`STAGE_1_FINALIZATION_PLAN.md`](./STAGE_1_FINALIZATION_PLAN.md). This plan is not certification; guest, soak, and hardware gates remain open until observed.
 
 > 2026-12-03: PR #66 merged as `d95c2f2` after exact-head Build #2125 (QEMU 3/3 × 121/121; storage persistence and production smoke) and Stage 1 #546 passed. Post-merge main Build #2136 / Stage 1 #557 are still running; release freshness remains pending. Main branch protection/recovery and physical hardware gates remain open.
 

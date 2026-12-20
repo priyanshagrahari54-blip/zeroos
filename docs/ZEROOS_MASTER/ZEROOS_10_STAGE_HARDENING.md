@@ -31,13 +31,17 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 
 ## Stage 1 — Kernel / scheduler / SMP
 
+**Active closure tracker:** [`STAGE_1_FINALIZATION_PLAN.md`](./STAGE_1_FINALIZATION_PLAN.md). It separates implemented/host-checked work from required guest, soak, and hardware evidence; these binding checkboxes remain unchecked until their evidence is reviewed and recorded.
+
+**Latest exact-revision CI:** candidate commit `fb6b839669dce81081e917f0a6204ca88388effd` passed push Build `50296189543` and Stage 1 `50296189519`. Push Stage 1 passed scheduler certification, H4 deterministic guest stress at 2 and 4 vCPUs, the 10-minute four-vCPU soak, and exact-revision push attestations for the H4 and soak manifests. Build passed its QEMU boot matrix, manifest attestation, panic-diagnostics certification, storage persistence and production boot smoke gates. Matching PR-event Build `50296196441` and Stage 1 `50296196297` passed; PR attestations were skipped by workflow policy. The candidate passes the formerly disagreeing push-event H4 gate that failed on `smp=2` at `2172f9a`; this is CI validation, not a claim that the failure is fully fixed before raw artifacts are reviewed. Supported physical-hardware validation also remains open, so the checkboxes below intentionally remain unchecked.
+
 - [ ] deterministic scheduler trace is emitted and checked in CI
 - [ ] panic context diagnostics are fault-injected and checked in CI
 - [ ] context ownership survives repeated yield/preemption
 - [ ] sleep/wait/timeout/exit races are stress-tested
 - [ ] SMP ownership, hot-offline, TLB and cross-CPU wake paths pass
-- [ ] register preservation and interrupt-frame lifetime are stress-tested
-- [ ] long-duration scheduler soak is recorded
+- [ ] general-register and per-task x87/MMX/SSE/MXCSR preservation and interrupt-frame lifetime are stress-tested across yield, timer preemption, and SMP migration
+- [ ] 10-minute, four-vCPU scheduler/SMP soak completes with progress/worker/CPU metrics and exact-revision raw logs retained
 - [ ] QEMU multi-vCPU evidence is green
 
 ## Stage 2 — Userspace / IPC

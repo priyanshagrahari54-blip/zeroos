@@ -63,7 +63,7 @@ ownership metadata happens under `task_lock`; wait-queue membership is owned
 by the corresponding `wait_queue::lock`. A lock is never held across a
 context switch.
 
-## Design boundary
+## Sleeping synchronization and current limits
 
 Sleeping synchronization is real: `struct kmutex` (non-recursive,
 owner-tracked, FIFO wait queue) blocks through the wait-queue

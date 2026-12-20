@@ -36,9 +36,10 @@ fault identity, retires the owning thread with a deterministic fault status,
 and never publishes the IST frame as a scheduler-owned task context. Thread
 and process lifetime code then performs the normal zombie/reap transition. A
 missing thread owner, malformed frame, double fault, NMI or machine check
-remains fatal. The policy is armed now; Ring-3 entry and executable fault
-injection are later Stage 2 validation gates. Malformed normalized frames are
-rejected before dispatch.
+remains fatal. Ring-3 entry and syscall dispatch are implemented and exercised
+by the boot probes; broader user-exception fault-injection coverage remains a
+Stage 2 validation gate. Malformed normalized frames are rejected before
+dispatch.
 
 ## IRQ ownership and dispatch
 
@@ -89,9 +90,9 @@ The tick hook is the scheduler insertion point. It runs in interrupt context,
 so scheduler accounting remains bounded and non-sleeping. Wall-clock changes
 never affect monotonic timeout ordering.
 
-Keeping interrupt work small and separating interrupt-context synchronization
-from task-context sleeping is consistent with established kernel designs.
-citeturn0search1turn0search4
+The implementation boundary is explicit in `kernel/interrupts.c`,
+`kernel/wait.c`, and `kernel/ksync.c`: interrupt handlers remain bounded and
+non-sleeping, while task-context waits use the scheduler's block/wakeup path.
 
 ## Controller capability boundary
 

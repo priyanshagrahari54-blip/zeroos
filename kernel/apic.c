@@ -216,7 +216,11 @@ static int locate_timer_route(const struct acpi_info *firmware,
     return -1;
 }
 
-int apic_init(uint64_t multiboot_info) {
+int apic_init(void) {
+    const struct acpi_info *firmware=acpi_info();
+    if (!firmware->initialized)
+        return -1;
+
     state=(struct apic_info){
         .controller=ZEROOS_IRQ_CONTROLLER_PIC,
         .local_apic_base=0,
@@ -242,8 +246,6 @@ int apic_init(uint64_t multiboot_info) {
         ioapic_mapped[i]=0;
     }
 
-    (void)acpi_discover(multiboot_info);
-    const struct acpi_info *firmware=acpi_info();
     state.acpi_valid=firmware->valid;
     state.ioapic_discovered=firmware->valid && firmware->ioapic_count!=0;
     state.acpi_processor_count=firmware->processor_count;

@@ -60,7 +60,10 @@ static struct zeroos_display_info display_state;
  * only command producer today, so the core bounds it to one command in
  * flight and fails closed with -EIO if a present overruns the timeout. */
 static struct zd_gpu_core present_gpu_core;
+static struct zeroos_display_info boot_framebuffer;
 static uint64_t fb_kernel_virtual;
+static uint8_t boot_framebuffer_valid;
+static const char *boot_framebuffer_error;
 static struct spinlock present_lock;
 static volatile uint32_t present_stopped;
 static volatile uint32_t presents_in_flight;
@@ -327,24 +330,22 @@ static void fb_splash(void) {
     fb_console_write("\n");
 }
 
-int fb_init(uint64_t multiboot_info) {
+static void fb_parse_boot_descriptor(uint64_t multiboot_info) {
     const struct mb2_info_tag *tag;
     const struct mb2_info_tag *end;
     uint32_t total_size;
 
-    display_state.flags=0;
-    fb_kernel_virtual=0;
-    spinlock_init_rank(&present_lock,LOCK_RANK_LEAF);
-    gpu_core_init(&present_gpu_core);
-
+    boot_framebuffer=(struct zeroos_display_info){0};
+    boot_framebuffer_valid=0;
+    boot_framebuffer_error="no linear framebuffer tag";
     if (!multiboot_info) {
-        degrade("no boot info");
-        return -1;
+        boot_framebuffer_error="no boot info";
+        return;
     }
     total_size=*(const uint32_t *)(uint64_t)multiboot_info;
     if (total_size<MB2_INFO_MIN_TOTAL || total_size>MB2_INFO_MAX_TOTAL) {
-        degrade("boot info size invalid");
-        return -1;
+        boot_framebuffer_error="boot info size invalid";
+        return;
     }
 
     tag=(const struct mb2_info_tag *)(uint64_t)(multiboot_info+8ULL);
@@ -356,45 +357,64 @@ int fb_init(uint64_t multiboot_info) {
             if (fb_validate_geometry((const struct
                                       mb2_info_tag_framebuffer *)tag,
                                       &candidate)==0) {
-                /* Keep VRAM out of the page allocator when it overlaps the
-                 * managed window; a no-op for typical high PCI LFBs. */
-                memory_reserve_physical(candidate.physical_address,
-                                        candidate.byte_size);
-                if (fb_map_and_verify(&candidate)!=0) {
-                    degrade("MMIO map/readback failed");
-                    return -1;
-                }
-                display_state=candidate;
-                fb_splash();
-                serial_write_public("ZEROOS: framebuffer acquired: ");
-                fb_write_u64(display_state.width);
-                serial_write_public("x");
-                fb_write_u64(display_state.height);
-                serial_write_public(" pitch=");
-                fb_write_u64(display_state.pitch);
-                serial_write_public(" bpp=");
-                fb_write_u64(display_state.bpp);
-                serial_write_public(" format=");
-                serial_write_public(format_name(display_state.format));
-                serial_write_public(" size=");
-                fb_write_u64(display_state.byte_size);
-                serial_write_public(" bytes.\n");
-                serial_write_public("ZEROOS: display primitive ready.\n");
-                serial_write_public("ZEROOS: framebuffer splash painted (build ");
-                serial_write_public(zeroos_build_revision);
-                serial_write_public(").\n");
-                return 0;
+                boot_framebuffer=candidate;
+                boot_framebuffer_valid=1;
+                boot_framebuffer_error=0;
+                return;
             }
+            boot_framebuffer_error="framebuffer geometry invalid";
         }
-        {
-            uint64_t step=(tag->size+7ULL)&~7ULL;
-            if (step<8ULL)
-                break;
-            tag=(const struct mb2_info_tag *)((const uint8_t *)tag+step);
-        }
+        uint64_t step=(tag->size+7ULL)&~7ULL;
+        if (step<8ULL)
+            break;
+        tag=(const struct mb2_info_tag *)((const uint8_t *)tag+step);
     }
-    degrade("no linear framebuffer tag");
-    return -1;
+}
+
+int fb_capture_boot_descriptor(uint64_t multiboot_info) {
+    fb_parse_boot_descriptor(multiboot_info);
+    return boot_framebuffer_valid ? 0 : -1;
+}
+
+int fb_init(void) {
+    display_state.flags=0;
+    fb_kernel_virtual=0;
+    spinlock_init_rank(&present_lock,LOCK_RANK_LEAF);
+    gpu_core_init(&present_gpu_core);
+
+    if (!boot_framebuffer_valid) {
+        degrade(boot_framebuffer_error ? boot_framebuffer_error :
+                "boot descriptor unavailable");
+        return -1;
+    }
+
+    display_state=boot_framebuffer;
+    memory_reserve_physical(display_state.physical_address,
+                            display_state.byte_size);
+    if (fb_map_and_verify(&display_state)!=0) {
+        display_state.flags=0;
+        degrade("MMIO map/readback failed");
+        return -1;
+    }
+    fb_splash();
+    serial_write_public("ZEROOS: framebuffer acquired: ");
+    fb_write_u64(display_state.width);
+    serial_write_public("x");
+    fb_write_u64(display_state.height);
+    serial_write_public(" pitch=");
+    fb_write_u64(display_state.pitch);
+    serial_write_public(" bpp=");
+    fb_write_u64(display_state.bpp);
+    serial_write_public(" format=");
+    serial_write_public(format_name(display_state.format));
+    serial_write_public(" size=");
+    fb_write_u64(display_state.byte_size);
+    serial_write_public(" bytes.\n");
+    serial_write_public("ZEROOS: display primitive ready.\n");
+    serial_write_public("ZEROOS: framebuffer splash painted (build ");
+    serial_write_public(zeroos_build_revision);
+    serial_write_public(").\n");
+    return 0;
 }
 
 const struct zeroos_display_info *fb_display_info(void) {

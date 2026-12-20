@@ -2,6 +2,7 @@
 #include "acpi.h"
 #include "apic.h"
 #include "cpu.h"
+#include "fpu.h"
 #include "gdt.h"
 #include "interrupts.h"
 #include "memory.h"
@@ -37,6 +38,7 @@ static uint8_t startup_fault_retried;
 #define SMP_TOKEN_CPU_MASK 0xffffU
 #define CR0_PE (1ULL << 0)
 #define CR0_EM (1ULL << 2)
+#define CR0_TS (1ULL << 3)
 #define CR0_MP (1ULL << 1)
 #define CR0_NE (1ULL << 5)
 #define CR0_WP (1ULL << 16)
@@ -164,6 +166,11 @@ void smp_ap_entry(uint32_t startup_token) {
     if (!smp_ap_generation_matches(cpu_id,generation))
         smp_ap_park();
 
+    /* Do not publish an AP to the scheduler/TLB topology until its local
+     * architectural FP state is initialized and the required FXSR baseline
+     * has been revalidated on that logical processor. */
+    if (fpu_cpu_init()!=0)
+        smp_ap_fail(cpu_id,generation);
     if (cpu_mark_online(cpu_id)!=0)
         smp_ap_fail(cpu_id,generation);
     if (cpu_current_id()!=cpu_id)
@@ -439,7 +446,8 @@ int smp_startup_self_test(void) {
                  (records[i].startup_cr0 &
                   (CR0_PE|CR0_MP|CR0_NE|CR0_WP|CR0_PG)) !=
                   (CR0_PE|CR0_MP|CR0_NE|CR0_WP|CR0_PG) ||
-                 (records[i].startup_cr0 & (CR0_EM|CR0_CD|CR0_NW)) != 0 ||
+                 (records[i].startup_cr0 &
+                  (CR0_EM|CR0_TS|CR0_CD|CR0_NW)) != 0 ||
                  (records[i].startup_efer & (EFER_LME|EFER_LMA)) !=
                   (EFER_LME|EFER_LMA) ||
                  ((records[i].startup_efer & EFER_NXE)!=0) !=

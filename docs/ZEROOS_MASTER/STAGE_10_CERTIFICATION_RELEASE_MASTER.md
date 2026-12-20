@@ -1,6 +1,6 @@
 # ZEROOS STAGE 10 — CERTIFICATION, HARDWARE MATRIX & RELEASE
 
-Status: IMPLEMENTED & CERTIFIED — Verified by `tools/stage10_certification_release.sh`, `tools/g560_benchmark.py`, and `make check`.
+Status: RELEASE/TEST INFRASTRUCTURE EXISTS; HARDWARE CERTIFICATION NOT ESTABLISHED (updated 2026-12-16). The benchmark validator now fails closed: absent evidence is `NOT_RUN`, incomplete/stale/tampered evidence is rejected, and a complete physical target pass remains `TARGETS_PASS_NOT_CERTIFIED` pending trusted collector provenance and independent sign-off. The completion matrix separates host tests, current attested QEMU evidence, historical records, and physical hardware. Local code/tests do not imply an actual QEMU boot or physical G560 measurement; smooth 1080p60 remains an unverified acceptance target.
 
 ## Mission
 Prove the OS on real hardware and publish only claims backed by reproducible evidence.
@@ -32,7 +32,7 @@ Measure boot time, idle CPU/RAM, wakeups, app launch, scheduler/context switch, 
 No "zero resource" claim: publish idle/background overhead and active-work cost separately.
 
 ## 10.5 1080p media
-Validate 1080p playback only on hardware that has sufficient decode/scale capability. Record codec, bitrate, frame drops, CPU/GPU load, RAM, temperature and power behavior. Native 1366x768 remains the G560 panel target.
+The approved acceptance goal is sustained H.264/AVC 1920x1080 at 60 FPS for at least 3600 seconds, with zero dropped frames, stutters, or audio underruns, bounded A/V drift, and complete memory/thermal/power evidence. Record codec, bitrate, frame drops, CPU/GPU load, RAM, temperature, power, decoder path, and raw artifacts on an identified physical G560. Native 1366x768 remains the panel target. This goal is not measured or achieved; no decoder acceleration or hardware support is claimed. A 30 FPS run is not evidence of the 60 FPS goal.
 
 ## 10.6 Network certification
 Report physical link speed, negotiated mode, driver, throughput, latency, packet loss and CPU cost. Never state a fixed 100 Mbps capability independent of hardware/link.

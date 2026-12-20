@@ -8,19 +8,18 @@ CC := gcc
 LD := ld
 AS := gcc
 
-# -mgeneral-regs-only is mandatory: interrupt entry, the IRQ reschedule path
-# and context_switch_ex save only general-purpose registers, never x87/MMX/
-# SSE/AVX state. Without it GCC -O2 keeps constants and copies in XMM
-# registers, and any interrupt or task switch that also touches XMM silently
-# replaces them (observed: init code immediates 16->0 and 12->0xffffffff,
-# random IPC/storage self-test failures on SMP). kernel-simd-check enforces
-# the invariant on the linked image.
+# Kernel C remains general-register-only: interrupt/scheduler handlers may
+# not borrow user FP/SIMD registers. The audited FXSAVE64/FXRSTOR64 boundary in
+# kernel/fpu.c is the sole production exception, and a scheduler self-test
+# deliberately exercises XMM/x87 ownership. kernel-simd-check enforces the
+# function-level whitelist on the linked image. User ELFs use the x86-64 ABI;
+# their architectural state is saved per task.
 CFLAGS := -m64 -mno-red-zone -mgeneral-regs-only -mcmodel=small -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -nostdinc -Wall -Wextra -Werror -O2 -Iuserspace/include
 CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test
 
 all: iso
 
@@ -131,11 +130,80 @@ zjfs-malicious-test:
 #     selected another tree with BUILD=, e.g. make BUILD=build-fault check.
 # Stages 1-5 inspect the linked image and run host suites, so they declare the
 # targets that produce those artifacts as well.
-stage1-scheduler-cert: elf
+# Stage 1 certification links the certification-only early SMP/VMM probes;
+# a plain `make elf` remains a production kernel without those entry points.
+stage1-scheduler-cert: CFLAGS += -DZEROOS_BOOT_CERTIFICATION
+stage1-scheduler-cert: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
+stage1-scheduler-cert: elf fpu-core-test memory-core-test acpi-core-test
 	bash tools/stage1_scheduler_cert.sh $(BUILD)
 
-stage2-userspace-cert: elf
+acpi-core-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Ikernel \
+		-o $(BUILD)/acpi-smp-host-test tests/acpi_smp_host_test.c kernel/acpi.c
+	$(BUILD)/acpi-smp-host-test
+
+# Hosted memory tests exercise malformed extents, allocator ownership, and
+# Multiboot2 handoff parsing against production memory.c with only low-level
+# services stubbed; test hooks/debug bypass are excluded from kernel builds.
+memory-core-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DZEROOS_MEMORY_HOST_TEST \
+		-Ikernel -o $(BUILD)/memory-contiguous-free-test \
+		tests/memory_contiguous_free_test.c kernel/memory.c
+	$(BUILD)/memory-contiguous-free-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DZEROOS_MEMORY_HOST_TEST \
+		-Ikernel -o $(BUILD)/multiboot-memory-map-test \
+		tests/multiboot_memory_map_test.c kernel/memory.c
+	$(BUILD)/multiboot-memory-map-test
+
+# Isolated 10-minute, four-vCPU scheduler soak image. The compile-time guard in
+# kernel/scheduler_stress.c forbids this workload from production builds.
+STAGE1_SOAK_BUILD := build-stage1-soak
+stage1-scheduler-soak-image:
+	python3 tools/test_scheduler_soak_contract.py
+	python3 tools/test_scheduler_soak_failure_report.py
+	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 \
+		EXTRA_CFLAGS=-DZEROOS_TEST_SCHEDULER_SOAK \
+		BUILD=$(STAGE1_SOAK_BUILD) iso stage1-scheduler-cert
+	bash tools/stage1_scheduler_soak_cert.sh $(STAGE1_SOAK_BUILD)
+
+stage1-scheduler-soak:
+	@for tool in gcc ld nm objdump timeout grub-mkrescue xorriso qemu-system-x86_64; do \
+		command -v "$$tool" >/dev/null 2>&1 || { \
+			echo "stage1-scheduler-soak: required tool missing: $$tool" >&2; \
+			exit 1; \
+		}; \
+	done
+	@$(MAKE) --no-print-directory stage1-scheduler-soak-image
+	bash tools/scheduler_soak_test.sh $(STAGE1_SOAK_BUILD) 900
+
+# Dedicated deterministic H4 race image; the two- and four-vCPU runs are kept
+# separate from the ordinary boot matrix and ten-minute scheduler soak.
+STAGE1_RACE_BUILD := build-stage1-race
+stage1-scheduler-race-stress:
+	python3 tools/test_scheduler_race_contract.py
+	@for tool in gcc ld nm objdump timeout grub-mkrescue xorriso qemu-system-x86_64; do \
+		command -v "$$tool" >/dev/null 2>&1 || { \
+			echo "stage1-scheduler-race-stress: required tool missing: $$tool" >&2; \
+			exit 1; \
+		}; \
+	done
+	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 \
+		EXTRA_CFLAGS=-DZEROOS_TEST_SCHEDULER_RACE_STRESS \
+		BUILD=$(STAGE1_RACE_BUILD) iso stage1-scheduler-cert
+	bash tools/stage1_scheduler_race_cert.sh $(STAGE1_RACE_BUILD)
+	bash tools/scheduler_race_stress_test.sh $(STAGE1_RACE_BUILD) 540
+
+stage2-userspace-cert: elf ipc-pipe-test
 	bash tools/stage2_userspace_cert.sh $(BUILD)
+
+# Host integration exercise of the production IPC byte-stream implementation.
+# Scheduler blocking/wakeup paths remain separately gated by guest probes.
+ipc-pipe-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -pthread -Ikernel \
+		-Iuserspace/include -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections -o $(BUILD)/ipc-pipe-host-test \
+		tests/ipc_pipe_host_test.c kernel/ipc.c
+	$(BUILD)/ipc-pipe-host-test
 
 stage3-storage-cert: elf
 	bash tools/stage3_storage_cert.sh $(BUILD)
@@ -172,6 +240,13 @@ userspace-runtime-check: | $(BUILD)
 
 userspace-abi-consistency:
 	python3 userspace/tests/abi_consistency.py
+
+# Host execution validates the FXSAVE image format, alignment guards, reset
+# state, and isolation of x87/XMM/MXCSR state between two saved task contexts.
+fpu-core-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -mgeneral-regs-only -Ikernel \
+		-o $(BUILD)/fpu-context-test tests/fpu_context_test.c kernel/fpu.c
+	$(BUILD)/fpu-context-test
 
 # Stage 5 desktop/platform core: hosted unit + integration suite. Sources
 # must also compile freestanding (no libc) for the on-target build.
@@ -473,7 +548,7 @@ $(BUILD)/session_probe_image.o: kernel/session_probe_image.S $(BUILD)/session_pr
 
 # Freestanding Ring-3 storage probe (C), embedded into the kernel image.
 PROBE_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector \
-	-fno-pic -fno-pie -nostdlib -mno-red-zone -mgeneral-regs-only -mcmodel=large \
+	-fno-pic -fno-pie -nostdlib -mno-red-zone -mcmodel=large \
 	-Wall -Wextra -Werror -O2 -Iuserspace/include -Iuserspace/storage
 $(BUILD)/storage_probe.elf: userspace/storage/probe.c userspace/storage/probe_start.S userspace/storage/probe.ld userspace/include/zeroos/syscall.h userspace/include/zeroos/storage.h | $(BUILD)
 	$(CC) $(PROBE_CFLAGS) -c userspace/storage/probe_start.S -o $(BUILD)/storage_probe_start.o
@@ -533,21 +608,17 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
 
-# Fails the build if the linked kernel contains any x87/MMX/SSE/AVX
-# instruction (see the CFLAGS note: that state is never saved).
+# A function-level whitelist allows only the audited task FXSAVE64 boundary
+# (plus the explicit scheduler self-test probe) while rejecting accidental
+# compiler-generated x87/MMX/SSE/AVX elsewhere in kernel text.
 kernel-simd-check:
 	@test -f $(KERNEL) || { echo "kernel-simd-check: $(KERNEL) missing"; exit 1; }
-	@objdump -d --no-show-raw-insn $(KERNEL) | \
-		grep -E '%[xyz]mm[0-9]|%mm[0-9]|%st(\(|[^a-z]|$$)|\b(f(ld|st|add|mul|sub|div|init|nstenv|xsave|xrstor|ninit)|ldmxcsr|stmxcsr|emms)[a-z0-9]*\b' \
-		> $(BUILD)/kernel-simd.txt; \
-	if [ -s $(BUILD)/kernel-simd.txt ]; then \
-		echo "kernel-simd-check: FP/SIMD instructions in kernel image:"; head -20 $(BUILD)/kernel-simd.txt; exit 1; \
-	fi; echo "kernel-simd-check: no FP/SIMD instructions in kernel image."
+	python3 tools/check_kernel_fp.py $(KERNEL)
 
 # ---------------------------------------------------------------------------
 # Compile-flag fingerprint.
@@ -759,7 +830,8 @@ reboot-active-test:
 	bash tools/reboot_active_test.sh --build-dir $(REBOOT_ACTIVE_BUILD)
 
 clean:
-	rm -rf $(BUILD) $(TEST_BUILD) $(POWEROFF_BUILD) $(REBOOT_ACTIVE_BUILD)
+	rm -rf $(BUILD) $(TEST_BUILD) $(POWEROFF_BUILD) $(REBOOT_ACTIVE_BUILD) \
+	       $(STAGE1_SOAK_BUILD) $(STAGE1_RACE_BUILD)
 
 # ZEROOS_CERTIFICATION=1 builds the finite-probe certification flavour of both
 # the kernel and the embedded session. It must be a command-line variable so

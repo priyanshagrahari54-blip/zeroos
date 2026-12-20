@@ -530,16 +530,84 @@ static int compositor_source_valid(int32_t width, int32_t height,
     return 1;
 }
 
+static int surface_span_bytes(int32_t width, int32_t height, int32_t stride_px,
+                              uint64_t *span_bytes) {
+    uint64_t rows;
+    uint64_t pixels;
+    if (!span_bytes || width <= 0 || height <= 0 || stride_px < width)
+        return 0;
+    rows = (uint64_t)(uint32_t)(height - 1);
+    if (rows && (uint64_t)(uint32_t)stride_px >
+                (UINT64_MAX / sizeof(uint32_t) - (uint32_t)width) / rows)
+        return 0;
+    pixels = rows * (uint64_t)(uint32_t)stride_px + (uint32_t)width;
+    if (pixels > UINT64_MAX / sizeof(uint32_t))
+        return 0;
+    *span_bytes = pixels * sizeof(uint32_t);
+    return 1;
+}
+
+static int memory_ranges_overlap(const void *left, uint64_t left_bytes,
+                                 const void *right, uint64_t right_bytes) {
+    uintptr_t left_start = (uintptr_t)left;
+    uintptr_t right_start = (uintptr_t)right;
+    uintptr_t left_end;
+    uintptr_t right_end;
+    if (left_bytes > (uint64_t)(UINTPTR_MAX - left_start) ||
+        right_bytes > (uint64_t)(UINTPTR_MAX - right_start))
+        return 1; /* overflow is conservatively treated as overlap */
+    left_end = left_start + (uintptr_t)left_bytes;
+    right_end = right_start + (uintptr_t)right_bytes;
+    return left_start < right_end && right_start < left_end;
+}
+
 static void blit_rect(struct zd_bitmap target, struct zd_rect dst_rect,
                       const uint32_t *source, int32_t source_width,
                       int32_t source_height, int32_t source_stride,
                       struct zd_rect damage, uint64_t *written) {
     struct zd_rect clip = zd_rect_intersection(dst_rect, damage);
+    uint64_t source_span;
+    uint64_t target_span;
+    int32_t source_x;
+    int32_t source_y;
+    int row_copy_safe;
     clip = zd_rect_intersection(clip, (struct zd_rect){
         0, 0, target.width, target.height
     });
-    if (zd_rect_empty(clip) || !source)
+    if (zd_rect_empty(clip) || !source ||
+        source_width <= 0 || source_height <= 0 ||
+        source_stride < source_width)
         return;
+
+    source_x = clip.x - dst_rect.x;
+    source_y = clip.y - dst_rect.y;
+    row_copy_safe = source_x >= 0 && source_y >= 0 &&
+        (int64_t)source_x + clip.w <= source_width &&
+        (int64_t)source_y + clip.h <= source_height &&
+        surface_span_bytes(source_width, source_height, source_stride,
+                           &source_span) &&
+        surface_span_bytes(target.width, target.height, target.stride_px,
+                           &target_span) &&
+        !memory_ranges_overlap(source, source_span, target.pixels, target_span);
+
+    if (row_copy_safe) {
+        int32_t row_index;
+        size_t bytes = (size_t)(uint32_t)clip.w * sizeof(uint32_t);
+        for (row_index = 0; row_index < clip.h; ++row_index) {
+            const uint32_t *source_row = source +
+                (int64_t)(source_y + row_index) * source_stride + source_x;
+            uint32_t *target_row = target.pixels +
+                (int64_t)(clip.y + row_index) * target.stride_px + clip.x;
+            zd_memcpy(target_row, source_row, bytes);
+        }
+        if (written)
+            *written += zd_rect_area(clip);
+        return;
+    }
+
+    /* Keep the conservative per-pixel path for clipped sources or aliased
+     * surfaces; that preserves overlap behavior and avoids reading outside a
+     * partially-sized client buffer. */
     {
         int32_t y;
         for (y = clip.y; y < clip.y + clip.h; ++y) {
@@ -570,7 +638,7 @@ int zd_compositor_present(struct zd_compositor *compositor,
     struct zd_rect damaged_area = {0, 0, 0, 0};
 
     if (!compositor || !target.pixels || target.width <= 0 ||
-        target.height <= 0)
+        target.height <= 0 || target.stride_px < target.width)
         return -ZD_EINVAL;
     if (compositor->damage_count == 0) {
         ++compositor->stats.frames_skipped_not_dirty;

@@ -1803,15 +1803,54 @@ isr_common:
     pushq %r15
 
     /*
-     * Keep a 16-byte scratch slot below the architectural frame. The entry
-     * helper must run before interrupt_dispatch (which reads cpu_local()).
-     * Its return value records whether this entry had to SWAPGS. Passing
-     * frame+16 preserves the struct interrupt_frame layout expected by C.
+     * Preserve the normalized frame base in a callee-saved register, then
+     * align the temporary C-call stack downward. The original CPU/GPR frame
+     * remains untouched and is restored from %r12 or the dispatcher result.
      */
-    subq $16, %rsp
+    movq %rsp, %r12
+    andq $-16, %rsp
+    cld
+    movq 120(%r12), %rax
+    cmpq $95, %rax
+    je .Lisr_probe_gs_enter
+    cmpq $13, %rax
+    je .Lisr_probe_gs_enter
+    cmpq $128, %rax
+    jne .Lisr_probe_gs_enter_done
+.Lisr_probe_gs_enter:
+    movq %rsp, %rax
+    andq $15, %rax
+    movq %rax, isr_abi_probe_callsite_rsp_mod16+0(%rip)
+    pushfq
+    popq %rax
+    shrq $10, %rax
+    andq $1, %rax
+    movq %rax, isr_abi_probe_callsite_df+0(%rip)
+.Lisr_probe_gs_enter_done:
+    cld
     call cpu_interrupt_gs_enter
-    movq %rax, (%rsp)
-    leaq 16(%rsp), %rdi
+    movq %rax, %r13
+
+    movq %r12, %rdi
+    cld
+    movq 120(%r12), %rax
+    cmpq $95, %rax
+    je .Lisr_probe_dispatch
+    cmpq $13, %rax
+    je .Lisr_probe_dispatch
+    cmpq $128, %rax
+    jne .Lisr_probe_dispatch_done
+.Lisr_probe_dispatch:
+    movq %rsp, %rax
+    andq $15, %rax
+    movq %rax, isr_abi_probe_callsite_rsp_mod16+8(%rip)
+    pushfq
+    popq %rax
+    shrq $10, %rax
+    andq $1, %rax
+    movq %rax, isr_abi_probe_callsite_df+8(%rip)
+.Lisr_probe_dispatch_done:
+    cld
     call interrupt_dispatch
 
     /*
@@ -1844,24 +1883,42 @@ isr_common:
 1:
     /*
      * A frame result may carry bit 1 to request completion of the outgoing
-     * per-CPU handoff. Keep the original frame pointer and entry SWAPGS flag
-     * in callee-saved registers while moving to the target frame stack.
+     * per-CPU handoff. Keep the original frame pointer, target frame pointer
+     * and entry SWAPGS flag in callee-saved registers while switching stacks.
      */
+    movq %r12, %r14
     movq %rax, %r12
     andq $-3, %r12
-    leaq 16(%rsp), %r14
-    movq 0(%rsp), %r13
     test $2, %rax
     jz 2f
     movq %r12, %rsp
+    andq $-16, %rsp
+    cld
     call task_handoff_complete
-    jmp 3f
 2:
     movq %r12, %rsp
-3:
+    andq $-16, %rsp
     movq %r14, %rdi
     movq %r12, %rsi
     movq %r13, %rdx
+    movq 120(%r14), %rax
+    cmpq $95, %rax
+    je .Lisr_probe_restore
+    cmpq $13, %rax
+    je .Lisr_probe_restore
+    cmpq $128, %rax
+    jne .Lisr_probe_restore_done
+.Lisr_probe_restore:
+    movq %rsp, %rax
+    andq $15, %rax
+    movq %rax, isr_abi_probe_callsite_rsp_mod16+16(%rip)
+    pushfq
+    popq %rax
+    shrq $10, %rax
+    andq $1, %rax
+    movq %rax, isr_abi_probe_callsite_df+16(%rip)
+.Lisr_probe_restore_done:
+    cld
     call cpu_interrupt_gs_restore
     movq %r12, %rsp
 
@@ -1882,6 +1939,64 @@ isr_common:
     popq %rax
     addq $16, %rsp
     iretq
+
+/*
+ * Deterministic entry tests. Argument bit 0 selects the interrupted-stack
+ * alignment: zero leaves the C-entry RSP at 8 mod 16; one subtracts eight so
+ * the interrupt arrives with RSP at 0 mod 16. Both probes set CF and DF and
+ * verify that IRETQ restored CF, IF and DF before clearing DF for the C ABI.
+ */
+.global isr_abi_test_noerror
+.type isr_abi_test_noerror, @function
+isr_abi_test_noerror:
+    testb $1, %dil
+    jz .Lisr_noerror_stack_ready
+    subq $8, %rsp
+.Lisr_noerror_stack_ready:
+    movq %rsp, %rax
+    andq $15, %rax
+    movq %rax, isr_abi_probe_interrupted_rsp_mod16(%rip)
+    stc
+    std
+    int $0x5f
+.Lisr_noerror_resume:
+    pushfq
+    popq %rax
+    andq $0x601, %rax
+    testb $1, %dil
+    jz .Lisr_noerror_restore_stack
+    addq $8, %rsp
+.Lisr_noerror_restore_stack:
+    cld
+    retq
+.size isr_abi_test_noerror, .-isr_abi_test_noerror
+
+.global isr_abi_test_gp
+.type isr_abi_test_gp, @function
+isr_abi_test_gp:
+    testb $1, %dil
+    jz .Lisr_gp_stack_ready
+    subq $8, %rsp
+.Lisr_gp_stack_ready:
+    movq %rsp, %rax
+    andq $15, %rax
+    movq %rax, isr_abi_probe_interrupted_rsp_mod16(%rip)
+    stc
+    std
+    movw $0xffff, %ax
+    movw %ax, %ds
+.global isr_abi_test_gp_resume
+isr_abi_test_gp_resume:
+    pushfq
+    popq %rax
+    andq $0x601, %rax
+    testb $1, %dil
+    jz .Lisr_gp_restore_stack
+    addq $8, %rsp
+.Lisr_gp_restore_stack:
+    cld
+    retq
+.size isr_abi_test_gp, .-isr_abi_test_gp
 
 .section .rodata
 .align 8

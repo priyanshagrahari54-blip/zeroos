@@ -1,14 +1,40 @@
 #include "tlb.h"
 #include "sync.h"
 #include "cpu.h"
+#ifdef ZEROOS_BOOT_CERTIFICATION
+#include "memory.h"
+#endif
+
+#define TLB_REQUEST_INVALIDATE_PAGE 0U
+#define TLB_REQUEST_FLUSH_ALL 1U
+#ifdef ZEROOS_BOOT_CERTIFICATION
+#define TLB_REQUEST_PROBE_READ 2U
+#endif
 
 struct tlb_request {
     volatile uint64_t sequence;
     volatile uint64_t virtual_address;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    volatile uint64_t expected_value;
+    volatile uint64_t retained_physical;
+#endif
     volatile uint64_t target_mask;
     volatile uint64_t acknowledged_mask;
-    volatile uint8_t flush_all;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    volatile uint32_t minimum_references;
+    volatile uint32_t failure_flags;
+#endif
+    volatile uint8_t operation;
 };
+
+#ifdef ZEROOS_BOOT_CERTIFICATION
+static uint64_t retention_check_virtual_address;
+static uint64_t retention_check_physical_address;
+static uint32_t retention_check_minimum_references;
+static uint8_t retention_check_armed;
+static uint8_t retention_check_completed;
+static uint8_t retention_check_failed;
+#endif
 
 static struct spinlock tlb_lock;
 static struct tlb_request request;
@@ -87,8 +113,14 @@ static int request_slot_lock(uint64_t *flags_out) {
  * request and dispatch its IPI; do not wait for acknowledgements here.
  * Returns 0 for no targets, 1 for an active request, -1 on failure. */
 static int request_remote_start_locked(uint64_t target_mask,
-                                        uint8_t flush_all,
-                                        uint64_t virtual_address,
+                                        uint8_t operation,
+                                        uint64_t virtual_address
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                                        , uint64_t expected_value,
+                                        uint64_t retained_physical,
+                                        uint32_t minimum_references
+#endif
+                                        ,
                                         uint64_t *sequence_out) {
     uint64_t next_sequence;
 
@@ -106,7 +138,13 @@ static int request_remote_start_locked(uint64_t target_mask,
     request_busy=1;
     request.sequence=next_sequence;
     request.virtual_address=virtual_address;
-    request.flush_all=flush_all;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    request.expected_value=expected_value;
+    request.retained_physical=retained_physical;
+    request.minimum_references=minimum_references;
+    request.failure_flags=0;
+#endif
+    request.operation=operation;
     request.acknowledged_mask=0;
     __atomic_store_n(&request.target_mask,target_mask,__ATOMIC_RELEASE);
 
@@ -134,9 +172,16 @@ static int request_remote_wait(uint64_t expected_sequence,
             if (!request_busy || request.sequence!=expected_sequence) {
                 result=-1;
             } else {
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                uint32_t failures=__atomic_load_n(&request.failure_flags,
+                                                   __ATOMIC_ACQUIRE);
+#endif
                 __atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);
                 request_busy=0;
                 ++completed_shootdowns;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                result=failures ? -1 : 0;
+#endif
             }
             spin_unlock_irqrestore(&tlb_lock,flags);
             return result;
@@ -150,6 +195,7 @@ static int request_remote_wait(uint64_t expected_sequence,
             request_poisoned=1;
         spin_unlock_irqrestore(&tlb_lock,flags);
     }
+    /* A missing acknowledgement is a hard failure, never a silent success. */
     return -1;
 }
 
@@ -164,6 +210,14 @@ int tlb_init(void) {
     completed_shootdowns=0;
     request_busy=0;
     request_poisoned=0;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    retention_check_virtual_address=0;
+    retention_check_physical_address=0;
+    retention_check_minimum_references=0;
+    retention_check_armed=0;
+    retention_check_completed=0;
+    retention_check_failed=0;
+#endif
     initialized=1;
     return 0;
 }
@@ -258,10 +312,31 @@ int tlb_handle_ipi(uint32_t cpu_id) {
                                                __ATOMIC_ACQUIRE);
     if (observed_sequence==0)
         return -1;
-    if (request.flush_all)
+
+    uint8_t operation=__atomic_load_n(&request.operation,__ATOMIC_ACQUIRE);
+    if (operation==TLB_REQUEST_FLUSH_ALL) {
         flush_local();
-    else
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    } else if (operation==TLB_REQUEST_PROBE_READ) {
+        uint64_t observed=*(volatile uint64_t *)(uintptr_t)request.virtual_address;
+        if (observed!=request.expected_value)
+            __atomic_fetch_or(&request.failure_flags,1U,__ATOMIC_ACQ_REL);
+#endif
+    } else if (operation==TLB_REQUEST_INVALIDATE_PAGE) {
         invalidate_local(request.virtual_address);
+    } else {
+        return -1;
+    }
+
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    /* This assertion is intentionally inside the remote handler and before
+     * its acknowledgement. The test proves the mapping reference remains live
+     * until the CPU has executed INVLPG, not merely until the sender returns. */
+    if (request.minimum_references!=0 &&
+        memory_page_references(request.retained_physical)<
+            request.minimum_references)
+        __atomic_fetch_or(&request.failure_flags,2U,__ATOMIC_ACQ_REL);
+#endif
     __atomic_fetch_or(&request.acknowledged_mask,1ULL<<cpu_id,
                       __ATOMIC_RELEASE);
     return 0;
@@ -271,6 +346,11 @@ int tlb_invalidate_page(uint64_t virtual_address) {
     uint64_t flags, targets, issued_sequence=0;
     uint32_t cpu_id;
     int started, result;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    uint64_t retained_physical=0;
+    uint32_t minimum_references=0;
+    uint8_t check_retained=0;
+#endif
 
     if (!initialized || !canonical_address(virtual_address) ||
         (virtual_address&0xfffULL)!=0)
@@ -286,13 +366,39 @@ int tlb_invalidate_page(uint64_t virtual_address) {
     }
 
     targets=online_mask&~(1ULL<<cpu_id);
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    if (retention_check_armed &&
+        retention_check_virtual_address==virtual_address) {
+        retained_physical=retention_check_physical_address;
+        minimum_references=retention_check_minimum_references;
+        retention_check_armed=0;
+        check_retained=1;
+    }
+#endif
     invalidate_local(virtual_address);
-    started=request_remote_start_locked(targets,0,virtual_address,
-                                         &issued_sequence);
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    if (minimum_references!=0 && targets==0)
+        started=-1;
+    else
+#endif
+        started=request_remote_start_locked(targets,TLB_REQUEST_INVALIDATE_PAGE,
+                                            virtual_address
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                                            ,0,retained_physical,
+                                            minimum_references
+#endif
+                                            ,
+                                            &issued_sequence);
     spin_unlock_irqrestore(&tlb_lock,flags);
 
     result=(started==1) ? request_remote_wait(issued_sequence,targets)
                         : started;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    if (check_retained) {
+        retention_check_completed=1;
+        retention_check_failed=(uint8_t)(result!=0);
+    }
+#endif
     return result;
 }
 
@@ -313,7 +419,12 @@ int tlb_flush_all(void) {
 
     targets=online_mask&~(1ULL<<cpu_id);
     flush_local();
-    started=request_remote_start_locked(targets,1,0,&issued_sequence);
+    started=request_remote_start_locked(targets,TLB_REQUEST_FLUSH_ALL,0
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                                        ,0,0,0
+#endif
+                                        ,
+                                        &issued_sequence);
     spin_unlock_irqrestore(&tlb_lock,flags);
 
     return (started==1) ? request_remote_wait(issued_sequence,targets)
@@ -343,3 +454,77 @@ int tlb_debug_validate(void) {
         return -1;
     return 0;
 }
+
+#ifdef ZEROOS_BOOT_CERTIFICATION
+int tlb_self_test_probe_page(uint64_t virtual_address,
+                             uint64_t expected_value) {
+    uint64_t flags, targets, issued_sequence=0;
+    uint32_t cpu_id;
+    int started;
+
+    if (!initialized || !canonical_address(virtual_address) ||
+        (virtual_address&0xfffULL)!=0)
+        return -1;
+    if (request_slot_lock(&flags)!=0)
+        return -1;
+
+    cpu_id=cpu_current_id();
+    if (cpu_id>=ZEROOS_TLB_MAX_CPUS ||
+        !(online_mask&(1ULL<<cpu_id))) {
+        spin_unlock_irqrestore(&tlb_lock,flags);
+        return -1;
+    }
+    targets=online_mask&~(1ULL<<cpu_id);
+    if (!targets ||
+        *(volatile uint64_t *)(uintptr_t)virtual_address!=expected_value) {
+        spin_unlock_irqrestore(&tlb_lock,flags);
+        return -1;
+    }
+    started=request_remote_start_locked(targets,TLB_REQUEST_PROBE_READ,
+                                         virtual_address,expected_value,0,0,
+                                         &issued_sequence);
+    spin_unlock_irqrestore(&tlb_lock,flags);
+    return (started==1) ? request_remote_wait(issued_sequence,targets)
+                        : started;
+}
+
+int tlb_self_test_expect_retained(uint64_t virtual_address,
+                                  uint64_t physical_address,
+                                  uint32_t minimum_references) {
+    if (!initialized || !canonical_address(virtual_address) ||
+        (virtual_address&0xfffULL)!=0 ||
+        (physical_address&0xfffULL)!=0 || minimum_references==0 ||
+        !memory_page_is_allocated(physical_address) ||
+        memory_page_references(physical_address)<minimum_references)
+        return -1;
+
+    uint64_t flags=spin_lock_irqsave(&tlb_lock);
+    if (bit_count(online_mask)<2U || retention_check_armed ||
+        retention_check_completed) {
+        spin_unlock_irqrestore(&tlb_lock,flags);
+        return -1;
+    }
+    retention_check_virtual_address=virtual_address;
+    retention_check_physical_address=physical_address;
+    retention_check_minimum_references=minimum_references;
+    retention_check_failed=0;
+    retention_check_completed=0;
+    retention_check_armed=1;
+    spin_unlock_irqrestore(&tlb_lock,flags);
+    return 0;
+}
+
+int tlb_self_test_retention_result(void) {
+    uint64_t flags=spin_lock_irqsave(&tlb_lock);
+    int result=(retention_check_completed && !retention_check_armed &&
+                !retention_check_failed) ? 0 : -1;
+    retention_check_virtual_address=0;
+    retention_check_physical_address=0;
+    retention_check_minimum_references=0;
+    retention_check_armed=0;
+    retention_check_completed=0;
+    retention_check_failed=0;
+    spin_unlock_irqrestore(&tlb_lock,flags);
+    return result;
+}
+#endif

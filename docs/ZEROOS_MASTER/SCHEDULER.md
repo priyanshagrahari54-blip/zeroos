@@ -6,11 +6,12 @@ task, and scheduler-owned blocking/wakeup primitives.
 ## Task model
 
 Each task contains a stable ID, lifecycle state, saved kernel stack pointer,
-one allocator-backed kernel stack page, its aligned TSS.RSP0 value, entry
-function, opaque argument, and intrusive wait-list links. States are UNUSED,
+one allocator-backed 16-KiB (four-page) kernel stack with guard checks, its
+aligned TSS.RSP0 value, entry function, opaque argument, and intrusive
+wait-list links. States are UNUSED,
 RUNNABLE, RUNNING, BLOCKED, and ZOMBIE. Before every context handoff the
 selected task's kernel stack top is published to the runtime TSS, making the
-stack ownership boundary explicit for future privilege transitions.
+stack ownership boundary explicit for Ring-3 privilege transitions and kernel entry.
 
 Slot zero is the bootstrap execution context. Slot one is a permanent idle task.
 Ordinary kernel tasks use the remaining slots.
@@ -34,6 +35,36 @@ Both forms are legal dispatch targets for every scheduler entry point
 (IRQ exit, yield, block, sleep, exit). A task suspended with a hardware
 frame is therefore never skipped by cooperative dispatch, and the idle task
 is always resumable even when every ordinary task is frame-suspended.
+
+## Per-task floating-point and SIMD state
+
+Each task owns a 16-byte-aligned, 512-byte FXSAVE64 image for x87, MMX,
+SSE/XMM, and MXCSR state. The scheduler uses eager save/restore rather than
+lazy ownership: every task dispatch saves the outgoing image and restores the
+incoming image with `FXSAVE64`/`FXRSTOR64`, including cooperative switches and
+interrupt-frame preemption. The pair runs with interrupts disabled as part of
+the same ownership transfer as the task/address-space handoff. Because the
+image belongs to the task, saved tasks can migrate between CPUs without a
+CPU-local FPU owner or remote flush protocol.
+
+Task creation/reuse resets the image to the architectural x87/MXCSR defaults;
+reaping clears it. The BSP validates FPU, FXSR, SSE and SSE2 support and enables
+CR0/CR4 legacy FPU/SSE operation before scheduler startup. Every AP clears
+CR0.EM/TS and initializes its FPU state before it is published online. AVX and
+XSAVE are deliberately not enabled: ZEROOS does not set CR4.OSXSAVE/XCR0 or
+claim preservation of extended state. Kernel C remains `-mgeneral-regs-only`;
+the linked-image policy checker allows only the audited FXSAVE boundary and
+the explicit scheduler isolation probe.
+
+The host regression checks image layout/alignment, clean reset, x87 stack and
+control state, XMM registers, MXCSR, invalid images and task-to-task isolation.
+The scheduler runtime probe holds distinct x87, XMM and MXCSR values in two
+tasks across voluntary yields and timer preemption. On SMP boots each probe
+task also pins itself to another online CPU, migrates, and verifies its state
+on the destination before restoring its general affinity. Both isolation and
+migration markers are required by the standard, four-vCPU, NX-disabled and
+fault-recovery QEMU gates. Host evidence is not a QEMU result; a green guest
+boot and supported-hardware coverage remain separate Stage 1 requirements.
 
 ## Context ownership contract
 
@@ -166,9 +197,10 @@ handoff quarantine described below: a task still published in any CPU's
 handoff slot is left queued and is not selected by any CPU until its
 previous CPU has left its stack.
 
-The design follows the same architectural principle used by mature kernels:
-interrupt entry/exit and scheduling state are explicit boundaries, and the
-scheduler does not corrupt an in-flight interrupt frame. citeturn3search1turn2search13
+The corresponding ownership boundary is implemented in `boot/isr.S`,
+`kernel/context.S`, and `kernel/scheduler.c`: the outgoing frame remains owned
+by its task until the destination stack/frame has been loaded. Boot and source
+regressions guard selected handoff paths; longer SMP soak remains required.
 
 ## Timed sleep and deadlines
 
@@ -207,23 +239,28 @@ The lifecycle is therefore `UNUSED → RUNNABLE → RUNNING → BLOCKED/RUNNABLE
 
 ## Resource model
 
-The permanent idle task costs one 4 KiB kernel stack page plus one static task
-descriptor. No heap allocation is used for idle execution or waiters.
+The permanent idle task costs one 16-KiB (four-page) kernel stack plus one
+static task descriptor. No heap allocation is used for idle execution or
+waiters.
 
 ## Certification gate
 
 The scheduler self-test reports independent success markers for cooperative
 context switching, wait/wakeup, timed sleep, timer-only preemption, equal-
-priority fairness and wakeup-latency stress, zombie/slot-reuse lifecycle
+priority fairness and wakeup-latency stress, eager per-task x87/SSE/MXCSR
+isolation across yield and timer preemption, zombie/slot-reuse lifecycle
 stress, the interrupt-frame ownership invariant, the process/thread object
 model, and generation-tagged PID/TID reuse protection, before an aggregate
-scheduler certification passed marker. The
-aggregate certificate additionally requires the process/thread probe suite and
-`per-CPU scheduler ownership verified` marker. On multi-CPU boots the latter
-requires a real non-idle task to execute on an AP, not merely that an AP was
-reported online. CI requires all markers across three consecutive QEMU boots,
-a four-vCPU boot, and NX-disabled compatibility boot; any `ZEROOS PANIC:` in a
-serial log fails the gate.
+scheduler certification passed marker. The aggregate certificate additionally
+requires the process/thread probe suite and `per-CPU scheduler ownership
+verified` marker. On multi-CPU boots the latter requires a real non-idle task
+to execute on an AP, not merely that an AP was reported online. CI requires
+all markers across three consecutive QEMU boots, a four-vCPU boot, and
+NX-disabled compatibility boot; any `ZEROOS PANIC:` in a serial log fails the
+Both FPU markers are in the shared boot milestone list, so isolation and
+cross-CPU migration are required on each standard boot as well as the Stage 1
+source/symbol certification. Dedicated CI checks repeat the migration markers
+on four-vCPU and NX-disabled runs.
 
 ## Current exit-gate scope
 
@@ -242,13 +279,14 @@ The implemented scheduler/SMP boundary covers:
 - coordinated CPU hot-offline queue evacuation, AP TLB/CPU-local withdrawal,
   idle parking, bounded acknowledgement and scheduler validation.
 
-The remaining Stage 1 scheduler work is not hidden: per-thread FPU/SIMD state
-switching (kernel code is general-purpose-register only and enforced by
-`kernel-simd-check`, see CPU_ARCHITECTURE.md) and supported-hardware multi-vCPU validation remain required before
-the Stage 1 exit gate. Equal-priority fairness/latency stress, the AP late-
-token/failed-dispatch recovery contract, and the per-AP local LAPIC clock-
-event contract (with an explicit targeted-IPI fallback) are now exercised by
-the runtime certification, including a separate fault-injected QEMU boot that
-must complete the bounded retry.
+The FPU/SSE implementation and host regression are present, and the runtime
+probe is wired into the boot milestone/Stage 1 gates. The current workspace has
+not run QEMU for this implementation, so the FPU context-switch acceptance,
+three-boot/four-vCPU/NX-disabled gates, long-duration scheduler soak, and
+supported-hardware multi-vCPU validation remain open. Equal-priority
+fairness/latency stress, the AP late-token/failed-dispatch recovery contract,
+and the per-AP local LAPIC clock-event contract (with an explicit targeted-IPI
+fallback) have source/runtime certification paths; their evidence must be
+refreshed on the exact candidate head before closing Stage 1.
 Higher-level synchronization continues to use the existing wait-queue and
 preemption contracts.

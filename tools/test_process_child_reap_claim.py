@@ -50,17 +50,19 @@ class ProcessChildReapClaimTests(unittest.TestCase):
             "process_child_link_locked(parent,0,1,1,0,&child,0)",
             PROCESS,
         )
-        self.assertIn("!child->reap_claimed", PROCESS)
-        self.assertIn("child->lifetime_refs==0", PROCESS)
+        self.assertIn("process_child_reapable_locked(child)", PROCESS)
+        self.assertIn("child->reap_claimed", PROCESS)
+        self.assertIn("child->lifetime_refs!=0", PROCESS)
 
     def test_wait_prepare_queues_behind_an_existing_reaper(self):
         body = function_body(
             PROCESS,
+            "static int process_child_wait_prepare_common(",
             "int process_child_wait_prepare(",
-            "int process_thread_reserve(",
         )
-        self.assertIn("!child->reap_claimed && child->lifetime_refs==0", body)
+        self.assertIn("process_child_reapable_locked(child)", body)
         self.assertIn("wait_queue_prepare(&parent->child_waiters", body)
+        self.assertIn("wait_queue_prepare_until(&parent->child_waiters", body)
         self.assertNotIn("if (child->state==PROCESS_ZOMBIE) {\n        spin_unlock", body)
 
     def test_process_reap_requires_claim_and_wakes_parent_after_unlink(self):
@@ -131,14 +133,15 @@ class ProcessChildReapClaimTests(unittest.TestCase):
             KERNEL,
         )
 
-    def test_claimed_reaper_bounds_and_validates_thread_walk(self):
-        pending = function_body(
-            SYSCALL,
-            "static int syscall_child_final_thread_transition_pending(",
-            "static int syscall_reap_claimed_child(",
+    def test_reapability_preflight_and_claimed_reaper_bound_thread_walks(self):
+        readiness = function_body(
+            PROCESS,
+            "static int process_child_reapable_locked(",
+            "/* Validate the complete child/sibling chain",
         )
-        self.assertIn("visited<ZEROOS_PROCESS_DEFAULT_MAX_THREADS", pending)
-        self.assertIn("thread_pointer_valid(thread)", pending)
+        self.assertIn("visited<ZEROOS_PROCESS_THREAD_WALK_LIMIT", readiness)
+        self.assertIn("thread_pointer_valid(thread)", readiness)
+        self.assertIn("thread->state!=THREAD_ZOMBIE", readiness)
         reaper = function_body(
             SYSCALL,
             "static int syscall_reap_claimed_child(",
@@ -158,10 +161,43 @@ class ProcessChildReapClaimTests(unittest.TestCase):
         self.assertLess(body.index("thread_reap(thread"),
                         body.index("process_reap(process"))
         self.assertIn("process_reap_cancel(process)", body)
-        # Every kernel-managed userspace probe/service cleanup must use the
-        # claim-aware helper; no unclaimed direct reap call sites remain.
-        self.assertEqual(USER.count("thread_reap("), 1)
-        self.assertEqual(USER.count("process_reap("), 1)
+        # The multi-reader pipe probe owns two worker threads and therefore
+        # performs a second claim-before-detach sequence for its whole cohort.
+        multi_reader = function_body(
+            USER,
+            "static int userspace_ipc_pipe_multi_reader_self_test(",
+            "static int userspace_ipc_send_wakeup_self_test(",
+        )
+        self.assertIn(
+            "userspace_reap_zombie_process_threads(process,threads,",
+            multi_reader,
+        )
+        self.assertIn("if (!all_zombie ||", multi_reader)
+        self.assertIn("A probe assertion may already have failed; still reap", multi_reader)
+        multi_writer = function_body(
+            USER,
+            "static int userspace_ipc_pipe_multi_writer_self_test(",
+            "static int userspace_ipc_send_wakeup_self_test(",
+        )
+        self.assertIn(
+            "userspace_reap_zombie_process_threads(process,threads,",
+            multi_writer,
+        )
+        self.assertIn("if (!all_zombie ||", multi_writer)
+        self.assertIn("A probe assertion may already have failed; still reap", multi_writer)
+        multi_reaper = function_body(
+            USER,
+            "static int userspace_reap_zombie_process_threads(",
+            "static int userspace_child_wait_wakeup_self_test(",
+        )
+        multi_claim = multi_reaper.index("process_reap_claim(process)")
+        multi_thread_reap = multi_reaper.index("thread_reap(threads[i]")
+        multi_process_reap = multi_reaper.index("process_reap(process")
+        self.assertLess(multi_claim, multi_thread_reap)
+        self.assertLess(multi_thread_reap, multi_process_reap)
+        # No unclaimed direct reap call sites remain.
+        self.assertEqual(USER.count("thread_reap("), 2)
+        self.assertEqual(USER.count("process_reap("), 2)
         self.assertIn(
             "userspace_reap_zombie_process(ipc_pipe_probe_process,thread,",
             USER,

@@ -19,6 +19,15 @@ returned to the free pool only when its reference count reaches zero. Reserved
 pages, invalid releases and reference underflow do not mutate accounting; all
 allocation/reference operations are serialized by `memory_lock`.
 
+The Multiboot2 memory-map parser requires zero reserved words in both the
+information-block header and each mmap entry, accepts only version-0 entries,
+and requires complete `entry_size` records with checked non-wrapping extents.
+The END tag must be exactly eight bytes and terminal. Any malformed map leaves
+the allocator with zero managed/free pages rather than a partially trusted map.
+Available entries are deduplicated; any non-available firmware range takes
+precedence over overlapping available entries and reserves every page it
+touches.
+
 Required mature metadata remains:
 - frame state;
 - owner/type;

@@ -22,9 +22,10 @@ The thread owns:
 - the association to its scheduler task
 - thread exit status
 
-The scheduler task remains the low-level execution context used by the existing
-scheduler and context-switch implementation. This keeps scheduler mechanics
-independent from the future user-mode process ABI.
+The scheduler task remains the low-level execution context used by the
+scheduler and context-switch implementation. The current tree also has a
+versioned syscall ABI and a Ring-3 path for validated static ELF processes;
+process/thread ownership remains separate from the low-level task state.
 
 ## Process identity
 
@@ -98,13 +99,17 @@ The process-owned `process_address_space_map_page()` and
 `process_address_space_unmap_page()` wrappers are the accounting boundary for
 private user mappings. They require the mapping to use the isolated user PML4
 slot, retain/release physical-page ownership through the VMM, and keep
-`resident_pages` equal to the VMM's owned mapping count. The wrappers also
-provide permission-aware `process_address_space_is_user_range()` validation
-for future syscall and fault paths. Reaping refuses an accounting mismatch and
-tears down the private root only after the process is no longer running.
+`resident_pages` equal to the VMM's owned mapping count. The
+`process_address_space_is_user_range()` check is used by current syscall,
+user-copy, and user-thread validation paths. Recoverable demand mapping is not
+implemented; invalid accesses fail closed. Reaping refuses an accounting
+mismatch and tears down the private root only after the process is no longer
+running.
 
-Demand paging, page-fault recovery, and user stack construction are deliberately
-implemented in later Stage 1 work.
+Static ELF loading/spawn and bounded user-stack construction are implemented
+through the process/exec path. Demand paging and recoverable page-fault-driven
+mapping remain outside the current contract; the existing address-space code
+uses explicit mappings and fail-closed fault behavior.
 
 ## Resource limits
 
@@ -237,9 +242,9 @@ timer interrupt cannot run a newly created task before its process/thread
 links are complete.
 
 The primitive intentionally requires an already-running schedulable kernel
-thread as its caller. A bootstrap-specific user-thread construction path will
-be added together with the Ring-3 transition architecture rather than
-overloading this API.
+thread as its caller. Ring-3 user threads are created through the separate
+`thread_create_user()` path after the process address space, executable entry,
+user stack, and per-task kernel stack have been validated.
 
 ## Thread lifecycle
 
@@ -318,28 +323,39 @@ The current creation path deliberately releases thread_lock before acquiring
 process_lock, so the two table locks do not form a lock cycle. The scheduler
 task lock remains owned by the task subsystem.
 
-The architecture is currently single-CPU, but the ownership boundaries are
-chosen so that the eventual SMP conversion can add per-CPU state without
-merging process and scheduler policy.
+The tree includes an SMP bring-up boundary (ACPI/MADT discovery, AP trampoline,
+per-CPU records and GDT/TSS/IDT installation, and startup/failed-IPI handling).
+That is not equivalent to a fully SMP-certified scheduler: per-CPU scheduling,
+complete device-IRQ ownership, long-duration multi-vCPU stress, and physical
+multiprocessor validation remain open gates. Process and thread ownership is
+kept separate from scheduler task ownership so those gates can be completed
+without conflating the state machines.
 
 ## Current limitations
 
-This subsystem is intentionally not the complete process ABI yet. Still
-missing are:
-- blocking wait() semantics
-- parent-directed child wait
-- process groups and sessions
-- signals/events
-- file-descriptor tables
-- security credentials/capabilities
-- ELF loading and exec
-- blocking wait() and cancellation semantics
-- file-descriptor tables and secure capability handles
-- user fault reporting/signals beyond deterministic fault termination
+This is a working but deliberately bounded process/userspace ABI, not a complete
+Unix/POSIX process model. The current tree implements Ring-3 entry, explicit
+user stacks, static ELF loading/spawn, bounded argv/envp/auxv setup, validated
+syscall copies, child wait/reap (including nonblocking and timeout modes),
+process/thread exit and fail-closed user-fault termination. The VFS layer has
+per-process descriptor tables and cleanup; basic uid/gid credentials and
+rights-bearing IPC handles also exist outside the process object itself.
 
-The interrupt layer already has a fail-closed Ring-3 exception termination
-policy; these remaining ABI features are subsequent dependencies, not hidden
-inside the current process object model.
+Still missing or limited:
+- in-place process-image replacement (`execve`-style) and a dynamic linker;
+- demand paging, recoverable page-fault mapping, and broad virtual-memory
+  policies such as ASLR/COW;
+- process groups, sessions, orphan adoption, job control, and POSIX signals;
+- a general security-principal/capability model beyond the existing credential
+  checks and explicit IPC handle rights;
+- inherited descriptors across `SPAWN` (the VFS contract intentionally does
+  not inherit them);
+- structured user-fault reporting and application-level signal delivery.
+
+Wait queues, blocking child wait, cancellation/wakeup, and Ring-3 exception
+containment are implemented paths, not future work. Their guarantees are
+limited to the current APIs and tests; they do not imply full process-model or
+SMP certification.
 
 ## Certification
 

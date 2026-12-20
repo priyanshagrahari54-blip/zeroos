@@ -150,20 +150,37 @@ the scheduler symbols fails stage 1 listing every missing symbol.
 
 ### The release gate
 
-`stage10-certification-release` runs `tools/g560_benchmark.py`, which compares
-every declared figure against its numeric target and exits non-zero when one is
-out of range. It previously printed `(target 100-200 MB: PASS)` from an f-string
-without ever comparing anything, and stamped all ten subsystems `CERTIFIED`
-unconditionally.
+`stage10-certification-release` runs `tools/g560_benchmark.py` as a fail-closed
+evidence validator. It never fills omitted metrics with sample values. Without
+a report it emits `NOT_RUN`/`NOT_CERTIFIED`; incomplete, stale-source, tampered,
+non-physical, or target-failing reports do not pass.
 
-Supply real observations to get a certification rather than a consistency
-check:
+A candidate physical report may be supplied as JSON:
 
     ZEROOS_MEASUREMENTS=measurements.json make stage10-certification-release
 
-Without it the report records `measurement_provenance: declared`, the
-subsystems are stamped `GATE PASSED (host-side checks only, not measured on
-hardware)`, and `overall_readiness` reads `TARGETS CONSISTENT, NOT CERTIFIED`.
+The report must contain every required metric, identify the current source tree
+and commit, name the physical Lenovo G560 device/mode, and bind each required
+raw artifact by SHA-256. A complete target pass is still
+`TARGETS_PASS_NOT_CERTIFIED`: collector identity and independent sign-off are
+not yet cryptographically authenticated by the validator. QEMU/host values,
+static milestone text, empty files, and declared targets cannot substitute for
+physical observations. The acceptance target includes sustained H.264/AVC
+1920x1080 at 60 FPS for at least one hour, zero dropped frames/stutters/audio
+underruns, bounded A/V drift, and the documented memory, boot, idle-rendering,
+and functional checks. No physical G560 run currently establishes this goal.
+Use `tools/g560_hardware_report.py` as a preflight inventory collector before
+selecting a decode path. Its `zeroos-hardware-inventory` JSON/Markdown output
+is not measurement evidence and cannot award `G560_VALIDATED`; the ZVAE roles,
+open/blocked gates, and evidence requirements are defined in
+`ZVAE_EXECUTION_CHARTER.md`.
+
+`make completion-matrix` performs host-side implementation/test checks and
+writes `docs/ZEROOS_MASTER/COMPLETION_MATRIX.md`; it does not have QEMU or
+hardware evidence, so it must not award `QEMU_CERTIFIED` or `G560_VALIDATED`.
+The CI QEMU matrix is generated only after the boot gates, and QEMU certification
+requires current per-run manifests/raw logs plus a verified GitHub artifact
+attestation (`gh attestation verify`).
 
 ## Installing alongside another OS (dual boot)
 

@@ -1,9 +1,11 @@
-/* ZEROOS Event-Driven Bluetooth & Earbuds Subsystem (Section 15).
+/* ZEROOS Bluetooth policy/state model (Section 15).
  *
- * Implements discovery, pairing, trusted-device database, automatic reconnect,
- * A2DP/AVRCP audio routing, HFP/HSP, earbuds battery level telemetry,
- * and dormant zero-resource idle state when unused.
- * Zero heap allocation, fully host-testable.
+ * This host-testable model tracks requested discovery, pairing, trust, profile
+ * and route state. It does NOT implement a Bluetooth HCI transport, secure
+ * pairing/bonding, L2CAP/SDP/AVDTP, A2DP codec/audio data path, AVRCP transport,
+ * or physical earbuds playback. Hardware capability and telemetry remain
+ * unknown until a real driver/collector and physical integration test exist.
+ * Zero heap allocation; state tests are not hardware certification.
  */
 #ifndef ZEROOS_DESKTOP_BLUETOOTH_H
 #define ZEROOS_DESKTOP_BLUETOOTH_H

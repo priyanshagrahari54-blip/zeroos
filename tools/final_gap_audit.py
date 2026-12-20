@@ -306,6 +306,52 @@ ALLOW = {
     ("bypass-flag", "kernel/session.c", "ZEROOS_BOOT_CERTIFICATION", None):
         "certification session runs finitely with a tick deadline; "
         "production runs the persistent session",
+    ("bypass-flag", "kernel/tlb.c", "ZEROOS_BOOT_CERTIFICATION", None):
+        "certification-only remote TLB probe/retention self-test; the "
+        "production TLB path is identical and the probes are compiled out",
+    ("bypass-flag", "kernel/tlb.h", "ZEROOS_BOOT_CERTIFICATION", None):
+        "declaration paired with the tlb.c certification probe gate",
+    ("bypass-flag", "kernel/vmm.c", "ZEROOS_BOOT_CERTIFICATION", None):
+        "certification-only remote per-page TLB invalidation and frame-reuse "
+        "self-test (vmm_tlb_remote_self_test); production VMM path is unchanged",
+    ("bypass-flag", "kernel/vmm.h", "ZEROOS_BOOT_CERTIFICATION", None):
+        "declaration paired with the vmm.c certification probe gate",
+    ("bypass-flag", "kernel/kernel.c", "ZEROOS_TEST_SCHEDULER_SOAK", None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/kernel.c", "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/task.c", "ZEROOS_TEST_SCHEDULER_SOAK", None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/task.c", "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/task.h", "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "declaration paired with the task.c test gate",
+    ("bypass-flag", "kernel/timer.c", "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/timer.h", "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "declaration paired with the timer.c test gate",
+    ("bypass-flag", "kernel/scheduler_race_stress.c",
+     "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/scheduler_race_stress.c",
+     "ZEROOS_BOOT_CERTIFICATION", None):
+        "race-stress workload requires the certification build and is compiled "
+        "out of production builds",
+    ("bypass-flag", "kernel/scheduler_race_stress.h",
+     "ZEROOS_TEST_SCHEDULER_RACE_STRESS", None):
+        "declaration paired with the scheduler_race_stress.c test gate",
+    ("bypass-flag", "kernel/scheduler_stress.c", "ZEROOS_TEST_SCHEDULER_SOAK",
+     None):
+        "explicit guest test gate; default build has it off",
+    ("bypass-flag", "kernel/scheduler_stress.c", "ZEROOS_BOOT_CERTIFICATION",
+     None):
+        "soak workload requires the certification build and is compiled out of "
+        "production builds",
+    ("bypass-flag", "kernel/scheduler_stress.h", "ZEROOS_TEST_SCHEDULER_SOAK",
+     None):
+        "declaration paired with the scheduler_stress.c test gate",
+    ("bypass-flag", "kernel/memory.c", "ZEROOS_MEMORY_HOST_TEST", None):
+        "host-test portability shim; the kernel build compiles the real path",
     ("bypass-flag", "kernel/shutdown.c", "ZEROOS_TEST_REBOOT_ACTIVE", None):
         "explicit guest test gate; default build has it off",
     ("bypass-flag", "kernel/shutdown.h", "ZEROOS_TEST_REBOOT_ACTIVE", None):
@@ -379,6 +425,21 @@ ALLOW = {
     ("background-loop", "kernel/task.c", "task_cpu_offline", None):
         "bounded by a 100-tick deadline (`timer_ticks()-start>100ULL`) with "
         "cpu_relax() and a periodic re-signal; returns -6 on timeout",
+    ("background-loop", "kernel/syscall.c", "syscall_dispatch", None):
+        "the SYS_WAIT loop blocks in process_child_wait_prepare*() and "
+        "wait_queue_commit() every iteration (event/timer driven, bounded by "
+        "the deadline queue); the other for(;;) is the panic halt loop",
+    ("background-loop", "kernel/scheduler_stress.c", "scheduler_soak_worker",
+     None):
+        "test-only Stage 1 soak worker: scheduler_yield() each pass and exits "
+        "when scheduler_soak_stop is set; compiled out of production builds",
+    ("background-loop", "kernel/scheduler_race_stress.c",
+     "scheduler_race_wait_for_sleep_transition", None):
+        "test-only bounded poll: scheduler_yield() each pass with a "
+        "ZEROOS_RACE_WAIT_TICKS deadline; compiled out of production builds",
+    ("background-loop", "kernel/task.c", "task_wake", None):
+        "test-only contention barrier in the ZEROOS_TEST_SCHEDULER_RACE_STRESS "
+        "build: spin_try_lock break and compiled out of production builds",
     # --- 14 busy polls ----------------------------------------------------
     ("busy-poll", "kernel/kernel.c", "serial_putc", None):
         "bounded by a 2,000,000-iteration spin cap so a missing UART cannot "
