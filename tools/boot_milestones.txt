@@ -147,6 +147,7 @@ ZEROOS: data portability and backup policy passed.
 ZEROOS: observability and operations policy passed.
 ZEROOS: test infrastructure policy passed.
 ZEROOS: formal invariants and proof-oriented checks passed.
+ZEROOS: documentation consistency ledger passed.
 ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.

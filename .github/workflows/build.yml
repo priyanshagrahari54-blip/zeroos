@@ -194,6 +194,9 @@ jobs:
       - name: Verify Section AB formal invariants policy
         run: python3 tools/test_formal_invariants_policy.py
 
+      - name: Verify Section AC documentation consistency policy
+        run: python3 tools/test_documentation_consistency_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

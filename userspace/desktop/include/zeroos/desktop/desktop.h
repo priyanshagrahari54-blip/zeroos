@@ -73,5 +73,6 @@
 #include <zeroos/desktop/observability.h>
 #include <zeroos/desktop/testmeta.h>
 #include <zeroos/desktop/invariants.h>
+#include <zeroos/desktop/docledger.h>
 
 #endif

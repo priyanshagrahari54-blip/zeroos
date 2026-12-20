@@ -1727,6 +1727,84 @@ int session_main(void) {
         say("ZEROOS: formal invariants and proof-oriented checks passed.");
     }
 
+    /* 6m. Documentation consistency ledger (Section AC), exercised from Ring 3
+     * over the freestanding core: a machine-checked evidence ledger that
+     * refuses a claim stronger than its evidence, keeps requirements separate
+     * from certification evidence, requires workload/hardware/configuration
+     * for performance numbers, versioned compatibility matrices, explicit
+     * security limitations and unsupported-feature list, tested hardware
+     * devices, roadmap/code agreement, linked certification evidence and
+     * historical markers for retired designs. */
+    {
+        static struct zd_docledger docl;
+
+        zd_doc_init(&docl);
+        if (zd_doc_claim(&docl, "zeroos.scheduler", ZD_DOC_TESTED) != 0 ||
+            zd_doc_claim_supported(&docl, "zeroos.scheduler") != 0 ||
+            zd_doc_overclaims(&docl) != 1U)
+            return fail("doc unbacked claim not supported", 0);
+        if (zd_doc_back(&docl, "zeroos.scheduler", ZD_DOC_TESTED,
+                        "userspace/desktop/tests/test_invariants.c") != 0 ||
+            zd_doc_claim_supported(&docl, "zeroos.scheduler") != 1 ||
+            zd_doc_overclaims(&docl) != 0U)
+            return fail("doc claim backed at evidence strength", 0);
+        /* A claim stronger than its evidence is refused, never applied. */
+        if (zd_doc_set_strength(&docl, "zeroos.scheduler",
+                                ZD_DOC_CERTIFIED) != -3 ||
+            docl.overclaim_requests != 1U)
+            return fail("doc refuses claim stronger than evidence", 0);
+        /* Architecture and code agree on the stage. */
+        if (zd_doc_roadmap(&docl, 10, 10) != 0 ||
+            zd_doc_roadmap_agrees(&docl) != 1 ||
+            zd_doc_roadmap(&docl, 9, 10) != 0 ||
+            zd_doc_roadmap_agrees(&docl) != 0 ||
+            zd_doc_roadmap(&docl, 10, 10) != 0)
+            return fail("doc architecture and code agree", 0);
+        /* Hardware document lists tested devices. */
+        if (zd_doc_device(&docl, "virtio-net", "qemu q35", 1) != 0 ||
+            zd_doc_device(&docl, "nvme", "not on test bench", 0) != 0 ||
+            zd_doc_tested_devices(&docl) != 1U)
+            return fail("doc tested hardware devices", 0);
+        /* Requirements remain separate from certification evidence. */
+        if (zd_doc_claim(&docl, "zeroos.req.boot", ZD_DOC_CLAIMED) != 0 ||
+            zd_doc_mark_requirement(&docl, "zeroos.req.boot") != 0 ||
+            zd_doc_claim(&docl, "zeroos.cert.boot", ZD_DOC_CERTIFIED) != 0 ||
+            zd_doc_mark_certification(&docl, "zeroos.cert.boot") != 0 ||
+            zd_doc_requirement_items(&docl) != 1U ||
+            zd_doc_certification_items(&docl) != 1U ||
+            zd_doc_certification_linked(&docl, "zeroos.cert.boot") != 0)
+            return fail("doc requirements separate from certification", 0);
+        if (zd_doc_back(&docl, "zeroos.cert.boot", ZD_DOC_CERTIFIED,
+                        "ci/run/50595736989") != 0 ||
+            zd_doc_certification_linked(&docl, "zeroos.cert.boot") != 1)
+            return fail("doc certification item links evidence", 0);
+        /* Performance numbers require workload/hardware/configuration. */
+        if (zd_doc_perf(&docl, "fps", 60, "", "qemu", "1024x768") != -22 ||
+            zd_doc_perf(&docl, "fps", 60, "desktop idle", "qemu q35",
+                        "1024x768, 60 Hz") != 0 ||
+            zd_doc_perf_complete(&docl) != 1U)
+            return fail("doc performance numbers have context", 0);
+        /* Compatibility claims have versioned matrices. */
+        if (zd_doc_compat_register(&docl, "win32", "nt6.1+, win10",
+                                   "RUNTIME_COMPAT_POLICY.md") != 0 ||
+            zd_doc_compat_versioned(&docl, "win32") != 1)
+            return fail("doc versioned compatibility matrix", 0);
+        /* Security limitations and unsupported features are explicit. */
+        if (zd_doc_security_limitation(&docl) != 0 ||
+            zd_doc_security_limitations(&docl) == 0U ||
+            zd_doc_unsupported(&docl, "usb-passthrough") != 0 ||
+            docl.unsupported_listed == 0U)
+            return fail("doc explicit security limitations and unsupported list",
+                        0);
+        /* Retired designs are marked historical, never silently rewritten. */
+        if (zd_doc_retire(&docl, "monolithic-ui", "compositor") != 0 ||
+            zd_doc_retired_is_historical(&docl, "monolithic-ui") != 1)
+            return fail("doc retired design marked historical", 0);
+        if (zd_doc_consistent(&docl) != 1)
+            return fail("doc whole document consistent", 0);
+        say("ZEROOS: documentation consistency ledger passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an
