@@ -66,6 +66,7 @@ void zd_test_zsha_suite(void);
 void zd_test_zaes_suite(void);
 void zd_test_zx25519_suite(void);
 void zd_test_zrsa_suite(void);
+void zd_test_zx509_suite(void);
 
 int main(void) {
     printf("ZEROOS desktop platform core tests\n");
@@ -129,6 +130,7 @@ int main(void) {
     zd_test_zaes_suite();
     zd_test_zx25519_suite();
     zd_test_zrsa_suite();
+    zd_test_zx509_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");
