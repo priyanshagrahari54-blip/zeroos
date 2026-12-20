@@ -77,5 +77,6 @@
 #include <zeroos/desktop/release_trust.h>
 #include <zeroos/desktop/installer.h>
 #include <zeroos/desktop/crashreport.h>
+#include <zeroos/desktop/timepolicy.h>
 
 #endif

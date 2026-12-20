@@ -118,19 +118,19 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 
 ## I. TIME / CALENDAR / LOCALE
 - [x] Separate monotonic time from wall clock. `timer_monotonic_ns()` (invariant TSC / PIT) and `timer_wallclock_unix_seconds()` (RTC) are independent; `ZEROOS_SYS_CLOCK` exposes both and the session display pacing clock now uses the monotonic source (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md`).
-- [ ] Define RTC initialization.
-- [ ] Define timezone storage.
-- [ ] Define daylight-saving rules if user-facing calendar support exists.
-- [ ] Define NTP/time synchronization policy.
-- [ ] Prevent clock adjustment from breaking timers.
+- [x] Define RTC initialization. `zd_tp_rtc_init(in, epoch_seconds, bcd)` records the RTC reading and BCD mode (zero epoch or non-0/1 BCD refused -22), initializes the monotonic origin and marks the RTC ready; `zd_tp_wallclock` is zero until then (`userspace/desktop/src/timepolicy.c`; `test_timepolicy.c::test_tm_rtc_init`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §1).
+- [x] Define timezone storage. `zd_tp_timezone_set` stores the zone name and UTC offset in minutes bounded -14:00..+14:00, default UTC; `zd_tp_timezone_offset`/`zd_tp_timezone_name` read it; the installer first-boot timezone step feeds it (`test_timepolicy.c::test_tm_timezone_storage`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §2).
+- [x] Define daylight-saving rules if user-facing calendar support exists. `zd_tp_dst_add` registers named DST rules (validated months/days/offset, full table -28) and `zd_tp_dst_active` evaluates them including rules that wrap the new year (`test_timepolicy.c::test_tm_dst_rules`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §3).
+- [x] Define NTP/time synchronization policy. `zd_tp_ntp_configure` records the server and enable flag; `zd_tp_clock_adjust` applies bounded wall steps and refuses >24 h steps -3 unless forced (counted `ntp_slew_refusals`) (`test_timepolicy.c::test_tm_ntp_policy`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §4).
+- [x] Prevent clock adjustment from breaking timers. Wall-clock steps never touch `monotonic_ns`; `zd_tp_timer_deadline` computes on the monotonic clock with saturation, so timers are unaffected by adjustments (`test_timepolicy.c::test_tm_clock_adjust_keeps_timers`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §5).
 - [x] Define timestamp precision. Monotonic precision follows the clocksource (TSC nanoseconds, PIT 10 ms); wall clock is one-second RTC granularity (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` section 2.1).
-- [ ] Define locale fallback.
-- [ ] Define Unicode normalization expectations.
-- [ ] Test malformed UTF-8.
-- [ ] Test RTL text.
-- [ ] Test mixed-script text.
-- [ ] Test font fallback.
-- [ ] Test keyboard layouts.
+- [x] Define locale fallback. `zd_tp_locale_set` selects a supported locale and falls back to `en-US` for any unknown locale, counting `locale_fallbacks`; empty/null refused -22 (`test_timepolicy.c::test_tm_locale_fallback`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §6).
+- [x] Define Unicode normalization expectations. NFC is the storage expectation; `zd_tp_normalize_check` flags decomposed combining sequences in `non_nfc_flags` for normalisation before compare/render (`test_timepolicy.c::test_tm_unicode_normalization`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §7).
+- [x] Test malformed UTF-8. `zd_tp_utf8_validate` rejects truncated, stray-continuation, overlong, surrogate and >U+10FFFF sequences -22 and counts checks/rejections (`test_timepolicy.c::test_tm_utf8_validation`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §8).
+- [x] Test RTL text. `zd_tp_text_direction` reports Arabic/Hebrew text RTL and counts `rtl_detections` (`test_timepolicy.c::test_tm_rtl_text`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §9).
+- [x] Test mixed-script text. More than one detected script is reported `ZD_TP_DIR_MIXED` and counted `mixed_script_detections` (`test_timepolicy.c::test_tm_mixed_script_text`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §10).
+- [x] Test font fallback. `zd_tp_font_add` registers coverage and `zd_tp_font_for_codepoint` falls back to the next covering font (counted `font_fallback_hits`) or reports none for tofu (`test_timepolicy.c::test_tm_font_fallback`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §11).
+- [x] Test keyboard layouts. `zd_tp_keymap_add`/`select`/`translate` manage 48-entry scancode maps with shift handling and unknown-layout refusal -2 (`test_timepolicy.c::test_tm_keyboard_layouts`; `docs/ZEROOS_MASTER/TIME_CALENDAR_LOCALE_POLICY.md` §12).
 
 ## J. USER / SESSION / AUTHENTICATION
 - [x] Define user identity model. Each process carries `uid`/`gid` (inherited from its parent at creation); the pure credential model (`struct zeroos_cred`, `zeroos_cred_set`, `zeroos_cred_is_root`) is in `kernel/access_core.c` and documented in `docs/ZEROOS_MASTER/STAGE_6_IDENTITY_ACCESS.md`.
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 85 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 86 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions

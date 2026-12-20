@@ -2013,6 +2013,55 @@ int session_main(void) {
         say("ZEROOS: crash dumps and panic forensics policy passed.");
     }
 
+    /* 6q. Time, calendar and locale policy (Section I), exercised from Ring 3
+     * over the freestanding core: RTC initialization, timezone storage,
+     * daylight-saving rules, NTP synchronisation policy, clock adjustment that
+     * cannot break timers, locale fallback, Unicode normalization
+     * expectations, malformed UTF-8, RTL text, mixed-script text, font
+     * fallback and keyboard layouts. */
+    {
+        static struct zd_tp timing;
+        static char tp_keys[49];
+        static const uint64_t tp_timer_now = 1000000ULL;
+
+        zd_tp_init(&timing);
+        for (unsigned tp_i = 0; tp_i < 48U; ++tp_i)
+            tp_keys[tp_i] = (char)('a' + (tp_i % 26U));
+        tp_keys[48] = 0;
+        if (zd_tp_rtc_init(&timing, 1700000000ULL, 1) != 0 ||
+            zd_tp_wallclock(&timing) != 1700000000ULL ||
+            zd_tp_timezone_set(&timing, "Asia/Kolkata", 330) != 0 ||
+            zd_tp_timezone_offset(&timing) != 330 ||
+            zd_tp_dst_add(&timing, "US", 3, 10, 11, 3, 60) != 0 ||
+            zd_tp_dst_active(&timing, 6, 15) != 1 ||
+            zd_tp_dst_active(&timing, 1, 15) != 0)
+            return fail("tp clock, timezone and dst storage", 0);
+        if (zd_tp_ntp_configure(&timing, "pool.ntp.org", 1) != 0 ||
+            zd_tp_clock_adjust(&timing, 30, 0) != 0 ||
+            zd_tp_clock_adjust(&timing, 100000, 0) != -3 ||
+            zd_tp_wall_adjustment(&timing) != 30 ||
+            zd_tp_timer_deadline(tp_timer_now, 5000U) != tp_timer_now + 5000U)
+            return fail("tp ntp policy and timers survive clock adjust", 0);
+        if (zd_tp_locale_set(&timing, "hi-IN") != 0 ||
+            zd_tp_locale_set(&timing, "xx-YY") != 0 ||
+            zd_tp_locale_fallbacks(&timing) != 1U ||
+            zd_tp_utf8_validate(&timing, "ok", 2U) != 0 ||
+            zd_tp_utf8_validate(&timing, "\xC0\xAF", 2U) != -22 ||
+            zd_tp_text_direction(&timing, "hi \xD9\x85\xD8\xB1") !=
+                ZD_TP_DIR_MIXED ||
+            zd_tp_text_direction(&timing, "hello") != ZD_TP_DIR_LTR)
+            return fail("tp locale fallback and text handling", 0);
+        if (zd_tp_normalize_check(&timing, "e\xCC\x81") != 1 ||
+            zd_tp_font_add(&timing, "ZeroSans", 0x20, 0x7E) != 0 ||
+            zd_tp_font_add(&timing, "ZeroCJK", 0x4E00, 0x9FFF) != 0 ||
+            zd_tp_font_for_codepoint(&timing, 0x4E2D) != 1U ||
+            zd_tp_keymap_add(&timing, "us", tp_keys) != 0 ||
+            zd_tp_keymap_select(&timing, "us") != 0 ||
+            zd_tp_key_translate(&timing, 0, 1) != 'A')
+            return fail("tp normalization, font fallback and keymaps", 0);
+        say("ZEROOS: time, calendar and locale policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

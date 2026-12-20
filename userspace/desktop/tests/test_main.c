@@ -27,6 +27,7 @@ void zd_test_docledger_suite(void);
 void zd_test_release_trust_suite(void);
 void zd_test_installer_suite(void);
 void zd_test_crashreport_suite(void);
+void zd_test_timepolicy_suite(void);
 void zd_test_search_suite(void);
 void zd_test_settings_suite(void);
 void zd_test_notify_suite(void);
@@ -155,6 +156,7 @@ int main(void) {
     zd_test_release_trust_suite();
     zd_test_installer_suite();
     zd_test_crashreport_suite();
+    zd_test_timepolicy_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");

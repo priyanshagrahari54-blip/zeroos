@@ -206,6 +206,9 @@ jobs:
       - name: Verify Section H crash-dump forensics policy
         run: python3 tools/test_crash_dump_policy.py
 
+      - name: Verify Section I time-calendar-locale policy
+        run: python3 tools/test_time_calendar_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update
