@@ -214,16 +214,16 @@ stage4-hardware-cert: elf hardware-core-test
 stage5-desktop-cert: elf desktop-check
 	bash tools/stage5_desktop_cert.sh $(BUILD)
 
-stage6-security-cert: hardware-core-test
+stage6-security-cert: elf hardware-core-test
 	bash tools/stage6_security_update_recovery_cert.sh $(BUILD)
 
-stage7-gpu-media-cert: hardware-core-test
+stage7-gpu-media-cert: elf hardware-core-test
 	bash tools/stage7_gpu_media_browser_apps_cert.sh $(BUILD)
 
-stage8-compat-cert: compat-check
+stage8-compat-cert: elf compat-check
 	bash tools/stage8_windows_android_gaming_cert.sh $(BUILD)
 
-stage9-ai-perf-cert: hardware-core-test desktop-check
+stage9-ai-perf-cert: elf hardware-core-test desktop-check
 	bash tools/stage9_zero_ai_ecosystem_performance_cert.sh $(BUILD)
 
 stage10-certification-release: elf
