@@ -283,7 +283,18 @@ jobs:
           # Rebuild from a clean tree so ZEROOS_BOOT_CERTIFICATION cannot be
           # masked by production objects from the preceding `make`.
           make clean
-          make check
+          # -k so every failing prerequisite is reported in one pass, and keep
+          # the output in a file so the failing tail is surfaced as an
+          # annotation even when the job log itself is unreachable.
+          set +e
+          make -k check > "$RUNNER_TEMP/release-gate.log" 2>&1
+          gate_status=$?
+          if [ "$gate_status" -ne 0 ]; then
+            tail -n 120 "$RUNNER_TEMP/release-gate.log"
+            summary=$(grep -E 'Error [0-9]+|FAIL|error:|missing required marker|not found' "$RUNNER_TEMP/release-gate.log" | head -20 | tr '\r\n' '  ' | sed 's/%/%25/g')
+            echo "::error title=Release gate failure::$summary"
+          fi
+          exit "$gate_status"
 
       - name: Verify kernel image
         run: |
