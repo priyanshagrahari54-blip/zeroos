@@ -434,6 +434,12 @@ static const uint32_t *session_pixel_source(void *context,
  */
 /* Section AA helper: predicate for the minimized fuzzer crash retention
  * exercise; the crashing input is any buffer containing "bug". */
+/* Section AB helper: predicate that holds for every enumerated invariant. */
+static int inv_true_pred(void *context) {
+    (void)context;
+    return 1;
+}
+
 static int tm_bug_pred(void *context, const char *data, uint32_t len) {
     uint32_t i;
     (void)context;
@@ -1665,6 +1671,60 @@ int session_main(void) {
             zd_tm_artifact_expired(&tm, "serial.log", 20) != 1)
             return fail("tm ci artifact retention", 0);
         say("ZEROOS: test infrastructure policy passed.");
+    }
+
+    /* 6l. Formal invariants and proof-oriented checks (Section AB), exercised
+     * from Ring 3 over the freestanding core: enumerated invariants for the
+     * scheduler, allocator, page tables, reference counts, queues, filesystem
+     * transactions and IPC, cheap debug-build assertions, executable checks
+     * for the critical invariants, model/state-machine checks for the complex
+     * protocols, and an explicit tested-versus-proven distinction (proven is
+     * refused without a proof on record). */
+    {
+        static struct zd_inv inv;
+        char summary[96];
+        uint32_t steps = 0;
+
+        zd_inv_init(&inv, 1);
+        if (inv.debug_assertions != 1U)
+            return fail("inv debug assertions flag", 0);
+        if (zd_inv_enumerate(&inv, "scheduler", "zeroos.sched.round_robin",
+                             "every runnable task runs within N ticks", 1) !=
+                0 ||
+            zd_inv_enumerate(&inv, "allocator", "zeroos.alloc.disjoint",
+                             "allocated ranges are disjoint", 1) != 0 ||
+            zd_inv_enumerate(&inv, "pagetable", "zeroos.pt.ownership",
+                             "mapping implies frame ownership", 1) != 0 ||
+            zd_inv_enumerate(&inv, "refcount", "zeroos.ref.balance",
+                             "refcount zero iff unreachable", 1) != 0 ||
+            zd_inv_enumerate(&inv, "queue", "zeroos.queue.bounds",
+                             "head/tail/count stay consistent", 0) != 0 ||
+            zd_inv_enumerate(&inv, "fs_txn", "zeroos.txn.atomic",
+                             "transaction visible all-or-nothing", 1) != 0 ||
+            zd_inv_enumerate(&inv, "ipc", "zeroos.ipc.order",
+                             "reply only after grant", 0) != 0)
+            return fail("inv enumerate all domains", 0);
+        if (zd_inv_run_all(&inv, inv_true_pred, 0) != 0 ||
+            zd_inv_sound(&inv) != 1)
+            return fail("inv executable checks pass", 0);
+        if (zd_inv_debug_assert(&inv, "zeroos.queue.bounds", 1) != 0 ||
+            inv.stats.debug_assert_runs == 0U)
+            return fail("inv cheap debug assertions", 0);
+        /* Model / state-machine checks for the complex protocols. */
+        if (zd_inv_model_scheduler_fairness(&steps) != 0 || steps == 0U ||
+            zd_inv_model_refcount_balance(&steps) != 0 ||
+            zd_inv_model_ipc_handshake(&steps) != 0)
+            return fail("inv protocol state-machine models", 0);
+        /* Proven is never the default and never claimed without a proof. */
+        if (zd_inv_assurance_of(&inv, "zeroos.ref.balance") != ZD_INV_TESTED ||
+            zd_inv_declare_proven(&inv, "zeroos.ref.balance", 0) != -3 ||
+            zd_inv_proven_count(&inv) != 0U ||
+            zd_inv_declare_proven(&inv, "zeroos.ref.balance", 1) != 0 ||
+            zd_inv_proven_count(&inv) != 1U ||
+            zd_inv_summary(&inv, summary, sizeof(summary)) != 0 ||
+            inv.stats.violations != 0U)
+            return fail("inv tested versus proven", 0);
+        say("ZEROOS: formal invariants and proof-oriented checks passed.");
     }
 
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding

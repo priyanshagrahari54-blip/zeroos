@@ -72,5 +72,6 @@
 #include <zeroos/desktop/portability.h>
 #include <zeroos/desktop/observability.h>
 #include <zeroos/desktop/testmeta.h>
+#include <zeroos/desktop/invariants.h>
 
 #endif
