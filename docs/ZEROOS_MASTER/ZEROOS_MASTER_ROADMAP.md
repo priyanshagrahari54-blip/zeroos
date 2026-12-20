@@ -1459,3 +1459,12 @@ Do not count documentation, workflow, or test infrastructure as product feature 
 - Main `c8539cb` Build #2215 and Stage 1 #636 passed. Build #2215 completed native x86-64/reproducible checks, QEMU 3/3 required milestones, scheduler diagnostics, AHCI/NVMe persistence, production ISO and desktop/network smoke, and release publication. Stable ISO byte-matched production ISO; 12,392,448 bytes; SHA-256 `7441b018389f14237a32e6b86574e1cc9066a70570bb8834509d23f99ce0497b`.
 - The legacy BIOS El Torito ISO is live media, not an installer. QEMU evidence is not physical G560/power-loss certification.
 - Local implementation was blocked by inability to resolve `github.com`; no local code test was run and no code fix is claimed. Continue with exact-main Stage 2 pipe regression and lifecycle/wakeup analysis only after a network-enabled checkout; preserve all existing stages and requirements.
+
+
+## 2026-12-14 — storage-integrity execution checkpoint
+
+- Merged PR #73 (`668b82b`) adds primary/backup GPT Disk GUID consistency checking and a CRC-resealed backup-mismatch guest regression. A valid primary remains usable; the inconsistent backup is reported explicitly.
+- Exact candidate Build #2239 and Stage 1 #660 passed. Build recorded 3/3 QEMU boots with 123/123 milestones, SMP4/NX-disabled/failed-IPI/scheduler diagnostics, AHCI/NVMe persistence, production ISO and production smoke.
+- Post-merge main Build #2247 and Stage 1 #668 were still running at this checkpoint. Candidate success is not post-merge release evidence.
+- Next: verify both exact-main workflows and any release asset/digest; then prioritize 600-second four-vCPU soak, physical G560/device matrix, power-loss recovery, ACPI S5, installer/recovery, physical desktop display/input, and Stage 2 IPC lifecycle/concurrency. Browser/media/AI/compatibility remain lower priority.
+- Preserve all Stage 0–10 requirements. No completion percentage increase; CI and documentation are not feature completion.
