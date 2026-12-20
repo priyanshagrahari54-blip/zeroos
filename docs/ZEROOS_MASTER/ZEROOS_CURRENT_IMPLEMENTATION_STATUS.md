@@ -1,3 +1,13 @@
+## 2026-12-19 — SYS_WAIT timeout wrap-safety fix (candidate)
+
+- Latest commit in the repository commit feed: `2a6b3cc84573605b0c3ea88c284513fb11e16a5e` (TLB shootdown wait-lock fix). Associated push workflows #50316196473 (Build) and #50316196395 (Stage 1) completed SUCCESS; duplicate associated runs #50316189363/#50316189239, #50316184442/#50316184316 and #50315988091/#50315988143 also completed SUCCESS. The integration did not expose per-step logs or a resolved main ref SHA, so no QEMU milestone count or release ISO digest is newly asserted.
+- PR #81 merged as `b68275e75e2107484164be6966693e6e118b5df9`; its 256-entry PS/2 E0 scancode fix is integrated. Later commits include a terminal UTF-8 row-buffer fix and the TLB shootdown wait-lock fix; these do not establish physical hardware certification.
+- Audit D-47 (PR #80 V8) identifies WAIT timeout values at/above 2^63 as immediately expiring because a signed conversion of an unsigned deadline delta is invalid after saturation. Candidate fix rejects values above INT64_MAX and measures elapsed unsigned ticks from a captured start tick, avoiding deadline overflow and signed casts.
+- Candidate branch `fix/sys-wait-timeout-wrap-20261219` adds a source-contract regression and required Build workflow step. Exact-head CI, native build, QEMU/ISO and Stage 1 remain pending; no local execution is claimed.
+- Remaining blockers: branch protection/required checks; scheduler 600-second SMP soak; physical Lenovo G560/device matrix; physical interrupted-write/power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop/input certification; Stage 2 IPC lifecycle; medium audit items D-34, D-41 and D-05. Preserve the full Stage 0–10 product scope. No completion percentage increase.
+
+---
+
 ## 2026-12-18 — extended PS/2 scancode index bounds fix (candidate; consolidated CI head)
 
 - Current main remains `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`; latest main Build #2247 (run 49205272746) and Stage 1 #668 (run 49205272659) passed on 2026-12-14. Build job steps confirm native build, reproducible release gate, kernel verification, QEMU boot test, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, production boot smoke, diagnostic retention and release publication all succeeded. No newer main push run was returned by the repository API at this review.

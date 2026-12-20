@@ -33,6 +33,9 @@ jobs:
       - name: Verify TLB shootdown wait occurs outside the IRQ-off lock
         run: python3 tools/test_tlb_shootdown_wait_contract.py
 
+      - name: Verify wait timeout wrap-safe elapsed-tick contract
+        run: python3 tools/test_sys_wait_timeout_contract.py
+
       - name: Verify Stage 1 scheduler certification contract
         run: python3 tools/test_stage1_scheduler_cert_contract.py
 
