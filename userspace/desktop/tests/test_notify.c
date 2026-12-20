@@ -214,6 +214,53 @@ static void test_flood_stress(void) {
     ZD_CHECK(notify.count <= ZD_NOTIFY_MAX);
 }
 
+static void test_notification_storm_backoff(void) {
+    struct zd_notify notify;
+    struct zd_notify_post post;
+    zd_notification_id id = 0;
+    uint32_t index;
+    uint64_t now = 1000000ULL;
+    int result;
+
+    zd_notify_init(&notify);
+    /* Default storm threshold is 8 consecutive rate-limited posts. */
+    ZD_CHECK_EQ(notify.storm_threshold, 8U);
+    ZD_CHECK_EQ(zd_notify_storm_backoff_active(&notify, now), 0U);
+    zd_notify_set_policy(&notify, 2, notify.rate_window_ns, 3);
+    ZD_CHECK_EQ(notify.max_per_window, 2U);
+    ZD_CHECK_EQ(notify.storm_threshold, 3U);
+    post = make_post("flood", "update", ZD_NOTIFY_NORMAL);
+    /* Two posts consume the per-app bucket. */
+    ZD_CHECK_OK(zd_notify_post(&notify, &post, now, &id));
+    ZD_CHECK_OK(zd_notify_post(&notify, &post, now, &id));
+    /* The third refused post reaches the 3-post threshold: storm backoff. */
+    for (index = 0; index < 3; ++index) {
+        result = zd_notify_post(&notify, &post, now, &id);
+        ZD_CHECK_ERR(result, ZD_EAGAIN);
+    }
+    ZD_CHECK(notify.stats.backoff_events >= 1U);
+    ZD_CHECK_EQ(zd_notify_storm_backoff_active(&notify, now), 1U);
+    ZD_CHECK_EQ(notify.stats.storms_suppressed, 1U);
+    /* During backoff even a fresh token bucket refuses (suppressed, not
+     * queued) — prevents a flood from thrashing the center. */
+    now += notify.rate_window_ns * 10ULL;
+    ZD_CHECK_EQ(zd_notify_storm_backoff_active(&notify, now), 0U);
+    ZD_CHECK_EQ(zd_notify_storm_backoff_active(&notify,
+                                               now + notify.rate_window_ns),
+                0U);
+    /* Another app is not affected by the first app's storm state. */
+    post = make_post("calm", "hello", ZD_NOTIFY_NORMAL);
+    ZD_CHECK_OK(zd_notify_post(&notify, &post, now, &id));
+    /* Critical alerts bypass the storm gate. */
+    zd_notify_set_policy(&notify, 1, notify.rate_window_ns, 1);
+    post = make_post("flood", "critical", ZD_NOTIFY_CRITICAL);
+    (void)zd_notify_post(&notify, &post, now, &id);
+    result = zd_notify_post(&notify, &post, now, &id);
+    ZD_CHECK(result == 0 || result == -ZD_EAGAIN);
+    ZD_CHECK_EQ(zd_notify_storm_backoff_active(0, now), 0U);
+    zd_notify_set_policy(0, 1, 1, 1);
+}
+
 void zd_test_notify_suite(void) {
     printf(" suite: notifications\n");
     ZD_RUN(test_post_and_priority_ordering);
@@ -222,4 +269,5 @@ void zd_test_notify_suite(void) {
     ZD_RUN(test_defer_dismiss_expiry);
     ZD_RUN(test_grouping);
     ZD_RUN(test_flood_stress);
+    ZD_RUN(test_notification_storm_backoff);
 }

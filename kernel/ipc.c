@@ -5,11 +5,20 @@
 #include "task.h"
 #include "timer.h"
 #include "syscall.h"
+#include "kstring.h"
 
 struct ipc_message {
     uint16_t length;
     uint16_t reserved;
+    /* Authenticated sender identity (Section K): captured from the sending
+     * process under ipc_lock at enqueue time. A receiver can read it with
+     * ipc_peek_sender()/ZEROOS_SYS_IPC_PEER_INFO before dequeuing; it is not
+     * supplied by userspace and cannot be forged. */
+    uint64_t sender_pid;
     uint64_t sequence;
+    uint32_t sender_generation;
+    uint32_t sender_uid;
+    uint32_t sender_gid;
     uint8_t data[ZEROOS_IPC_MAX_MESSAGE];
 };
 
@@ -63,6 +72,47 @@ static int ipc_deadline_init(uint64_t timeout_ticks, uint64_t *deadline_out) {
 static int ipc_deadline_expired(uint64_t deadline) {
     uint64_t delta=deadline-timer_ticks();
     return delta==0 || delta>0x7fffffffffffffffULL;
+}
+
+/* Called with ipc_lock held after the protected condition was found false.
+ * Timed and infinite waits share the same lost-wakeup-safe publication path;
+ * finite waits join both the condition queue and scheduler deadline queue. */
+static int ipc_wait_locked(struct wait_queue *queue, uint64_t irq_flags,
+                           uint64_t timeout_ticks, uint64_t deadline) {
+    uint64_t block_flags=0;
+    int prepare_result;
+
+    if (timeout_ticks==ZEROOS_IPC_TIMEOUT_FOREVER) {
+        prepare_result=wait_queue_prepare(queue,&block_flags);
+    } else {
+        if (ipc_deadline_expired(deadline)) {
+            spin_unlock_irqrestore(&ipc_lock,irq_flags);
+            return -ZEROOS_ETIMEDOUT;
+        }
+        prepare_result=wait_queue_prepare_until(queue,deadline,&block_flags);
+        if (prepare_result>0) {
+            spin_unlock_irqrestore(&ipc_lock,irq_flags);
+            return -ZEROOS_ETIMEDOUT;
+        }
+    }
+    if (prepare_result!=0) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EBUSY;
+    }
+
+    (void)block_flags;
+    spin_unlock(&ipc_lock);
+    int commit_result=wait_queue_commit(irq_flags);
+    if (timeout_ticks!=ZEROOS_IPC_TIMEOUT_FOREVER) {
+        int finish_result=wait_queue_finish_timeout(queue);
+        if (finish_result<0 || commit_result!=0)
+            return -ZEROOS_EINTR;
+        if (finish_result>0)
+            return -ZEROOS_ETIMEDOUT;
+    } else if (commit_result!=0) {
+        return -ZEROOS_EINTR;
+    }
+    return 0;
 }
 
 static struct ipc_endpoint endpoints[ZEROOS_IPC_MAX_ENDPOINTS];
@@ -142,6 +192,9 @@ static void capability_drop_locked(struct ipc_capability *capability) {
     if (!capability || !capability->used)
         return;
     endpoint=capability->endpoint;
+    if (capability->owner)
+        (void)process_account_release_nolock(capability->owner,
+                                             PROC_ACCT_IPC_HANDLES,1);
     capability->used=0;
     capability->owner=0;
     capability->endpoint=0;
@@ -181,6 +234,7 @@ static int capability_alloc_locked(struct process *owner,
         capability->owner=owner;
         capability->endpoint=endpoint;
         ++endpoint->reserved;
+        (void)process_account_charge_nolock(owner,PROC_ACCT_IPC_HANDLES,1);
         if (handle_out)
             *handle_out=capability_make_handle(i,capability->generation);
         return 0;
@@ -189,7 +243,7 @@ static int capability_alloc_locked(struct process *owner,
 }
 
 int ipc_system_init(void) {
-    spinlock_init(&ipc_lock);
+    spinlock_init_rank(&ipc_lock,LOCK_RANK_IPC);
     next_sequence=0;
     for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i) {
         endpoints[i].generation=0;
@@ -258,10 +312,9 @@ static int ipc_create_kind(struct process *owner,
     local->byte_head=peer->byte_head=0;
     local->byte_tail=peer->byte_tail=0;
     local->reserved=peer->reserved=0;
-    wait_queue_init(&local->send_waiters);
-    wait_queue_init(&local->receive_waiters);
-    wait_queue_init(&peer->send_waiters);
-    wait_queue_init(&peer->receive_waiters);
+    /* Wait-queue locks are initialized once by ipc_system_init(). Endpoint
+     * teardown drains their nodes; never reinitialize a lock while a timed
+     * waiter may be finishing its post-wake unlink on the static endpoint. */
     local->peer=peer;
     peer->peer=local;
 
@@ -394,38 +447,26 @@ int ipc_send_timeout(struct process *owner, zeroos_ipc_handle_t handle,
             return -ZEROOS_EPIPE;
         }
         if (peer->count>=ZEROOS_IPC_QUEUE_DEPTH) {
-            uint64_t block_flags;
             if (flags&ZEROOS_IPC_FLAG_NONBLOCK) {
                 spin_unlock_irqrestore(&ipc_lock,irq_flags);
                 return -ZEROOS_EAGAIN;
             }
-            if (timeout_ticks!=ZEROOS_IPC_TIMEOUT_FOREVER) {
-                int sleep_result;
-                if (ipc_deadline_expired(deadline)) {
-                    spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                    return -ZEROOS_ETIMEDOUT;
-                }
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                sleep_result=task_sleep_ticks(1);
-                if (sleep_result!=0)
-                    return -ZEROOS_EINTR;
-                continue;
-            }
-            /* The condition (full) and waiter publication are serialized by
-             * ipc_lock, so a concurrent receive cannot lose this wakeup. */
-            if (wait_queue_prepare(&peer->send_waiters,&block_flags)!=0) {
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                return -ZEROOS_EBUSY;
-            }
-            spin_unlock(&ipc_lock);
-            if (wait_queue_commit(irq_flags)!=0)
-                return -ZEROOS_EINTR;
+            /* The condition and waiter publication are serialized by
+             * ipc_lock, so neither event wake nor deadline can be lost. */
+            int wait_result=ipc_wait_locked(&peer->send_waiters,irq_flags,
+                                            timeout_ticks,deadline);
+            if (wait_result!=0)
+                return wait_result;
             continue;
         }
         message=&peer->messages[peer->tail];
         for (uint64_t i=0; i<length; ++i)
             message->data[i]=((const uint8_t *)data)[i];
         message->length=(uint16_t)length;
+        message->sender_pid=(uint64_t)owner->pid;
+        message->sender_generation=owner->generation;
+        message->sender_uid=owner->uid;
+        message->sender_gid=owner->gid;
         message->sequence=++next_sequence;
         peer->tail=(uint16_t)((peer->tail+1U)%ZEROOS_IPC_QUEUE_DEPTH);
         ++peer->count;
@@ -472,7 +513,6 @@ int ipc_receive_timeout(struct process *owner, zeroos_ipc_handle_t handle,
             return -ZEROOS_EINVAL;
         }
         if (endpoint->count==0) {
-            uint64_t block_flags;
             if (!endpoint->peer) {
                 spin_unlock_irqrestore(&ipc_lock,irq_flags);
                 return -ZEROOS_EPIPE;
@@ -481,25 +521,10 @@ int ipc_receive_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                 spin_unlock_irqrestore(&ipc_lock,irq_flags);
                 return -ZEROOS_EAGAIN;
             }
-            if (timeout_ticks!=ZEROOS_IPC_TIMEOUT_FOREVER) {
-                int sleep_result;
-                if (ipc_deadline_expired(deadline)) {
-                    spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                    return -ZEROOS_ETIMEDOUT;
-                }
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                sleep_result=task_sleep_ticks(1);
-                if (sleep_result!=0)
-                    return -ZEROOS_EINTR;
-                continue;
-            }
-            if (wait_queue_prepare(&endpoint->receive_waiters,&block_flags)!=0) {
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                return -ZEROOS_EBUSY;
-            }
-            spin_unlock(&ipc_lock);
-            if (wait_queue_commit(irq_flags)!=0)
-                return -ZEROOS_EINTR;
+            int wait_result=ipc_wait_locked(&endpoint->receive_waiters,
+                                            irq_flags,timeout_ticks,deadline);
+            if (wait_result!=0)
+                return wait_result;
             continue;
         }
         message=&endpoint->messages[endpoint->head];
@@ -521,6 +546,48 @@ int ipc_receive_timeout(struct process *owner, zeroos_ipc_handle_t handle,
     }
 }
 
+
+/* Report the authenticated sender of the message at the head of the receive
+ * queue for `handle` (the message the next ipc_receive would return). The
+ * identity is the one stamped by ipc_send_timeout() from the sender's
+ * process record; it is never accepted from userspace. Returns 0 on success,
+ * -ZEROOS_EAGAIN when the queue is empty, -ZEROOS_EBADF when the capability
+ * is invalid or lacks receive rights, -ZEROOS_EINVAL for a non-message
+ * channel or a null output pointer. */
+int ipc_peek_sender(struct process *owner, zeroos_ipc_handle_t handle,
+                    struct zeroos_ipc_sender_info *info_out) {
+    uint64_t irq_flags;
+    struct ipc_capability *capability;
+    struct ipc_endpoint *endpoint;
+    struct ipc_message *message;
+
+    if (!process_can_use(owner) || !info_out)
+        return -ZEROOS_EINVAL;
+    irq_flags=spin_lock_irqsave(&ipc_lock);
+    capability=capability_lookup_locked(owner,handle);
+    if (!capability || !(capability->rights&ZEROOS_IPC_RIGHT_RECV)) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EBADF;
+    }
+    endpoint=capability->endpoint;
+    if (endpoint->kind!=ZEROOS_IPC_KIND_MESSAGE) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EINVAL;
+    }
+    if (endpoint->count==0) {
+        spin_unlock_irqrestore(&ipc_lock,irq_flags);
+        return -ZEROOS_EAGAIN;
+    }
+    message=&endpoint->messages[endpoint->head];
+    memset(info_out,0,sizeof(*info_out));
+    info_out->pid=message->sender_pid;
+    info_out->generation=message->sender_generation;
+    info_out->uid=message->sender_uid;
+    info_out->gid=message->sender_gid;
+    info_out->sequence=message->sequence;
+    spin_unlock_irqrestore(&ipc_lock,irq_flags);
+    return 0;
+}
 
 int ipc_pipe_write_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                            const void *data, uint64_t length, uint64_t flags,
@@ -557,28 +624,10 @@ int ipc_pipe_write_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                 spin_unlock_irqrestore(&ipc_lock,irq_flags);
                 return -ZEROOS_EAGAIN;
             }
-            if (timeout_ticks!=ZEROOS_IPC_TIMEOUT_FOREVER) {
-                int sleep_result;
-                if (ipc_deadline_expired(deadline)) {
-                    spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                    return -ZEROOS_ETIMEDOUT;
-                }
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                sleep_result=task_sleep_ticks(1);
-                if (sleep_result!=0)
-                    return -ZEROOS_EINTR;
-                continue;
-            }
-            {
-                uint64_t block_flags;
-                if (wait_queue_prepare(&peer->send_waiters,&block_flags)!=0) {
-                    spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                    return -ZEROOS_EBUSY;
-                }
-                spin_unlock(&ipc_lock);
-                if (wait_queue_commit(irq_flags)!=0)
-                    return -ZEROOS_EINTR;
-            }
+            int wait_result=ipc_wait_locked(&peer->send_waiters,irq_flags,
+                                            timeout_ticks,deadline);
+            if (wait_result!=0)
+                return wait_result;
             continue;
         }
         if (length>available)
@@ -590,6 +639,10 @@ int ipc_pipe_write_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                                    ZEROOS_IPC_PIPE_CAPACITY);
         peer->byte_count=(uint16_t)(peer->byte_count+length);
         (void)wait_queue_wake_one(&peer->receive_waiters);
+        /* If this write leaves space, pass that readiness to another blocked
+         * writer instead of stranding it after a larger reader drain. */
+        if (peer->byte_count<ZEROOS_IPC_PIPE_CAPACITY)
+            (void)wait_queue_wake_one(&peer->send_waiters);
         spin_unlock_irqrestore(&ipc_lock,irq_flags);
         return (int)length;
     }
@@ -622,7 +675,6 @@ int ipc_pipe_read_timeout(struct process *owner, zeroos_ipc_handle_t handle,
             return -ZEROOS_EINVAL;
         }
         if (endpoint->byte_count==0) {
-            uint64_t block_flags;
             if (!endpoint->peer) {
                 spin_unlock_irqrestore(&ipc_lock,irq_flags);
                 return -ZEROOS_EPIPE;
@@ -631,25 +683,10 @@ int ipc_pipe_read_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                 spin_unlock_irqrestore(&ipc_lock,irq_flags);
                 return -ZEROOS_EAGAIN;
             }
-            if (timeout_ticks!=ZEROOS_IPC_TIMEOUT_FOREVER) {
-                int sleep_result;
-                if (ipc_deadline_expired(deadline)) {
-                    spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                    return -ZEROOS_ETIMEDOUT;
-                }
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                sleep_result=task_sleep_ticks(1);
-                if (sleep_result!=0)
-                    return -ZEROOS_EINTR;
-                continue;
-            }
-            if (wait_queue_prepare(&endpoint->receive_waiters,&block_flags)!=0) {
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                return -ZEROOS_EBUSY;
-            }
-            spin_unlock(&ipc_lock);
-            if (wait_queue_commit(irq_flags)!=0)
-                return -ZEROOS_EINTR;
+            int wait_result=ipc_wait_locked(&endpoint->receive_waiters,
+                                            irq_flags,timeout_ticks,deadline);
+            if (wait_result!=0)
+                return wait_result;
             continue;
         }
         length=endpoint->byte_count<capacity ? endpoint->byte_count : capacity;
@@ -663,6 +700,11 @@ int ipc_pipe_read_timeout(struct process *owner, zeroos_ipc_handle_t handle,
             endpoint->byte_count=(uint16_t)(endpoint->byte_count-length);
             (void)wait_queue_wake_one(&endpoint->send_waiters);
         }
+        /* One write may leave bytes for more than one waiting reader. Hand
+         * remaining data to another waiter after this read; this also passes
+         * on a PEEK, which deliberately leaves the bytes available. */
+        if (endpoint->byte_count)
+            (void)wait_queue_wake_one(&endpoint->receive_waiters);
         spin_unlock_irqrestore(&ipc_lock,irq_flags);
         return (int)length;
     }
@@ -738,28 +780,10 @@ int ipc_event_wait_timeout(struct process *owner, zeroos_ipc_handle_t handle,
             spin_unlock_irqrestore(&ipc_lock,irq_flags);
             return -ZEROOS_EAGAIN;
         }
-        if (timeout_ticks!=ZEROOS_IPC_TIMEOUT_FOREVER) {
-            int sleep_result;
-            if (ipc_deadline_expired(deadline)) {
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                return -ZEROOS_ETIMEDOUT;
-            }
-            spin_unlock_irqrestore(&ipc_lock,irq_flags);
-            sleep_result=task_sleep_ticks(1);
-            if (sleep_result!=0)
-                return -ZEROOS_EINTR;
-            continue;
-        }
-        {
-            uint64_t block_flags;
-            if (wait_queue_prepare(&endpoint->receive_waiters,&block_flags)!=0) {
-                spin_unlock_irqrestore(&ipc_lock,irq_flags);
-                return -ZEROOS_EBUSY;
-            }
-            spin_unlock(&ipc_lock);
-            if (wait_queue_commit(irq_flags)!=0)
-                return -ZEROOS_EINTR;
-        }
+        int wait_result=ipc_wait_locked(&endpoint->receive_waiters,irq_flags,
+                                        timeout_ticks,deadline);
+        if (wait_result!=0)
+            return wait_result;
     }
 }
 
@@ -779,6 +803,16 @@ int ipc_process_revoke(struct process *owner) {
     return (int)revoked;
 }
 
+uint32_t ipc_pending_messages(void) {
+    uint64_t flags=spin_lock_irqsave(&ipc_lock);
+    uint32_t total=0;
+    for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i)
+        if (endpoints[i].used)
+            total+=endpoints[i].count;
+    spin_unlock_irqrestore(&ipc_lock,flags);
+    return total;
+}
+
 int ipc_debug_validate(void) {
     uint64_t flags=spin_lock_irqsave(&ipc_lock);
     for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i) {
@@ -789,7 +823,9 @@ int ipc_debug_validate(void) {
                 endpoint->byte_count || endpoint->byte_head ||
                 endpoint->byte_tail || endpoint->peer || endpoint->reserved ||
                 endpoint->kind!=ZEROOS_IPC_KIND_MESSAGE ||
-                endpoint->event_pending) {
+                endpoint->event_pending ||
+                wait_queue_count(&endpoint->send_waiters) ||
+                wait_queue_count(&endpoint->receive_waiters)) {
                 spin_unlock_irqrestore(&ipc_lock,flags);
                 return -1;
             }

@@ -20,16 +20,13 @@
  */
 
 /*
- * fb_init walks the Multiboot2 boot-info tags for the framebuffer
- * descriptor (type 8), reserves any overlapping managed RAM, maps the scan
- *out pages into the kernel's supervisor MMIO window and verifies the mapping
- * by readback. Returns 0 when a linear framebuffer is live, -1 when the
- * system is running degraded (serial-only). Never panics.
- *
- * Boot-context only: runs before interrupts are enabled, so the allocator
- * reservation may use the unslammed memory_lock path like memory_init.
+ * Capture the Multiboot2 framebuffer descriptor while the temporary
+ * identity map is active. fb_init later reserves any overlapping managed RAM,
+ * maps the scanout pages into the supervisor MMIO window, and verifies the
+ * mapping by readback. Both calls are boot-context only and never panic.
  */
-int fb_init(uint64_t multiboot_info);
+int fb_capture_boot_descriptor(uint64_t multiboot_info);
+int fb_init(void);
 
 /* Geometry snapshot for the DISPLAY_INFO syscall; flags tell callers
  * whether a linear scanout buffer exists (PRESENT) or the boot degraded. */
@@ -51,6 +48,26 @@ const struct zeroos_display_info *fb_display_info(void);
 #define FB_PRESENT_PROBE_H 4U
 
 int fb_present_active(void);
+
+/* Section AF (reboot during active GPU/scanout work): the STOP_DISPLAY phase
+ * calls this so no present can still be writing scanout memory while the
+ * power plan is issued. Once stopped, every present fails closed. */
+void fb_stop_presentation(void);
+int fb_presentation_stopped(void);
+/* In-flight scanout present accounting (section AF evidence). */
+void fb_present_enter(void);
+void fb_present_leave(void);
+uint32_t fb_presents_in_flight(void);
+
+/* Section P (GPU command gating): bracket one DISPLAY_PRESENT command in the
+ * GPU core (one command in flight; -ZEROOS_EIO while hung), advance the hang
+ * watchdog from the monitor loop, and perform the kernel-authorised reset
+ * that recovers the display service from a hung core. */
+int fb_present_command_begin(void);
+void fb_present_command_end(int success);
+void fb_present_command_tick(void);
+int fb_present_command_reset(void);
+int fb_present_command_hung(void);
 
 /* On-screen console mirror: draws serial text into the live framebuffer so a
  * machine without a serial cable can still read the boot/session log. No-op

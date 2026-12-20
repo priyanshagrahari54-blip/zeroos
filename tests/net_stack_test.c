@@ -82,7 +82,14 @@ static uint32_t make_ipv4_protocol(uint8_t *frame, uint8_t protocol) {
         transport[2]=0x01; transport[3]=0xbb;
         transport[12]=0x50; transport[13]=0x02;
     } else {
-        transport[0]=8; /* Echo request; checksum enforcement is separate. */
+        /* Section N: a well-formed ICMPv4 echo request, checksum included,
+         * so the firewall-allow path reaches the "unsupported transport"
+         * outcome rather than being rejected as malformed. */
+        transport[0]=8; transport[1]=0;
+        transport[4]=0x12; transport[5]=0x34; transport[6]=0; transport[7]=1;
+        uint16_t icmp_checksum=checksum(sum_bytes(0,transport,transport_length));
+        transport[2]=(uint8_t)(icmp_checksum>>8);
+        transport[3]=(uint8_t)icmp_checksum;
     }
     uint16_t c=checksum(sum_bytes(0,ip,20));
     ip[10]=(uint8_t)(c>>8); ip[11]=(uint8_t)c;
@@ -235,6 +242,12 @@ int main(void) {
     assert(net_stack_input(&stack,&interface,policy_frame,policy_length)==1);
     assert(stack.ipv4_firewall.stats.allowed==allowed_before+1);
     assert(stack.stats.unsupported==2);
+    assert(stack.stats.icmp_validated==1);
+    /* A corrupt ICMPv4 checksum is malformed, not a valid probe. */
+    policy_frame[14U+20U+7U]^=0x01;
+    assert(net_stack_input(&stack,&interface,policy_frame,policy_length)==-1);
+    assert(stack.stats.icmp_validated==1);
+    policy_frame[14U+20U+7U]^=0x01;
 
     /* IPv6 packets must pass the firewall before unsupported transport
      * handling. IPv4-scoped rules must never accidentally authorize IPv6. */

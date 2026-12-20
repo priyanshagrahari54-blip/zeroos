@@ -24,6 +24,7 @@
 #include <zeroos/desktop/automation.h>
 #include <zeroos/desktop/browser.h>
 #include <zeroos/desktop/ai.h>
+#include <zeroos/desktop/ai_safety.h>
 #include <zeroos/desktop/bar.h>
 #include <zeroos/desktop/launcher.h>
 #include <zeroos/desktop/capability.h>
@@ -60,5 +61,24 @@
 #include <zeroos/desktop/a11y.h>
 #include <zeroos/desktop/i18n.h>
 #include <zeroos/desktop/watchdog.h>
+#include <zeroos/desktop/ux.h>
+#include <zeroos/desktop/budgets.h>
+#include <zeroos/desktop/reliability.h>
+#include <zeroos/desktop/pkg_policy.h>
+#include <zeroos/desktop/browser_policy.h>
+#include <zeroos/desktop/runtime_policy.h>
+#include <zeroos/desktop/gaming_policy.h>
+#include <zeroos/desktop/privacy_policy.h>
+#include <zeroos/desktop/portability.h>
+#include <zeroos/desktop/observability.h>
+#include <zeroos/desktop/testmeta.h>
+#include <zeroos/desktop/invariants.h>
+#include <zeroos/desktop/docledger.h>
+#include <zeroos/desktop/release_trust.h>
+#include <zeroos/desktop/installer.h>
+#include <zeroos/desktop/crashreport.h>
+#include <zeroos/desktop/timepolicy.h>
+#include <zeroos/desktop/bootpolicy.h>
+#include <zeroos/desktop/cpupolicy.h>
 
 #endif

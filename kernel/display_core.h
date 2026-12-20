@@ -15,6 +15,13 @@ int display_caps_add(struct display_caps *c,const struct display_mode *m,uint64_
  * the ZEROOS_DISPLAY_FORMAT_* matching bpp; stride is the caller's source
  * buffer row pitch in bytes. Returns 1 when the request is safe to execute,
  * 0 otherwise (caller maps 0 to -ZEROOS_EINVAL). */
+/* Presentation gate shared by the scanout path and the host test: a present
+ * is admissible only while the scanout is live (PRESENT flag + mapped
+ * framebuffer) and the shutdown STOP_DISPLAY phase has not stopped it
+ * (section AF: reboot during an active GPU present must not race the power
+ * cut with a half-written frame). Returns 1 when admissible, 0 otherwise. */
+int display_present_admissible(int scanout_live,int shutdown_stopped);
+
 int display_present_request_valid(uint32_t fb_width,uint32_t fb_height,
                                   uint32_t bpp,uint32_t format,
                                   uint32_t x,uint32_t y,

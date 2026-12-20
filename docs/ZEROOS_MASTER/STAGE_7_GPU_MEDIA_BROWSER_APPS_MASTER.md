@@ -1,6 +1,6 @@
 # ZEROOS STAGE 7 — GPU, MEDIA, BROWSER & NATIVE APPS
 
-Status: IMPLEMENTED & CERTIFIED — Verified by `tools/stage7_gpu_media_browser_apps_cert.sh` and `make check`.
+Status: PARTIAL / NOT CERTIFIED (audit snapshot 2026-12-16). Desktop/compositor lifecycle and selected display/audio/input host tests exist, but a real accelerated GPU path, validated codec pipeline, maintained browser engine, measured frame-time/resource profile, and hardware/media certification are not established by the stage script.
 
 ## Mission
 Deliver a real accelerated desktop/media/application platform while preserving a measured low-resource path for old hardware.
@@ -28,7 +28,9 @@ Never render hidden/covered content continuously.
 Define NORMAL, LOW_MEMORY, LOW_CPU, THERMAL, BATTERY and HDD_PRESSURE profiles. Adapt animation FPS, effects, prefetch, cache size, decode threads and background services without breaking correctness.
 
 ## 7.4 Media
-Build codec capability discovery, hardware decode/encode where supported, audio/video synchronization, buffering, subtitle/caption path, HDR/color capability reporting, software fallback and thermal/resource controls. 1080p playback is a measured target, not a promise independent of hardware.
+Build codec capability discovery, hardware decode/encode where supported, audio/video synchronization, buffering, subtitle/caption path, HDR/color capability reporting, software fallback and thermal/resource controls. No decoder path or hardware acceleration is currently certified. The approved smooth 1080p60 target requires a complete 3600-second physical G560 run with zero dropped frames/stutters/audio underruns and bounded A/V drift. It remains unmeasured; software/compositor host tests are not media performance evidence.
+
+The separate ZERO Video Adaptive Engine (ZVAE) execution charter is `ZVAE_EXECUTION_CHARTER.md`. Before choosing a decode path, run `tools/g560_hardware_report.py` on the physical target; its inventory report is not playback evidence and never awards a pass. Keep local-file, online-streaming and UHD targets as separate gates, with startup/network requirements explicitly approved.
 
 ## 7.5 Audio
 Define low-latency audio path, mixer, device selection, per-app volume, sample-rate conversion, exclusive/shared modes where supported, effect chain boundary and Dolby-like enhancement architecture only where licensing/hardware permits. Never claim proprietary Dolby functionality without legal/licensed components.

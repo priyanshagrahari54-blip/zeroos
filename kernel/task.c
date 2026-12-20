@@ -10,6 +10,8 @@
 #include "tlb.h"
 #include "apic.h"
 #include "vmm.h"
+#include "deferred_reclaim.h"
+#include "process.h"
 
 extern void context_switch_ex(uint64_t *old_sp, const uint64_t *new_sp,
                               struct interrupt_frame *new_frame);
@@ -79,6 +81,73 @@ static struct spinlock task_lock;
 static uint64_t next_task_id;
 static struct task *sleep_head;
 static uint64_t frame_resume_count;
+
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+#define TASK_CONCURRENT_WAKE_SPIN_LIMIT 10000000ULL
+static struct atomic_u64 task_wake_test_armed;
+static struct atomic_u64 task_wake_test_calls;
+static struct atomic_u64 task_wake_test_timed_out;
+static struct atomic_u64 *task_wake_test_owner_locked_sequence;
+static struct atomic_u64 *task_wake_test_competitor_sequence;
+static uint64_t task_wake_test_expected_sequence;
+
+void task_test_concurrent_wake_arm(struct atomic_u64 *owner_locked_sequence,
+                                  struct atomic_u64 *contender_sequence,
+                                  uint64_t expected_sequence) {
+    __atomic_store_n(&task_wake_test_owner_locked_sequence,
+                     owner_locked_sequence,__ATOMIC_RELAXED);
+    __atomic_store_n(&task_wake_test_competitor_sequence,contender_sequence,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&task_wake_test_expected_sequence,expected_sequence,
+                     __ATOMIC_RELAXED);
+    atomic_u64_store(&task_wake_test_calls,0);
+    atomic_u64_store(&task_wake_test_timed_out,0);
+    atomic_u64_store(&task_wake_test_armed,1);
+}
+
+void task_test_concurrent_wake_disarm(void) {
+    atomic_u64_store(&task_wake_test_armed,0);
+    __atomic_store_n(&task_wake_test_owner_locked_sequence,0,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&task_wake_test_competitor_sequence,0,
+                     __ATOMIC_RELAXED);
+}
+
+uint64_t task_test_concurrent_wake_timed_out(void) {
+    return atomic_u64_load(&task_wake_test_timed_out);
+}
+
+static uint64_t task_wake_test_enter(void) {
+    if (!atomic_u64_load(&task_wake_test_armed))
+        return ~0ULL;
+    return atomic_u64_fetch_add(&task_wake_test_calls,1);
+}
+
+static void task_wake_test_after_lock(uint64_t caller) {
+    if (caller!=0)
+        return;
+
+    struct atomic_u64 *owner_locked=
+        __atomic_load_n(&task_wake_test_owner_locked_sequence,
+                        __ATOMIC_RELAXED);
+    struct atomic_u64 *competitor=
+        __atomic_load_n(&task_wake_test_competitor_sequence,
+                        __ATOMIC_RELAXED);
+    uint64_t expected=__atomic_load_n(&task_wake_test_expected_sequence,
+                                      __ATOMIC_RELAXED);
+    if (owner_locked)
+        atomic_u64_store(owner_locked,expected);
+    uint64_t spin=0;
+    while (competitor && atomic_u64_load(competitor)<expected &&
+           spin<TASK_CONCURRENT_WAKE_SPIN_LIMIT) {
+        ++spin;
+        cpu_relax();
+    }
+    if (!competitor || atomic_u64_load(competitor)<expected)
+        atomic_u64_store(&task_wake_test_timed_out,1);
+    atomic_u64_store(&task_wake_test_armed,0);
+}
+#endif
 
 static int task_stack_guard_ok(const struct task *task) {
     return task && task->stack_base &&
@@ -159,6 +228,18 @@ static int task_saved_context_ok(const struct task *task) {
     return rip >= start && rip < end;
 }
 
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+static void task_test_qemu_failure_exit(void) {
+    uint32_t qemu_failure_code=0x11U;
+    serial_write_public("ZEROOS: scheduler test panic debug-exit.\n");
+    __asm__ volatile ("outl %0, %1"
+                      :
+                      : "a"(qemu_failure_code),
+                        "Nd"((uint16_t)0x00f4U));
+}
+#endif
+
 static void task_saved_context_panic(const struct task *task) {
     uint64_t rip=0;
     if (task_saved_stack_ok(task))
@@ -174,6 +255,10 @@ static void task_saved_context_panic(const struct task *task) {
     serial_write_public(" rip=");
     task_write_u64(rip);
     serial_write_public("\n");
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+    task_test_qemu_failure_exit();
+#endif
 
     for (;;) __asm__ volatile ("cli; hlt");
 }
@@ -280,6 +365,10 @@ static void task_context_panic(const char *message,
         task_write_u64(task->sleep_armed);
         serial_write_public("\n");
     }
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+    task_test_qemu_failure_exit();
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -314,6 +403,30 @@ static uint32_t task_running_cpu_locked(const struct task *task) {
 
 static int task_current_owner(const struct task *task) {
     return task_running_cpu_locked(task)<ZEROOS_MAX_CPUS;
+}
+
+/* A split block can briefly leave a task BLOCKED or RUNNABLE while its owner
+ * CPU is still executing it. Interrupt paths may observe that state only if
+ * an interrupt was already pending as the transition began. Such a frame is
+ * not a scheduler-owned task context: the owner must return from the IRQ and
+ * finish or cancel the block transaction before any dispatch can occur.
+ * Callers hold task_lock so the state/transition pair and remote wake are
+ * observed atomically. */
+static int task_current_transition_owner_locked(const struct task *task,
+                                                uint32_t cpu) {
+    const struct cpu_local *local;
+
+    if (!task || cpu>=ZEROOS_MAX_CPUS || task==&tasks[0] ||
+        task_is_idle(task) || !cpu_scheduler_started[cpu] ||
+        current_tasks[cpu]!=task || task_running_cpu_locked(task)!=cpu ||
+        !task->scheduler_transition ||
+        (task->state!=TASK_BLOCKED && task->state!=TASK_RUNNABLE) ||
+        task->preempt_count!=0 || task->interrupt_frame)
+        return 0;
+
+    local=cpu_local_for_id(cpu);
+    return local && local->scheduler_started &&
+           local->scheduler_current==task;
 }
 
 /* True while `task` is the current task of a CPU other than `cpu`. Such a
@@ -392,6 +505,9 @@ static void task_validate_table_at(const char *where,
 
         if (!task_state_valid(task->state) || !task_identity_ok(task))
             task_context_panic(where,task);
+        if (task->state!=TASK_UNUSED && !fpu_state_valid(&task->fpu))
+            task_context_panic("ZEROOS PANIC: task FPU state ownership invalid.\n",
+                               task);
 
         /* Slot 0 is the bootstrap context and intentionally has no task
          * stack. It is current only before the BSP hands off to the scheduler. */
@@ -406,8 +522,10 @@ static void task_validate_table_at(const char *where,
         }
 
         if (task->state==TASK_UNUSED) {
-            if (task->run_next || task->runqueue_cpu!=0)
-                task_context_panic("ZEROOS PANIC: unused task remains queued.\n",
+            if (task->run_next || task->runqueue_cpu!=0 || task->wait_queue ||
+                task->wait_next || task->sleep_next || task->sleep_armed ||
+                task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE)
+                task_context_panic("ZEROOS PANIC: unused task retains queue state.\n",
                                    task);
             continue;
         }
@@ -454,14 +572,21 @@ static void task_validate_table_at(const char *where,
         if (task->state==TASK_ZOMBIE) {
             if (task->interrupt_frame || task->wait_queue ||
                 task->wait_next || task->sleep_next || task->sleep_armed ||
+                task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE ||
                 task->run_next)
                 task_context_panic("ZEROOS PANIC: zombie task retains queue/context state.\n",
                                    task);
             continue;
         }
 
-        if (task->wait_queue && task->sleep_armed)
-            task_context_panic("ZEROOS PANIC: task is in wait and sleep queues.\n",
+        if (task->wait_timeout_state>TASK_WAIT_TIMEOUT_EXPIRED ||
+            (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED &&
+             (!task->wait_queue || !task->sleep_armed)) ||
+            (task->wait_timeout_state==TASK_WAIT_TIMEOUT_EXPIRED &&
+             task->sleep_armed) ||
+            (task->wait_queue && task->sleep_armed &&
+             task->wait_timeout_state!=TASK_WAIT_TIMEOUT_ARMED))
+            task_context_panic("ZEROOS PANIC: timed wait queue/deadline ownership invalid.\n",
                                task);
 
         if (task->wait_queue && task->wait_next==task)
@@ -500,6 +625,9 @@ static void task_validate_table_at(const char *where,
         struct task *idle=&ap_idle_tasks[cpu];
         if (idle->state==TASK_UNUSED)
             continue;
+        if (!fpu_state_valid(&idle->fpu))
+            task_context_panic("ZEROOS PANIC: AP idle FPU state ownership invalid.\n",
+                               idle);
         if (!task_identity_ok(idle) || !idle->stack_base ||
             idle->kernel_stack_top!=idle->stack_base+ZEROOS_TASK_STACK_SIZE ||
             !task_stack_guard_ok(idle))
@@ -538,8 +666,9 @@ static void task_validate_table_at(const char *where,
             if (task->runqueue_cpu!=cpu)
                 task_context_panic("ZEROOS PANIC: runqueue owner CPU mismatch.\n",
                                    task);
-            if (task->wait_queue)
-                task_context_panic("ZEROOS PANIC: runnable task remains on wait queue.\n",
+            if (task->wait_queue &&
+                task->wait_timeout_state!=TASK_WAIT_TIMEOUT_EXPIRED)
+                task_context_panic("ZEROOS PANIC: runnable task remains on wait queue without an expired timeout.\n",
                                    task);
             if (task->sleep_armed)
                 task_context_panic("ZEROOS PANIC: runnable task remains sleep-armed.\n",
@@ -582,6 +711,10 @@ static void task_stack_guard_panic(const struct task *task) {
     task_debug_dump_all("stack-guard invariant dump");
     (void)task;
     serial_write_public("ZEROOS PANIC: task stack guard corrupted.\n");
+#if defined(ZEROOS_TEST_SCHEDULER_SOAK) || \
+    defined(ZEROOS_TEST_SCHEDULER_RACE_STRESS)
+    task_test_qemu_failure_exit();
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -634,6 +767,8 @@ void task_handoff_complete(void) {
      * two pointers must be different for a real handoff. */
     handoff_tasks[cpu]=0;
     spin_unlock_irqrestore(&task_lock,flags);
+    if (current_task)
+        spinlock_bind_tracker(&current_task->lock_tracker);
 }
 
 void task_trampoline_body(void) {
@@ -710,6 +845,8 @@ static void sleep_queue_wake_expired_locked(uint64_t now) {
         task->sleep_next=0;
         task->wake_tick=0;
         task->sleep_armed=0;
+        if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED)
+            task->wait_timeout_state=TASK_WAIT_TIMEOUT_EXPIRED;
         if (task->state==TASK_BLOCKED) {
             int owner;
             task->state=TASK_RUNNABLE;
@@ -738,6 +875,7 @@ static void reap_zombies_locked(void) {
         if (task_current_owner(task))
             task_context_panic("ZEROOS PANIC: zombie task still owns a CPU.\n",task);
         page_free_contiguous((void *)task->stack_base,ZEROOS_TASK_STACK_PAGES);
+        fpu_state_clear(&task->fpu);
         task->id=0;
         task->state=TASK_UNUSED;
         task->saved_stack=0;
@@ -756,6 +894,9 @@ static void reap_zombies_locked(void) {
         task->reserved_scheduler=0;
         task->cpu_affinity=ZEROOS_TASK_AFFINITY_ANY;
         task->runnable_age=0;
+        lock_tracker_init(&task->lock_tracker);
+        task->lock_wait_since=0;
+        task->lock_wait_addr=0;
         task->runqueue_cpu=0;
         task->run_next=0;
         task->interrupt_frame=0;
@@ -765,6 +906,7 @@ static void reap_zombies_locked(void) {
         task->sleep_next=0;
         task->wake_tick=0;
         task->sleep_armed=0;
+        task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
         continue;
 
     defer_zombie_reclaim:
@@ -1135,12 +1277,23 @@ static void dispatch_locked(struct task *previous, struct task *target,
                            target);
     task_activate_address_space(target);
 
+    /* Eager legacy FPU save/restore is part of the same ownership transfer
+     * as the task and address-space switch. The kernel is general-register
+     * only, so the restored user/task state remains untouched through the
+     * assembly handoff. */
+    if (fpu_task_switch(&previous->fpu,&target->fpu)!=0)
+        task_context_panic("ZEROOS PANIC: cooperative FPU context switch failed.\n",
+                           previous);
+
     if (handoff_tasks[cpu])
         task_context_panic("ZEROOS PANIC: scheduler handoff already pending.\n",
                            handoff_tasks[cpu]);
     handoff_tasks[cpu]=previous;
     task_validate_table_at(where,previous);
     spin_unlock(&task_lock);
+    /* Bind the destination's lock tracker only after task_lock is released:
+     * the unlock above belongs to the outgoing context's tracker. */
+    spinlock_bind_tracker(&target->lock_tracker);
 
     context_switch_ex(&previous->saved_stack,
                       &target->saved_stack,
@@ -1193,12 +1346,18 @@ int task_system_init(void) {
         tasks[i].sleep_next=0;
         tasks[i].wake_tick=0;
         tasks[i].sleep_armed=0;
+        lock_tracker_init(&tasks[i].lock_tracker);
+        tasks[i].lock_wait_since=0;
+        tasks[i].lock_wait_addr=0;
+        tasks[i].wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
+        if (fpu_state_reset(&tasks[i].fpu)!=0)
+            return -1;
     }
     for (uint32_t cpu=0; cpu<ZEROOS_MAX_CPUS; ++cpu) {
         runqueues[cpu].head=0;
         runqueues[cpu].tail=0;
         runqueues[cpu].length=0;
-        spinlock_init(&runqueues[cpu].lock);
+        spinlock_init_rank(&runqueues[cpu].lock,LOCK_RANK_RUNQUEUE);
         current_tasks[cpu]=0;
         handoff_tasks[cpu]=0;
         cpu_scheduler_started[cpu]=0;
@@ -1210,6 +1369,9 @@ int task_system_init(void) {
             cpu_local_for_id(cpu)->scheduler_epoch=0;
         }
         ap_idle_tasks[cpu]=(struct task){0};
+        lock_tracker_init(&ap_idle_tasks[cpu].lock_tracker);
+        if (fpu_state_reset(&ap_idle_tasks[cpu].fpu)!=0)
+            return -1;
     }
 
     tasks[0].id=0;
@@ -1249,7 +1411,7 @@ int task_system_init(void) {
         *(uint64_t *)(uint64_t)stack=ZEROOS_TASK_STACK_GUARD;
     }
 
-    spinlock_init(&task_lock);
+    spinlock_init_rank(&task_lock,LOCK_RANK_TASK);
     current_tasks[0]=&tasks[0];
     cpu_scheduler_started[0]=1;
     if (cpu_local_for_id(0)) {
@@ -1293,6 +1455,11 @@ static int task_create_owned_internal(task_entry_t entry, void *argument,
     }
 
     struct task *task=&tasks[slot];
+    if (fpu_state_reset(&task->fpu)!=0) {
+        page_free_contiguous(stack,ZEROOS_TASK_STACK_PAGES);
+        spin_unlock_irqrestore(&task_lock,flags);
+        return -1;
+    }
     task->id=next_task_id++;
     /* Staged owned tasks are blocked but have no wait-queue membership. They
      * cannot execute until the caller has published every higher-level link. */
@@ -1320,6 +1487,10 @@ static int task_create_owned_internal(task_entry_t entry, void *argument,
     task->sleep_next=0;
     task->wake_tick=0;
     task->sleep_armed=0;
+    lock_tracker_init(&task->lock_tracker);
+    task->lock_wait_since=0;
+    task->lock_wait_addr=0;
+    task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
     task_prepare_stack(task);
 
     if (publish) {
@@ -1492,19 +1663,114 @@ void task_yield(void) {
 }
 
 int task_prepare_block(void) {
-    struct task *task=current_task;
-    uint64_t flags;
+    struct task *task;
+    uint64_t flags=task_irq_save();
 
-    if (!task || task==&tasks[0] || task_is_idle(task) ||
-        task->state!=TASK_RUNNING || task->preempt_count!=0)
+    task=current_task;
+    if (!task || task==&tasks[0] || task_is_idle(task)) {
+        task_irq_restore(flags);
         return -1;
+    }
 
-    flags=spin_lock_irqsave(&task_lock);
+    spin_lock(&task_lock);
+    if (task->state!=TASK_RUNNING || task->preempt_count!=0 ||
+        task->scheduler_transition || task->sleep_armed ||
+        task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE) {
+        spin_unlock(&task_lock);
+        task_irq_restore(flags);
+        return -1;
+    }
+
     task->scheduler_transition=1;
     task->state=TASK_BLOCKED;
     task->need_resched=0;
-    spin_unlock_irqrestore(&task_lock,flags);
+    spin_unlock(&task_lock);
+
+    /* Keep local interrupts disabled until the caller commits/cancels this
+     * split transition. Otherwise a pending timer or reschedule IPI could
+     * inspect a deliberately non-RUNNING current task before task_block()
+     * transfers ownership. */
     return 0;
+}
+
+int task_prepare_block_until(uint64_t deadline) {
+    struct task *task;
+    uint64_t flags=task_irq_save();
+
+    task=current_task;
+    if (!task || task==&tasks[0] || task_is_idle(task)) {
+        task_irq_restore(flags);
+        return -1;
+    }
+
+    spin_lock(&task_lock);
+    if (task->state!=TASK_RUNNING || task->preempt_count!=0 ||
+        task->scheduler_transition || task->sleep_armed ||
+        task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE || task->wait_queue) {
+        spin_unlock(&task_lock);
+        task_irq_restore(flags);
+        return -1;
+    }
+
+    /* Match task_sleep_until()'s signed half-range deadline ordering. A
+     * deadline at or behind now is an immediate timeout, not a queued wait. */
+    uint64_t delta=deadline-timer_ticks();
+    if (delta==0 || delta>0x7fffffffffffffffULL) {
+        spin_unlock(&task_lock);
+        task_irq_restore(flags);
+        return 1;
+    }
+
+    task->scheduler_transition=1;
+    task->state=TASK_BLOCKED;
+    task->need_resched=0;
+    task->wake_tick=deadline;
+    task->sleep_armed=1;
+    task->wait_timeout_state=TASK_WAIT_TIMEOUT_ARMED;
+    sleep_queue_insert_locked(task);
+    spin_unlock(&task_lock);
+
+    /* The caller publishes the wait-queue link before releasing its
+     * condition lock and committing the context switch. The timer queue is
+     * already armed, so either the event or deadline can safely win. */
+    return 0;
+}
+
+int task_wait_timeout_finish(void) {
+    struct task *task=current_task;
+    uint64_t flags;
+    int expired;
+
+    if (!task || task==&tasks[0] || task_is_idle(task))
+        return -1;
+    flags=spin_lock_irqsave(&task_lock);
+    if (task->state!=TASK_RUNNING || task->scheduler_transition) {
+        spin_unlock_irqrestore(&task_lock,flags);
+        return -1;
+    }
+
+    expired=task->wait_timeout_state==TASK_WAIT_TIMEOUT_EXPIRED;
+    if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED) {
+        /* A failed block commit can return with the task still current. Do
+         * not strand its timer node when the caller abandons the wait. */
+        if (!task->sleep_armed) {
+            spin_unlock_irqrestore(&task_lock,flags);
+            return -1;
+        }
+        sleep_queue_remove_locked(task);
+    } else if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_EXPIRED) {
+        if (task->sleep_armed) {
+            spin_unlock_irqrestore(&task_lock,flags);
+            return -1;
+        }
+    } else if (task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE ||
+               task->sleep_armed) {
+        spin_unlock_irqrestore(&task_lock,flags);
+        return -1;
+    }
+    task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
+    spin_unlock_irqrestore(&task_lock,flags);
+    return expired;
 }
 
 static int task_block_locked(uint64_t flags) {
@@ -1516,6 +1782,10 @@ static int task_block_locked(uint64_t flags) {
         task_irq_restore(flags);
         return -1;
     }
+    /* Section D policy: a task must hold no spinlock when it blocks. This is
+     * the actual block point; callers have already dropped the condition and
+     * wait-queue spinlocks. */
+    (void)spinlock_blocking_permitted("block while holding a spinlock");
 
     spin_lock(&task_lock);
 
@@ -1554,6 +1824,24 @@ static int task_block_locked(uint64_t flags) {
     return 0;
 }
 
+/* Undo a task_prepare_block() that never reached a context switch (the
+ * blocking commit failed, so the syscall is returning -EINTR). Callers must
+ * have already removed the task from any wait queue. */
+void task_unblock_prepared(void) {
+    struct task *task=current_task;
+    uint64_t flags;
+
+    if (!task || task==&tasks[0] || task_is_idle(task))
+        return;
+    flags=spin_lock_irqsave(&task_lock);
+    if (task->state==TASK_BLOCKED) {
+        task->state=TASK_RUNNING;
+        task->scheduler_transition=0;
+        task->need_resched=0;
+    }
+    spin_unlock_irqrestore(&task_lock,flags);
+}
+
 int task_block(void) {
     uint64_t flags=task_irq_save();
     return task_block_locked(flags);
@@ -1565,17 +1853,60 @@ int task_block_irqsave(uint64_t flags) {
 
 int task_wake(struct task *task) {
     uint64_t flags;
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+    uint64_t test_caller=~0ULL;
+    uint64_t test_irq_flags=0;
+    uint8_t test_mode=atomic_u64_load(&task_wake_test_armed)!=0;
+    if (test_mode)
+        test_irq_flags=task_irq_save();
+#endif
     if (!task || task==&tasks[0] || task_is_idle(task) ||
-        task->state!=TASK_BLOCKED)
+        task->state!=TASK_BLOCKED) {
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+        if (test_mode)
+            task_irq_restore(test_irq_flags);
+#endif
         return -1;
+    }
 
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+    if (test_mode) {
+        test_caller=task_wake_test_enter();
+        if (test_caller==1 && atomic_u64_load(&task_wake_test_armed)) {
+            flags=test_irq_flags;
+            for (;;) {
+                if (spin_try_lock(&task_lock)==0)
+                    break;
+                struct atomic_u64 *competitor=
+                    __atomic_load_n(&task_wake_test_competitor_sequence,
+                                    __ATOMIC_RELAXED);
+                uint64_t expected=
+                    __atomic_load_n(&task_wake_test_expected_sequence,
+                                    __ATOMIC_RELAXED);
+                if (competitor)
+                    atomic_u64_store(competitor,expected);
+                while (__atomic_load_n(&task_lock.value,__ATOMIC_RELAXED))
+                    cpu_relax();
+            }
+        } else {
+            flags=test_irq_flags;
+            spin_lock(&task_lock);
+        }
+        task_wake_test_after_lock(test_caller);
+    } else {
+        flags=spin_lock_irqsave(&task_lock);
+    }
+#else
     flags=spin_lock_irqsave(&task_lock);
+#endif
     if (task->state!=TASK_BLOCKED) {
         spin_unlock_irqrestore(&task_lock,flags);
         return -1;
     }
     if (task->sleep_armed)
         sleep_queue_remove_locked(task);
+    if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED)
+        task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
     task->state=TASK_RUNNABLE;
     task->need_resched=1;
     {
@@ -1601,6 +1932,7 @@ int task_sleep_until(uint64_t deadline) {
     if (!task || task==&tasks[0] || task_is_idle(task) ||
         task->state!=TASK_RUNNING || task->preempt_count!=0)
         return -1;
+    (void)spinlock_blocking_permitted("sleep while holding a spinlock");
 
     /*
      * Timer deadlines use signed half-range ordering. A deadline more than
@@ -1721,8 +2053,6 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
         task_context_panic("ZEROOS PANIC: invalid current task pointer.\n",previous);
     if (!task_identity_ok(previous))
         task_context_panic("ZEROOS PANIC: invalid current task identity.\n",previous);
-    if (previous->state!=TASK_RUNNING)
-        task_context_panic("ZEROOS PANIC: current task is not running.\n",previous);
 
     /* Bootstrap is not a scheduler participant. */
     if (previous==&tasks[0])
@@ -1734,6 +2064,22 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
         serial_write_public("ZEROOS PANIC: invalid current IRQ frame.\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    if (previous->state!=TASK_RUNNING) {
+        int transition_owner;
+
+        spin_lock(&task_lock);
+        transition_owner=
+            task_current_transition_owner_locked(previous,cpu);
+        spin_unlock(&task_lock);
+        if (transition_owner)
+            return (uint64_t)frame;
+        task_context_panic("ZEROOS PANIC: current task is not running.\n",
+                           previous);
+    }
+    if (previous->scheduler_transition)
+        task_context_panic("ZEROOS PANIC: running task retains scheduler transition.\n",
+                           previous);
 
     if (previous->preempt_count!=0)
         return (uint64_t)frame;
@@ -1800,6 +2146,9 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
         task_context_panic("ZEROOS PANIC: IRQ target kernel stack publication failed.\n",
                            target);
     task_activate_address_space(target);
+    if (fpu_task_switch(&previous->fpu,&target->fpu)!=0)
+        task_context_panic("ZEROOS PANIC: interrupt FPU context switch failed.\n",
+                           previous);
     /* previous's IRQ frame and this CPU's live call chain are both on
      * previous's kernel stack until the assembly epilogue switches RSP.
      * Publish the same per-CPU handoff marker as the cooperative path so no
@@ -1813,6 +2162,8 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
     handoff_tasks[cpu]=previous;
     task_validate_table_at("ZEROOS PANIC: IRQ dispatch invariant failed.\n",previous);
     spin_unlock(&task_lock);
+    /* task_lock was released with the outgoing context's tracker active. */
+    spinlock_bind_tracker(&target->lock_tracker);
 
     if (target_frame)
         return (uint64_t)target_frame | ZEROOS_IRQ_RESUME_HANDOFF;
@@ -1821,11 +2172,9 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
 
 void task_scheduler_tick(void) {
     struct task *task=current_task;
+    uint32_t cpu=task_cpu_index();
     uint64_t now;
-
-    if (task && task->state!=TASK_RUNNING)
-        task_context_panic("ZEROOS PANIC: timer observed non-running current task.\n",
-                           task);
+    int transitioning=0;
 
     if (!task) return;
 
@@ -1841,6 +2190,16 @@ void task_scheduler_tick(void) {
     now=timer_ticks();
     {
         uint64_t flags=spin_lock_irqsave(&task_lock);
+        if (task->state!=TASK_RUNNING) {
+            if (!task_current_transition_owner_locked(task,cpu))
+                task_context_panic("ZEROOS PANIC: timer observed non-running current task.\n",
+                                   task);
+            transitioning=1;
+        } else if (task->scheduler_transition) {
+            task_context_panic("ZEROOS PANIC: running task retains scheduler transition.\n",
+                               task);
+        }
+
         sleep_queue_wake_expired_locked(now);
         for (int i=2;i<ZEROOS_MAX_TASKS;++i) {
             struct task *candidate=&tasks[i];
@@ -1855,23 +2214,49 @@ void task_scheduler_tick(void) {
         spin_unlock_irqrestore(&task_lock,flags);
     }
 
-    /*
-     * The running task's interrupt frame is owned by the in-flight interrupt
-     * path and is never recorded in the task table while the task is
-     * RUNNING. Any frame pointer observed here is corrupted ownership state
-     * and is fatal: it is never "retired" silently.
-     */
+    /* The running task's interrupt frame is owned by the in-flight interrupt
+     * path. A valid split-block owner has no scheduler-owned frame yet, and
+     * table validation explicitly accounts for that owner state. */
     {
         uint64_t validate_flags=spin_lock_irqsave(&task_lock);
         task_validate_table("ZEROOS PANIC: scheduler table invariant failed.\n");
         spin_unlock_irqrestore(&task_lock,validate_flags);
     }
 
-    if (task==&tasks[0])
+    if (transitioning || task==&tasks[0])
         return;
+
+    /* Section E: a timer tick is this CPU's quiescent state - the tick runs
+     * outside any read-side section, so queued deferred reclaim can proceed. */
+    deferred_reclaim_quiescent(task_cpu_index());
+
+    /*
+     * Deadlock watchdog (diagnostic builds): a task that has held a
+     * spinlock across more than ZEROOS_LOCK_HOLD_TICK_LIMIT scheduler
+     * ticks has either blocked while holding it (a policy violation) or
+     * is stalled behind another lock. Report the outermost held lock's
+     * rank once per episode rather than hanging silently.
+     */
+    if (spinlock_diagnostics_active() &&
+        task->lock_tracker.depth != 0 &&
+        task->lock_tracker.spin_held != 0) {
+        ++task->lock_wait_since;
+        if (task->lock_wait_since == ZEROOS_LOCK_HOLD_TICK_LIMIT) {
+            spinlock_order_report("task held a spinlock across ticks",
+                                  task->lock_tracker.rank[0],
+                                  task->lock_tracker.depth);
+        }
+    } else {
+        task->lock_wait_since=0;
+    }
 
     if (task!=&tasks[ZEROOS_IDLE_SLOT]) {
         ++task->runtime_ticks;
+        /* Section G: charge one CPU tick to the owning process. The core is
+         * lock-free and sets the containment flag itself when the process's
+         * CPU ceiling is reached; no scheduler lock is held here. */
+        if (task->thread && task->thread->process)
+            process_account_cpu_tick(task->thread->process);
         if (task->timeslice_ticks==0 ||
             task->runtime_ticks % task->timeslice_ticks==0)
             task->need_resched=1;
@@ -2053,11 +2438,27 @@ uint64_t task_cpu_offline_from_interrupt(struct interrupt_frame *frame) {
     if (!frame || cpu==0 || cpu>=ZEROOS_MAX_CPUS ||
         !__atomic_load_n(&cpu_offline_requested[cpu],__ATOMIC_ACQUIRE))
         return (uint64_t)frame;
-    /* A preemption-disabled critical section must finish before the CPU can
-     * transfer its current task to another runqueue. The request remains
-     * published and a later interrupt retries it. */
+    /* A preemption-disabled critical section or split-block transition must
+     * finish before the CPU can transfer its current task to another
+     * runqueue. The request remains published and a later interrupt retries
+     * it. */
     if (!current || current->preempt_count!=0)
         return (uint64_t)frame;
+    if (current->state!=TASK_RUNNING) {
+        int transition_owner;
+
+        spin_lock(&task_lock);
+        transition_owner=
+            task_current_transition_owner_locked(current,cpu);
+        spin_unlock(&task_lock);
+        if (transition_owner)
+            return (uint64_t)frame;
+        task_context_panic("ZEROOS PANIC: CPU-offline interrupt found non-running current task.\n",
+                           current);
+    }
+    if (current->scheduler_transition)
+        task_context_panic("ZEROOS PANIC: CPU-offline current task retains scheduler transition.\n",
+                           current);
     if (tlb_unregister_current_cpu(cpu)!=0)
         return (uint64_t)frame;
     if (cpu_mark_offline(cpu)!=0 || smp_mark_cpu_offline(cpu)!=0) {
@@ -2112,6 +2513,11 @@ int task_cpu_offline(uint32_t cpu_id) {
         return -4;
     }
     spin_unlock_irqrestore(&task_lock,flags);
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    serial_write_public("ZEROOS: scheduler soak hot-offline phase=request-published cpu=");
+    task_write_u64(cpu_id);
+    serial_write_public(".\n");
+#endif
 
     record=smp_cpu_record(cpu_id);
     if (!record || apic_send_ipi(record->apic_id,
@@ -2119,6 +2525,11 @@ int task_cpu_offline(uint32_t cpu_id) {
         __atomic_store_n(&cpu_offline_requested[cpu_id],0,__ATOMIC_RELEASE);
         return -5;
     }
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    serial_write_public("ZEROOS: scheduler soak hot-offline phase=ipi-sent cpu=");
+    task_write_u64(cpu_id);
+    serial_write_public(".\n");
+#endif
 
     start=timer_ticks();
     for (;;) {
@@ -2138,6 +2549,11 @@ int task_cpu_offline(uint32_t cpu_id) {
         }
         cpu_relax();
     }
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    serial_write_public("ZEROOS: scheduler soak hot-offline phase=ack-observed cpu=");
+    task_write_u64(cpu_id);
+    serial_write_public(".\n");
+#endif
 
     if (__atomic_load_n(&cpu_local_for_id(cpu_id)->online,__ATOMIC_ACQUIRE) ||
         tlb_cpu_is_online(cpu_id) || smp_online_count()!=online_before-1)

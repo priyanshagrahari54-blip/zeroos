@@ -74,6 +74,8 @@ struct zd_notify_stats {
     uint64_t deferred;
     uint64_t expired;
     uint64_t active;
+    uint64_t storms_suppressed;  /* burst over the per-app limit was suppressed */
+    uint64_t backoff_events;     /* storm backoff engaged */
 };
 
 struct zd_notify_post {
@@ -98,6 +100,9 @@ struct zd_notify {
         uint32_t capacity;
         uint64_t last_refill_ns;
         uint32_t in_use;
+        uint32_t storm_run;            /* consecutive rate-limited posts */
+        uint64_t storm_backoff_until_ns;
+        uint32_t storm_backoff_windows; /* doubling backoff, in windows */
     } apps[ZD_NOTIFY_MAX_APPS];
     uint32_t global_tokens;
     uint32_t global_capacity;
@@ -105,6 +110,7 @@ struct zd_notify {
     uint32_t max_per_window;   /* posts allowed per app per window */
     uint64_t rate_window_ns;
     uint64_t dedupe_window_ns;
+    uint32_t storm_threshold;  /* consecutive rate-limited posts that mark a storm */
     uint32_t listener_count;
     struct {
         void (*on_post)(void *context, zd_notification_id id,
@@ -121,6 +127,15 @@ int zd_notify_add_listener(struct zd_notify *notify, void (*on_post)(void *conte
                            void (*on_rate_limited)(void *context,
                                                    const char *app_id),
                            void *context);
+/* Tighten the rate policy at runtime (0 for a field keeps its default).
+ * A storm (consecutive rate-limited posts reaching storm_threshold) engages
+ * an exponential backoff during which even normal posts are coalesced as
+ * rate-limited rather than queued, so one runaway source cannot flood the
+ * notification center. */
+void zd_notify_set_policy(struct zd_notify *notify, uint32_t max_per_window,
+                          uint64_t rate_window_ns, uint32_t storm_threshold);
+uint32_t zd_notify_storm_backoff_active(const struct zd_notify *notify,
+                                        uint64_t now_ns);
 /* Returns the notification id, or -ZD_EAGAIN when rate limited. */
 int zd_notify_post(struct zd_notify *notify, const struct zd_notify_post *post,
                    uint64_t now_ns, zd_notification_id *out_id);

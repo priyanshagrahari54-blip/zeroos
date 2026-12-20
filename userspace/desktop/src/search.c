@@ -144,6 +144,32 @@ static void emit_index_event(struct zd_search *search,
                                           kind, key);
 }
 
+static int index_event_allowed(struct zd_search *search) {
+    if (!search->index_event_limit)
+        return 1;
+    if (search->index_events_this_tick >= search->index_event_limit) {
+        ++search->index_events_rejected;
+        return 0;
+    }
+    ++search->index_events_this_tick;
+    return 1;
+}
+
+void zd_search_index_set_guard(struct zd_search *search,
+                               uint32_t max_documents_per_step,
+                               uint32_t max_events_per_tick) {
+    if (!search)
+        return;
+    search->index_slice_ceiling = max_documents_per_step;
+    search->index_event_limit = max_events_per_tick;
+    search->index_events_this_tick = 0;
+}
+
+void zd_search_index_advance_tick(struct zd_search *search) {
+    if (search)
+        search->index_events_this_tick = 0;
+}
+
 int zd_search_index_upsert(struct zd_search *search,
                            enum zd_index_doc_kind kind, const char *key,
                            const char *label) {
@@ -154,6 +180,8 @@ int zd_search_index_upsert(struct zd_search *search,
         return -ZD_EINVAL;
     if ((int)kind < 0 || (int)kind > ZD_INDEX_AI_ACTION)
         return -ZD_EINVAL;
+    if (!index_event_allowed(search))
+        return -ZD_EAGAIN;
     slot = doc_slot(search, key);
     if (slot < 0) {
         for (index = 0; index < ZD_SEARCH_INDEX_CAPACITY; ++index)
@@ -186,6 +214,8 @@ int zd_search_index_remove(struct zd_search *search, const char *key) {
     int slot;
     if (!search || !key)
         return -ZD_EINVAL;
+    if (!index_event_allowed(search))
+        return -ZD_EAGAIN;
     slot = doc_slot(search, key);
     if (slot < 0)
         return -ZD_ENOENT;
@@ -201,6 +231,8 @@ int zd_search_index_touch(struct zd_search *search, const char *key,
     int slot;
     if (!search || !key)
         return -ZD_EINVAL;
+    if (!index_event_allowed(search))
+        return -ZD_EAGAIN;
     slot = doc_slot(search, key);
     if (slot < 0)
         return -ZD_ENOENT;
@@ -216,6 +248,9 @@ int zd_search_index_step(struct zd_search *search, uint32_t budget_documents) {
         return -ZD_EINVAL;
     if (budget_documents == 0)
         budget_documents = 1;
+    if (search->index_slice_ceiling &&
+        budget_documents > search->index_slice_ceiling)
+        budget_documents = search->index_slice_ceiling;
     if (search->index_stats.paused)
         return 0;
     if (search->index_stats.cancel_generation != search->index_stats.query_generation) {

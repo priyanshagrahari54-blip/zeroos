@@ -31,6 +31,7 @@
  *      blocks that the last durable state still references.
  */
 #include "zjfs.h"
+#include "../lock_core.h"
 #include "../crc.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -106,6 +107,7 @@ _Static_assert(ZJ_TXN_MAX<=ZJ_DESC_MAX, "txn fits descriptor");
 #define ZJ_FS_PAGES ((sizeof(struct zj_fs) + 4095U) / 4096U)
 
 static int zj_commit_locked(struct zj_fs *fs);
+static int zj_write_clean(struct zj_fs *fs);
 static void (*zj_txn_hook)(void);
 
 /* ------------------------------------------------------------ helpers */
@@ -172,15 +174,32 @@ static int zj_write_batch(struct zj_fs *fs, const uint64_t *blocks,
     for (uint32_t base=0; base<n; base+=ZJ_IO_BATCH) {
         struct block_request *requests[ZJ_IO_BATCH];
         uint32_t count=n-base<ZJ_IO_BATCH ? n-base : ZJ_IO_BATCH;
+        uint32_t submitted=0;
         for (uint32_t i=0; i<count; ++i) {
             struct block_request *r=block_request_alloc(fs->device,BLOCK_PRIO_NORMAL,1);
             requests[i]=r;
+            if (!r) {
+                if (!first_error)
+                    first_error=-SE_NOMEM;
+                continue;
+            }
             r->op=BLOCK_OP_WRITE;
             r->lba=blocks[base+i]*fs->spb;
-            (void)block_request_add_buffer(r,(uint64_t)datas[base+i],ZJ_BLOCK_SIZE);
+            if (block_request_add_buffer(r,(uint64_t)datas[base+i],ZJ_BLOCK_SIZE)!=0) {
+                block_request_free(r);
+                requests[i]=0;
+                if (!first_error)
+                    first_error=-SE_INVAL;
+                continue;
+            }
             block_submit(fs->device,r);
+            ++submitted;
         }
+        if (!submitted && !first_error)
+            first_error=-SE_NOMEM;
         for (uint32_t i=0; i<count; ++i) {
+            if (!requests[i])
+                continue;
             int rc=block_wait(requests[i]);
             if (rc && !first_error)
                 first_error=rc;
@@ -970,6 +989,10 @@ static int zj_write_inode(struct zj_fs *fs, struct vfs_inode *inode) {
 }
 
 static int zj_valid_dinode(struct zj_fs *fs, const struct zj_dinode *d) {
+    /* Only regular files and directories exist in format version 1: any
+     * other type (symlink, character/block device, FIFO, socket) on disk is
+     * rejected before it can reach the VFS, so untrusted media can never
+     * smuggle a special file past the create-time type policy. */
     if (!VFS_S_ISREG(d->mode) && !VFS_S_ISDIR(d->mode))
         return 0;
     if (d->tindirect)
@@ -977,6 +1000,14 @@ static int zj_valid_dinode(struct zj_fs *fs, const struct zj_dinode *d) {
     if (d->size>ZJ_MAX_FILE_BLOCKS*ZJ_BLOCK_SIZE)
         return 0;
     if (d->blocks>fs->sb.total_blocks)
+        return 0;
+    /* A directory has no holes and every block holds records: its size must
+     * be block-aligned and cannot exceed the blocks it actually owns.
+     * Without this a hostile dinode could claim a multi-gigabyte directory
+     * backed by one block and make every lookup/readdir/fsck walk millions
+     * of empty indices. */
+    if (VFS_S_ISDIR(d->mode) &&
+        (d->size%ZJ_BLOCK_SIZE || d->size/ZJ_BLOCK_SIZE>d->blocks))
         return 0;
     return 1;
 }
@@ -2042,6 +2073,27 @@ static int zjop_sync(struct vfs_superblock *sb) {
     return rc;
 }
 
+/* Power-off: commit the running transaction, then retire the journal and
+ * write the CLEAN superblock to both locations. Equivalent to the close path
+ * without freeing the filesystem, so the volume stays mounted and usable if
+ * the platform ignores the power request. */
+static int zjop_sync_clean(struct vfs_superblock *sb) {
+    struct zj_fs *fs=(struct zj_fs *)sb->fs;
+    kmutex_lock(&fs->lock);
+    int rc;
+    if (fs->aborted) {
+        rc=-SE_IO;
+    } else if (fs->readonly) {
+        rc=0;
+    } else {
+        rc=zj_commit_locked(fs);
+        if (rc==0)
+            rc=zj_write_clean(fs);
+    }
+    kmutex_unlock(&fs->lock);
+    return rc;
+}
+
 static int zjop_statfs(struct vfs_superblock *sb, struct vfs_statfs *out) {
     struct zj_fs *fs=(struct zj_fs *)sb->fs;
     kmutex_lock(&fs->lock);
@@ -2148,7 +2200,7 @@ static struct zj_fs *zj_fs_alloc(struct block_device *device) {
         return 0;
     }
     memset(fs->pending,0,ZJ_PENDING_SLOTS*4U);
-    kmutex_init(&fs->lock,"zjfs");
+    kmutex_init_rank(&fs->lock,"zjfs",LOCK_RANK_STORAGE_FS);
     fs->device=device;
     fs->spb=ZJ_BLOCK_SIZE/block_root(device)->sector_size;
     fs->device_blocks=device->sectors/fs->spb;
@@ -2425,6 +2477,7 @@ static const struct vfs_fs_ops zj_ops={
     .evict_inode=zjop_evict_inode,
     .fsync=zjop_fsync,
     .sync=zjop_sync,
+    .sync_clean=zjop_sync_clean,
     .statfs=zjop_statfs,
     .unmount=zjop_unmount,
 };

@@ -73,6 +73,48 @@ int net_udp_socket_bind(struct net_udp_socket_table *table, uint32_t owner,
     return 0;
 }
 
+static const struct net_udp_socket_slot *lookup_const(
+    const struct net_udp_socket_table *table, uint32_t owner, uint64_t handle) {
+    uint32_t slot_id = (uint32_t)handle;
+    uint32_t generation = (uint32_t)(handle >> 32);
+    if (!table || !owner || slot_id == 0 ||
+        slot_id > NET_UDP_SOCKET_CAPACITY || generation == 0)
+        return 0;
+    const struct net_udp_socket_slot *slot = &table->slots[slot_id - 1U];
+    if (!slot->active || slot->owner != owner ||
+        slot->generation != generation)
+        return 0;
+    return slot;
+}
+
+int net_udp_socket_lookup_port(const struct net_udp_socket_table *table,
+                               uint32_t owner, uint64_t handle,
+                               uint16_t *local_port_out) {
+    if (!local_port_out)
+        return -1;
+    *local_port_out = 0;
+    const struct net_udp_socket_slot *slot = lookup_const(table, owner, handle);
+    if (!slot)
+        return -1;
+    *local_port_out = slot->local_port;
+    return 0;
+}
+
+int net_udp_socket_close_owner(struct net_udp_socket_table *table,
+                               uint32_t owner) {
+    if (!table || !owner)
+        return 0;
+    int closed = 0;
+    for (uint32_t i = 0; i < NET_UDP_SOCKET_CAPACITY; ++i) {
+        struct net_udp_socket_slot *slot = &table->slots[i];
+        if (slot->active && slot->owner == owner) {
+            clear_slot(slot);
+            ++closed;
+        }
+    }
+    return closed;
+}
+
 int net_udp_socket_close(struct net_udp_socket_table *table, uint32_t owner,
                          uint64_t handle) {
     struct net_udp_socket_slot *slot = lookup(table, owner, handle);

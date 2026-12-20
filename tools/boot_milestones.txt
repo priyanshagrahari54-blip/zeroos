@@ -12,12 +12,24 @@
 #                           wildcard rather than literal text)
 
 ZEROOS: foundation milestone reached.
+ZEROOS: ACPI power core self-test passed.
+ZEROOS: ACPI power management initialized (fadt=1 s5=1
+ZEROOS: verification core self-test passed.
+ZEROOS: shutdown active-work core self-test passed.
+ZEROOS: access-control core self-test passed.
+re:ZEROOS: entropy core self-test passed \(sources=[0-9]+\)\.
 ZEROOS: bootstrap stack guard verified.
 ZEROOS: CPU capabilities detected
 ZEROOS: physical page allocator initialized.
+ZEROOS: contiguous allocator release atomicity self-test passed.
 ZEROOS: TLB shootdown boundary self-test passed.
 ZEROOS: runtime GDT/TSS self-test passed.
 ZEROOS: exception IST routing self-test passed.
+ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 8).
+ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 0).
+ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 8).
+ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 0).
+ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed.
 ZEROOS: IRQ controller capability:
 re:ZEROOS: (LAPIC/IOAPIC timer routing activated|legacy PIC timer routing retained)\.
 re:ZEROOS: display primitive ready\.
@@ -30,10 +42,15 @@ ZEROOS: user fault containment policy armed.
 ZEROOS: ACPI routing discovery:
 ZEROOS: SMP startup self-test passed.
 ZEROOS: SMP startup recovery contract self-test passed.
-ZEROOS: remote TLB shootdown self-test passed.
+ZEROOS: remote TLB full-flush acknowledgement self-test passed.
+# Certification-only; enforced by Build CI's 4-vCPU/NX-disabled guest checks.
+# ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed.
 ZEROOS: AP local LAPIC clock-event contract verified.
 ZEROOS: PIT timer configured at .*clocksource=
 ZEROOS: synchronization primitives self-test passed.
+ZEROOS: lock rank policy self-test passed.
+ZEROOS: deferred reclamation core self-test passed.
+ZEROOS: syscall ABI version, padding and flag policy self-test passed.
 ZEROOS: timer tick 100.
 ZEROOS: scheduler context bounds self-test passed.
 ZEROOS: task context-switch self-test passed.
@@ -43,10 +60,13 @@ ZEROOS: scheduler policy and affinity self-test passed.
 ZEROOS: scheduler affinity/offline race self-test passed.
 ZEROOS: timer-only preemption stress passed.
 ZEROOS: scheduler fairness and latency stress passed.
+ZEROOS: per-task FPU/SSE state isolation passed.
+ZEROOS: FPU/SSE state survived forced cross-CPU migration.
 ZEROOS: zombie reaping and slot-reuse stress passed.
 ZEROOS: interrupt-frame ownership invariant verified.
 ZEROOS: scheduler certification passed.
 ZEROOS: scheduler deterministic trace: 01-02-04-08-10-20-40.
+ZEROOS: weak-order SMP message-passing test passed.
 ZEROOS: per-CPU scheduler ownership verified.
 ZEROOS: CPU hot-offline queue evacuation and parking passed.
 ZEROOS: invalid process parent pointer rejected.
@@ -67,10 +87,19 @@ ZEROOS: userspace init process published.
 ZEROOS: capability IPC queue/backpressure self-test passed.
 ZEROOS: capability IPC negative/timeout semantics passed.
 ZEROOS: IPC pipe blocked-writer wakeup passed.
+ZEROOS: IPC pipe concurrent-reader wakeup passed.
+ZEROOS: IPC pipe concurrent-writer wakeup passed.
+ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE.
+ZEROOS: IPC pipe concurrent producer/consumer integrity passed.
+ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed.
 ZEROOS: IPC capability generation/revocation stress passed.
 ZEROOS: blocking child wait/wakeup path passed.
+ZEROOS: timed child wait timeout semantics passed.
 ZEROOS: event and pipe IPC foundations self-test passed.
 ZEROOS: IPC pipe partial-write byte ordering passed.
+ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed.
+ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall.
+ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed.
 ZEROOS: blocking event wait/wake path passed.
 ZEROOS: blocking IPC close-wakeup path passed.
 ZEROOS: blocking IPC send-wakeup path passed.
@@ -95,10 +124,18 @@ ZEROOS: userspace negative syscall/fault/malformed-ELF probes passed.
 ZEROOS: init userspace process reaped cleanly.
 ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed.
 ZEROOS: storage block layer scheduler/fault/timeout self-test passed.
+ZEROOS: storage block reliability health/degraded/flush-ordering passed.
+re:ZEROOS: block health .*media_errors=[0-9]+ degraded=[0-9]+ flush_errors=[0-9]+ flush_timeouts=[0-9]+ followers_failed=[0-9]+
+ZEROOS: storage fragmentation workload: .*fsck clean.
+ZEROOS: storage sparse file: 2 MiB hole
+ZEROOS: storage metadata exhaustion: .*files created on 64-inode fs.*
+ZEROOS: storage directory scale: .*entries in one indirect directory.*
+ZEROOS: storage device health: degraded served I/O.*
 ZEROOS: storage GPT validation/recovery self-test passed.
 ZEROOS: ZJFS ordered-data writeback failure abort self-test passed.
 ZEROOS: ZJFS ordered-data flush barrier failure abort self-test passed.
 ZEROOS: storage VFS/ZJFS/page-cache self-test passed.
+ZEROOS: storage malicious-image metadata self-test passed.
 ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed.
 ZEROOS: storage stack certification passed
 ZEROOS: storage worker periodic commit verified
@@ -112,12 +149,34 @@ re:ZEROOS: session pci enumeration visible to Ring-3 \(devices=[0-9]+, first=[0-
 ZEROOS: net0: rtl8139 attached at 
 re:ZEROOS: net0: dhcp bound address=10\.0\.2\.15 lease=[0-9]+s\.
 re:ZEROOS: net0: first hop 10\.0\.2\.2 resolved to ([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}\.
+ZEROOS: session clock, entropy and UDP socket syscalls passed.
+ZEROOS: session identity and capability gating passed.
 ZEROOS: session compositor frame path passed.
 re:ZEROOS: session (scanout present contract|scanout degraded path) passed\.
 ZEROOS: session input pump passed.
 ZEROOS: session input routing passed.
+ZEROOS: session display and input UX policy passed.
+ZEROOS: session desktop reliability policy passed.
+ZEROOS: session package and sandbox policy passed.
+ZEROOS: browser untrusted content policy passed.
+ZEROOS: runtime operational policy passed.
+ZEROOS: gaming and performance policy passed.
+ZEROOS: privacy policy passed.
+ZEROOS: data portability and backup policy passed.
+ZEROOS: observability and operations policy passed.
+ZEROOS: test infrastructure policy passed.
+ZEROOS: formal invariants and proof-oriented checks passed.
+ZEROOS: documentation consistency ledger passed.
+ZEROOS: release and supply-chain security policy passed.
+ZEROOS: installer and first-boot policy passed.
+ZEROOS: crash dumps and panic forensics policy passed.
+ZEROOS: time, calendar and locale policy passed.
+ZEROOS: boot chain and firmware edge-case policy passed.
+ZEROOS: cpu ISA and RAS policy passed.
+ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.
+ZEROOS: dynamic loader probe passed.
 
 ZEROOS: Multiboot2 info range policy self-test passed.
 
@@ -140,3 +199,6 @@ ZEROOS: invalid block priority rejected before queue indexing.
 ZEROOS: partition API rejects null GUIDs and clears output.
 ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.
 ZEROOS: GPT primary/backup disk GUID consistency passed.
+ZEROOS: process resource accounting self-test passed.
+ZEROOS: process resource accounting charge and quota self-test passed.
+ZEROOS: GPT primary/backup entry-array consistency passed.

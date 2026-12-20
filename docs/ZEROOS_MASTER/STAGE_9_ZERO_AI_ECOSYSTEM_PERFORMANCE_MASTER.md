@@ -1,6 +1,6 @@
 # ZEROOS STAGE 9 — ZERO AI, AUTOMATION, ECOSYSTEM & PERFORMANCE
 
-Status: IMPLEMENTED & CERTIFIED — Verified by `tools/stage9_zero_ai_ecosystem_performance_cert.sh` and `make check`.
+Status: PARTIAL / NOT CERTIFIED (audit snapshot 2026-12-16). The permission broker, deterministic intent parser, automation, and resource-policy foundations have host tests; a production model/backend, brokered system-tool execution, end-to-end audit/cancellation, ecosystem integration, and measured idle/performance baselines remain unproven.
 
 ## Mission
 Make ZERO AI a deeply integrated but optional operating-system service, then harden the entire service ecosystem for near-zero idle overhead and measurable performance.

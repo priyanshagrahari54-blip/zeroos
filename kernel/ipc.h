@@ -4,6 +4,7 @@
 #include "types.h"
 
 struct process;
+struct zeroos_ipc_sender_info;
 
 #define ZEROOS_IPC_MAX_ENDPOINTS 64U
 #define ZEROOS_IPC_MAX_CAPABILITIES 128U
@@ -52,6 +53,9 @@ int ipc_grant_rights(struct process *owner, zeroos_ipc_handle_t source,
                      uint64_t target_pid, uint8_t rights,
                      zeroos_ipc_handle_t *target_out);
 int ipc_close(struct process *owner, zeroos_ipc_handle_t handle);
+/* Authenticated sender identity of the next queued message (Section K). */
+int ipc_peek_sender(struct process *owner, zeroos_ipc_handle_t handle,
+                    struct zeroos_ipc_sender_info *info_out);
 int ipc_send(struct process *owner, zeroos_ipc_handle_t handle,
              const void *data, uint64_t length, uint64_t flags);
 int ipc_send_timeout(struct process *owner, zeroos_ipc_handle_t handle,
@@ -70,6 +74,10 @@ int ipc_pipe_read_timeout(struct process *owner, zeroos_ipc_handle_t handle,
                           void *data, uint64_t capacity, uint64_t flags,
                           uint64_t *length_out, uint64_t timeout_ticks);
 int ipc_process_revoke(struct process *owner);
+/* Total queued, undelivered messages across every live endpoint (socket
+ * traffic is not IPC). Used by the shutdown drain/revoke accounting and the
+ * reboot-during-active-IPC evidence (section AF). */
+uint32_t ipc_pending_messages(void);
 int ipc_debug_validate(void);
 
 #endif

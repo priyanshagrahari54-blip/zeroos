@@ -2,9 +2,19 @@
 #define ZEROOS_SYSCALL_H
 
 #include "types.h"
+#include "proc_accounting.h"
 
 #define ZEROOS_SYSCALL_VECTOR 128U
-#define ZEROOS_SYSCALL_ABI_VERSION 1U
+/* ABI version encoding: major in bits 31..16, minor in bits 15..0. A major
+ * bump is a breaking layout/flag change; a minor bump is strictly additive
+ * (new feature bit or appended structure field) and older callers stay valid.
+ * The handshake compares the major field only. */
+#define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 5U
+#define ZEROOS_SYSCALL_ABI_VERSION \
+    ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
+#define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
+#define ZEROOS_SYSCALL_ABI_MINOR(version) ((version) & 0xffffU)
 #define ZEROOS_SYSCALL_MAX_TRANSFER 512U
 
 enum zeroos_syscall_id {
@@ -64,6 +74,18 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_POWER = 56,
+    ZEROOS_SYS_RANDOM = 57,
+    ZEROOS_SYS_CLOCK = 58,
+    ZEROOS_SYS_SOCKET_BIND = 59,
+    ZEROOS_SYS_SOCKET_SEND = 60,
+    ZEROOS_SYS_SOCKET_RECEIVE = 61,
+    ZEROOS_SYS_SOCKET_CLOSE = 62,
+    ZEROOS_SYS_SESSION_OPEN = 63,
+    ZEROOS_SYS_SESSION_CTL = 64,
+    ZEROOS_SYS_SESSION_INFO = 65,
+    ZEROOS_SYS_IPC_PEER_INFO = 66,
+    ZEROOS_SYS_PROC_ACCOUNT = 67,
     ZEROOS_SYS_MAX
 };
 
@@ -106,7 +128,11 @@ enum zeroos_syscall_error {
     ZEROOS_ENOTSUP = 95,
     ZEROOS_ESTALE = 116,
     ZEROOS_EUCLEAN = 117,
-    ZEROOS_ECANCELED = 125
+    ZEROOS_ECANCELED = 125,
+    ZEROOS_EADDRINUSE = 98,
+    ZEROOS_ENETUNREACH = 101,
+    ZEROOS_EMSGSIZE = 90,
+    ZEROOS_ENOBUFS = 105
 };
 
 #define ZEROOS_ABI_FEATURE_PROCESS  (1ULL << 0)
@@ -120,6 +146,23 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_PRESENT  (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT    (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI      (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_POWER    (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_RANDOM   (1ULL << 13)
+#define ZEROOS_ABI_FEATURE_TIME     (1ULL << 14)
+#define ZEROOS_ABI_FEATURE_NET      (1ULL << 15)
+#define ZEROOS_ABI_FEATURE_SESSION  (1ULL << 16)
+#define ZEROOS_ABI_FEATURE_IPC_PEER (1ULL << 17)
+#define ZEROOS_ABI_FEATURE_SESSION_SWITCH (1ULL << 18)
+#define ZEROOS_ABI_FEATURE_PROC_ACCOUNT (1ULL << 19)
+
+/* ACPI power control (ZEROOS_SYS_POWER) action and capability bits. ABI copy
+ * of the public header; userspace/tests/abi_consistency.py gates them. */
+#define ZEROOS_POWER_ACTION_POWEROFF 0U
+#define ZEROOS_POWER_ACTION_REBOOT   1U
+#define ZEROOS_POWER_ACTION_STATUS   2U
+#define ZEROOS_POWER_CAP_S5         (1U << 0)
+#define ZEROOS_POWER_CAP_FADT_RESET (1U << 1)
+#define ZEROOS_POWER_CAP_HW_REDUCED (1U << 2)
 
 /* Display geometry: ABI copy of kernel/fb.h (abi_consistency.py gates the
  * struct body against the public header). */
@@ -276,6 +319,7 @@ struct zeroos_input_event {
     int32_t x, y, value;
     uint16_t code;
     uint8_t kind, flags;
+    uint32_t reserved;
 };
 
 /* Ring-3 view of an enumerated PCI device (ZEROOS_SYS_PCI_LIST). Must stay
@@ -291,8 +335,101 @@ struct zeroos_pci_device_info {
     uint8_t subclass;
     uint8_t prog_if;
     uint8_t header_type;
+    uint32_t reserved;   /* explicit padding: always zero on output */
     uint64_t bar_base[6];
     uint64_t bar_size[6];
+};
+
+/* Time: ZEROOS_SYS_CLOCK fills this. Monotonic nanoseconds are the kernel
+ * clocksource (invariant TSC where available, PIT otherwise); wall clock is
+ * the RTC-derived Unix second count. padding is always zero. Must stay
+ * byte-identical to the public header (abi_consistency.py gates it). */
+struct zeroos_clock_info {
+    uint64_t monotonic_ns;
+    uint64_t wallclock_seconds;
+    uint32_t tick_hz;
+    uint32_t padding;
+};
+
+/* Login session control (ZEROOS_SYS_SESSION_*). Flags and the info struct
+ * are shared byte-for-byte with the public header (gated by
+ * userspace/tests/abi_consistency.py). */
+#define ZEROOS_SESSION_CAP_FILES    (1ULL << 0)
+#define ZEROOS_SESSION_CAP_IPC      (1ULL << 1)
+#define ZEROOS_SESSION_CAP_NET      (1ULL << 2)
+#define ZEROOS_SESSION_CAP_DISPLAY  (1ULL << 3)
+#define ZEROOS_SESSION_CAP_POWER    (1ULL << 4)
+#define ZEROOS_SESSION_CAP_ALL      (ZEROOS_SESSION_CAP_FILES | \
+                                     ZEROOS_SESSION_CAP_IPC | \
+                                     ZEROOS_SESSION_CAP_NET | \
+                                     ZEROOS_SESSION_CAP_DISPLAY | \
+                                     ZEROOS_SESSION_CAP_POWER)
+#define ZEROOS_SESSION_ACTION_LOCK   0U
+#define ZEROOS_SESSION_ACTION_UNLOCK 1U
+#define ZEROOS_SESSION_ACTION_LOGOUT 2U
+/* Detach: release the process's session binding. Only valid for a root
+ * process whose bound session is already LOGGED_OUT (so no capability is
+ * regained); unlocks are refused for logged-out sessions. Returns -EPERM
+ * while the session is ACTIVE or LOCKED, or for a non-root process. */
+#define ZEROOS_SESSION_ACTION_DETACH 3U
+/* Switch: fast user switching. Bring the caller's own session to the
+ * console. At most one ACTIVE session owns the console (DISPLAY capability);
+ * a second DISPLAY session opens LOCKED, and this action moves the
+ * console to its session. The outgoing owner stays live and is locked (zero
+ * effective capabilities, delegated handles revoked) so it can switch back
+ * without re-authenticating. Only the session owner may call it; no
+ * authentication is repeated and no capability is added. Returns -EBADF for
+ * a free/forged handle, -EINVAL for a logged-out session or one that did not
+ * request ZEROOS_SESSION_CAP_DISPLAY. */
+#define ZEROOS_SESSION_ACTION_SWITCH 4U
+#define ZEROOS_SESSION_STATE_FREE       0U
+#define ZEROOS_SESSION_STATE_ACTIVE     1U
+#define ZEROOS_SESSION_STATE_LOCKED     2U
+#define ZEROOS_SESSION_STATE_LOGGED_OUT 3U
+
+struct zeroos_session_info {
+    uint64_t handle;
+    uint64_t capabilities;
+    uint64_t granted;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t state;
+    uint32_t bound;
+};
+
+/* Socket receive metadata (ZEROOS_SYS_SOCKET_RECEIVE). IPv4 addresses are
+ * host integers holding network-order bytes (e.g. 0xc0000201 for 192.0.2.1),
+ * the same encoding used by the kernel net stack. */
+struct zeroos_socket_receive_info {
+    uint32_t source_address;
+    uint16_t source_port;
+    uint16_t length;
+};
+
+/* Authenticated sender identity of the next queued IPC message. Must match
+ * the public header byte for byte (abi_consistency.py gates it). */
+struct zeroos_ipc_sender_info {
+    uint64_t pid;
+    uint64_t generation;
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t sequence;
+};
+
+/* Per-process resource accounting (Section G). Read-only snapshot filled by
+ * ZEROOS_SYS_PROC_ACCOUNT; every field is a monotonic charge except the
+ * ceilings, which are the explicit limits in force (0 = no ceiling).
+ * Must stay byte-identical between the public and kernel headers
+ * (userspace/tests/abi_consistency.py gates it). */
+struct zeroos_proc_account {
+    uint64_t pid;
+    uint64_t cpu_ticks;
+    uint64_t resident_pages;
+    uint64_t open_fds;
+    uint64_t ipc_handles;
+    uint64_t shm_handles;
+    uint64_t children;
+    uint64_t cpu_tick_limit;
 };
 
 struct zeroos_syscall_abi_info {

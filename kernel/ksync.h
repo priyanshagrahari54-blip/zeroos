@@ -35,6 +35,7 @@ struct kcompletion {
 };
 
 void kmutex_init(struct kmutex *mutex, const char *name);
+void kmutex_init_rank(struct kmutex *mutex, const char *name, uint32_t rank);
 void kmutex_lock(struct kmutex *mutex);
 int kmutex_trylock(struct kmutex *mutex);
 void kmutex_unlock(struct kmutex *mutex);

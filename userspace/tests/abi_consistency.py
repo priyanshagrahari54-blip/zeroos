@@ -162,7 +162,10 @@ def struct_body(text: str, name: str) -> str:
     return re.sub(r",\s*", ",", body)
 
 
-for name in ("zeroos_stat", "zeroos_statfs", "zeroos_dirent", "zeroos_display_info"):
+for name in ("zeroos_stat", "zeroos_statfs", "zeroos_dirent", "zeroos_display_info",
+             "zeroos_clock_info", "zeroos_socket_receive_info",
+             "zeroos_ipc_sender_info", "zeroos_session_info",
+             "zeroos_proc_account"):
     if struct_body(PUBLIC, name) != struct_body(KERNEL, name):
         raise SystemExit(f"struct layout drift for {name}")
 

@@ -268,6 +268,48 @@ void zd_test_filemgr_suite(void) {
     ZD_CHECK_OK(zd_fm_refresh(&fm));
     ZD_CHECK_EQ(zd_fm_selected_count(&fm), 0);
 
+    /* inaccessible files: repeated failure counted and reported, then a
+     * successful retry clears the error state. */
+    fm_fixture();
+    zd_fm_init(&fm, fm_source, 0);
+    ZD_CHECK_EQ(zd_fm_open(&fm, "/err"), -5);
+    ZD_CHECK_EQ(fm.last_error, -5);
+    ZD_CHECK_EQ(fm.hist_state, 3);
+    ZD_CHECK_EQ(zd_fm_retry(&fm), -5);
+    ZD_CHECK_EQ(fm.stats.inaccessible, 1U);
+    ZD_CHECK_OK(zd_fm_open(&fm, "/"));
+    ZD_CHECK_EQ(fm.last_error, 0);
+    ZD_CHECK_EQ(fm.stats.recovered_after_error, 1U);
+    /* removable-media disappearance: listing cleared, no crash, ops and
+     * navigation fail closed with -ZD_ENODEV while the medium is gone. */
+    ZD_CHECK_OK(zd_fm_open(&fm, "/docs"));
+    ZD_CHECK_EQ(zd_fm_media_missing(&fm), 0);
+    ZD_CHECK_OK(zd_fm_media_removed(&fm));
+    ZD_CHECK_EQ(zd_fm_media_missing(&fm), 1);
+    ZD_CHECK_EQ(fm.count, 0U);
+    ZD_CHECK_EQ(fm.hist_state, 4);
+    ZD_CHECK_EQ(zd_fm_selected_count(&fm), 0U);
+    ZD_CHECK_EQ(fm.stats.media_removed, 1U);
+    /* idempotent while already removed */
+    ZD_CHECK_OK(zd_fm_media_removed(&fm));
+    ZD_CHECK_EQ(fm.stats.media_removed, 1U);
+    ZD_CHECK_ERR(zd_fm_refresh(&fm), ZD_ENODEV);
+    ZD_CHECK_ERR(zd_fm_open(&fm, "/docs"), ZD_ENODEV);
+    ZD_CHECK_ERR(zd_fm_retry(&fm), ZD_ENODEV);
+    fm.ops.remove = fm_remove_fn;
+    fm.ops.mkdir = fm_mkdir_fn;
+    ZD_CHECK_ERR(zd_fm_remove(&fm, ZD_FM_PERM_WRITE, "a.txt"), ZD_ENODEV);
+    ZD_CHECK_ERR(zd_fm_mkdir(&fm, ZD_FM_PERM_WRITE, "new"), ZD_ENODEV);
+    ZD_CHECK_EQ(op_len, 0); /* no op touched the missing medium */
+    /* media returns: state restored, path re-listed */
+    ZD_CHECK_OK(zd_fm_media_returned(&fm));
+    ZD_CHECK_EQ(zd_fm_media_missing(&fm), 0);
+    ZD_CHECK_EQ(fm.stats.media_returned, 1U);
+    ZD_CHECK_EQ(fm.hist_state, 2);
+    ZD_CHECK_EQ(fm.count, 3U);
+    ZD_CHECK_OK(zd_fm_media_returned(&fm)); /* idempotent */
+    ZD_CHECK_EQ(fm.stats.media_returned, 1U);
+
     /* null safety */
     zd_fm_init(NULL, fm_source, 0);
     ZD_CHECK_EQ(zd_fm_open(NULL, "/"), -22);
@@ -275,4 +317,8 @@ void zd_test_filemgr_suite(void) {
     ZD_CHECK_EQ(zd_fm_back(NULL), -22);
     ZD_CHECK_EQ(zd_fm_selected_count(NULL), 0);
     ZD_CHECK(zd_fm_visible(NULL, 0) == NULL);
+    ZD_CHECK_EQ(zd_fm_retry(NULL), -22);
+    ZD_CHECK_EQ(zd_fm_media_removed(NULL), -22);
+    ZD_CHECK_EQ(zd_fm_media_returned(NULL), -22);
+    ZD_CHECK_EQ(zd_fm_media_missing(NULL), 0);
 }

@@ -1,16 +1,20 @@
 #include "types.h"
 #include "cpu.h"
+#include "fpu.h"
 #include "apic.h"
 #include "memory.h"
 #include "timer.h"
 #include "vmm.h"
 #include "tlb.h"
 #include "gdt.h"
+#include "interrupts.h"
 #include "sync.h"
 #include "task.h"
 #include "thread.h"
 #include "process.h"
 #include "scheduler.h"
+#include "scheduler_stress.h"
+#include "scheduler_race_stress.h"
 #include "smp.h"
 #include "wait.h"
 #include "user.h"
@@ -21,6 +25,15 @@
 #include "net_nic.h"
 #include "fb.h"
 #include "input.h"
+#include "power.h"
+#include "verify_core.h"
+#include "random.h"
+#include "net_socket_bridge.h"
+#include "elf_dynload.h"
+#include "access.h"
+#include "shutdown.h"
+#include "deferred_reclaim.h"
+#include "abi_policy.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -39,7 +52,7 @@ static inline uint8_t inb(uint16_t port) {
 static struct spinlock serial_lock;
 
 static void serial_init(void) {
-    spinlock_init(&serial_lock);
+    spinlock_init_rank(&serial_lock,LOCK_RANK_SERIAL);
     outb(COM1+1,0x00);
     outb(COM1+3,0x80);
     outb(COM1+0,0x03);
@@ -50,7 +63,14 @@ static void serial_init(void) {
 }
 
 static void serial_putc(char c) {
-    while ((inb(COM1+5)&0x20)==0) {}
+    /* Bounded transmit-ready wait: a missing UART must not hang the boot or a
+     * panic diagnostic forever. The cap matches the lock-free diagnostic
+     * writer in kernel/sync.c. */
+    uint64_t spin = 0;
+    while ((inb(COM1+5)&0x20)==0) {
+        if (++spin > 2000000ULL)
+            break;
+    }
     outb(COM1,(uint8_t)c);
 }
 
@@ -72,7 +92,6 @@ void serial_write_public(const char *text) {
 }
 
 extern void fb_console_write(const char *text);
-extern void interrupts_init(void);
 extern int boot_stack_guard_ok(void);
 
 void serial_write_u64(uint64_t value) {
@@ -91,8 +110,50 @@ static void kernel_panic(const char *message) {
     serial_write_public("ZEROOS PANIC: ");
     serial_write_public(message);
     serial_write_public("\n");
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    /* Fail the soak guest immediately instead of consuming its 900-second
+     * supervisor budget after a certification panic. boot_test.sh attaches
+     * isa-debug-exit and treats this as an unexpected, fail-closed exit. */
+    {
+        uint32_t qemu_failure_code=0x11U;
+        __asm__ volatile ("outl %0, %1"
+                          :
+                          : "a"(qemu_failure_code),
+                            "Nd"((uint16_t)0x00f4U));
+    }
+#endif
     for (;;) __asm__ volatile ("cli; hlt");
 }
+
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+static void kernel_report_scheduler_soak(
+    const char *marker, const struct scheduler_stress_result *result) {
+    serial_write_public(marker);
+    serial_write_public(" elapsed_ticks=");
+    serial_write_u64(result->elapsed_ticks);
+    serial_write_public(" total_iterations=");
+    serial_write_u64(result->total_iterations);
+    serial_write_public(" minimum_worker_iterations=");
+    serial_write_u64(result->minimum_worker_iterations);
+    serial_write_public(" worker_cpu_mask=");
+    serial_write_u64(result->worker_cpu_mask);
+    serial_write_public(" workers_completed=");
+    serial_write_u64(result->completed_workers);
+    serial_write_public(" failures=");
+    serial_write_u64(result->failures);
+    for (uint32_t i=0; i<ZEROOS_STAGE1_SOAK_WORKERS; ++i) {
+        serial_write_public(" worker");
+        serial_write_u64(i);
+        serial_write_public("_iterations=");
+        serial_write_u64(result->worker_iterations[i]);
+        serial_write_public("_cpu_mask=");
+        serial_write_u64(result->worker_cpu_masks[i]);
+        serial_write_public("_phase=");
+        serial_write_u64(result->worker_phases[i]);
+    }
+    serial_write_public(".\n");
+}
+#endif
 
 static void memory_self_test(void) {
     uint64_t before=memory_free_pages();
@@ -128,6 +189,61 @@ static void memory_self_test(void) {
             kernel_panic("zeroed page validation failed");
     page_free(z);
     serial_write_public("ZEROOS: physical allocator self-test passed.\n");
+}
+
+static void memory_contiguous_free_self_test(void) {
+    uint64_t baseline=memory_free_pages();
+    void *run=page_alloc_contiguous(3);
+    uint64_t before=memory_free_pages();
+    if (!run || baseline<3 || before!=baseline-3ULL)
+        kernel_panic("contiguous allocator self-test allocation failed");
+
+    uint64_t middle=(uint64_t)run+ZEROOS_PAGE_SIZE;
+    if (memory_page_release(middle)!=0 ||
+        memory_free_pages()!=before+1ULL)
+        kernel_panic("contiguous allocator self-test invalidation failed");
+
+    page_free_contiguous(run,3);
+    if (memory_free_pages()!=before+1ULL ||
+        !memory_page_is_allocated((uint64_t)run) ||
+        memory_page_is_allocated(middle) ||
+        !memory_page_is_allocated((uint64_t)run+2ULL*ZEROOS_PAGE_SIZE) ||
+        memory_page_references((uint64_t)run)!=1 ||
+        memory_page_references(middle)!=0 ||
+        memory_page_references((uint64_t)run+2ULL*ZEROOS_PAGE_SIZE)!=1)
+        kernel_panic("contiguous allocator partially released an invalid extent");
+
+    if (memory_page_release((uint64_t)run)!=0 ||
+        memory_page_release((uint64_t)run+2ULL*ZEROOS_PAGE_SIZE)!=0 ||
+        memory_free_pages()!=baseline)
+        kernel_panic("contiguous allocator invalid-run cleanup failed");
+
+    void *valid=page_alloc_contiguous(3);
+    if (!valid || memory_free_pages()!=baseline-3ULL ||
+        memory_page_retain((uint64_t)valid+ZEROOS_PAGE_SIZE)!=0 ||
+        memory_page_references((uint64_t)valid+ZEROOS_PAGE_SIZE)!=2)
+        kernel_panic("contiguous allocator valid-run setup failed");
+    page_free_contiguous(valid,3);
+    if (memory_free_pages()!=baseline-1ULL ||
+        memory_page_is_allocated((uint64_t)valid) ||
+        !memory_page_is_allocated((uint64_t)valid+ZEROOS_PAGE_SIZE) ||
+        memory_page_is_allocated((uint64_t)valid+2ULL*ZEROOS_PAGE_SIZE) ||
+        memory_page_references((uint64_t)valid+ZEROOS_PAGE_SIZE)!=1)
+        kernel_panic("contiguous allocator valid-run release failed");
+    if (memory_page_release((uint64_t)valid+ZEROOS_PAGE_SIZE)!=0 ||
+        memory_free_pages()!=baseline)
+        kernel_panic("contiguous allocator retained-frame cleanup failed");
+
+    void *single=page_alloc();
+    if (!single || memory_free_pages()!=baseline-1ULL)
+        kernel_panic("contiguous allocator single-page setup failed");
+    page_free_contiguous(single,1);
+    if (memory_free_pages()!=baseline ||
+        memory_page_is_allocated((uint64_t)single) ||
+        memory_page_references((uint64_t)single)!=0)
+        kernel_panic("contiguous allocator single-page release failed");
+
+    serial_write_public("ZEROOS: contiguous allocator release atomicity self-test passed.\n");
 }
 
 static void vmm_self_test(void) {
@@ -268,7 +384,7 @@ static void sync_self_test(void) {
     struct rwlock rw;
     struct atomic_u64 counter;
     uint64_t flags;
-    spinlock_init(&lock);
+    spinlock_init_rank(&lock,LOCK_RANK_TEST);
     atomic_u64_init(&counter,41);
     flags=spin_lock_irqsave(&lock);
     if (spin_try_lock(&lock)==0 || spin_lock_bounded(&lock,1)==0)
@@ -308,6 +424,41 @@ static struct atomic_u64 fairness_probe_a;
 static struct atomic_u64 fairness_probe_b;
 static struct atomic_u64 fairness_probe_done;
 static struct atomic_u64 fairness_probe_max_gap;
+static struct atomic_u64 fpu_probe_done;
+static struct atomic_u64 fpu_probe_migrations;
+
+/*
+ * Weak-memory-order SMP litmus test (Section D: "Test weak-memory-order races
+ * on real SMP hardware where practical").
+ *
+ * Classic message-passing litmus, run between two tasks pinned to different
+ * CPUs when more than one is online:
+ *
+ *   writer (CPU 0):  data = round;  release-store flag = round;
+ *   reader (CPU 1):  acquire-load flag until it is round, then load data;
+ *
+ * The kernel's public atomic_u64 helpers are defined as RELEASE store /
+ * ACQUIRE load, so the reader must observe data == round for every completed
+ * round. A second phase uses raw RELAXED stores on both sides and only
+ * reports the observation count (on x86-64 TSO it also passes; a miss would
+ * be hardware evidence of store-load reordering, not a kernel bug). Both
+ * sides yield cooperatively, so a single-CPU boot completes it too.
+ */
+static struct atomic_u64 weak_order_flag;
+static struct atomic_u64 weak_order_data;
+static struct atomic_u64 weak_order_go;
+static volatile uint64_t weak_order_rel_data;
+static volatile uint64_t weak_order_rel_flag;
+static struct atomic_u64 weak_order_rel_go;
+static struct atomic_u64 weak_order_phase;
+static struct atomic_u64 weak_order_acq_rounds;
+static struct atomic_u64 weak_order_acq_ok;
+static struct atomic_u64 weak_order_rel_rounds;
+static struct atomic_u64 weak_order_rel_ok;
+static struct atomic_u64 weak_order_done;
+static struct atomic_u64 weak_order_abort;
+
+#define WEAK_ORDER_ROUNDS 64ULL
 
 /* Process/thread model certification state. */
 static struct atomic_u64 process_thread_probe_phase;
@@ -335,6 +486,89 @@ static struct atomic_u64 process_thread_probe_allow_parent_exit;
 static struct atomic_u64 process_thread_probe_allow_child_exit;
 
 static void scheduler_tss_stack_self_check(void);
+
+#define FPU_PROBE_MARKER_A 0x0000123456789abcULL
+#define FPU_PROBE_MARKER_B 0x000056789abcdef0ULL
+
+/* This kernel-only instruction probe is compiled with the general-register
+ * policy but uses explicit inline assembly to validate task-owned FXSAVE64
+ * state through cooperative and timer-preempted context switches. */
+__attribute__((noinline,used))
+void scheduler_fpu_probe_task(void *argument) {
+    const uint64_t marker=(uint64_t)(uintptr_t)argument;
+    const uint64_t marker7=~marker;
+    const uint16_t control=(marker==FPU_PROBE_MARKER_A) ? 0x077fU : 0x0b7fU;
+    const uint32_t mxcsr=(marker==FPU_PROBE_MARKER_A) ? 0x00003f80U :
+                                                         0x00005f80U;
+    const int64_t x87_marker=(marker==FPU_PROBE_MARKER_A) ?
+                              1234567LL : -7654321LL;
+    uint64_t observed0,observed7;
+    uint32_t observed_mxcsr;
+    uint16_t observed_control;
+    int64_t discarded_x87;
+
+    __asm__ volatile("movq %0,%%xmm0; movq %1,%%xmm7"
+                     : : "r"(marker), "r"(marker7) : "memory");
+    __asm__ volatile("fldcw %0" : : "m"(control) : "memory");
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+    __asm__ volatile("fildq %0" : : "m"(x87_marker) : "memory");
+
+    /* Force a real cross-CPU handoff while all three state classes are live.
+     * A single-CPU boot still exercises yield/preemption below; every SMP
+     * boot pins this task to another online CPU for one dispatch, then
+     * restores ordinary affinity before the Stage 1 hot-offline probe. */
+    if (smp_online_count()>1U) {
+        uint32_t origin=cpu_current_id();
+        uint32_t target=ZEROOS_MAX_CPUS;
+        for (uint32_t offset=1; offset<ZEROOS_MAX_CPUS; ++offset) {
+            uint32_t candidate=(origin+offset)%ZEROOS_MAX_CPUS;
+            const struct cpu_local *local=cpu_local_for_id(candidate);
+            if (local && __atomic_load_n(&local->online,__ATOMIC_ACQUIRE)) {
+                target=candidate;
+                break;
+            }
+        }
+        if (target>=ZEROOS_MAX_CPUS ||
+            task_set_affinity(task_current(),1ULL<<target)!=0)
+            kernel_panic("FPU migration probe could not pin its target CPU");
+        scheduler_yield();
+        if (cpu_current_id()!=target)
+            kernel_panic("FPU task did not migrate to its pinned CPU");
+        if (task_set_affinity(task_current(),ZEROOS_TASK_AFFINITY_ANY)!=0)
+            kernel_panic("FPU migration probe could not restore task affinity");
+        atomic_u64_fetch_add(&fpu_probe_migrations,1);
+    }
+
+    for (uint32_t iteration=0; iteration<64U; ++iteration) {
+        if (iteration&1U) {
+            uint64_t tick=timer_ticks();
+            while (timer_ticks()==tick)
+                cpu_relax();
+        } else {
+            scheduler_yield();
+        }
+
+        __asm__ volatile("movq %%xmm0,%0; movq %%xmm7,%1"
+                         : "=r"(observed0), "=r"(observed7) : : "memory");
+        __asm__ volatile("fnstcw %0" : "=m"(observed_control) : : "memory");
+        __asm__ volatile("stmxcsr %0" : "=m"(observed_mxcsr) : : "memory");
+        if (observed0!=marker || observed7!=marker7 ||
+            observed_control!=control || observed_mxcsr!=mxcsr)
+            kernel_panic("per-task FPU/SSE register isolation failed");
+
+        {
+            int64_t observed_x87;
+            __asm__ volatile("fistpq %0" : "=m"(observed_x87) : : "memory");
+            if (observed_x87!=x87_marker)
+                kernel_panic("per-task x87 data-stack isolation failed");
+            __asm__ volatile("fildq %0" : : "m"(x87_marker) : "memory");
+        }
+    }
+
+    __asm__ volatile("fistpq %0" : "=m"(discarded_x87) : : "memory");
+    (void)discarded_x87;
+    atomic_u64_fetch_add(&fpu_probe_done,1);
+}
 
 static void process_thread_probe_parent_entry(void *argument) {
     (void)argument;
@@ -485,6 +719,164 @@ static void process_thread_probe_monitor_step(void) {
                                                process_probe_child)!=0)
             process_thread_probe_fail("corrupt process child-list was not rejected safely");
         serial_write_public("ZEROOS: process child-list corruption guards passed.\n");
+
+        {
+            /* Section G: live-process resource accounting. The parent has one
+             * child (charged by process_create) and the child has a fence
+             * ceiling set by process_set_limits. */
+            uint64_t before=process_account_get(process_probe_parent,
+                                                PROC_ACCT_CHILDREN);
+            if (before!=1 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_RESIDENT_PAGES)!=0 ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_OPEN_FDS)!=
+                    ZEROOS_MAX_FDS ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_IPC_HANDLES)!=
+                    ZEROOS_IPC_MAX_CAPABILITIES ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_SHM_HANDLES)!=
+                    ZEROOS_SHMEM_MAX_CAPABILITIES ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_CHILDREN)!=2 ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_CPU_TICKS)!=
+                    ZEROOS_ACCT_LIMIT_UNLIMITED)
+                process_thread_probe_fail("process accounting defaults invalid");
+
+            /* Charging and releasing the open-fd counter, with the ceiling
+             * refusing one charge and leaving the counter unchanged. */
+            if (process_account_charge(process_probe_parent,
+                                       PROC_ACCT_OPEN_FDS,1)!=0 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_OPEN_FDS)!=1 ||
+                process_account_release(process_probe_parent,
+                                        PROC_ACCT_OPEN_FDS,2)!=-
+                    ZEROOS_EINVAL ||
+                process_account_set_limit(process_probe_parent,
+                                          PROC_ACCT_OPEN_FDS,
+                                          ZEROOS_MAX_FDS)!=0 ||
+                process_account_release(process_probe_parent,
+                                        PROC_ACCT_OPEN_FDS,1)!=0 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_OPEN_FDS)!=0)
+                process_thread_probe_fail("process accounting charge/release invalid");
+
+            /* A ceiling below the current charge is refused and leaves the
+             * limit untouched. */
+            if (process_account_charge(process_probe_parent,
+                                       PROC_ACCT_CHILDREN,1)!=0 ||
+                process_account_set_limit(process_probe_parent,
+                                          PROC_ACCT_CHILDREN,1)!=-
+                    ZEROOS_EBUSY ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_CHILDREN)!=2 ||
+                process_account_release(process_probe_parent,
+                                        PROC_ACCT_CHILDREN,1)!=0)
+                process_thread_probe_fail("process accounting ceiling invariant failed");
+
+            /* Per-user aggregate accounting: the probe parent belongs to uid
+             * 0. Compare deltas against the current aggregate so the check
+             * holds whatever else boot has already created. A ceiling below
+             * current usage is refused; a ceiling at current usage makes the
+             * next charge fail with -EBUSY and leaves the aggregate unchanged;
+             * clearing the ceiling restores charging. */
+            {
+                /* Raise usage by one first so `usage-1` is a real ceiling
+                 * (zero means "no ceiling" in this table, so a usage of 1
+                 * would make the below-usage probe a no-op). */
+                uint64_t usage=process_user_usage(0,PROC_ACCT_CHILDREN);
+                if (usage==0 ||
+                    process_account_charge(process_probe_parent,
+                                           PROC_ACCT_CHILDREN,1)!=0)
+                    process_thread_probe_fail("per-user usage probe setup failed");
+                ++usage;
+                if (process_account_get(process_probe_parent,
+                                        PROC_ACCT_CHILDREN)!=2 ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage)
+                    process_thread_probe_fail("per-user usage did not track the charge");
+                if (process_user_set_limit(0,PROC_ACCT_CHILDREN,usage-1)!=
+                        -ZEROOS_EBUSY)
+                    process_thread_probe_fail("per-user ceiling below usage was accepted");
+                if (process_user_set_limit(0,PROC_ACCT_CHILDREN,usage)!=0 ||
+                    process_user_limit(0,PROC_ACCT_CHILDREN)!=usage)
+                    process_thread_probe_fail("per-user ceiling setup failed");
+                if (process_account_charge(process_probe_parent,
+                                           PROC_ACCT_CHILDREN,1)!=
+                        -ZEROOS_EBUSY ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage ||
+                    process_account_get(process_probe_parent,
+                                        PROC_ACCT_CHILDREN)!=2)
+                    process_thread_probe_fail("per-user ceiling was not enforced");
+                if (process_user_set_limit(0,PROC_ACCT_CHILDREN,0)!=0 ||
+                    process_user_limit(0,PROC_ACCT_CHILDREN)!=0 ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage)
+                    process_thread_probe_fail("per-user resource ceiling reset failed");
+                if (process_account_release(process_probe_parent,
+                                            PROC_ACCT_CHILDREN,1)!=0 ||
+                    process_account_get(process_probe_parent,
+                                        PROC_ACCT_CHILDREN)!=1 ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage-1)
+                    process_thread_probe_fail("per-user usage release failed");
+            }
+
+            /* Runaway containment: a CPU ceiling of 1 tick raises the
+             * containment flag on the first charge and the reservation path
+             * refuses a further tick; the flag is cleared by resetting. */
+            if (process_set_cpu_quota_preempt(process_probe_child,1)!=0 ||
+                process_quota_exceeded(process_probe_child)!=0 ||
+                process_account_get(process_probe_child,
+                                    PROC_ACCT_CPU_TICKS)!=0)
+                process_thread_probe_fail("cpu quota setup failed");
+            process_account_cpu_tick(process_probe_child);
+            if (process_quota_exceeded(process_probe_child)!=1)
+                process_thread_probe_fail("cpu quota containment flag not raised");
+            process_account_cpu_tick(process_probe_child);
+            if (process_account_get(process_probe_child,
+                                    PROC_ACCT_CPU_TICKS)!=1)
+                process_thread_probe_fail("cpu quota ceiling was breached");
+            if (process_cpu_quota_reset(process_probe_child)!=0 ||
+                process_quota_exceeded(process_probe_child)!=0)
+                process_thread_probe_fail("cpu quota reset failed");
+            if (process_set_cpu_quota_preempt(process_probe_child,
+                                              ZEROOS_ACCT_LIMIT_UNLIMITED)!=0)
+                process_thread_probe_fail("cpu quota could not be lifted");
+            if (process_account_limit(process_probe_child,
+                                      PROC_ACCT_CPU_TICKS)!=
+                    ZEROOS_ACCT_LIMIT_UNLIMITED)
+                process_thread_probe_fail("cpu quota lift did not clear the ceiling");
+            if (process_account_charge(process_probe_child,
+                                       PROC_ACCT_CHILDREN,1)!=0 ||
+                process_account_release(process_probe_child,
+                                        PROC_ACCT_CHILDREN,1)!=0)
+                process_thread_probe_fail("child accounting on the probe child failed");
+
+            /* Credential change (SETCRED): the probe child's outstanding CPU
+             * charge moves to the new uid's aggregate when its credentials
+             * change, so the old user's total cannot leak and a later release
+             * debits the uid the process belongs to. uid 4242 is unused by
+             * any other probe, so its aggregate is deterministic. */
+            {
+                uint64_t child_ticks=process_account_get(process_probe_child,
+                                                         PROC_ACCT_CPU_TICKS);
+                uint64_t other_before=process_user_usage(4242,
+                                                         PROC_ACCT_CPU_TICKS);
+                if (child_ticks==0 ||
+                    process_set_credentials(process_probe_child,4242,4242)!=0 ||
+                    process_probe_child->uid!=4242 ||
+                    process_probe_child->gid!=4242 ||
+                    process_user_usage(4242,PROC_ACCT_CPU_TICKS)!=
+                        other_before+child_ticks)
+                    process_thread_probe_fail("credential change did not migrate the per-user charge");
+                if (process_set_credentials(process_probe_child,0,0)!=0 ||
+                    process_probe_child->uid!=0 ||
+                    process_user_usage(4242,PROC_ACCT_CPU_TICKS)!=other_before)
+                    process_thread_probe_fail("credential change did not restore the per-user charge");
+            }
+
+            serial_write_public("ZEROOS: process resource accounting charge and quota self-test passed.\n");
+        }
 
         {
             struct process *pinned_child=0;
@@ -907,6 +1299,79 @@ static void scheduler_probe_fairness_b(void *argument) {
     scheduler_probe_fairness_worker(&fairness_probe_b);
 }
 
+static void weak_order_writer(void *argument) {
+    (void)argument;
+    for (uint64_t round=0; round<WEAK_ORDER_ROUNDS; ++round) {
+        while (atomic_u64_load(&weak_order_go)!=round+1ULL) {
+            if (atomic_u64_load(&weak_order_abort)!=0)
+                return;
+            scheduler_yield();
+        }
+        atomic_u64_store(&weak_order_data,round+1ULL);
+        atomic_u64_store(&weak_order_flag,round+1ULL);
+
+        while (atomic_u64_load(&weak_order_rel_go)!=round+1ULL) {
+            if (atomic_u64_load(&weak_order_abort)!=0)
+                return;
+            scheduler_yield();
+        }
+        __atomic_store_n(&weak_order_rel_data,round+1ULL,__ATOMIC_RELAXED);
+        __atomic_store_n(&weak_order_rel_flag,round+1ULL,__ATOMIC_RELAXED);
+    }
+}
+
+static void weak_order_reader(void *argument) {
+    (void)argument;
+    uint64_t acq_rounds=0, acq_ok=0, rel_rounds=0, rel_ok=0;
+
+    for (uint64_t round=0; round<WEAK_ORDER_ROUNDS; ++round) {
+        atomic_u64_store(&weak_order_data,0);
+        atomic_u64_store(&weak_order_flag,0);
+        atomic_u64_store(&weak_order_go,round+1ULL);
+        uint64_t seen=0;
+        for (uint64_t spin=0; spin<4000000ULL; ++spin) {
+            seen=atomic_u64_load(&weak_order_flag);
+            if (seen==round+1ULL)
+                break;
+            scheduler_yield();
+        }
+        if (seen!=round+1ULL) {
+            /* Peers descheduled too long: stop both sides rather than leave
+             * the writer spinning for a round that will never be requested. */
+            atomic_u64_store(&weak_order_abort,1);
+            break;
+        }
+        ++acq_rounds;
+        if (atomic_u64_load(&weak_order_data)==round+1ULL)
+            ++acq_ok;
+
+        __atomic_store_n(&weak_order_rel_data,0,__ATOMIC_RELAXED);
+        __atomic_store_n(&weak_order_rel_flag,0,__ATOMIC_RELAXED);
+        atomic_u64_store(&weak_order_rel_go,round+1ULL);
+        uint64_t rel_seen=0;
+        for (uint64_t spin=0; spin<4000000ULL; ++spin) {
+            rel_seen=__atomic_load_n(&weak_order_rel_flag,__ATOMIC_RELAXED);
+            if (rel_seen==round+1ULL)
+                break;
+            scheduler_yield();
+        }
+        if (rel_seen!=round+1ULL) {
+            atomic_u64_store(&weak_order_abort,1);
+            break;
+        }
+        ++rel_rounds;
+        if (__atomic_load_n(&weak_order_rel_data,__ATOMIC_RELAXED)==
+            round+1ULL)
+            ++rel_ok;
+    }
+    atomic_u64_store(&weak_order_acq_rounds,acq_rounds);
+    atomic_u64_store(&weak_order_acq_ok,acq_ok);
+    atomic_u64_store(&weak_order_rel_rounds,rel_rounds);
+    atomic_u64_store(&weak_order_rel_ok,rel_ok);
+    atomic_u64_store(&weak_order_phase,1);
+    atomic_u64_fetch_add(&weak_order_done,1);
+}
+
 static void scheduler_probe_lifecycle_worker(void *argument) {
     (void)argument;
     atomic_u64_fetch_add(&lifecycle_probe_exited,1);
@@ -1067,12 +1532,30 @@ static void scheduler_probe_monitor(void *argument) {
     int frame_invariant_reported=0;
     int fairness_reported=0;
     int certification_reported=0;
+    int fpu_reported=0;
     int per_cpu_reported=0;
     int hotplug_reported=0;
+    int weak_order_reported=0;
     int userspace_reported=0;
+    int elf_dynamic_reported=0;
     uint32_t deterministic_trace=0;
     int trace_reported=0;
+#ifdef ZEROOS_TEST_POWER_OFF
+    int poweroff_requested=0;
+#endif
+#ifdef ZEROOS_TEST_REBOOT_ACTIVE
+    int reboot_active_requested=0;
+#endif
+    int scheduler_soak_ready=1;
     uint64_t stress_start=timer_ticks();
+    uint64_t certification_budget=400ULL;
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+    int scheduler_soak_started=0;
+    uint64_t scheduler_soak_last_report=0;
+    scheduler_soak_ready=0;
+    certification_budget+=ZEROOS_STAGE1_SOAK_TICKS+
+                          ZEROOS_STAGE1_SOAK_DRAIN_TICKS+1000ULL;
+#endif
 
     /* Keep the certification monitor on the BSP: it owns the control-plane
      * request that drains and parks a secondary scheduler CPU. */
@@ -1085,6 +1568,10 @@ static void scheduler_probe_monitor(void *argument) {
         uint64_t now=timer_ticks();
 
         process_thread_probe_monitor_step();
+        /* Section P: advance the GPU command hang watchdog every monitor
+         * turn; a stuck present marks the core hung so the next present
+         * fails closed until the kernel resets it. */
+        fb_present_command_tick();
 
         if (process_debug_validate()!=0)
             kernel_panic("process table invariant check failed");
@@ -1145,6 +1632,17 @@ static void scheduler_probe_monitor(void *argument) {
             serial_write_public("ZEROOS: scheduler fairness and latency stress passed.\n");
         }
 
+        if (!fpu_reported && atomic_u64_load(&fpu_probe_done)==2) {
+            uint64_t migrations=atomic_u64_load(&fpu_probe_migrations);
+            if ((smp_online_count()>1U && migrations!=2U) ||
+                (smp_online_count()==1U && migrations!=0U))
+                kernel_panic("FPU/SSE migration probe accounting failed");
+            fpu_reported=1;
+            serial_write_public("ZEROOS: per-task FPU/SSE state isolation passed.\n");
+            if (migrations==2U)
+                serial_write_public("ZEROOS: FPU/SSE state survived forced cross-CPU migration.\n");
+        }
+
         /*
          * Interrupt-frame ownership is enforced continuously by
          * task_debug_validate(): a RUNNING task must never retain a frame
@@ -1161,6 +1659,39 @@ static void scheduler_probe_monitor(void *argument) {
             frame_invariant_reported=1;
             deterministic_trace |= 1U << 6;
             serial_write_public("ZEROOS: interrupt-frame ownership invariant verified.\n");
+        }
+
+        /* Weak-memory-order message-passing litmus (Section D). The reader
+         * must observe the data written before the flag was released on every
+         * completed round; a mismatch on real SMP hardware would prove the
+         * ACQUIRE/RELEASE helpers are insufficient and is fatal in
+         * certification builds. */
+        if (!weak_order_reported && atomic_u64_load(&weak_order_done)==1) {
+            uint64_t rounds=atomic_u64_load(&weak_order_acq_rounds);
+            uint64_t ok=atomic_u64_load(&weak_order_acq_ok);
+            uint64_t relaxed_rounds=atomic_u64_load(&weak_order_rel_rounds);
+            uint64_t relaxed_ok=atomic_u64_load(&weak_order_rel_ok);
+            weak_order_reported=1;
+            serial_write_public("ZEROOS: weak-order SMP message-passing test: rounds=");
+            serial_write_u64(rounds);
+            serial_write_public(" observed=");
+            serial_write_u64(ok);
+            serial_write_public(" relaxed_rounds=");
+            serial_write_u64(relaxed_rounds);
+            serial_write_public(" relaxed_observed=");
+            serial_write_u64(relaxed_ok);
+            serial_write_public(" cpus=");
+            serial_write_u64(smp_online_count());
+            serial_write_public(".\n");
+            if (rounds != WEAK_ORDER_ROUNDS || ok != rounds) {
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                kernel_panic("weak-order acquire/release message-passing test failed");
+#else
+                serial_write_public("ZEROOS: weak-order acquire/release test degraded (production).\n");
+#endif
+            } else {
+                serial_write_public("ZEROOS: weak-order SMP message-passing test passed.\n");
+            }
         }
 
         if (!trace_reported && deterministic_trace==0x7fU) {
@@ -1181,7 +1712,9 @@ static void scheduler_probe_monitor(void *argument) {
             preempt_reported &&
             lifecycle_reported &&
             fairness_reported &&
+            fpu_reported &&
             frame_invariant_reported &&
+            weak_order_reported &&
             atomic_u64_load(&process_thread_probe_phase)==3 &&
             atomic_u64_load(&scheduler_stress_failures)==0) {
             certification_reported=1;
@@ -1195,10 +1728,86 @@ static void scheduler_probe_monitor(void *argument) {
             serial_write_public("ZEROOS: per-CPU scheduler ownership verified.\n");
         }
 
-        if (!hotplug_reported && per_cpu_reported &&
+#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
+        if (certification_reported && per_cpu_reported &&
+            scheduler_race_stress_run()!=0)
+            kernel_panic("scheduler race stress certification failed");
+#endif
+
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+        if (!scheduler_soak_started && certification_reported &&
+            per_cpu_reported &&
+            atomic_u64_load(&process_thread_probe_phase)==3) {
+            if (smp_online_count()!=4U)
+                kernel_panic("scheduler SMP soak requires four online CPUs");
+            if (scheduler_stress_start()!=0)
+                kernel_panic("scheduler SMP soak worker startup failed");
+            scheduler_soak_started=1;
+            scheduler_soak_last_report=0;
+        }
+
+        if (scheduler_soak_started && !scheduler_soak_ready) {
+            struct scheduler_stress_result result;
+            int soak_status=scheduler_stress_poll(&result);
+            if (soak_status<0) {
+                kernel_report_scheduler_soak(
+                    "ZEROOS: scheduler SMP soak failure",&result);
+                kernel_panic("scheduler SMP soak invariant or drain timeout");
+            }
+
+            if (soak_status==0 &&
+                result.elapsed_ticks<ZEROOS_STAGE1_SOAK_TICKS &&
+                result.elapsed_ticks>=scheduler_soak_last_report+
+                                      ZEROOS_STAGE1_SOAK_PROGRESS_TICKS) {
+                scheduler_soak_last_report=result.elapsed_ticks;
+                kernel_report_scheduler_soak(
+                    "ZEROOS: scheduler SMP soak progress",&result);
+            }
+
+            if (soak_status==1) {
+                if (result.elapsed_ticks<ZEROOS_STAGE1_SOAK_TICKS ||
+                    result.completed_workers!=ZEROOS_STAGE1_SOAK_WORKERS ||
+                    result.minimum_worker_iterations<
+                        ZEROOS_STAGE1_SOAK_MIN_WORKER_ITERATIONS ||
+                    result.worker_cpu_mask==0 ||
+                    (result.worker_cpu_mask & (result.worker_cpu_mask-1ULL))==0 ||
+                    (result.worker_cpu_mask & ~1ULL)==0 ||
+                    result.failures!=0)
+                    kernel_panic("scheduler SMP soak completion evidence invalid");
+
+                scheduler_soak_ready=1;
+                serial_write_public("ZEROOS: scheduler SMP soak passed.\n");
+                serial_write_public("ZEROOS: scheduler SMP soak result elapsed_ticks=");
+                serial_write_u64(result.elapsed_ticks);
+                serial_write_public(" total_iterations=");
+                serial_write_u64(result.total_iterations);
+                serial_write_public(" minimum_worker_iterations=");
+                serial_write_u64(result.minimum_worker_iterations);
+                serial_write_public(" worker_cpu_mask=");
+                serial_write_u64(result.worker_cpu_mask);
+                serial_write_public(" failures=");
+                serial_write_u64(result.failures);
+                serial_write_public(".\n");
+            }
+        }
+#endif
+
+        if (!hotplug_reported && per_cpu_reported && fpu_reported &&
+            scheduler_soak_ready &&
             atomic_u64_load(&process_thread_probe_phase)==3) {
             if (smp_online_count()>1) {
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+                serial_write_public("ZEROOS: scheduler soak hot-offline call started cpu=1.\n");
+#endif
                 int hotplug_result=task_cpu_offline(1);
+#ifdef ZEROOS_TEST_SCHEDULER_SOAK
+                serial_write_public("ZEROOS: scheduler soak hot-offline call returned result=");
+                if (hotplug_result<0)
+                    serial_write_public("-");
+                serial_write_u64((uint64_t)(hotplug_result<0 ?
+                                           -hotplug_result : hotplug_result));
+                serial_write_public(".\n");
+#endif
                 if (hotplug_result!=0) {
                     serial_write_public("ZEROOS: CPU hot-offline evacuation failed (stage=");
                     serial_write_u64((uint64_t)(-hotplug_result));
@@ -1238,6 +1847,9 @@ static void scheduler_probe_monitor(void *argument) {
                 }
             }
             if (!userspace_reported && userspace_debug_validate()==1) {
+                if (interrupt_isr_abi_user_probe_result()!=0)
+                    kernel_panic("Ring-3 interrupt DF/ABI/IRET probe failed");
+                serial_write_public("ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed.\n");
                 userspace_reported=1;
                 serial_write_public("ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed.\n");
                 /* Stage 5A readback: Ring-3 presented the probe pattern
@@ -1257,11 +1869,77 @@ static void scheduler_probe_monitor(void *argument) {
                  * storage task) and brings up IPv4. Absent hardware only
                  * yields a diagnostic; it never blocks or fails the boot. */
                 net_start();
+                /* Ring-3 socket table: bind the shared UDP socket table to
+                 * the live NIC path. Failure is diagnostic only; the socket
+                 * syscalls fail closed when the bridge is unavailable. */
+                if (net_socket_bridge_init()!=0)
+                    serial_write_public("ZEROOS: UDP socket bridge initialization failed; socket syscalls unavailable.\n");
                 /* Stage 5: the session/shell process certifies the
                  * display service, compositor and input paths. */
                 session_start();
             }
+            /* Stage 2 dynamic linker: run the embedded ET_DYN probe pair
+             * (PIE + shared object) through the eager binder once the
+             * userspace boundaries are up. It is a self-contained Ring-3
+             * process that exits on its own; a failure is a certification
+             * failure, never a production boot failure. */
+            if (!elf_dynamic_reported && userspace_reported) {
+                elf_dynamic_reported=1;
+                if (elf_dynload_system_init()!=0 || elf_dynload_run_probe()!=0) {
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                    kernel_panic("dynamic linker probe failed");
+#else
+                    serial_write_public("ZEROOS: dynamic linker probe failed; continuing (production).\n");
+#endif
+                }
+            }
         }
+
+#ifdef ZEROOS_TEST_POWER_OFF
+        /* Dedicated ACPI S5 gate: after every certification milestone and
+         * both auxiliary tasks finished, ask for a real S5 power-off in
+         * ordinary task context. The boot test for this build is the only
+         * one run without -no-shutdown, so the guest write is what exits
+         * QEMU: a platform that ignored the plan would time out instead. */
+        if (!poweroff_requested && certification_reported &&
+            userspace_reported && storage_certification_complete() &&
+            session_finished()) {
+            poweroff_requested=1;
+            serial_write_public("ZEROOS: ACPI S5 certification shutdown triggered.\n");
+            (void)power_shutdown(ZEROOS_POWER_ACTION_POWEROFF);
+            serial_write_public("ZEROOS PANIC: ACPI S5 shutdown was refused.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+            kernel_panic("ACPI S5 shutdown refused");
+#endif
+        }
+#endif
+
+#ifdef ZEROOS_TEST_REBOOT_ACTIVE
+        /* Dedicated reboot-during-active-work gate (section AF): after every
+         * certification milestone and both auxiliary tasks finished, arm one
+         * unit of active I/O, IPC and GPU work, run the ordered shutdown and
+         * verify the report records each class as abandoned, then request a
+         * real platform reset. Booted without -no-shutdown and with
+         * -no-reboot, so QEMU exits on the reset request instead of reboot-
+         * looping: a guest that never issued the reset plan times out. */
+        if (!reboot_active_requested && certification_reported &&
+            userspace_reported && storage_certification_complete() &&
+            session_finished()) {
+            reboot_active_requested=1;
+            serial_write_public("ZEROOS: reboot during active work gate triggered.\n");
+            if (shutdown_reboot_active_gate()!=0) {
+                serial_write_public("ZEROOS PANIC: reboot during active work evidence failed.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+                kernel_panic("reboot during active work evidence failed");
+#endif
+            }
+            (void)power_shutdown(ZEROOS_POWER_ACTION_REBOOT);
+            serial_write_public("ZEROOS PANIC: platform reset was refused.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+            kernel_panic("platform reset refused");
+#endif
+        }
+#endif
 
         if (now>=last_report+100) {
             last_report=now;
@@ -1277,11 +1955,11 @@ static void scheduler_probe_monitor(void *argument) {
          * production boot launches storage/session unconditionally and must
          * never panic because the cert probes did not run.
          */
-        if (now-stress_start>400 &&
+        if (now-stress_start>certification_budget &&
             (!preempt_reported || !lifecycle_reported ||
-             !fairness_reported || !frame_invariant_reported ||
-             !hotplug_reported ||
-             !userspace_reported ||
+             !fairness_reported || !fpu_reported || !frame_invariant_reported ||
+             !hotplug_reported || !scheduler_soak_ready ||
+             !userspace_reported || !weak_order_reported ||
              (smp_online_count()>1 && !per_cpu_reported) ||
              atomic_u64_load(&sleep_probe_state)!=2 ||
              atomic_u64_load(&wait_probe_state)!=2 ||
@@ -1301,6 +1979,8 @@ static void scheduler_self_test(void) {
     uint64_t preempt_a_id, preempt_b_id, lifecycle_id;
     uint64_t fairness_a_id, fairness_b_id;
     uint64_t input_waiter_id, input_waker_id;
+    uint64_t weak_writer_id, weak_reader_id;
+    uint64_t fpu_a_id, fpu_b_id;
 
     atomic_u64_init(&task_probe_counter,0);
     atomic_u64_init(&wait_probe_state,0);
@@ -1318,6 +1998,21 @@ static void scheduler_self_test(void) {
     atomic_u64_init(&fairness_probe_b,0);
     atomic_u64_init(&fairness_probe_done,0);
     atomic_u64_init(&fairness_probe_max_gap,0);
+    atomic_u64_init(&weak_order_flag,0);
+    atomic_u64_init(&weak_order_data,0);
+    atomic_u64_init(&weak_order_go,0);
+    atomic_u64_init(&weak_order_rel_go,0);
+    atomic_u64_init(&weak_order_phase,0);
+    atomic_u64_init(&weak_order_acq_rounds,0);
+    atomic_u64_init(&weak_order_acq_ok,0);
+    atomic_u64_init(&weak_order_rel_rounds,0);
+    atomic_u64_init(&weak_order_rel_ok,0);
+    atomic_u64_init(&weak_order_done,0);
+    atomic_u64_init(&weak_order_abort,0);
+    weak_order_rel_data=0;
+    weak_order_rel_flag=0;
+    atomic_u64_init(&fpu_probe_done,0);
+    atomic_u64_init(&fpu_probe_migrations,0);
     atomic_u64_init(&process_thread_probe_phase,0);
     atomic_u64_init(&process_thread_probe_parent_ran,0);
     atomic_u64_init(&process_thread_probe_child_ran,0);
@@ -1341,6 +2036,16 @@ static void scheduler_self_test(void) {
         shmem_system_init()!=0 || shmem_debug_validate()!=0)
         kernel_panic("IPC/shared-memory capability core initialization failed");
     serial_write_public("ZEROOS: bounded capability IPC core initialized.\n");
+    /* Stage 6 access-control spine: credentials, file access policy,
+     * rate-limited authentication, session capabilities and the shutdown
+     * phase table. The core self-test runs before any userspace exists; a
+     * failure means the policy cannot be trusted, so it is fatal. */
+    if (access_system_init()!=0)
+        kernel_panic("access-control core self-test failed");
+    if (shutdown_self_test()!=0)
+        kernel_panic("shutdown ordering self-test failed");
+    serial_write_public("ZEROOS: shutdown active-work core self-test passed.\n");
+    serial_write_public("ZEROOS: access-control core self-test passed.\n");
     if (userspace_system_init()!=0)
         kernel_panic("userspace core initialization failed");
     serial_write_public("ZEROOS: Ring-3 GDT and versioned syscall ABI initialized.\n");
@@ -1367,10 +2072,27 @@ static void scheduler_self_test(void) {
         kernel_panic("fairness peer-A creation failed");
     if (task_create(scheduler_probe_fairness_b,0,&fairness_b_id)!=0)
         kernel_panic("fairness peer-B creation failed");
+    if (task_create(scheduler_fpu_probe_task,
+                    (void *)(uintptr_t)FPU_PROBE_MARKER_A,&fpu_a_id)!=0 ||
+        task_create(scheduler_fpu_probe_task,
+                    (void *)(uintptr_t)FPU_PROBE_MARKER_B,&fpu_b_id)!=0)
+        kernel_panic("FPU/SSE isolation probe task creation failed");
     if (task_create(input_probe_waiter,0,&input_waiter_id)!=0)
         kernel_panic("input waiter task creation failed");
     if (task_create(input_probe_waker,0,&input_waker_id)!=0)
         kernel_panic("input waker task creation failed");
+    if (task_create(weak_order_writer,0,&weak_writer_id)!=0)
+        kernel_panic("weak-order writer creation failed");
+    if (task_create(weak_order_reader,0,&weak_reader_id)!=0)
+        kernel_panic("weak-order reader creation failed");
+    if (smp_online_count()>1) {
+        struct task *writer_task=task_lookup(weak_writer_id);
+        struct task *reader_task=task_lookup(weak_reader_id);
+        if (!writer_task || !reader_task ||
+            task_set_affinity(writer_task,1ULL)!=0 ||
+            task_set_affinity(reader_task,2ULL)!=0)
+            kernel_panic("weak-order probe affinity setup failed");
+    }
 
     serial_write_public("ZEROOS: kernel tasks created: ");
     serial_write_u64(task_count());
@@ -1394,7 +2116,7 @@ static void scheduler_self_test(void) {
     serial_write_u64(fairness_b_id);
     serial_write_public(").\n");
 
-    task_debug_validate();
+    (void)task_debug_validate();
     if (task_set_priority(task_current(),ZEROOS_TASK_PRIORITY_DEFAULT)!=0 ||
         task_set_affinity(task_current(),1ULL)!=0 ||
         task_set_affinity(task_current(),2ULL)==0)
@@ -1426,6 +2148,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
 
     if (cpu_init()!=0)
         kernel_panic("CPU feature initialization failed");
+    if (fpu_system_init()!=0)
+        kernel_panic("legacy x87/MMX/SSE task-state initialization failed");
+    serial_write_public("ZEROOS: per-task FPU/SSE state manager initialized (FXSAVE64).\n");
     {
         const struct cpu_info *info=cpu_info();
         serial_write_public("ZEROOS: CPU capabilities detected (APIC=");
@@ -1449,6 +2174,12 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     memory_init(multiboot_info);
     if (memory_total_pages()==0)
         kernel_panic("Multiboot memory map contained no usable pages");
+    /* Preserve the framebuffer descriptor before vmm_init() replaces the
+     * temporary identity map that covers a possibly high Multiboot block. */
+    (void)fb_capture_boot_descriptor(multiboot_info);
+    /* Consume ACPI roots/tables while boot.S's temporary 4-GiB identity map is
+     * still active; vmm_init() later installs the allocator's 512-MiB direct map. */
+    (void)acpi_discover(multiboot_info);
     serial_write_public("ZEROOS: physical page allocator initialized.\n");
     serial_write_public("ZEROOS: managed pages: ");
     serial_write_u64(memory_total_pages());
@@ -1457,6 +2188,7 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     serial_write_public("\n");
 
     memory_self_test();
+    memory_contiguous_free_self_test();
 
     if (gdt_init()!=0)
         kernel_panic("runtime GDT/TSS initialization failed");
@@ -1470,9 +2202,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     /* Stage 5 display primitive: discover/reserve/verify the firmware
      * framebuffer. Active or degraded, the boot continues — userspace
      * consumes geometry via DISPLAY_INFO and owns all desktop policy. */
-    (void)fb_init(multiboot_info);
+    (void)fb_init();
 
-    if (apic_init(multiboot_info)!=0)
+    if (apic_init()!=0)
         kernel_panic("interrupt-controller capability probe failed");
     {
         const struct apic_info *info=apic_info();
@@ -1500,8 +2232,31 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     }
 
     sync_self_test();
+    if (spinlock_rank_policy_self_test()!=0)
+        kernel_panic("lock rank policy self-test failed");
+    if (deferred_reclaim_self_test()!=0)
+        kernel_panic("deferred reclamation core self-test failed");
+    deferred_reclaim_init();
+    serial_write_public("ZEROOS: deferred reclamation core self-test passed.\n");
+    if (abi_policy_self_test()!=0)
+        kernel_panic("syscall ABI policy self-test failed");
+    if (proc_acct_self_test()!=0)
+        kernel_panic("process resource accounting self-test failed");
+    serial_write_public("ZEROOS: process resource accounting self-test passed.\n");
+    serial_write_public("ZEROOS: syscall ABI version, padding and flag policy self-test passed.\n");
+    /* Runtime lock-order diagnostics (diagnostic/certification builds): report
+     * violations instead of hanging. Reports use a lock-free serial writer, so
+     * this can never recurse into the tracker. Production builds keep the
+     * tracker compiled but dormant (two stores per lock event, no reporting). */
+#if defined(ZEROOS_BOOT_CERTIFICATION) || defined(ZEROOS_LOCK_DIAGNOSTICS)
+    spinlock_set_diagnostics(1);
+#endif
+    serial_write_public("ZEROOS: lock rank policy self-test passed.\n");
 
     interrupts_init();
+    if (interrupt_isr_abi_self_test()!=0)
+        kernel_panic("ISR C-entry ABI/DF/IRET-state self-test failed");
+    serial_write_public("ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed.\n");
     serial_write_public("ZEROOS: IDT installed and interrupts enabled.\n");
     serial_write_public("ZEROOS: PIT timer configured at ");
     serial_write_u64(timer_frequency_hz());
@@ -1517,6 +2272,34 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
      * to a serial-reported state without failing the boot (fb contract). */
     (void)input_init();
 
+    /* ACPI power management: FADT/`_S5` acquisition and the pure power-core
+     * self-test. Never fatal: a missing FADT only means S5 is unavailable
+     * and the platform keeps running without ACPI shutdown. */
+    if (power_init()!=0)
+        kernel_panic("ACPI power core self-test failed");
+
+    /* Kernel entropy core: mix RDRAND/TSC/tick/CMOS entropy and prove the
+     * CSPRNG state machine. Fatal when no entropy exists, because a boot
+     * that cannot produce randomness must not expose ZEROOS_SYS_RANDOM. */
+#ifdef ZEROOS_TEST_ENTROPY_STARVATION
+    serial_write_public("ZEROOS: injected entropy starvation for fail-closed validation.\n");
+#endif
+    if (random_init()!=0)
+        kernel_panic("kernel entropy source unavailable");
+    if (random_self_test()!=0 || zeroos_random_self_test()!=0)
+        kernel_panic("kernel entropy core self-test failed");
+    serial_write_public("ZEROOS: entropy core self-test passed (sources=");
+    serial_write_u64(random_source_count());
+    serial_write_public(").\n");
+
+    /* Stage 6 signed package/update trust: the verification core carries its
+     * own published-vector self-test (FIPS 180-4 SHA-2, RFC 8032 Ed25519).
+     * A mismatch means the image cannot be trusted to verify updates, so it
+     * is fatal before any storage or userspace starts. */
+    if (zeroos_verify_core_self_test()!=0)
+        kernel_panic("Stage 6 verification core self-test failed");
+    serial_write_public("ZEROOS: verification core self-test passed.\n");
+
     if (smp_init()!=0)
         kernel_panic("SMP startup boundary failed its internal contract");
     serial_write_public("ZEROOS: SMP CPU topology: discovered=");
@@ -1530,7 +2313,12 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
         kernel_panic("SMP startup recovery invariant failed");
     serial_write_public("ZEROOS: SMP startup recovery contract self-test passed.\n");
     if (smp_online_count()>1) {
-        serial_write_public("ZEROOS: remote TLB shootdown self-test passed.\n");
+        serial_write_public("ZEROOS: remote TLB full-flush acknowledgement self-test passed.\n");
+#ifdef ZEROOS_BOOT_CERTIFICATION
+        if (vmm_tlb_remote_self_test()!=0)
+            kernel_panic("remote per-page TLB invalidation/frame-reuse self-test failed");
+        serial_write_public("ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed.\n");
+#endif
         serial_write_public("ZEROOS: AP local LAPIC clock-event contract verified.\n");
     }
     if (smp_discovered_count()>1 && !smp_is_degraded()) {
@@ -1553,6 +2341,7 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
      * probes still run and report for diagnostics. */
     storage_start();
     net_start();
+    (void)net_socket_bridge_init();
     session_start();
     serial_write_public("ZEROOS: production bring-up launched storage, network and desktop session.\n");
 #endif

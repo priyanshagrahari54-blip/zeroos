@@ -114,6 +114,21 @@ before its test binaries or the linked kernel exist.
 The gates honour `BUILD=`, so `make BUILD=build-fault check` certifies the
 tree you asked for rather than a stale `./build`.
 
+### Kernel build switches
+
+Every `-D` switch the kernel source tests is reachable from the build:
+
+| Switch | How to set it | Purpose |
+|---|---|---|
+| `ZEROOS_BOOT_CERTIFICATION` | `make check` or `make ZEROOS_CERTIFICATION=1` | finite-probe session, runtime lock-order reporting |
+| `ZEROOS_LOCK_DIAGNOSTICS` | `make ZEROOS_LOCK_DIAGNOSTICS=1` | report lock-order violations in a non-certification build |
+| `ZEROOS_HOST_TEST` | host suites (`make <x>-test`) | compile the sync/IO primitives for the host |
+| `ZEROOS_TEST_REBOOT_ACTIVE` | `make iso-reboot-active` | guest gate for a reset during active work |
+| `ZEROOS_TEST_POWER_OFF` | `make iso-poweroff` | guest gate for the ordered power-off |
+| `ZEROOS_TEST_SMP_FAILED_DISPATCH` | `EXTRA_CFLAGS=-D...` (CI) | force an AP start failure to prove the retry path |
+| `ZEROOS_TEST_ENTROPY_STARVATION` | `EXTRA_CFLAGS=-D...` (CI) | fail-closed entropy gate with one sample source |
+| `ZEROOS_TEST_SCHEDULER_PANIC_DIAGNOSTICS` | `EXTRA_CFLAGS=-D...` (CI) | scheduler panic diagnostic gate |
+
 ### What the gates actually execute
 
 Stages 1-5 used to be `grep` checks over source files: a marker string in a
@@ -135,20 +150,37 @@ the scheduler symbols fails stage 1 listing every missing symbol.
 
 ### The release gate
 
-`stage10-certification-release` runs `tools/g560_benchmark.py`, which compares
-every declared figure against its numeric target and exits non-zero when one is
-out of range. It previously printed `(target 100-200 MB: PASS)` from an f-string
-without ever comparing anything, and stamped all ten subsystems `CERTIFIED`
-unconditionally.
+`stage10-certification-release` runs `tools/g560_benchmark.py` as a fail-closed
+evidence validator. It never fills omitted metrics with sample values. Without
+a report it emits `NOT_RUN`/`NOT_CERTIFIED`; incomplete, stale-source, tampered,
+non-physical, or target-failing reports do not pass.
 
-Supply real observations to get a certification rather than a consistency
-check:
+A candidate physical report may be supplied as JSON:
 
     ZEROOS_MEASUREMENTS=measurements.json make stage10-certification-release
 
-Without it the report records `measurement_provenance: declared`, the
-subsystems are stamped `GATE PASSED (host-side checks only, not measured on
-hardware)`, and `overall_readiness` reads `TARGETS CONSISTENT, NOT CERTIFIED`.
+The report must contain every required metric, identify the current source tree
+and commit, name the physical Lenovo G560 device/mode, and bind each required
+raw artifact by SHA-256. A complete target pass is still
+`TARGETS_PASS_NOT_CERTIFIED`: collector identity and independent sign-off are
+not yet cryptographically authenticated by the validator. QEMU/host values,
+static milestone text, empty files, and declared targets cannot substitute for
+physical observations. The acceptance target includes sustained H.264/AVC
+1920x1080 at 60 FPS for at least one hour, zero dropped frames/stutters/audio
+underruns, bounded A/V drift, and the documented memory, boot, idle-rendering,
+and functional checks. No physical G560 run currently establishes this goal.
+Use `tools/g560_hardware_report.py` as a preflight inventory collector before
+selecting a decode path. Its `zeroos-hardware-inventory` JSON/Markdown output
+is not measurement evidence and cannot award `G560_VALIDATED`; the ZVAE roles,
+open/blocked gates, and evidence requirements are defined in
+`ZVAE_EXECUTION_CHARTER.md`.
+
+`make completion-matrix` performs host-side implementation/test checks and
+writes `docs/ZEROOS_MASTER/COMPLETION_MATRIX.md`; it does not have QEMU or
+hardware evidence, so it must not award `QEMU_CERTIFIED` or `G560_VALIDATED`.
+The CI QEMU matrix is generated only after the boot gates, and QEMU certification
+requires current per-run manifests/raw logs plus a verified GitHub artifact
+attestation (`gh attestation verify`).
 
 ## Installing alongside another OS (dual boot)
 
@@ -172,7 +204,7 @@ A feature is complete only when it has an appropriate build and verification pat
 
 ## Release hygiene and reproducibility
 
-`make repro-check` closes six items from
+`make repro-check` closes the items from
 `docs/ZEROOS_MASTER/ZEROOS_REMAINING_GAP_CLOSURE.md` section A that can be
 settled without hardware. Each one is a command that actually ran against the
 built artifacts; the target fails if any of them does not hold:
@@ -185,6 +217,23 @@ built artifacts; the target fails if any of them does not hold:
 | `zeroos_build_revision` present in the ELF | the image names the git revision it was built from |
 | `KERNEL_OBJS` stable across two `make -p` reads | link order is explicit, not glob-derived |
 | two `build_iso.py` runs byte-identical | image creation is deterministic |
+| `tools/release_symbols.py ELF MAP` | every map symbol exists in the ELF at the same address and every ELF global symbol is in the map |
+| clean-tree rebuild byte-identical to the reference build | the image is reproducible across build directories/machines |
+| `tools/sbom.py` deterministic and covering all tracked files | the release SBOM is complete and reproducible |
+| release ISO staging reproducible under a pinned `SOURCE_DATE_EPOCH` | the shipped image bytes are reproducible |
+| no tracked build artifacts | generated files stay out of git (matches ``.gitignore``) |
+
+Section A provenance artifacts:
+
+- `LICENSE` - project license (MIT); `docs/ZEROOS_MASTER/THIRD_PARTY.md` -
+  third-party component, license, compatibility and provenance record.
+- `make sbom` - writes `$(BUILD)/zeroos-sbom.json`, deterministically (sorted
+  keys, no timestamps). `tools/sbom.py --check FILE` verifies a stored SBOM;
+  `--digest-only` prints the source digest.
+- `make release-symbols` - runs `tools/release_symbols.py $(KERNEL)
+  $(BUILD)/zeroos.map`.
+- `make offline-check` - rebuilds in a loopback-only network namespace
+  (`unshare -rn`) and compares the result byte-for-byte with the online build.
 
 Provenance is generated into `$(BUILD)/build_info.c` and linked into the kernel
 as `zeroos_build_revision`, `zeroos_build_toolchain` and `zeroos_build_cflags`.

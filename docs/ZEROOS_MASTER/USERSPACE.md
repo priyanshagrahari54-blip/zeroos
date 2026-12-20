@@ -176,11 +176,43 @@ appropriate timeout/interruption/peer-close error only when no space is
 available. A request larger than pipe capacity therefore completes as a
 partial write and must be retried by the caller. A read returns any available
 bytes up to the requested capacity and may split a write across multiple reads.
-`PEEK` copies without consuming and therefore does not wake blocked writers.
-After the peer closes, buffered bytes remain readable and the empty pipe
-returns `EPIPE`. Pipe endpoints use the same generation-tagged handles, rights,
+When a read leaves bytes buffered, it hands readiness to one more queued reader;
+this lets one write satisfy multiple readers without waking every waiter. A
+writer that leaves ring capacity available similarly hands readiness to another
+queued writer after a larger read frees multiple slots. `PEEK` copies without
+consuming and therefore does not wake blocked writers, but it also passes the
+reader wakeup on while bytes remain. After the peer closes,
+buffered bytes remain readable and the empty pipe returns `EPIPE`. Pipe endpoints
+use the same generation-tagged handles, rights,
 wait-queue publication, cancellation, and rollback rules as message IPC, while
 the message channel retains its discrete record semantics.
+
+The certification init ELF exercises the pipe syscall ABI from its Ring-3
+instruction stream: an invalid write source, invalid read destination, and
+invalid read-length output pointer must each return `-ZEROOS_EFAULT` before
+any bytes are lost; two four-byte `PEEK` calls must report and expose the same
+prefix; consuming four bytes followed by the remainder must preserve exact
+ordering; and an empty finite-timeout read must return
+`-ZEROOS_ETIMEDOUT`. Only then does init emit
+`ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed.` The serial marker
+is required by the boot certification and CI log gates, but a source marker or
+host-only run is not guest evidence by itself.
+
+`make stage2-userspace-cert` also runs `ipc-pipe-test`, a hosted integration
+test that compiles the production `kernel/ipc.c` byte-stream implementation.
+It checks ring wrap, exact partial counts, repeated PEEK, full/empty nonblocking
+errors, finite timeout, buffered drain and `EPIPE` after peer close, reduced-
+right cross-process capability grants, capability-table exhaustion/recovery,
+and concurrent producer/consumer ordering. Its scheduler and process-pin
+services are host stubs; blocking wakeup, cancellation, and process teardown
+remain separate guest gates.
+
+The QEMU init self-test additionally closes a peer while an empty-pipe reader
+and a full-pipe writer are blocked; both operations must wake with `EPIPE`.
+A separate guest stream probe transfers four ring capacities through a blocked
+producer and concurrent consumer, validating every byte in order. Dedicated
+serial markers for both probes are required in the ordinary boot milestones and
+in CI's four-vCPU, NX-disabled, and failed-IPI recovery boots.
 
 `EVENT_CREATE` returns a signal handle and a wait handle. `EVENT_SIGNAL` sets a
 single pending bit on the peer and wakes one waiter; repeated signals while the
@@ -219,9 +251,10 @@ anything: checked header/program-header bounds, supported type, PT_LOAD
 overflow and alignment rules, `filesz <= memsz`, canonical/user PML4 range,
 entry-in-an-executable-segment, non-overlapping pages, and W^X segment flags.
 ET_EXEC is loaded at its declared address and ET_DYN receives a fixed bias at
-the ZEROOS user base. PT_INTERP is rejected until a dynamic-loader policy is
-implemented; accepting an interpreter-less static binary is explicit rather
-than an accidental jump into unvalidated bytes.
+the ZEROOS user base. The static loader refuses images that carry PT_INTERP or
+PT_DYNAMIC: they are not rejected as unsupported forever, they are routed to
+the dynamic linker below, so an interpreter-less static binary stays explicit
+rather than an accidental jump into unvalidated bytes.
 
 Each load is transactional. Pages are zero-filled, mapped with segment-derived
 permissions, populated only from validated file ranges, and rolled back through
@@ -232,6 +265,49 @@ loader workspace is serialized and bounded so the 4 KiB kernel task stack is
 not used as an unbounded program-header scratch area. The bootstrap init image
 is now built as a real two-segment ELF (RX code/data header and RW NX data),
 then receives its separately mapped RW NX stack.
+
+## Dynamic linker
+
+`kernel/elf_dynamic.c` is the dependency-free contract layer: it parses the
+ELF64 program headers and the PT_DYNAMIC table (all table fields are file
+offsets, never pointers), validates the single PT_INTERP path, the DT_NEEDED
+list, the hash tables, the dynamic symbol table and the RELA/PLT relocation
+tables, and plans both the load layout and the relocation set. `kernel/elf_dynload.c`
+is the kernel execution layer on top of it:
+
+- interpreter policy: a dynamic executable is accepted only when its PT_INTERP
+  is exactly `/zeroos/loader`, NUL-terminated and at most 32 bytes long;
+- layout: every object's PT_LOAD segments are placed at page-aligned biases
+  starting at `ZEROOS_DYN_LOAD_BASE` (the ZEROOS user base, page aligned) and
+  strictly below `ZEROOS_DYN_LIMIT` (the user stack page). The per-object bias
+  is `cursor - load_min`, so a PIE with `load_min == 0` runs at the base;
+- mapping: pages are allocated zeroed, the file-backed slice is copied into
+  the new page through its kernel alias, and the page is then mapped through
+  `process_address_space_map_page` with the segment-derived permissions (W^X
+  is enforced; a writable+executable PT_LOAD is rejected). Every mapping made
+  by a failed load is unmapped again, so a rejected image never leaks address
+  space;
+- linking: the library is mapped after the executable, the library's own
+  relocations are applied first, then the executable's. Eager binding only -
+  no lazy PLT trap. Supported relocation types are `R_X86_64_RELATIVE`,
+  `R_X86_64_64`, `R_X86_64_GLOB_DAT` and `R_X86_64_JUMP_SLOT`, RELA only
+  (`DT_PLTREL` must be `DT_RELA` or absent); `R_X86_64_NONE` is skipped and
+  any other type fails the load as unsupported. Symbols resolve library-first
+  then executable; an unresolved weak undefined symbol binds to 0 and an
+  unresolved strong one fails the load;
+- contract: the entry point is `entry + bias`. The loader accepts the embedded
+  probe pair (an ET_DYN PIE with `DT_NEEDED libzero.so.1` and the shared
+  object with SONAME `libzero.so.1`) rather than arbitrary file paths; the
+  general path-name dependency graph is listed below as remaining work.
+
+Host coverage: `tests/elf_dynamic_test.c` drives the contract layer with the
+built-in fixture layout (63 checks) and `tools/test_elf_dynamic_real.py`
+compiles a shared object and a PIE with the real host toolchain and checks the
+parser, the layout planner and the relocation plan against them. In the guest
+the certification boot embeds the built `libzero.so.1` and `elf_dyn_probe.elf`
+into the kernel image, maps and relocates them during the boot monitor's
+userspace stage, runs the probe in Ring 3, and requires the marker
+`ZEROOS: dynamic loader probe passed.`
 
 ## Init bootstrap and recovery
 
@@ -328,8 +404,9 @@ yet claim a general dynamic service registry.
 
 This is not the Stage 2 exit claim. The remaining production gates are:
 
-- ELF process construction with argv/env/auxv, executable identity and a
-  defined relocation/dynamic-loader policy;
+- ELF process construction with argv/env/auxv, executable identity and the
+  remaining dynamic-linker work (path-name library lookup, TLS, RELRO
+  protection at runtime, auxv handoff to the loader, lazy PLT if required);
 - a general service registry beyond the bounded manager image, including
   dependency graphs, health checks, crash diagnostics, shutdown policy and
   multi-service resource accounting;

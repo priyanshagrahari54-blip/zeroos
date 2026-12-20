@@ -11,6 +11,13 @@ static uint32_t framebuffer[FB_WIDTH * FB_HEIGHT];
 static uint32_t app_pixels[256 * 256];
 static zd_window_id window_id;
 static zd_client_id client_id;
+static zd_window_id second_window_id;
+static zd_client_id second_client_id;
+static int32_t hostile_width = 64;
+static int32_t hostile_height = 64;
+static int32_t hostile_stride = 64;
+static uint32_t second_pixels[64 * 64];
+static int hostile_active;
 static int present_listener_calls;
 static uint64_t present_listener_frame;
 
@@ -19,8 +26,20 @@ static const uint32_t *source_pixels(void *context, zd_window_id id,
                                      int32_t *width, int32_t *height,
                                      int32_t *stride_px) {
     (void)context;
+    if (id == second_window_id) {
+        *width = 64;
+        *height = 64;
+        *stride_px = 64;
+        return second_pixels;
+    }
     if (id != window_id)
         return (const uint32_t *)0;
+    if (hostile_active) {
+        *width = hostile_width;
+        *height = hostile_height;
+        *stride_px = hostile_stride;
+        return app_pixels;
+    }
     *width = 64;
     *height = 64;
     *stride_px = 64;
@@ -66,6 +85,8 @@ static void setup(void) {
     info.monitor_id = 1;
     info.resizable = 1;
     ZD_CHECK_OK(zd_wm_create_window(&wm, &info, &window_id));
+    second_window_id = 0;
+    hostile_active = 0;
 
     memset(&policy, 0, sizeof(policy));
     policy.refresh_mhz = 60000;
@@ -74,6 +95,35 @@ static void setup(void) {
                                                0));
     present_listener_calls = 0;
     ZD_CHECK_OK(zd_compositor_add_listener(&compositor, on_present, 0));
+}
+
+static void test_memcpy_alignment_and_lengths(void) {
+    uint8_t source[640];
+    uint8_t destination[640];
+    uint8_t expected[640];
+    uint32_t index;
+    uint32_t source_offset;
+    uint32_t destination_offset;
+    uint32_t length;
+
+    for (index = 0; index < sizeof(source); ++index)
+        source[index] = (uint8_t)(index * 31U + 7U);
+    for (source_offset = 0; source_offset < 16U; ++source_offset) {
+        for (destination_offset = 0; destination_offset < 16U;
+             ++destination_offset) {
+            for (length = 0; length <= 256U; ++length) {
+                memset(destination, 0xA5, sizeof(destination));
+                memset(expected, 0xA5, sizeof(expected));
+                for (index = 0; index < length; ++index)
+                    expected[destination_offset + index] =
+                        source[source_offset + index];
+                zd_memcpy(destination + destination_offset,
+                          source + source_offset, length);
+                ZD_CHECK_EQ(zd_memcmp(destination, expected,
+                                      sizeof(destination)), 0);
+            }
+        }
+    }
 }
 
 static uint64_t area_touched_as(const uint32_t *pixels, uint32_t sentinel,
@@ -138,6 +188,16 @@ static void test_rectangle_overflow_boundaries(void) {
     ZD_CHECK_EQ(intersection.h,5);
     ZD_CHECK(zd_rect_bounds_valid((struct zd_rect){INT32_MAX-10,0,10,1}));
     ZD_CHECK(!zd_rect_bounds_valid((struct zd_rect){INT32_MAX-10,0,11,1}));
+}
+
+static void test_rejects_short_target_stride(void) {
+    struct zd_bitmap target;
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH - 1;
+    ZD_CHECK_EQ(zd_compositor_present(&compositor, target, 0), -ZD_EINVAL);
 }
 
 static void test_present_writes_only_damage(void) {
@@ -379,10 +439,167 @@ static void test_deep_idle_and_next_wake(void) {
         1000 + 2000000001ULL + 501ULL)); /* 501 ns idle: instant-on */
 }
 
+/* Section P: one bad graphics client cannot corrupt another client's
+ * surface. The hostile source describes its buffer with a stride shorter
+ * than its width (and, separately, with absurd dimensions); the compositor
+ * must reject the description, skip only that node, and still composite the
+ * healthy client's pixels exactly. */
+static void check_second_client_intact(void) {
+    uint32_t x, y;
+    for (y = 40; y < 104; ++y)
+        for (x = 240; x < 304; ++x)
+            ZD_CHECK_EQ(framebuffer[y * FB_WIDTH + x], 0xFF00AA55U);
+}
+
+static void test_hostile_source_isolated_from_other_client(void) {
+    struct zd_bitmap target;
+    uint64_t rejected_before;
+
+    struct zd_window_create_info info;
+    uint32_t index;
+
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+
+    /* Second client with its own window and its own pixel buffer. */
+    second_client_id = zd_wm_register_client(&wm);
+    memset(&info, 0, sizeof(info));
+    info.client = second_client_id;
+    info.title = "second client";
+    info.logical_rect.x = 240;
+    info.logical_rect.y = 40;
+    info.logical_rect.w = 64;
+    info.logical_rect.h = 64;
+    info.monitor_id = 1;
+    ZD_CHECK_OK(zd_wm_create_window(&wm, &info, &second_window_id));
+    for (index = 0; index < 64U * 64U; ++index)
+        second_pixels[index] = 0xFF00AA55U;
+    zd_compositor_sync_scene(&compositor);
+    rejected_before = compositor.stats.source_rejected;
+
+    hostile_active = 1;
+    hostile_stride = 8; /* shorter than width: would read out of bounds */
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, second_window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
+    ZD_CHECK(compositor.stats.source_rejected > rejected_before);
+    /* Healthy client's window is fully and correctly composited. */
+    check_second_client_intact();
+    /* Hostile client's region falls back to the compositor background fill;
+     * its bad pixels were never copied. */
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF101820U);
+
+    /* Negative stride is rejected the same way. */
+    hostile_stride = -64;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 20000000ULL) >= 0);
+    check_second_client_intact();
+
+    /* Absurd dimensions are rejected the same way. */
+    hostile_width = 1 << 20;
+    hostile_height = 1 << 20;
+    hostile_stride = 1 << 20;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 40000000ULL) >= 0);
+    check_second_client_intact();
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF101820U);
+
+    /* Zero dimensions are rejected too. */
+    hostile_width = 0;
+    hostile_height = 0;
+    hostile_stride = 0;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 60000000ULL) >= 0);
+    check_second_client_intact();
+
+    /* Back to a valid description: the client renders normally again. */
+    hostile_active = 0;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 80000000ULL) > 0);
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF3366CCU);
+    check_second_client_intact();
+}
+
+/* Section P: compositor recovers after a GPU reset. The kernel resets the
+ * GPU command core (only the kernel owns reset authority), which invalidates
+ * every surface/handle; the compositor's cached resources are dropped, the
+ * scene is marked stale, and the next present re-syncs from the window
+ * manager and composites fresh buffers. */
+static void test_compositor_recovers_after_gpu_reset(void) {
+    struct zd_bitmap target;
+    uint32_t index;
+
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
+    ZD_CHECK(compositor.cache_bytes > 0);
+
+    /* Simulate the post-reset state: stale cache and stale scene. */
+    memset(framebuffer, 0x55, sizeof(framebuffer));
+    for (index = 0; index < 64U * 64U; ++index)
+        app_pixels[index] = 0xFF112233U; /* fresh buffer after reset */
+    compositor.cache_bytes = 0;
+    for (index = 0; index < ZD_MAX_SCENE_NODES; ++index)
+        compositor.cache[index].valid = 0;
+    compositor.scene_valid = 0;
+
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 20000000ULL) > 0);
+    ZD_CHECK(compositor.scene_valid != 0);
+    /* Fresh pixels from the re-attached client reached the target. */
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF112233U);
+    /* The damaged region was fully rewritten (no stale post-reset bytes). */
+    ZD_CHECK_EQ(framebuffer[41 * FB_WIDTH + 41], 0xFF112233U);
+}
+
+/* Section Q (high-contrast behavior): the compositor palette is a single
+ * switch; high contrast composites a black background and pure-white
+ * fallback fills, and clearing it restores the normal theme. */
+static void test_high_contrast_palette(void) {
+    struct zd_bitmap target;
+
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+    ZD_CHECK_EQ(compositor.background_color, 0xFF101820U);
+    ZD_CHECK_EQ(compositor.fallback_window_color, 0xFF2A6FDBU);
+
+    ZD_CHECK_OK(zd_compositor_set_contrast(&compositor, 1));
+    ZD_CHECK_EQ(compositor.background_color, 0xFF000000U);
+    ZD_CHECK_EQ(compositor.fallback_window_color, 0xFFFFFFFFU);
+    hostile_active = 0;
+    /* The composited background uses the high-contrast black: a window with
+     * no pixel source falls back to the high-contrast fill over it. */
+    /* Simulate a window whose pixel source is gone (client crash path): the
+     * compositor must paint the high-contrast fallback fill. */
+    compositor.pixel_source = 0;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFFFFFFFFU);
+
+    /* Restoring the normal theme flips the palette back. */
+    ZD_CHECK_EQ(zd_compositor_set_contrast(&compositor, 0), 0);
+    ZD_CHECK_EQ(compositor.fallback_window_color, 0xFF2A6FDBU);
+    ZD_CHECK_EQ(compositor.background_color, 0xFF101820U);
+    ZD_CHECK(zd_compositor_set_contrast(0, 1) == -ZD_EINVAL);
+}
+
 void zd_test_compositor_suite(void) {
     printf(" suite: compositor\n");
     ZD_RUN(test_rectangle_overflow_boundaries);
+    ZD_RUN(test_memcpy_alignment_and_lengths);
     ZD_RUN(test_scene_sync_and_damage);
+    ZD_RUN(test_rejects_short_target_stride);
     ZD_RUN(test_present_writes_only_damage);
     ZD_RUN(test_frame_pacing);
     ZD_RUN(test_occlusion_culling);
@@ -390,4 +607,7 @@ void zd_test_compositor_suite(void) {
     ZD_RUN(test_cache_budget_and_eviction);
     ZD_RUN(test_damage_storm_stress);
     ZD_RUN(test_deep_idle_and_next_wake);
+    ZD_RUN(test_hostile_source_isolated_from_other_client);
+    ZD_RUN(test_compositor_recovers_after_gpu_reset);
+    ZD_RUN(test_high_contrast_palette);
 }

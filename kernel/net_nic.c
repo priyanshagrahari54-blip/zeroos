@@ -5,13 +5,16 @@
  * cores into working network connectivity.
  */
 #include "net_nic.h"
+#include "lock_core.h"
 
 #include "dhcp_core.h"
 #include "kstring.h"
 #include "memory.h"
 #include "net_arp.h"
+#include "net_socket_bridge.h"
 #include "netif.h"
 #include "pci.h"
+#include "random.h"
 #include "sync.h"
 #include "task.h"
 #include "timer.h"
@@ -350,6 +353,25 @@ static int net_tx_udp(uint32_t src_ip, uint32_t dst_ip,
 
 /* ---- DHCP ---- */
 
+/* Section N (random-source requirements): the DHCP transaction id is an
+ * unpredictable per-boot value drawn from the kernel CSPRNG (the same
+ * source ZEROOS_SYS_RANDOM serves). It is not a secret, but a fixed id
+ * would let an off-path/on-link attacker pre-compute a reply that the
+ * client accepts as its own; a zero draw means the CSPRNG is not ready,
+ * which must not happen after random_init() panicked on failure, so fall
+ * back to a timer-derived non-zero id rather than 0. */
+static uint32_t net_dhcp_transaction_id(void) {
+    uint64_t value = random_u64();
+    uint32_t id;
+
+    if (!value) {
+        uint64_t ticks = timer_ticks();
+        value = (ticks << 32) ^ (ticks * 0x9E3779B97F4A7C15ULL) ^ 0x5A05C0DEULL;
+    }
+    id = (uint32_t)(value ^ (value >> 32));
+    return id ? id : 1U;
+}
+
 static uint16_t dhcp_build_request(uint8_t *packet, uint8_t message_type) {
     uint32_t offset = 236U;
     uint32_t i;
@@ -406,7 +428,17 @@ static void dhcp_transmit(uint8_t message_type) {
 static void net_apply_lease(void) {
     uint32_t mask = 0xFFFFFF00U;
 
+    /* Section N (MAC/address-change): a new or renewed lease can move this
+     * host to a different address. Cached ARP entries learned for the old
+     * identity are stale, so an address change flushes the cache and forces
+     * the gateway to be resolved again. A renewal for the same address
+     * keeps the existing mappings. */
+    if (net_local_ipv4 != dhcp.address) {
+        net_arp_cache_init(&arp_cache);
+        net_gateway_resolved = 0;
+    }
     net_local_ipv4 = dhcp.address;
+    net_socket_bridge_set_ipv4(net_local_ipv4);
     klog("ZEROOS: net0: dhcp bound address=%u.%u.%u.%u lease=%us.",
          (net_local_ipv4 >> 24) & 0xFFU, (net_local_ipv4 >> 16) & 0xFFU,
          (net_local_ipv4 >> 8) & 0xFFU, net_local_ipv4 & 0xFFU,
@@ -480,8 +512,13 @@ static void net_handle_ipv4(const uint8_t *frame, uint32_t length) {
         return;
     dport = get_be16(udp + 2U);
     udp_length = get_be16(udp + 4U);
-    if (dport != NET_DHCP_PORT_CLIENT || udp_length < 8U ||
-        14U + header_length + udp_length > length)
+    if (dport != NET_DHCP_PORT_CLIENT) {
+        /* Everything else flows through the shared net_stack: the firewall,
+         * the UDP parser and the owner-bound Ring-3 socket table. */
+        net_socket_bridge_frame(frame, (uint16_t)length);
+        return;
+    }
+    if (udp_length < 8U || 14U + header_length + udp_length > length)
         return;
     if (dhcp_client_receive(&dhcp, udp + 8U, (uint32_t)udp_length - 8U,
                             (uint32_t)timer_ticks()) == 3)
@@ -567,6 +604,24 @@ static void net_resolve_gateway(void) {
 
 /* ---- device attach ---- */
 
+/* Free the rx/tx DMA rings a failed attach allocated. The BAR mapping is
+ * owned by the PCI layer (pci_map_bar has no unmap counterpart), so only
+ * the page-backed rings are released; present stays 0 so no packet path
+ * can touch the device. */
+static void rtl8139_release_buffers(void) {
+    if (rtl_device.rx_buf) {
+        page_free_contiguous(rtl_device.rx_buf, RTL_RX_PAGES);
+        rtl_device.rx_buf = 0;
+    }
+    for (uint32_t i = 0; i < RTL_TX_DESCS; ++i) {
+        if (rtl_device.tx_buf[i]) {
+            page_free(rtl_device.tx_buf[i]);
+            rtl_device.tx_buf[i] = 0;
+        }
+    }
+    rtl_device.present = 0;
+}
+
 static int rtl8139_attach(struct pci_device *pci) {
     uint64_t base;
     uint32_t i;
@@ -612,6 +667,7 @@ static int rtl8139_attach(struct pci_device *pci) {
         rtl_device.tx_buf[i] = (uint8_t *)page_alloc_zero();
         if (!rtl_device.tx_buf[i]) {
             klog("ZEROOS: net0: tx buffer allocation failed.");
+            rtl8139_release_buffers();
             return -1;
         }
     }
@@ -643,6 +699,10 @@ static int rtl8139_attach(struct pci_device *pci) {
 int net_nic_probe_all(void) {
     uint32_t i;
 
+    /* Zero-initialised in .bss; assign its policy rank before first use.
+     * (tools/lock_inventory.py reads this assignment.) */
+    net_lock.rank = LOCK_RANK_DEVICE;
+
     if (rtl_device.present)
         return 1;
     for (i = 0; i < pci_device_count(); ++i) {
@@ -660,7 +720,7 @@ int net_nic_probe_all(void) {
             continue;
         }
         net_arp_cache_init(&arp_cache);
-        netif_set_link(&net_interface, 1);
+        (void)netif_set_link(&net_interface, 1);
         klog("ZEROOS: net0: rtl8139 attached at %u:%u.%u mac=%x:%x:%x:%x:%x:%x "
              "media=0x%x.",
              pci->bus, pci->slot, pci->function, rtl_device.mac[0],
@@ -674,6 +734,48 @@ int net_nic_probe_all(void) {
 
 int net_nic_attached(void) {
     return rtl_device.present;
+}
+
+/* The live interface, or NULL when no supported NIC is attached. The socket
+ * bridge uses this to feed net_stack_input and to transmit. */
+struct netif *net_nic_interface(void) {
+    return rtl_device.present ? &net_interface : 0;
+}
+
+/* Resolve the next-hop MAC for `destination_ipv4`: direct when on-link,
+ * otherwise the gateway. Returns 0 with the MAC populated, or -1 when the
+ * next hop is not in the ARP cache yet (a resolution request is sent as a
+ * side effect, so a retry after the reply lands succeeds). */
+#define NET_NIC_SUBNET_MASK 0xFFFFFF00U
+int net_nic_route_mac(uint32_t destination_ipv4, uint8_t mac_out[6]) {
+    uint32_t next_hop;
+
+    if (!rtl_device.present || !net_local_ipv4 || !mac_out ||
+        destination_ipv4 == 0 || destination_ipv4 == 0xFFFFFFFFU)
+        return -1;
+    if ((destination_ipv4 & NET_NIC_SUBNET_MASK) ==
+        (net_local_ipv4 & NET_NIC_SUBNET_MASK))
+        next_hop = destination_ipv4;
+    else if (net_gateway_ipv4)
+        next_hop = net_gateway_ipv4;
+    else
+        return -1;
+    if (next_hop == net_local_ipv4)
+        return -1;
+    if (net_arp_cache_lookup(&arp_cache, next_hop, timer_ticks(), mac_out) == 0)
+        return 0;
+    if (next_hop != net_gateway_ipv4 &&
+        net_arp_cache_begin_resolution(&arp_cache, net_local_ipv4,
+                                       net_interface.address, next_hop,
+                                       timer_ticks(),
+                                       timer_ticks() + 300U) == 0) {
+        uint8_t request[NET_ARP_ETHERNET_FRAME_SIZE];
+        int built = net_arp_build_request(net_interface.address,
+                                          net_local_ipv4, next_hop, request);
+        if (built > 0)
+            (void)netif_send(&net_interface, request, (uint32_t)built);
+    }
+    return -1;
 }
 
 uint32_t net_nic_ipv4_address(void) {
@@ -706,7 +808,7 @@ static void net_task(void *argument) {
                 task_sleep_ticks(5U);
                 continue;
             }
-            dhcp_client_start(&dhcp, 0x5A05C0DEU, (uint32_t)now);
+            (void)dhcp_client_start(&dhcp, net_dhcp_transaction_id(), (uint32_t)now);
             arp_deadline = now;
             klog("ZEROOS: net0: link up, starting dhcp.");
         }
@@ -730,8 +832,11 @@ static void net_task(void *argument) {
             break;
         case DHCP_ACTION_EXPIRED:
             net_local_ipv4 = 0;
+            net_socket_bridge_set_ipv4(0);
             net_gateway_resolved = 0;
-            dhcp_client_start(&dhcp, dhcp.xid, (uint32_t)now);
+            /* Address loss invalidates every cached next-hop mapping. */
+            net_arp_cache_init(&arp_cache);
+            (void)dhcp_client_start(&dhcp, dhcp.xid, (uint32_t)now);
             break;
         default:
             break;
@@ -750,6 +855,7 @@ void net_start(void) {
     if (net_started)
         return;
     net_started = 1;
+    (void)net_socket_bridge_init();
     if (task_create(net_task, 0, &net_task_id) != 0)
         klog("ZEROOS: net0: driver task creation failed; network unavailable.");
 }

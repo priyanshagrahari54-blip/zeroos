@@ -57,6 +57,18 @@ def both32(v):
     return le32(v) + be32(v)
 
 
+def validate_boot_load(boot_image_size, boot_sectors):
+    """Validate El Torito 512-byte virtual load sectors against the source image."""
+    if not isinstance(boot_sectors, int) or not 1 <= boot_sectors <= 0xFFFF:
+        raise ValueError("El Torito boot_sectors must be between 1 and 65535")
+    load_bytes = boot_sectors * 512
+    if load_bytes > boot_image_size:
+        raise ValueError(
+            f"El Torito requests {load_bytes} boot-image bytes, but the "
+            f"supplied image has only {boot_image_size}"
+        )
+    return load_bytes
+
 def pad_to_sector(data):
     rem = len(data) % SECTOR
     return data + b"\x00" * (SECTOR - rem) if rem else data
@@ -260,6 +272,8 @@ def path_table(order, big_endian):
 
 def boot_catalog(catalog_lba_unused, image_lba, boot_sectors, platform=0):
     """El Torito validation entry + initial/default entry."""
+    if not 1 <= boot_sectors <= 0xFFFF:
+        raise ValueError("El Torito boot_sectors must be between 1 and 65535")
     validation = bytearray(32)
     validation[0] = 0x01                                    # header id
     validation[1] = platform                                # 0 = x86 BIOS, 0xEF = EFI
@@ -307,6 +321,10 @@ def build_iso(out_path, src_dir, eltorito=None, boot_sectors=4, vol_id="ZEROOS_B
             boot_image = fh.read()
         if not boot_image.strip(b"\x00"):
             raise SystemExit(f"build_iso.py: boot image is empty: {eltorito}")
+        try:
+            validate_boot_load(len(boot_image), boot_sectors)
+        except ValueError as exc:
+            raise SystemExit(f"build_iso.py: invalid El Torito boot extent: {exc}") from exc
 
     # ---- volume descriptor set layout -----------------------------------
     lba = ROOT_LBA_RESERVED_START

@@ -1,6 +1,6 @@
 #include "shmem.h"
-#include "memory.h"
 #include "process.h"
+#include "memory.h"
 #include "sync.h"
 #include "user.h"
 #include "vmm.h"
@@ -96,6 +96,9 @@ static void capability_drop_locked(struct shmem_capability *capability) {
     if (!capability || !capability->used)
         return;
     object=capability->object;
+    if (capability->owner)
+        (void)process_account_release_nolock(capability->owner,
+                                             PROC_ACCT_SHM_HANDLES,1);
     capability->used=0;
     capability->owner=0;
     capability->object=0;
@@ -121,6 +124,7 @@ static int capability_alloc_locked(struct process *owner,
         capability->owner=owner;
         capability->object=object;
         ++object->cap_refs;
+        (void)process_account_charge_nolock(owner,PROC_ACCT_SHM_HANDLES,1);
         if (handle_out)
             *handle_out=capability_make_handle(i,capability->generation);
         return 0;
@@ -141,7 +145,7 @@ static int object_page_count_for_size(uint64_t size, uint32_t *count_out) {
 }
 
 int shmem_system_init(void) {
-    spinlock_init(&shmem_lock);
+    spinlock_init_rank(&shmem_lock,LOCK_RANK_IPC);
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i) {
         objects[i].generation=0;
         objects[i].used=0;
@@ -447,32 +451,63 @@ int shmem_close(struct process *owner, zeroos_shmem_handle_t handle) {
 
 int shmem_process_revoke(struct process *owner) {
     uint64_t irq_flags;
+    uint64_t pages_to_unmap=0;
     if (!owner)
         return -ZEROOS_EINVAL;
     irq_flags=spin_lock_irqsave(&shmem_lock);
-    /* Process teardown owns the process lock at this call site. Unmap the
-     * tracked shared mappings directly so vmm_space_destroy sees an exact
-     * resident-page count, then revoke the handles and release object pages. */
+
+    /* Preflight every mapping owned by this process before the first PTE
+     * mutation. If any mapping is inconsistent, teardown remains retryable:
+     * no earlier mapping has already been partially removed. */
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_MAPPINGS; ++i) {
         struct shmem_mapping *mapping=&mappings[i];
         if (!mapping->used || mapping->owner!=owner)
             continue;
         if (!mapping->object || !mapping->object->used ||
-            mapping->object->operation_refs) {
+            mapping->object->operation_refs || mapping->page_count==0 ||
+            mapping->page_count>ZEROOS_SHMEM_MAX_PAGES ||
+            mapping->page_count>mapping->object->page_count ||
+            pages_to_unmap>0xffffffffffffffffULL-mapping->page_count) {
             spin_unlock_irqrestore(&shmem_lock,irq_flags);
             return -ZEROOS_EBUSY;
         }
+        pages_to_unmap+=mapping->page_count;
         for (uint32_t page=0; page<mapping->page_count; ++page) {
             uint64_t address=mapping->virtual_address+
                               page*VMM_PAGE_SIZE;
             if (vmm_space_translate(&owner->address_space,address)!=
-                    mapping->object->pages[page] ||
-                vmm_space_unmap_page(&owner->address_space,address)!=0 ||
-                owner->resident_pages==0) {
+                mapping->object->pages[page]) {
+                spin_unlock_irqrestore(&shmem_lock,irq_flags);
+                return -ZEROOS_EBUSY;
+            }
+        }
+    }
+    if (owner->resident_pages<pages_to_unmap) {
+        spin_unlock_irqrestore(&shmem_lock,irq_flags);
+        return -ZEROOS_EBUSY;
+    }
+
+    /* All mappings and resident accounting are now validated. Process
+     * teardown owns this address space and shmem_lock excludes mapping
+     * mutations, so each previously validated unmap is deterministic. */
+    for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_MAPPINGS; ++i) {
+        struct shmem_mapping *mapping=&mappings[i];
+        if (!mapping->used || mapping->owner!=owner)
+            continue;
+        for (uint32_t page=0; page<mapping->page_count; ++page) {
+            uint64_t address=mapping->virtual_address+
+                              page*VMM_PAGE_SIZE;
+            if (vmm_space_unmap_page(&owner->address_space,address)!=0) {
                 spin_unlock_irqrestore(&shmem_lock,irq_flags);
                 return -ZEROOS_EBUSY;
             }
             --owner->resident_pages;
+            /* Keep the Section G RSS charge in lockstep with the raw
+             * counter: this teardown bypasses the process_address_space_*
+             * wrappers, and process_debug_validate() requires the accounting
+             * charge to equal resident_pages for every live process. */
+            (void)process_account_release_nolock(owner,
+                                                 PROC_ACCT_RESIDENT_PAGES,1);
         }
         if (mapping->object->mapping_refs)
             --mapping->object->mapping_refs;
@@ -487,6 +522,18 @@ int shmem_process_revoke(struct process *owner) {
             capability_drop_locked(&capabilities[i]);
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i)
         object_destroy_locked(&objects[i]);
+    spin_unlock_irqrestore(&shmem_lock,irq_flags);
+    return 0;
+}
+
+int shmem_process_revoke_handles(struct process *owner) {
+    uint64_t irq_flags;
+    if (!owner)
+        return -ZEROOS_EINVAL;
+    irq_flags=spin_lock_irqsave(&shmem_lock);
+    for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_CAPABILITIES; ++i)
+        if (capabilities[i].used && capabilities[i].owner==owner)
+            capability_drop_locked(&capabilities[i]);
     spin_unlock_irqrestore(&shmem_lock,irq_flags);
     return 0;
 }

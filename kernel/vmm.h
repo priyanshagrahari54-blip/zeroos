@@ -51,4 +51,9 @@ int vmm_space_is_executable(const struct vmm_space *space,
 int vmm_space_activate(const struct vmm_space *space);
 int vmm_activate_kernel(void);
 
+#ifdef ZEROOS_BOOT_CERTIFICATION
+/* Multi-CPU TLB lifetime/reuse assertion, run before scheduler publication. */
+int vmm_tlb_remote_self_test(void);
+#endif
+
 #endif

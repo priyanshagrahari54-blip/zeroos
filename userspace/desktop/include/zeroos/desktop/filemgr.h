@@ -13,7 +13,7 @@
  * have had more entries — sources never exceed cap).
  */
 
-#include <stdint.h>
+#include <zeroos/desktop/common.h>
 
 #define ZD_FM_MAX 64
 #define ZD_FM_NAME 48
@@ -67,14 +67,20 @@ struct zd_fm {
     /* path history (back/forward), mirrors nav discipline */
     char history[ZD_FM_HISTORY][ZD_FM_PATH];
     uint32_t hist_count, hist_pos;
-    int hist_state;                    /* 0 empty, 1 loading, 2 ok, 3 failed */
+    int hist_state;                    /* 0 empty, 1 loading, 2 ok, 3 failed,
+                                          4 media removed */
+    int last_error;                    /* negative errno of the last failed
+                                          load, 0 when the load succeeded */
+    uint32_t media_available;          /* 1 unless the medium disappeared */
     zd_fm_source_fn source;
     void *source_ctx;
     struct zd_fm_ops ops;
     struct {
         uint32_t refreshes, source_errors, truncations, rejected,
                  navigations, backs, forwards, history_dropped,
-                 selects, ops_perm_denied, removed, mkdirs, op_errors;
+                 selects, ops_perm_denied, removed, mkdirs, op_errors,
+                 media_removed, media_returned, recovered_after_error,
+                 inaccessible;
     } stats;
 };
 
@@ -103,5 +109,18 @@ int zd_fm_remove(struct zd_fm *fm, uint32_t actor_perms,
                  const char *name);
 int zd_fm_mkdir(struct zd_fm *fm, uint32_t actor_perms,
                 const char *name);
+/* Removable-media disappearance: the medium under the current path is gone.
+ * The listing is cleared, the selection dropped, the state becomes "media
+ * removed" (4) and later operations/open/refresh fail closed with -ZD_ENODEV
+ * until the medium returns.  Graceful: no crash, no stale entries, no
+ * operation silently applied to a different medium. */
+int zd_fm_media_removed(struct zd_fm *fm);
+/* The medium is back: state is restored and the current path re-listed. */
+int zd_fm_media_returned(struct zd_fm *fm);
+/* 1 while the medium is unavailable. */
+int zd_fm_media_missing(const struct zd_fm *fm);
+/* Graceful recovery for an inaccessible path: clears the failure state and
+ * re-lists the current directory. Returns 0 or the source errno. */
+int zd_fm_retry(struct zd_fm *fm);
 
 #endif /* ZEROOS_DESKTOP_FILEMGR_H */

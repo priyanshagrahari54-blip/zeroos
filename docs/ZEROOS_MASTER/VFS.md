@@ -48,6 +48,37 @@ The lock order is normative and specified in STORAGE.md §6.
 - A mount root cannot be unlinked, removed or renamed (EBUSY).
 - Cross-mount `rename` and `link` return EXDEV.
 
+### Symlink and path-race policy (section L)
+
+ZEROOS has no symbolic-link object: the VFS inode modes are `VFS_S_IFREG`
+and `VFS_S_IFDIR`, ZJFS format version 1 reserves no symlink type, and no
+syscall creates one (`VFS.md` §7 has no `symlink`, `readlink`, `mknod` or
+`mount` call). The symlink-race class therefore cannot arise:
+
+- **No link following.** `vfs_resolve()` (and the create/remove/rename/link
+  variants) compares path components against directory records only. A
+  directory record whose inode carries any type other than REG or DIR is
+  rejected at read time in ZJFS (`zj_valid_dinode` / `zjop_read_inode`
+  → EUCLEAN), so even a hostile image cannot introduce a link to follow.
+- **Names are snapshotted once.** `vfs_resolve()` copies each component
+  into `struct vfs_path.name[256]` before any operation runs, and
+  `vfs_lookup_child()` resolves the parent inode under the dcache; the
+  operations (`vfs_mkdir`, `vfs_unlink`, `vfs_rmdir`, `vfs_rename`,
+  `vfs_link`, `vfs_chmod`, `vfs_chown`, `vfs_open`) all act on that held
+  parent inode and held name, not on a re-walkable path string. A concurrent
+  rename/remove between resolve and use cannot redirect the operation to
+  a different object: the inode is pinned by reference count for the
+  duration.
+- **User paths are copied once** by `fs_copy_path()` with the
+  `ZEROOS_PATH_MAX` bound before the VFS sees them; no component is
+  re-read from user memory mid-operation (no TOCTOU on the path buffer).
+- **`..` cannot escape.** `..` resolution stops at the mount root and
+  requires search permission on every component traversed.
+
+The only path-shaped security-sensitive operations are therefore immune to
+`rename`-based substitution because they hold inode references, and to
+link-following because links do not exist.
+
 ## 3. Credentials and permissions
 
 - Each process has a uid and gid, both inherited from the parent. Boot
@@ -57,10 +88,77 @@ The lock order is normative and specified in STORAGE.md §6.
 - Directory writes (create, unlink, rename) require w+x on the parent
   directory.
 - New inodes take the caller's uid and gid and the requested mode, with
-  bits beyond 0777 cleared.
+  bits beyond 0777 cleared (`vfs_mkdir` and the create path mask `& 0777`).
+  `vfs_chmod` masks to `07777` and keeps the inode's existing type bits
+  (`(inode->mode & VFS_S_IFMT) | (mode & 07777U)`), so a mode argument can
+  never turn a regular file into a device node or a directory.
+  `tests/access_core_test.c` / the access policy checks strip setuid and
+  setgid for non-root callers.
 - `chmod` requires the owner or root and returns EPERM otherwise.
 - `chown` requires root and clears the setuid and setgid bits.
 - `SETCRED` requires root. A non-root process can never regain uid 0.
+
+### Special-file and device-node policy (section L)
+
+ZEROOS supports exactly two filesystem object types: regular files and
+directories. There are no character devices, block devices, FIFOs, sockets
+or symlinks in the VFS, and format version 1 reserves no type for them.
+
+- **Creation authority:** no syscall creates a special file. `OPEN` with
+  `O_CREAT` and `MKDIR` create regular files and directories respectively;
+  mode bits above 0777 (including all type bits in a mode argument) are
+  ignored by the VFS and by ZJFS (`mode & 0777`). `MKNOD`, `MKFIFO` and
+  `SYMLINK` do not exist in the syscall table (`VFS.md` §7), so there is
+  no user authority to grant or deny: device nodes simply cannot be created,
+  by root or by anyone else.
+- **Device access is not through the filesystem.** Block devices are kernel
+  objects (`struct block_device`, `STORAGE.md` §2) reachable only through
+  kernel-internal APIs (`block_open`, `block_rw`); the filesystem namespace
+  is not a device namespace. Drivers and the storage manager run in the
+  kernel and access devices by their registered names (`ahci0`, `nvme0`,
+  `ramfs0`, partitions `diskNpM`).
+- **Hard links** are permitted only to regular files: `vfs_link` returns
+  EPERM for a directory (and ZJFS `zjop_link` enforces the same invariant).
+  A directory hard link cannot create a cycle or alias a parent.
+- **Hostile images:** a dinode whose mode is anything other than REG or DIR
+  is rejected before it reaches the VFS (`zjop_read_inode` → EUCLEAN for a
+  non-free slot, ESTALE for a zero mode). A root inode that is not a
+  directory refuses the mount with EUCLEAN. `storage_selftest_malicious`
+  certifies all of these at boot (see `ZJFS.md` §8 and `STORAGE.md` §10).
+- **Read-only mount** (`VFS_SB_RDONLY`) prevents creation of any file type
+  on that superblock.
+
+### Mount-option security (section L)
+
+Mount is a kernel-internal operation (`vfs_mount(device, path, flags)`);
+there is no user `MOUNT` syscall in the table (`VFS.md` §7). The option
+surface is therefore closed by construction:
+
+- **Accepted flags:** only `0` and `VFS_SB_RDONLY`. `vfs_mount` rejects any
+  other bit with EINVAL (`flags & ~VFS_SB_RDONLY`). There are no
+  `suid`, `dev`, `exec`, `noatime`, `nodiratime`, `sync` or remount
+  options: ZJFS implements none of those behaviors, and unknown bits are
+  refused rather than silently ignored.
+- **Mount arguments:** the device must be a live block device whose root
+  has an `ops` table and a non-zero sector size, else EINVAL. The mount
+  point must be absolute, single-component, at most 31 bytes, with no
+  embedded `/`, and unique (a second mount on the same path fails; the root
+  path `/` cannot be used as a mount point). The mount table is bounded at
+  `VFS_MAX_MOUNTS` (8).
+- **Read-only enforcement:** a read-only mount sets `VFS_SB_RDONLY`;
+  `vfs_sb_writable()` returns EROFS for every modification (create, mkdir,
+  unlink, rename, link, chmod, chown, truncate, write, mmap write). A
+  read-only *device* also forces read-only.
+- **ERROR and read-only mounts vs the journal:** reopening a volume with a
+  pending journal on a writable device replays the journal even for a
+  read-only mount (so the on-disk state is consistent); a read-only
+  *device* with a pending transaction is refused rather than presented
+  inconsistently. An ERROR-flagged volume mounts read-only until
+  `fsck --repair` clears the flag (`ZJFS.md` §6).
+- **Mount policy at boot:** `storage_mount_policy` mounts partitions with
+  flags `0`; user data volumes are never mounted `exec`/`suid` (no such
+  flags exist). The boot order and the mount path set are covered by
+  `STORAGE.md` §4 "Mount policy".
 
 ## 4. Timestamps
 
@@ -125,8 +223,11 @@ General rules:
   operation **aborts the filesystem**. The running transaction is
   discarded, and every later modification returns EROFS. Reads keep
   working from committed state.
-- The superblock is marked ERROR. It is mounted read-only until
-  `fsck --repair` clears the flag.
+- The superblock is marked ERROR and the mount is read-only. The kernel
+  exposes `zjfs_check()` for an unmounted device and the host
+  `tools/storage/zjfs.py ... fsck --repair` utility; neither is invoked by the
+  userspace recovery module's current simulated `fsck` command. An integrated,
+  user-accessible repair/recovery path is not established by this VFS contract.
 
 ## 6. mmap
 
@@ -193,9 +294,10 @@ These calls are additive to syscall ABI v1 and advertised by
 | 49 | `DUP` | fd → new fd |
 | 50 | `CHOWN` | path, uid, gid → 0 (root only) |
 
-- The file calls end at `CHOWN` = 50. `DISPLAY_INFO` (Stage 5) is 51,
-  `DISPLAY_PRESENT` is 52, and `ZEROOS_SYS_MAX` is 53. Descriptors are per process and are not
-  inherited by `SPAWN`.
+- The file calls end at `CHOWN` = 50. `DISPLAY_INFO` is 51,
+  `DISPLAY_PRESENT` is 52, `INPUT_POLL`/`INPUT_WAIT` are 53/54, and
+  `PCI_LIST` is 55; the `ZEROOS_SYS_MAX` sentinel is 56. Descriptors are per
+  process and are not inherited by `SPAWN`.
 - Limits: `ZEROOS_FILE_MAX_TRANSFER` = 1 MiB per call (larger requests
   return a short count), `ZEROOS_MAX_FDS` = 32, `ZEROOS_MMAP_MAX_PAGES` =
   64, `ZEROOS_MMAP_MAX_REGIONS` = 4.
@@ -214,9 +316,11 @@ These calls are additive to syscall ABI v1 and advertised by
 - **Detection:** before using any call in 25–50, a program must check
   `ZEROOS_ABI_FEATURE_FILES` in `ABI_INFO.features`. Kernels without the
   bit return ENOSYS for those numbers.
-- `SYS_MAX` moved from 25 to 53 (file calls 25–50; `DISPLAY_INFO` 51 and
-  `DISPLAY_PRESENT` 52, feature bits 8 and 9). Code that used `ZEROOS_SYS_MAX` as an
-  array bound must be rebuilt against the new header.
+- `SYS_MAX` now follows the current ABI enum: file calls 25–50,
+  `DISPLAY_INFO`/`DISPLAY_PRESENT` 51/52, `INPUT_POLL`/`INPUT_WAIT` 53/54,
+  `PCI_LIST` 55, and the sentinel `ZEROOS_SYS_MAX` 56. Display, input, and PCI
+  feature bits are advertised separately in `ABI_INFO`. Code using
+  `ZEROOS_SYS_MAX` as an array bound must be rebuilt against the current header.
 - Future changes to these structures will add sized, versioned
   successors (new syscall numbers), never change existing layouts.
 

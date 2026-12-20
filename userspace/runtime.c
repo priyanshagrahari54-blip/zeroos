@@ -5,7 +5,9 @@ static int runtime_ready(const struct zeroos_runtime *runtime) {
                       ZEROOS_ABI_FEATURE_MEMORY |
                       ZEROOS_ABI_FEATURE_IPC |
                       ZEROOS_ABI_FEATURE_INIT;
-    return runtime && runtime->abi.version==ZEROOS_SYSCALL_ABI_VERSION &&
+    return runtime &&
+           ZEROOS_SYSCALL_ABI_MAJOR(runtime->abi.version)==
+               ZEROOS_SYSCALL_ABI_VERSION_MAJOR &&
            runtime->abi.size>=sizeof(runtime->abi) &&
            (runtime->abi.features&required)==required &&
            runtime->abi.max_transfer!=0;

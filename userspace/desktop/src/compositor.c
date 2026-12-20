@@ -29,6 +29,8 @@ void zd_compositor_init(struct zd_compositor *compositor, struct zd_wm *wm,
     compositor->wm = wm;
     if (policy)
         compositor->policy = *policy;
+    compositor->background_color = 0xFF101820U;
+    compositor->fallback_window_color = 0xFF2A6FDBU;
     if (compositor->policy.refresh_mhz == 0)
         compositor->policy.refresh_mhz = 60000U;
     if (compositor->policy.max_fps_low_power == 0)
@@ -54,6 +56,23 @@ void zd_compositor_set_policy(struct zd_compositor *compositor,
         frame_interval_from_refresh(compositor->policy.refresh_mhz,
                                     compositor->policy.low_power,
                                     compositor->policy.max_fps_low_power);
+}
+
+/* Section Q (high-contrast behavior): flip the composited palette. High
+ * contrast uses a black background and pure-white fallback fills; the normal
+ * theme restores the dark slate background and accent fill. */
+int zd_compositor_set_contrast(struct zd_compositor *compositor,
+                               uint32_t contrast) {
+    if (!compositor)
+        return -ZD_EINVAL;
+    if (contrast) {
+        compositor->background_color = 0xFF000000U;
+        compositor->fallback_window_color = 0xFFFFFFFFU;
+    } else {
+        compositor->background_color = 0xFF101820U;
+        compositor->fallback_window_color = 0xFF2A6FDBU;
+    }
+    return 0;
 }
 
 uint64_t zd_compositor_frame_interval_ns(const struct zd_compositor *c) {
@@ -495,16 +514,100 @@ static void fill_rect(struct zd_bitmap target, struct zd_rect rect,
         *written += (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
 }
 
+/* Section P: validate a client's pixel-source description before any pixel
+ * is read. Returns 1 when width/height/stride describe a bounded, coherent
+ * XRGB8888 buffer, 0 otherwise. A null source is handled by the caller. */
+static int compositor_source_valid(int32_t width, int32_t height,
+                                   int32_t stride_px) {
+    if (width <= 0 || height <= 0)
+        return 0;
+    if (width > ZD_MAX_SOURCE_DIM || height > ZD_MAX_SOURCE_DIM)
+        return 0;
+    if (stride_px < width || stride_px > ZD_MAX_SOURCE_STRIDE)
+        return 0;
+    if ((uint64_t)stride_px * (uint64_t)height * 4ULL > ZD_MAX_SOURCE_BYTES)
+        return 0;
+    return 1;
+}
+
+static int surface_span_bytes(int32_t width, int32_t height, int32_t stride_px,
+                              uint64_t *span_bytes) {
+    uint64_t rows;
+    uint64_t pixels;
+    if (!span_bytes || width <= 0 || height <= 0 || stride_px < width)
+        return 0;
+    rows = (uint64_t)(uint32_t)(height - 1);
+    if (rows && (uint64_t)(uint32_t)stride_px >
+                (UINT64_MAX / sizeof(uint32_t) - (uint32_t)width) / rows)
+        return 0;
+    pixels = rows * (uint64_t)(uint32_t)stride_px + (uint32_t)width;
+    if (pixels > UINT64_MAX / sizeof(uint32_t))
+        return 0;
+    *span_bytes = pixels * sizeof(uint32_t);
+    return 1;
+}
+
+static int memory_ranges_overlap(const void *left, uint64_t left_bytes,
+                                 const void *right, uint64_t right_bytes) {
+    uintptr_t left_start = (uintptr_t)left;
+    uintptr_t right_start = (uintptr_t)right;
+    uintptr_t left_end;
+    uintptr_t right_end;
+    if (left_bytes > (uint64_t)(UINTPTR_MAX - left_start) ||
+        right_bytes > (uint64_t)(UINTPTR_MAX - right_start))
+        return 1; /* overflow is conservatively treated as overlap */
+    left_end = left_start + (uintptr_t)left_bytes;
+    right_end = right_start + (uintptr_t)right_bytes;
+    return left_start < right_end && right_start < left_end;
+}
+
 static void blit_rect(struct zd_bitmap target, struct zd_rect dst_rect,
                       const uint32_t *source, int32_t source_width,
                       int32_t source_height, int32_t source_stride,
                       struct zd_rect damage, uint64_t *written) {
     struct zd_rect clip = zd_rect_intersection(dst_rect, damage);
+    uint64_t source_span;
+    uint64_t target_span;
+    int32_t source_x;
+    int32_t source_y;
+    int row_copy_safe;
     clip = zd_rect_intersection(clip, (struct zd_rect){
         0, 0, target.width, target.height
     });
-    if (zd_rect_empty(clip) || !source)
+    if (zd_rect_empty(clip) || !source ||
+        source_width <= 0 || source_height <= 0 ||
+        source_stride < source_width)
         return;
+
+    source_x = clip.x - dst_rect.x;
+    source_y = clip.y - dst_rect.y;
+    row_copy_safe = source_x >= 0 && source_y >= 0 &&
+        (int64_t)source_x + clip.w <= source_width &&
+        (int64_t)source_y + clip.h <= source_height &&
+        surface_span_bytes(source_width, source_height, source_stride,
+                           &source_span) &&
+        surface_span_bytes(target.width, target.height, target.stride_px,
+                           &target_span) &&
+        !memory_ranges_overlap(source, source_span, target.pixels, target_span);
+
+    if (row_copy_safe) {
+        int32_t row_index;
+        size_t bytes = (size_t)(uint32_t)clip.w * sizeof(uint32_t);
+        for (row_index = 0; row_index < clip.h; ++row_index) {
+            const uint32_t *source_row = source +
+                (int64_t)(source_y + row_index) * source_stride + source_x;
+            uint32_t *target_row = target.pixels +
+                (int64_t)(clip.y + row_index) * target.stride_px + clip.x;
+            zd_memcpy(target_row, source_row, bytes);
+        }
+        if (written)
+            *written += zd_rect_area(clip);
+        return;
+    }
+
+    /* Keep the conservative per-pixel path for clipped sources or aliased
+     * surfaces; that preserves overlap behavior and avoids reading outside a
+     * partially-sized client buffer. */
     {
         int32_t y;
         for (y = clip.y; y < clip.y + clip.h; ++y) {
@@ -535,7 +638,7 @@ int zd_compositor_present(struct zd_compositor *compositor,
     struct zd_rect damaged_area = {0, 0, 0, 0};
 
     if (!compositor || !target.pixels || target.width <= 0 ||
-        target.height <= 0)
+        target.height <= 0 || target.stride_px < target.width)
         return -ZD_EINVAL;
     if (compositor->damage_count == 0) {
         ++compositor->stats.frames_skipped_not_dirty;
@@ -552,8 +655,8 @@ int zd_compositor_present(struct zd_compositor *compositor,
      *    desktop damage covers regions no window claimed). */
     for (damage_index = 0; damage_index < compositor->damage_count;
          ++damage_index)
-        fill_rect(target, compositor->damage[damage_index].rect, 0xFF101820U,
-                  &pixels_written);
+        fill_rect(target, compositor->damage[damage_index].rect,
+                  compositor->background_color, &pixels_written);
 
     /* 2. Composite nodes bottom -> top, only inside damage rects. */
     for (node_index = 0; node_index < compositor->node_count; ++node_index) {
@@ -568,6 +671,14 @@ int zd_compositor_present(struct zd_compositor *compositor,
             source = compositor->pixel_source(compositor->pixel_context,
                                               node->id, &source_width,
                                               &source_height, &source_stride);
+        /* Section P: an invalid description from one client skips only that
+         * client's node; every other node still composites normally. */
+        if (source &&
+            !compositor_source_valid(source_width, source_height,
+                                     source_stride)) {
+            ++compositor->stats.source_rejected;
+            continue;
+        }
         for (damage_index = 0; damage_index < compositor->damage_count;
              ++damage_index) {
             struct zd_rect clip = compositor->damage[damage_index].rect;
@@ -583,7 +694,8 @@ int zd_compositor_present(struct zd_compositor *compositor,
             } else {
                 struct zd_rect clipped =
                     zd_rect_intersection(node->physical, clip);
-                fill_rect(target, clipped, 0xFF2A6FDBU, &pixels_written);
+                fill_rect(target, clipped, compositor->fallback_window_color,
+                          &pixels_written);
             }
         }
     }

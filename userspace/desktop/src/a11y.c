@@ -121,6 +121,8 @@ static void destroy_recursive(struct zd_a11y *a11y, uint32_t id) {
         return;
     if (a11y->focused == id)
         a11y->focused = ZD_A11Y_INVALID;
+    if (a11y->modal_root == id)
+        a11y->modal_root = 0;
     unlink_child(a11y, node->parent, id);
     node->in_use = 0;
     ++a11y->stats.destroyed;
@@ -165,6 +167,33 @@ static int focusable(const struct zd_a11y_node *node) {
            (node->states & ZD_A11Y_FOCUSABLE) &&
            !(node->states & ZD_A11Y_DISABLED) &&
            !(node->states & ZD_A11Y_HIDDEN);
+}
+
+/* Section Q (modal-dialog accessibility): while a modal root is set, only
+ * nodes inside its subtree are reachable. Returns 1 when `id` is within the
+ * active modal's subtree (or no modal is active). */
+static int within_modal_scope(const struct zd_a11y *a11y, uint32_t id) {
+    uint32_t walker;
+    uint32_t guard = 0;
+    struct zd_a11y_node *node;
+
+    if (!a11y || a11y->modal_root == 0 || id == 0)
+        return 1;
+    walker = id;
+    while (walker != ZD_A11Y_INVALID && guard++ < ZD_A11Y_MAX_NODES) {
+        if (walker == a11y->modal_root)
+            return 1;
+        node = node_lookup((struct zd_a11y *)a11y, walker);
+        if (!node)
+            return 0;
+        walker = node->parent;
+    }
+    return 0;
+}
+
+static int modal_scope_focusable(const struct zd_a11y *a11y,
+                                 const struct zd_a11y_node *node) {
+    return focusable(node) && within_modal_scope(a11y, node->id);
 }
 
 /* Iterative preorder (document order) walk. Children are pushed in
@@ -222,7 +251,7 @@ static uint32_t focus_step(struct zd_a11y *a11y, int forward) {
             at = (position + index) % count;
         else
             at = (position + count - (index % count)) % count;
-        if (focusable(node_lookup(a11y, order[at])))
+        if (modal_scope_focusable(a11y, node_lookup(a11y, order[at])))
             return order[at];
     }
     return ZD_A11Y_INVALID;
@@ -251,7 +280,7 @@ uint32_t zd_a11y_focus_next(struct zd_a11y *a11y) {
         uint32_t count = collect_order(a11y, order, ZD_ARRAY_COUNT(order));
         uint32_t index;
         for (index = 0; index < count; ++index)
-            if (focusable(node_lookup(a11y, order[index]))) {
+            if (modal_scope_focusable(a11y, node_lookup(a11y, order[index]))) {
                 focus_apply(a11y, order[index]);
                 return order[index];
             }
@@ -286,7 +315,7 @@ int zd_a11y_focus_node(struct zd_a11y *a11y, uint32_t id) {
     node = node_lookup(a11y, id);
     if (!node)
         return -ZD_ENOENT;
-    if (!focusable(node))
+    if (!focusable(node) || !within_modal_scope(a11y, id))
         return -ZD_ESTATE;
     if (a11y->focused == id)
         return 0;
@@ -418,4 +447,28 @@ int zd_a11y_reduced_motion(const struct zd_a11y *a11y) {
 
 int zd_a11y_high_contrast(const struct zd_a11y *a11y) {
     return a11y && a11y->profile.high_contrast;
+}
+
+int zd_a11y_set_modal_root(struct zd_a11y *a11y, uint32_t id) {
+    struct zd_a11y_node *node;
+
+    if (!a11y)
+        return -ZD_EINVAL;
+    if (id == 0 || id == ZD_A11Y_INVALID) {
+        a11y->modal_root = 0;
+        return 0;
+    }
+    node = node_lookup(a11y, id);
+    if (!node)
+        return -ZD_ENOENT;
+    /* A modal root must be a dialog or window role: anything else is a
+     * container mistake and would hide the whole shell. */
+    if (node->role != ZD_ROLE_DIALOG && node->role != ZD_ROLE_WINDOW)
+        return -ZD_EINVAL;
+    a11y->modal_root = id;
+    return 0;
+}
+
+uint32_t zd_a11y_modal_root(const struct zd_a11y *a11y) {
+    return a11y ? a11y->modal_root : 0;
 }

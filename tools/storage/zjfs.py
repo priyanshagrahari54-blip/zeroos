@@ -55,19 +55,40 @@ STATE_CLEAN, STATE_DIRTY, STATE_ERROR = 1, 2, 4
 IF_ORPHAN = 1
 
 # ---------------------------------------------------------------- CRC-32C
+# Slicing-by-8: eight 256-entry tables (Castagnoli polynomial 0x82F63B78).
+# Byte-at-a-time CRC over a 4 KiB block dominated the host tool's runtime on
+# large directories; this is the same function, ~6x faster in pure Python.
 _T = []
 for _i in range(256):
     _c = _i
     for _ in range(8):
         _c = (_c >> 1) ^ 0x82F63B78 if _c & 1 else _c >> 1
     _T.append(_c)
+_T8 = [_T]
+for _k in range(1, 8):
+    _prev = _T8[-1]
+    _T8.append([(_T[v & 0xFF] ^ (v >> 8)) for v in _prev])
+_T0, _T1, _T2, _T3, _T4, _T5, _T6, _T7 = _T8
 
 
 def crc32c(data, crc=0):
     crc ^= 0xFFFFFFFF
-    t = _T
-    for b in data:
-        crc = t[(crc ^ b) & 0xFF] ^ (crc >> 8)
+    n = len(data)
+    i = 0
+    if n >= 8:
+        unpack = struct.unpack_from
+        last = n - 7
+        while i < last:
+            lo, hi = unpack("<II", data, i)
+            crc ^= lo
+            crc = (_T7[crc & 0xFF] ^ _T6[(crc >> 8) & 0xFF] ^
+                   _T5[(crc >> 16) & 0xFF] ^ _T4[(crc >> 24) & 0xFF] ^
+                   _T3[hi & 0xFF] ^ _T2[(hi >> 8) & 0xFF] ^
+                   _T1[(hi >> 16) & 0xFF] ^ _T0[(hi >> 24) & 0xFF])
+            i += 8
+    while i < n:
+        crc = _T0[(crc ^ data[i]) & 0xFF] ^ (crc >> 8)
+        i += 1
     return crc ^ 0xFFFFFFFF
 
 
@@ -79,8 +100,11 @@ def meta_csum(block, number):
 
 
 def dir_csum(block, number):
-    c = crc32c(bytes(block[:8]) + b"\0\0\0\0" + bytes(block[12:BS]))
-    return c ^ (number & 0xFFFFFFFF)
+    # dir_csum covers the whole block with the checksum field zeroed; copy so
+    # the caller's block is not mutated, and clear the field in place.
+    b = bytearray(block)
+    b[8:12] = b"\0\0\0\0"
+    return crc32c(b) ^ (number & 0xFFFFFFFF)
 
 
 def inode_csum(raw, ino):
@@ -338,6 +362,14 @@ class FS:
         self.img = img
         self.overlay = {}
         self.dirty = {}
+        self.alloc_hint = {}
+        self._dir_records = {}          # block number -> decoded record list
+        self._dir_index = {}            # dir inode -> {name: (ino, ftype)}
+        self._dir_update = False        # inside dir_add/dir_remove (index kept)
+        self._dir_owner = {}            # directory block -> directory inode
+        self._inode_cache = {}          # inode-table block -> 16 decoded slots
+        self._bitmap_cache = {}         # bitmap block -> validated bytes
+        self.rcache = {}                # block number -> committed bytes
         self.used_backup = False
         self.replayed = None
         raw = img.read(0)
@@ -360,16 +392,31 @@ class FS:
             return self.dirty[n]
         if n in self.overlay:
             return self.overlay[n]
-        return self.img.read(n)
+        cached = self.rcache.get(n)
+        if cached is not None:
+            return cached
+        data = self.img.read(n)
+        if len(self.rcache) >= 8192:
+            self.rcache.clear()
+        self.rcache[n] = data
+        return data
 
     def put(self, n, data):
         assert self.writable
         self.dirty[n] = bytes(data)
+        self._dir_records.pop(n, None)
+        self._bitmap_cache.pop(n, None)
+        self.rcache.pop(n, None)
+        owner = self._dir_owner.get(n)
+        if owner is not None and not self._dir_update:
+            self._dir_index.pop(owner, None)
+            del self._dir_owner[n]
 
     def commit(self, clean=True):
         """Write dirty blocks, then both superblocks (the SB goes last)."""
         for n in sorted(self.dirty):
             self.img.write(n, self.dirty[n])
+        self.rcache.clear()
         self.dirty.clear()
         self.img.flush()
         self.write_super(clean)
@@ -431,6 +478,7 @@ class FS:
         seq, pairs = self.pending_journal
         for t, im in pairs:
             self.img.write(t, im)
+        self.rcache.clear()
         self.img.flush()
         s = self.s
         jsb = bytearray(BS)
@@ -444,21 +492,41 @@ class FS:
         return len(pairs)
 
     # inodes ------------------------------------------------------------
+    def _inode_slot(self, blk, slot, raw):
+        """Decode and validate one inode-table slot, memoized on the exact
+        256 slot bytes. Reading or rewriting a neighbouring inode in the same
+        block does not re-checksum every other slot in it."""
+        ino = (blk - self.s["inode_table_start"]) * IPB + slot
+        if ino >= self.s["inode_count"]:
+            return None
+        piece = raw[slot * INODE_SIZE:(slot + 1) * INODE_SIZE]
+        if piece == bytes(INODE_SIZE):
+            return None
+        key = (blk, slot)
+        cached = self._inode_cache.get(key)
+        if cached is not None and cached[0] == piece:
+            return cached[1]
+        if rd32(piece, 252) != inode_csum(piece, ino):
+            result = Corrupt("inode %d checksum mismatch" % ino)
+        else:
+            i = Inode.unpack(ino, piece)
+            if not (i.is_dir() or i.is_reg()) or i.tindirect or \
+                    i.size > MAX_FILE_BLOCKS * BS or i.blocks > self.s["total_blocks"] or \
+                    (i.is_dir() and (i.size % BS or i.size // BS > i.blocks)):
+                result = Corrupt("inode %d invalid" % ino)
+            else:
+                result = i
+        self._inode_cache[key] = (piece, result)
+        return result
+
     def iget(self, ino):
         if ino == 0 or ino >= self.s["inode_count"]:
             raise Corrupt("inode %d out of range" % ino)
         blk = self.s["inode_table_start"] + ino // IPB
-        off = (ino % IPB) * INODE_SIZE
-        raw = self.read(blk)[off:off + INODE_SIZE]
-        if raw == bytes(INODE_SIZE):
-            return None
-        if rd32(raw, 252) != inode_csum(raw, ino):
-            raise Corrupt("inode %d checksum mismatch" % ino)
-        i = Inode.unpack(ino, raw)
-        if not (i.is_dir() or i.is_reg()) or i.tindirect or \
-                i.size > MAX_FILE_BLOCKS * BS or i.blocks > self.s["total_blocks"]:
-            raise Corrupt("inode %d invalid" % ino)
-        return i
+        entry = self._inode_slot(blk, ino % IPB, self.read(blk))
+        if isinstance(entry, Corrupt):
+            raise entry
+        return entry
 
     def iput(self, inode, clear=False):
         blk = self.s["inode_table_start"] + inode.ino // IPB
@@ -466,6 +534,7 @@ class FS:
         b = bytearray(self.read(blk))
         b[off:off + INODE_SIZE] = bytes(INODE_SIZE) if clear else inode.pack()
         self.put(blk, b)
+        self._inode_cache.pop((blk, inode.ino % IPB), None)
 
     def block_ok(self, n):
         return self.s["data_start"] <= n < self.s["total_blocks"] - 1
@@ -514,22 +583,61 @@ class FS:
             return 0
         return rec_len
 
-    def entries(self, d_inode):
+    def _decode_dir_block(self, dino, n):
+        """Validate and decode one directory block into (name, ino, ftype)
+        tuples. The decoded result is memoized with the exact block bytes it
+        came from: a block that has not changed since it was validated is not
+        re-checksummed (each edit rewrites and re-seals the block anyway, so
+        only the first read of an untouched block pays the CRC)."""
+        d = self.read(n)
+        cached = self._dir_records.get(n)
+        if cached is not None and cached[0] == d:
+            return cached[1]
+        self.dir_block(dino, n)              # checksum/owner/magic validation
+        out = []
+        off = DIR_HEADER
+        while off < BS:
+            rec_len = self.rec_valid(d, off)
+            if not rec_len:
+                raise Corrupt("malformed directory block %d" % n)
+            ino = rd32(d, off)
+            if ino:
+                ln = d[off + 6]
+                out.append((bytes(d[off + 8:off + 8 + ln]), ino, d[off + 7]))
+            off += rec_len
+        self._dir_records[n] = (d, out)
+        return out
+
+    def dir_index(self, d_inode):
+        """Name -> (ino, ftype) map for one directory, memoized. Bulk
+        creation in one directory is otherwise quadratic: every lookup would
+        re-scan every directory block."""
+        idx = self._dir_index.get(d_inode.ino)
+        if idx is not None:
+            return idx
+        idx = {}
+        for block_index in range(d_inode.size // BS):
+            n = self.bmap(d_inode, block_index)
+            if not n:
+                raise Corrupt("directory %d has a hole at %d" % (d_inode.ino, block_index))
+            for name, ino, ftype in self._decode_dir_block(d_inode.ino, n):
+                idx[name] = (ino, ftype)
+            self._dir_owner[n] = d_inode.ino
+        self._dir_index[d_inode.ino] = idx
+        return idx
+
+    def entries_list(self, d_inode):
+        out = []
         for idx in range(d_inode.size // BS):
             n = self.bmap(d_inode, idx)
             if not n:
                 raise Corrupt("directory %d has a hole at %d" % (d_inode.ino, idx))
-            d = self.dir_block(d_inode.ino, n)
-            off = DIR_HEADER
-            while off < BS:
-                rec_len = self.rec_valid(d, off)
-                if not rec_len:
-                    raise Corrupt("malformed directory block %d" % n)
-                ino = rd32(d, off)
-                if ino:
-                    ln = d[off + 6]
-                    yield bytes(d[off + 8:off + 8 + ln]), ino, d[off + 7]
-                off += rec_len
+            out.extend(self._decode_dir_block(d_inode.ino, n))
+        return out
+
+    def entries(self, d_inode):
+        for rec in self.entries_list(d_inode):
+            yield rec
 
     def lookup(self, path):
         inode = self.iget(ROOT)
@@ -548,32 +656,61 @@ class FS:
 
     # allocation (host edits) -------------------------------------------
     def _bitmap_alloc(self, start, nblocks, nbits, lo):
-        for bi in range(nblocks):
+        # Start at the hint (where the previous allocation left off) and wrap,
+        # so sequential allocation is O(1) amortized instead of rescanning
+        # the whole bitmap from bit 0 on every call.
+        hint = self.alloc_hint.get(start, lo)
+        if hint < lo or hint >= nbits:
+            hint = lo
+        bi0 = hint // BITS
+        for visit in range(nblocks):
+            bi = (bi0 + visit) % nblocks
             n = start + bi
-            b = bytearray(self.read(n))
-            if rd32(b, 4088) != BITMAP_MAGIC or rd32(b, 4092) != meta_csum(b, n):
-                raise Corrupt("bitmap block %d checksum mismatch" % n)
+            b = bytearray(self.bitmap_block(n))
             base = bi * BITS
-            for byte in range(4088):
+            byte_start = 0
+            bit_start = 0
+            if bi == bi0:
+                rel = hint - base
+                if rel > 0:
+                    byte_start = rel // 8
+                    bit_start = rel % 8
+            for byte in range(byte_start, 4088):
                 if b[byte] == 0xFF:
                     continue
-                for bit in range(8):
+                for bit in range(bit_start if byte == byte_start else 0, 8):
                     idx = base + byte * 8 + bit
                     if idx < lo or idx >= nbits or b[byte] & (1 << bit):
                         continue
                     b[byte] |= 1 << bit
                     wr32(b, 4092, meta_csum(b, n))
                     self.put(n, b)
+                    self._bitmap_cache[n] = bytes(b)
+                    self.alloc_hint[start] = idx + 1
                     return idx
         raise OSError(28, "No space left on device")
 
+    def bitmap_block(self, n):
+        """Return a validated copy of a bitmap block (memoized while the
+        block bytes are unchanged), so bulk allocation does not re-CRC the
+        same bitmap block on every allocation."""
+        raw = self.read(n)
+        cached = self._bitmap_cache.get(n)
+        if cached is not None and cached == raw:
+            return raw
+        if rd32(raw, 4088) != BITMAP_MAGIC or rd32(raw, 4092) != meta_csum(raw, n):
+            raise Corrupt("bitmap block %d checksum mismatch" % n)
+        self._bitmap_cache[n] = raw
+        return raw
+
     def _bitmap_clear(self, start, idx):
         n = start + idx // BITS
-        b = bytearray(self.read(n))
+        b = bytearray(self.bitmap_block(n))
         bit = idx % BITS
         b[bit >> 3] &= ~(1 << (bit & 7)) & 0xFF
         wr32(b, 4092, meta_csum(b, n))
         self.put(n, b)
+        self._bitmap_cache[n] = bytes(b)
 
     def alloc_block(self):
         if self.s["free_blocks"] == 0:
@@ -598,7 +735,9 @@ class FS:
 
     def _new_indirect(self, owner):
         n = self.alloc_block()
-        return n, [0] * PTRS
+        ptrs = [0] * PTRS
+        self._write_indirect(n, owner, ptrs)
+        return n, ptrs
 
     def _write_indirect(self, n, owner, ptrs):
         b = bytearray(BS)
@@ -647,41 +786,99 @@ class FS:
                     out += [b for b in self.indirect(m, inode.ino) if b]
         return out
 
-    def dir_add(self, d_inode, name, ino, ftype):
-        need = rec_align(8 + len(name))
-        for idx in range(d_inode.size // BS):
-            n = self.bmap(d_inode, idx)
-            d = bytearray(self.dir_block(d_inode.ino, n))
-            off = DIR_HEADER
-            while off < BS:
-                rec_len = self.rec_valid(d, off)
-                if not rec_len:
-                    raise Corrupt("malformed directory block %d" % n)
-                rino = rd32(d, off)
-                if not rino and rec_len >= need:
-                    rec_fill(d, off, ino, rec_len, name, ftype)
-                    self.put(n, seal_dir(d, n))
-                    return
-                if rino:
-                    used = rec_align(8 + d[off + 6])
-                    if rec_len - used >= need and rec_len - used >= 16:
-                        struct.pack_into("<H", d, off + 4, used)
-                        rec_fill(d, off + used, ino, rec_len - used, name, ftype)
-                        self.put(n, seal_dir(d, n))
-                        return
-                off += rec_len
+    def dir_new_block(self, d_inode):
+        """Append one directory block at index size//BS (direct, single or
+        double indirect), mirroring the kernel's zj_bmap create path."""
         idx = d_inode.size // BS
-        if idx >= DIRECT:
-            raise OSError(27, "host tool: directory larger than %d blocks" % DIRECT)
         n = self.alloc_block()
-        d = new_dir_block(d_inode.ino)
-        rec_fill(d, DIR_HEADER, ino, BS - DIR_HEADER, name, ftype)
-        self.put(n, seal_dir(d, n))
-        d_inode.direct[idx] = n
+        if idx < DIRECT:
+            d_inode.direct[idx] = n
+        elif idx < DIRECT + PTRS:
+            if not d_inode.indirect:
+                d_inode.indirect, _ = self._new_indirect(d_inode.ino)
+                d_inode.blocks += 1
+            leaf = self.indirect(d_inode.indirect, d_inode.ino)
+            leaf[idx - DIRECT] = n
+            self._write_indirect(d_inode.indirect, d_inode.ino, leaf)
+        else:
+            rel = idx - DIRECT - PTRS
+            if not d_inode.dindirect:
+                d_inode.dindirect, _ = self._new_indirect(d_inode.ino)
+                d_inode.blocks += 1
+            mids = self.indirect(d_inode.dindirect, d_inode.ino)
+            if not mids[rel // PTRS]:
+                mids[rel // PTRS], _ = self._new_indirect(d_inode.ino)
+                d_inode.blocks += 1
+                self._write_indirect(d_inode.dindirect, d_inode.ino, mids)
+            leaf = self.indirect(mids[rel // PTRS], d_inode.ino)
+            leaf[rel % PTRS] = n
+            self._write_indirect(mids[rel // PTRS], d_inode.ino, leaf)
         d_inode.blocks += 1
         d_inode.size += BS
+        return n
+
+    def _dir_try_insert(self, d_inode, idx, need, name, ino, ftype):
+        """Try to place one record in directory block `idx`. Returns True on
+        success (the block is re-sealed in the dirty overlay)."""
+        n = self.bmap(d_inode, idx)
+        d = bytearray(self.dir_block(d_inode.ino, n))
+        off = DIR_HEADER
+        while off < BS:
+            rec_len = self.rec_valid(d, off)
+            if not rec_len:
+                raise Corrupt("malformed directory block %d" % n)
+            rino = rd32(d, off)
+            if not rino and rec_len >= need:
+                rec_fill(d, off, ino, rec_len, name, ftype)
+                self.put(n, seal_dir(d, n))
+                return True
+            if rino:
+                used = rec_align(8 + d[off + 6])
+                if rec_len - used >= need and rec_len - used >= 16:
+                    struct.pack_into("<H", d, off + 4, used)
+                    rec_fill(d, off + used, ino, rec_len - used, name, ftype)
+                    self.put(n, seal_dir(d, n))
+                    return True
+            off += rec_len
+        return False
+
+    def dir_add(self, d_inode, name, ino, ftype):
+        self._dir_update = True
+        try:
+            self._dir_add(d_inode, name, ino, ftype)
+        finally:
+            self._dir_update = False
+
+    def _dir_add(self, d_inode, name, ino, ftype):
+        need = rec_align(8 + len(name))
+        blocks = d_inode.size // BS
+        idx = self._dir_index.get(d_inode.ino)
+        # Bulk creation appends to the tail, so probe the last block first;
+        # otherwise scan every block from the start.
+        order = ([blocks - 1] + list(range(blocks - 1))) if blocks else []
+        done = False
+        for bidx in order:
+            if self._dir_try_insert(d_inode, bidx, need, name, ino, ftype):
+                done = True
+                self._dir_owner[self.bmap(d_inode, bidx)] = d_inode.ino
+                break
+        if not done:
+            n = self.dir_new_block(d_inode)
+            d = new_dir_block(d_inode.ino)
+            rec_fill(d, DIR_HEADER, ino, BS - DIR_HEADER, name, ftype)
+            self.put(n, seal_dir(d, n))
+            self._dir_owner[n] = d_inode.ino
+        if idx is not None:
+            idx[name] = (ino, ftype)
 
     def dir_remove(self, d_inode, name):
+        self._dir_update = True
+        try:
+            self._dir_remove(d_inode, name)
+        finally:
+            self._dir_update = False
+
+    def _dir_remove(self, d_inode, name):
         for idx in range(d_inode.size // BS):
             n = self.bmap(d_inode, idx)
             d = bytearray(self.dir_block(d_inode.ino, n))
@@ -697,6 +894,9 @@ class FS:
                         plen = struct.unpack_from("<H", d, prev + 4)[0]
                         struct.pack_into("<H", d, prev + 4, plen + rec_len)
                     self.put(n, seal_dir(d, n))
+                    idx = self._dir_index.get(d_inode.ino)
+                    if idx is not None:
+                        idx.pop(name, None)
                     return
                 prev = off
                 off += rec_len
@@ -724,13 +924,18 @@ class FS:
             raise Corrupt("filesystem has pending orphans; mount in ZEROOS or fsck --repair")
         self.write_super(clean=False)
 
+    def find_entry(self, d_inode, name):
+        """Return the inode number for `name` in `d_inode`, or 0."""
+        entry = self.dir_index(d_inode).get(name)
+        return entry[0] if entry else 0
+
     def put_file(self, path, data):
         now = time.time_ns()
         parent, name = self.split(path)
         existing = None
-        for n, ino, _ in self.entries(parent):
-            if n == name:
-                existing = self.iget(ino)
+        found = self.find_entry(parent, name)
+        if found:
+            existing = self.iget(found)
         if existing is not None:
             if not existing.is_reg():
                 raise OSError(21, "is a directory")
@@ -747,12 +952,24 @@ class FS:
             inode = Inode.new(ino, S_IFREG | 0o644, now, gen)
         blocks = []
         nblocks = div_up(len(data), BS)
-        for i in range(nblocks):
-            chunk = data[i * BS:(i + 1) * BS]
-            n = self.alloc_block()
-            self.put(n, chunk + bytes(BS - len(chunk)))
-            blocks.append(n)
-        self.set_blocks(inode, blocks)
+        try:
+            for i in range(nblocks):
+                chunk = data[i * BS:(i + 1) * BS]
+                n = self.alloc_block()
+                blocks.append(n)
+                self.put(n, chunk + bytes(BS - len(chunk)))
+            self.set_blocks(inode, blocks)
+        except OSError:
+            # Roll back so an ENOSPC leaves no partially written file: free
+            # the blocks placed so far, plus the inode when this call made it.
+            for n in blocks:
+                self.dirty.pop(n, None)
+                self.free_block(n)
+            if existing is None:
+                self.iput(inode, clear=True)
+                self._bitmap_clear(self.s["inode_bitmap_start"], inode.ino)
+                self.s["free_inodes"] += 1
+            raise
         inode.size = len(data)
         self.iput(inode)
         if existing is None:
@@ -761,12 +978,297 @@ class FS:
             self.iput(parent)
         return inode
 
+    def remove(self, path):
+        """Unlink one regular file and free its blocks and inode."""
+        now = time.time_ns()
+        parent, name = self.split(path)
+        found = self.find_entry(parent, name)
+        if not found:
+            raise FileNotFoundError(path)
+        inode = self.iget(found)
+        if inode.is_dir():
+            raise OSError(21, "is a directory")
+        for b in self.all_blocks(inode):
+            self.free_block(b)
+        self.dir_remove(parent, name)
+        self.iput(inode, clear=True)
+        self._bitmap_clear(self.s["inode_bitmap_start"], inode.ino)
+        self.s["free_inodes"] += 1
+        parent.mtime = parent.ctime = now
+        self.iput(parent)
+
+    def put_interleaved(self, path, blocks, seed=0):
+        """Write a regular file whose data blocks are interleaved with
+        separately allocated scratch blocks (freed afterwards), so the file's
+        block list is maximally scattered over the volume. Used by the
+        fragmentation test to produce a non-contiguous file deterministically.
+        """
+        now = time.time_ns()
+        parent, name = self.split(path)
+        if self.find_entry(parent, name):
+            raise FileExistsError(path)
+        ino, gen = self.alloc_inode()
+        inode = Inode.new(ino, S_IFREG | 0o644, now, gen)
+        data_blocks = []
+        scratch = []
+        for i in range(blocks):
+            n = self.alloc_block()
+            chunk = bytes([((i * 37 + seed) & 0xFF)]) * BS
+            self.put(n, chunk)
+            data_blocks.append(n)
+            # occupy the next free block as a stray hole-maker
+            scratch.append(self.alloc_block())
+        self.set_blocks(inode, data_blocks)
+        inode.size = blocks * BS
+        self.iput(inode)
+        for n in scratch:
+            self.free_block(n)
+        self.dir_add(parent, name, ino, FT_REG)
+        parent.mtime = parent.ctime = now
+        self.iput(parent)
+        return inode
+
+    def bulk_create_files(self, dir_path, count, name_func):
+        """Create `count` empty regular files in `dir_path` in one pass.
+
+        Produces exactly the on-disk layout the per-file path produces (inode
+        table entries with checksums, inode bitmap bits, directory blocks
+        sealed with checksums, directory block map through the direct /
+        indirect / double-indirect tree), but without per-file hashing and
+        directory re-validation. This is what makes a million-entry directory
+        a practical host test; the layout is then verified by a full fsck and
+        by reading entries back with the normal reader.
+
+        Returns (first_ino, last_ino, blocks_used).
+        """
+        dir_inode = self.lookup(dir_path)
+        if not dir_inode.is_dir():
+            raise OSError(20, "not a directory")
+        s = self.s
+        if s["free_inodes"] < count:
+            raise OSError(28, "not enough inodes for bulk create")
+        # --- allocate inodes: walk the inode bitmap once -----------------
+        name_len = len(name_func(0))
+        rec = rec_align(8 + name_len)
+        per_block = (BS - DIR_HEADER) // rec
+        dir_blocks_needed = div_up(count, per_block)
+        if dir_blocks_needed > MAX_FILE_BLOCKS:
+            raise OSError(27, "directory too large")
+        # count indirect blocks needed for the directory block map
+        d = dir_inode
+        ind_blocks = 0
+        if dir_blocks_needed > DIRECT:
+            ind_blocks += 1
+            extra = dir_blocks_needed - DIRECT
+            if extra > PTRS:
+                extra -= PTRS
+                ind_blocks += div_up(extra, PTRS) + 1
+        total_blocks_needed = dir_blocks_needed + ind_blocks
+        if s["free_blocks"] < total_blocks_needed:
+            raise OSError(28, "not enough blocks for bulk directory")
+        # inodes
+        inodes = []
+        ino_bitmap_start = s["inode_bitmap_start"]
+        next_ino = LOSTFOUND + 1
+        need = count
+        bitmap = {}
+        for bi in range(s["inode_bitmap_blocks"]):
+            n = ino_bitmap_start + bi
+            b = bytearray(self.bitmap_block(n))
+            base = bi * BITS
+            changed = False
+            for bit in range(BITS):
+                ino = base + bit
+                if ino < next_ino and not (ino >= LOSTFOUND + 1 and
+                                           (b[bit >> 3] >> (bit & 7)) & 1):
+                    continue
+                if ino < next_ino or ino >= s["inode_count"]:
+                    continue
+                if (b[bit >> 3] >> (bit & 7)) & 1:
+                    continue
+                b[bit >> 3] |= 1 << (bit & 7)
+                changed = True
+                inodes.append(ino)
+                need -= 1
+                if need == 0:
+                    break
+            if changed:
+                wr32(b, 4092, meta_csum(b, n))
+                self.put(n, b)
+                bitmap[n] = bytes(b)
+            if need == 0:
+                break
+        if need:
+            raise OSError(28, "inode bitmap exhausted during bulk create")
+        s["free_inodes"] -= count
+        # inode table: fill blocks 16 slots at a time
+        now = time.time_ns()
+        table_start = s["inode_table_start"]
+        by_block = {}
+        for ino in inodes:
+            blk = table_start + ino // IPB
+            by_block.setdefault(blk, []).append(ino)
+        for blk, inos in sorted(by_block.items()):
+            raw = bytearray(self.read(blk))
+            for ino in inos:
+                off = (ino % IPB) * INODE_SIZE
+                i = Inode.new(ino, S_IFREG | 0o644, now, ino & 0xFFFFFFFF)
+                raw[off:off + INODE_SIZE] = i.pack()
+            self.put(blk, raw)
+        # directory blocks
+        block_list = []
+        for bindex in range(dir_blocks_needed):
+            n = self.alloc_block()
+            block_list.append(n)
+            dblk = new_dir_block(d.ino)
+            first = bindex * per_block
+            last = min(first + per_block, count)
+            off = DIR_HEADER
+            for i in range(first, last):
+                rec_fill(dblk, off, inodes[i], rec, name_func(i), FT_REG)
+                off += rec
+            if off < BS:
+                # the last record expands to cover the rest of the block
+                struct.pack_into("<H", dblk, off - rec + 4, rec + (BS - off))
+            self.put(n, seal_dir(dblk, n))
+        # directory block map: append to the existing tree
+        base_index = d.size // BS
+        existing = self.bmap_list(d, base_index)
+        combined = existing + block_list
+        # rewrite the map from scratch (the directory previously had few blocks)
+        for i in range(DIRECT):
+            d.direct[i] = combined[i] if i < len(combined) else 0
+        d.indirect = d.dindirect = 0
+        d.blocks = 0
+        for i in range(DIRECT):
+            if d.direct[i]:
+                d.blocks += 1
+        rest = combined[DIRECT:]
+        if rest:
+            d.indirect, _ = self._new_indirect(d.ino)
+            d.blocks += 1
+            leaf = rest[:PTRS]
+            d.blocks += len(leaf)
+            self._write_indirect(d.indirect, d.ino,
+                                 leaf + [0] * (PTRS - len(leaf)))
+            rest = rest[PTRS:]
+        if rest:
+            d.dindirect, _ = self._new_indirect(d.ino)
+            d.blocks += 1
+            mids = []
+            while rest:
+                leaf, rest = rest[:PTRS], rest[PTRS:]
+                m, _ = self._new_indirect(d.ino)
+                d.blocks += 1
+                self._write_indirect(m, d.ino, leaf + [0] * (PTRS - len(leaf)))
+                mids.append(m)
+                d.blocks += len(leaf)
+            self._write_indirect(d.dindirect, d.ino, mids + [0] * (PTRS - len(mids)))
+        d.size = len(combined) * BS
+        d.mtime = d.ctime = now
+        self.iput(d)
+        self._dir_index.pop(d.ino, None)
+        for n in block_list:
+            self._dir_owner.pop(n, None)
+        return inodes[0], inodes[-1], d.blocks
+
+    def bmap_list(self, inode, count):
+        out = []
+        for idx in range(count):
+            out.append(self.bmap(inode, idx))
+        return out
+
+    def put_sparse(self, path, size, head, tail):
+        """Create a regular file of `size` bytes whose first and last blocks
+        hold `head`/`tail` (bytes, <= BS each) and whose middle is a hole:
+        only the two real blocks are allocated (the kernel reads the hole as
+        zeros through the same block map)."""
+        now = time.time_ns()
+        parent, name = self.split(path)
+        if self.find_entry(parent, name):
+            raise FileExistsError(path)
+        ino, gen = self.alloc_inode()
+        inode = Inode.new(ino, S_IFREG | 0o644, now, gen)
+        if size < 0 or size > MAX_FILE_BLOCKS * BS:
+            raise OSError(27, "File too large")
+        blocks = size // BS + (1 if size % BS else 0)
+        if blocks == 0:
+            self.set_blocks(inode, [])
+        elif blocks == 1:
+            n = self.alloc_block()
+            data = (head or b"")
+            self.put(n, data[:size] + bytes(BS - min(len(data), size)))
+            self.set_blocks(inode, [n])
+        else:
+            first = self.alloc_block()
+            self.put(first, (head or b"")[:BS] + bytes(BS - min(len(head or b""), BS)))
+            m = {}
+            self._set_sparse_blocks(inode, blocks, first, m)
+            last = self.alloc_block()
+            self.put(last, (tail or b"") + bytes(BS - len(tail or b"")))
+            ins = m[blocks - 1]
+            ins(inode, blocks - 1, last)
+            inode.blocks += 1
+        inode.size = size
+        self.iput(inode)
+        self.dir_add(parent, name, ino, FT_REG)
+        parent.mtime = parent.ctime = now
+        self.iput(parent)
+        return inode
+
+    def _set_sparse_blocks(self, inode, count, first, m):
+        """Place `first` at logical block 0 and return a writer for the last
+        logical block. Only the indirect structure the two endpoints need is
+        allocated; intermediate pointer slots stay zero (holes)."""
+        if count <= DIRECT:
+            inode.direct[0] = first
+            inode.blocks += 1
+
+            def direct(inode, idx, block):
+                inode.direct[idx] = block
+            m[count - 1] = direct
+            return
+        # index 0 goes through the single-indirect wrapper for logical
+        # index < DIRECT; for sparse endpoints we place block 0 in direct[0]
+        # when possible, else via the indirect path.
+        last = count - 1
+        if last < DIRECT:
+            raise OSError(22, "sparse helper needs >= 2 blocks")
+        inode.direct[0] = first
+        inode.blocks += 1
+
+        def indirect_slot(idx):
+            rel = idx - DIRECT
+            if rel < PTRS:
+                if not inode.indirect:
+                    inode.indirect, _ = self._new_indirect(inode.ino)
+                    inode.blocks += 1
+                leaf = self.indirect(inode.indirect, inode.ino)
+                return leaf, rel, inode.indirect, None
+            rel -= PTRS
+            mid_idx, leaf_idx = rel // PTRS, rel % PTRS
+            if not inode.dindirect:
+                inode.dindirect, _ = self._new_indirect(inode.ino)
+                inode.blocks += 1
+            mids = self.indirect(inode.dindirect, inode.ino)
+            if not mids[mid_idx]:
+                mids[mid_idx], _ = self._new_indirect(inode.ino)
+                inode.blocks += 1
+                self._write_indirect(inode.dindirect, inode.ino, mids)
+            leaf = self.indirect(mids[mid_idx], inode.ino)
+            return leaf, leaf_idx, mids[mid_idx], mid_idx
+
+        def writer(inode, idx, block):
+            leaf, slot, owner, mid_idx = indirect_slot(idx)
+            leaf[slot] = block
+            self._write_indirect(owner, inode.ino, leaf)
+        m[last] = writer
+
     def mkdir(self, path):
         now = time.time_ns()
         parent, name = self.split(path)
-        for n, _, _ in self.entries(parent):
-            if n == name:
-                raise FileExistsError(path)
+        if self.find_entry(parent, name):
+            raise FileExistsError(path)
         ino, gen = self.alloc_inode()
         inode = Inode.new(ino, S_IFDIR | 0o755, now, gen, parent.ino)
         n = self.alloc_block()
@@ -791,17 +1293,26 @@ class FS:
         used[total - 1] = 1
         inodes = {}
 
-        def ibit(ino):
+        ib_cache = {}
+
+        def iblock(ino):
             n = s["inode_bitmap_start"] + ino // BITS
-            b = self.read(n)
-            if rd32(b, 4088) != BITMAP_MAGIC or rd32(b, 4092) != meta_csum(b, n):
-                raise Corrupt("inode bitmap block %d checksum mismatch" % n)
+            b = ib_cache.get(n)
+            if b is None:
+                b = self.read(n)
+                if rd32(b, 4088) != BITMAP_MAGIC or rd32(b, 4092) != meta_csum(b, n):
+                    raise Corrupt("inode bitmap block %d checksum mismatch" % n)
+                ib_cache[n] = b
+            return b
+
+        def ibit(ino):
+            b = iblock(ino)
             bit = ino % BITS
             return (b[bit >> 3] >> (bit & 7)) & 1
 
         def set_ibit(ino, v):
             n = s["inode_bitmap_start"] + ino // BITS
-            b = bytearray(self.read(n))
+            b = bytearray(iblock(ino))
             bit = ino % BITS
             if v:
                 b[bit >> 3] |= 1 << (bit & 7)
@@ -809,6 +1320,7 @@ class FS:
                 b[bit >> 3] &= ~(1 << (bit & 7)) & 0xFF
             wr32(b, 4092, meta_csum(b, n))
             self.put(n, b)
+            ib_cache[n] = bytes(b)
 
         def mark(block, ino):
             if not self.block_ok(block):
@@ -827,7 +1339,10 @@ class FS:
         for ino in range(1, ninodes):
             inb = ibit(ino)
             try:
-                inode = self.iget(ino)
+                blk = s["inode_table_start"] + ino // IPB
+                inode = self._inode_slot(blk, ino % IPB, self.read(blk))
+                if isinstance(inode, Corrupt):
+                    raise inode
             except Corrupt as e:
                 r["checksum_errors"] += 1
                 r["fatal"] += 1
@@ -979,7 +1494,12 @@ class FS:
         if r["leaked_blocks"]:
             log("%d leaked blocks" % r["leaked_blocks"])
         free_blocks = total - r["blocks_used"]
-        free_inodes = sum(1 for ino in range(ninodes) if not ibit(ino))
+        free_inodes = 0
+        for ino in range(1, ninodes):
+            if not ibit(ino):
+                free_inodes += 1
+        if not ibit(0):
+            free_inodes += 1
         if s["free_blocks"] != free_blocks or s["free_inodes"] != free_inodes:
             r["counter_errors"] += 1
             log("superblock counters free_blocks=%d/%d free_inodes=%d/%d (stored/actual)" % (

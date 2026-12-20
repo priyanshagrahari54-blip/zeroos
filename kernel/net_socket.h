@@ -37,6 +37,14 @@ int net_udp_socket_bind(struct net_udp_socket_table *table, uint32_t owner,
                        uint64_t *handle_out);
 int net_udp_socket_close(struct net_udp_socket_table *table, uint32_t owner,
                         uint64_t handle);
+/* Local port bound to a live handle (0 when the handle is stale/foreign). */
+int net_udp_socket_lookup_port(const struct net_udp_socket_table *table,
+                               uint32_t owner, uint64_t handle,
+                               uint16_t *local_port_out);
+/* Close every socket owned by `owner` (process teardown). Returns the number
+ * of sockets closed. */
+int net_udp_socket_close_owner(struct net_udp_socket_table *table,
+                               uint32_t owner);
 /* Returns 0 with a datagram, 1 if empty, -1 for stale/foreign handles,
  * and -2 when the output buffer is too small (datagram remains queued). */
 int net_udp_socket_receive(struct net_udp_socket_table *table, uint32_t owner,

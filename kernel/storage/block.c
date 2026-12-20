@@ -1,4 +1,5 @@
 #include "block.h"
+#include "block_validation.h"
 #include "../cpu.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -20,10 +21,10 @@ static uint64_t block_now_ns(void) {
 static struct kmutex reset_lock;
 
 int block_init(void) {
-    kmutex_init(&reset_lock,"block-reset");
+    kmutex_init_rank(&reset_lock,"block-reset",LOCK_RANK_BLOCK_RESET);
     if (block_ready)
         return 0;
-    spinlock_init(&block_table_lock);
+    spinlock_init_rank(&block_table_lock,LOCK_RANK_BLOCK_TABLE);
     kcompletion_init(&watchdog_event);
     block_ready=1;
     return 0;
@@ -38,7 +39,7 @@ struct block_device *block_device_alloc(void) {
         memset(device,0,sizeof(*device));
         device->in_use=1;
         device->index=i;
-        spinlock_init(&device->lock);
+        spinlock_init_rank(&device->lock,LOCK_RANK_BLOCK_DEVICE);
         wait_queue_init(&device->pool_waiters);
         if (i>=block_count)
             block_count=i+1;
@@ -102,9 +103,9 @@ static int block_pool_create(struct block_device *device) {
 }
 
 int block_register(struct block_device *device) {
-    if (!device || !device->name[0] || !device->sector_size ||
-        (device->sector_size&(device->sector_size-1U)) ||
-        device->sector_size>4096U || device->sectors==0)
+    if (!device || !device->name[0] ||
+        !zeroos_block_sector_size_valid(device->sector_size) ||
+        device->sectors==0)
         return -SE_INVAL;
     if (!device->parent) {
         if (!device->ops || !device->ops->submit || !device->ops->kick)
@@ -369,6 +370,9 @@ static void block_finalize_chain(struct block_device *device,
 static void block_queue_insert_locked(struct block_device *device,
                                       struct block_request *request, int front);
 static void block_run_queue(struct block_device *device);
+static struct block_request *block_drain_queued_locked(struct block_device *device);
+static void block_fail_list(struct block_device *device,
+                            struct block_request *list, int status);
 
 /* Undo a merge: the head keeps its own segments; each merged request goes
  * back on the queue individually so a media error is attributed only to the
@@ -439,10 +443,41 @@ static int block_complete_internal(struct block_request *request, int status,
     if (status<0 && (device->state==BLOCK_STATE_GONE ||
                      device->state==BLOCK_STATE_POWERED_OFF))
         status=-SE_NODEV;
-    int retryable=(status==-SE_IO || status==-SE_TIMEDOUT) &&
-                  (device->state==BLOCK_STATE_ONLINE ||
-                   device->state==BLOCK_STATE_RESETTING) &&
-                  request->op!=BLOCK_OP_FLUSH;
+    /* Reliability accounting: classify the failure before deciding to retry.
+     * - a transient media error (EIO/timeout on an online device) marks the
+     *   device DEGRADED;
+     * - a clean FLUSH proves the cache was persisted and clears DEGRADED;
+     * - a failed FLUSH revokes the ordering guarantee for everything queued
+     *   behind it, so those requests are failed with the barrier's error
+     *   instead of being dispatched without their barrier. */
+    int klass=block_health_classify(status,device->state);
+    if (klass==BLOCK_ERR_TRANSIENT)
+        ++device->stats.media_errors;
+    if (klass!=BLOCK_ERR_NONE) {
+        uint32_t health_before=device->health;
+        device->health=block_health_on_error(device->health,(enum block_error_class)klass);
+        if (health_before==BLOCK_HEALTH_OK && device->health==BLOCK_HEALTH_DEGRADED)
+            ++device->stats.degraded_events;
+    } else if (request->op==BLOCK_OP_FLUSH) {
+        device->health=block_health_on_flush_ok(device->health);
+    }
+    int flush_failed=block_health_flush_failure_fails_followers(request->op,status);
+    if (flush_failed) {
+        ++device->stats.flush_errors;
+        if (status==-SE_TIMEDOUT)
+            ++device->stats.flush_timeouts;
+    }
+    struct block_request *followers=0;
+    if (flush_failed) {
+        /* Everything queued (and any later barrier) was submitted after this
+         * one and can no longer be ordered behind a durable flush. */
+        followers=block_drain_queued_locked(device);
+        for (struct block_request *f=followers; f; f=f->next)
+            ++device->stats.followers_failed;
+    }
+    int retryable=block_health_retryable(request->op,request->priority,status,
+                                         device->state,request->retries,
+                                         BLOCK_MAX_RETRIES);
     if (status<0 && request->merged_next && retryable) {
         ++device->stats.retries;
         block_unmerge_locked(device,request);
@@ -459,12 +494,21 @@ static int block_complete_internal(struct block_request *request, int status,
         request->state=BLOCK_REQ_QUEUED;
         block_queue_insert_locked(device,request,1);
         ++device->queued;
+        if (followers) {
+            /* Defensive: a rejected FLUSH must have nothing to retry. */
+            block_fail_list(device,followers,status);
+        }
         spin_unlock_irqrestore(&device->lock,flags);
         block_run_queue(device);
         return 1;
     }
     spin_unlock_irqrestore(&device->lock,flags);
     block_finalize_chain(device,request,status);
+    if (followers) {
+        /* Every request queued behind the failed barrier fails with the same
+         * error; ordering is preserved by not issuing them unbarriered. */
+        block_fail_list(device,followers,status);
+    }
     block_run_queue(device);
     return 1;
 }
@@ -867,6 +911,7 @@ void block_submit(struct block_device *device, struct block_request *request) {
             bytes+=request->segments[i].length;
     request->device=root;
     request->status=0;
+    request->sectors=0;
     request->retries=0;
     request->injected=0;
     request->merged_next=0;
@@ -875,21 +920,18 @@ void block_submit(struct block_device *device, struct block_request *request) {
     if (request->op>BLOCK_OP_FLUSH) {
         error=-SE_INVAL;
     } else if (request->op!=BLOCK_OP_FLUSH) {
-        if (bytes==0 || (bytes%root->sector_size)!=0)
+        if (zeroos_block_request_sector_count(bytes,root->sector_size,
+                                                  root->max_sectors,
+                                                  &request->sectors)!=0)
             error=-SE_INVAL;
-        else {
-            request->sectors=(uint32_t)(bytes/root->sector_size);
-            if (request->sectors>root->max_sectors)
-                error=-SE_INVAL;
-            else if (request->lba>device->sectors ||
-                     request->sectors>device->sectors-request->lba)
-                error=-SE_INVAL;
-            else if (request->op==BLOCK_OP_WRITE &&
-                     ((device->flags|root->flags)&BLOCK_DEV_READ_ONLY))
-                error=-SE_ROFS;
-            else
-                request->lba+=device->start_lba;
-        }
+        else if (request->lba>device->sectors ||
+                 request->sectors>device->sectors-request->lba)
+            error=-SE_INVAL;
+        else if (request->op==BLOCK_OP_WRITE &&
+                 ((device->flags|root->flags)&BLOCK_DEV_READ_ONLY))
+            error=-SE_ROFS;
+        else
+            request->lba+=device->start_lba;
     } else {
         request->sectors=0;
     }
@@ -970,6 +1012,7 @@ void block_device_set_state(struct block_device *device, uint32_t state) {
     uint64_t flags=spin_lock_irqsave(&root->lock);
     struct block_request *drained=0;
     root->state=state;
+    root->health=block_health_on_state(state);
     if (state==BLOCK_STATE_GONE || state==BLOCK_STATE_FAILED ||
         state==BLOCK_STATE_POWERED_OFF)
         drained=block_drain_queued_locked(root);
@@ -1065,6 +1108,14 @@ void block_stats_snapshot(struct block_device *device, struct block_stats *out,
     spin_unlock_irqrestore(&root->lock,flags);
 }
 
+uint32_t block_device_health(struct block_device *device) {
+    struct block_device *root=block_root(device);
+    uint64_t flags=spin_lock_irqsave(&root->lock);
+    uint32_t health=root->health;
+    spin_unlock_irqrestore(&root->lock,flags);
+    return health;
+}
+
 int block_idle(struct block_device *device) {
     struct block_device *root=block_root(device);
     uint64_t flags=spin_lock_irqsave(&root->lock);
@@ -1089,6 +1140,9 @@ void block_report(struct block_device *device) {
          s.dispatched_by_prio[0],s.dispatched_by_prio[1],s.dispatched_by_prio[2],
          s.aging_promotions,s.background_throttled,s.pool_waits,queued,inflight,
          s.faults_injected,s.invalid_ops,s.invalid_priorities);
+    klog("ZEROOS: block health %s: state=%u media_errors=%llu degraded=%llu flush_errors=%llu flush_timeouts=%llu followers_failed=%llu",
+         device->name,block_device_health(device),s.media_errors,
+         s.degraded_events,s.flush_errors,s.flush_timeouts,s.followers_failed);
 }
 
 /* -------------------------------------------------------------- watchdog */
@@ -1106,9 +1160,12 @@ static void block_watchdog_scan(struct block_device *device) {
         device->ops->poll(device);
     }
     uint64_t now=timer_ticks();
+    uint32_t flush_timeout=block_health_flush_timeout(device->flush_timeout_ticks,
+                                                      device->timeout_ticks);
     uint64_t flags=spin_lock_irqsave(&device->lock);
     for (struct block_request *r=device->inflight; r; r=r->next) {
-        if (now-r->dispatch_tick<device->timeout_ticks)
+        uint32_t limit=r->op==BLOCK_OP_FLUSH ? flush_timeout : device->timeout_ticks;
+        if (now-r->dispatch_tick<limit)
             continue;
         if (r->injected==BLOCK_FAULT_STALL) {
             if (expired_count<BLOCK_POOL_MAX) {
@@ -1132,10 +1189,12 @@ static void block_watchdog_scan(struct block_device *device) {
         now=timer_ticks();
         driver_expired=0;
         flags=spin_lock_irqsave(&device->lock);
-        for (struct block_request *r=device->inflight; r; r=r->next)
+        for (struct block_request *r=device->inflight; r; r=r->next) {
+            uint32_t limit=r->op==BLOCK_OP_FLUSH ? flush_timeout : device->timeout_ticks;
             if (r->injected!=BLOCK_FAULT_STALL &&
-                now-r->dispatch_tick>=device->timeout_ticks)
+                now-r->dispatch_tick>=limit)
                 driver_expired=1;
+        }
         spin_unlock_irqrestore(&device->lock,flags);
     }
     for (uint32_t i=0; i<expired_count; ++i)
@@ -1164,6 +1223,9 @@ int block_reset_device(struct block_device *device) {
         flags=spin_lock_irqsave(&device->lock);
         if (device->state==BLOCK_STATE_RESETTING)
             device->state=BLOCK_STATE_ONLINE;
+        /* A successful recovery clears a transient DEGRADED state; it can
+         * never clear FAILED or GONE without an explicit state change. */
+        device->health=block_health_on_reset_ok(device->health);
         spin_unlock_irqrestore(&device->lock,flags);
         klog("ZEROOS: block %s: reset complete, device online.",device->name);
         block_run_queue(device);

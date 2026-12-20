@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for Multiboot2 information-block address/size validation."""
+"""Regression checks for Multiboot2 block and memory-map hardening."""
 
 from pathlib import Path
 import re
@@ -10,6 +10,11 @@ MEMORY = ROOT / "kernel" / "memory.c"
 BOOT = ROOT / "boot" / "boot.S"
 MILESTONES = ROOT / "tools" / "boot_milestones.txt"
 WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
+ACPI = ROOT / "kernel" / "acpi.c"
+KERNEL = ROOT / "kernel" / "kernel.c"
+APIC = ROOT / "kernel" / "apic.c"
+FB = ROOT / "kernel" / "fb.c"
+MAKEFILE = ROOT / "Makefile"
 MARKER = "ZEROOS: Multiboot2 info range policy self-test passed."
 
 
@@ -43,6 +48,11 @@ class MultibootInfoRangeTests(unittest.TestCase):
         cls.boot = BOOT.read_text(encoding="utf-8")
         cls.milestones = MILESTONES.read_text(encoding="utf-8")
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
+        cls.acpi = ACPI.read_text(encoding="utf-8")
+        cls.kernel = KERNEL.read_text(encoding="utf-8")
+        cls.apic = APIC.read_text(encoding="utf-8")
+        cls.fb = FB.read_text(encoding="utf-8")
+        cls.makefile = MAKEFILE.read_text(encoding="utf-8")
 
     def test_start_address_uses_identity_map_and_multiboot_alignment(self):
         body = function_body(
@@ -53,7 +63,7 @@ class MultibootInfoRangeTests(unittest.TestCase):
         self.assertIn("address<ZEROOS_BOOT_IDENTITY_MAP_LIMIT", body)
         self.assertNotIn("address<ZEROOS_MAX_PHYS_MEM", body)
         self.assertNotIn("ZEROOS_MAX_MULTIBOOT_INFO_SIZE", body)
-        self.assertIn("#define ZEROOS_BOOT_IDENTITY_MAP_LIMIT (1024ULL * 1024ULL * 1024ULL)", self.memory)
+        self.assertIn("#define ZEROOS_BOOT_IDENTITY_MAP_LIMIT (4ULL * 1024ULL * 1024ULL * 1024ULL)", self.memory)
 
     def test_size_cap_is_applied_to_block_length_not_start_address(self):
         body = function_body(
@@ -95,14 +105,35 @@ class MultibootInfoRangeTests(unittest.TestCase):
         self.assertNotIn("multiboot_info>ZEROOS_MAX_MULTIBOOT_INFO_SIZE", body)
         self.assertIn(MARKER, body)
 
-    def test_boot_identity_map_covers_the_multiboot_window(self):
-        self.assertIn("Identity-map the first 1 GiB", self.boot)
-        self.assertIn(".rept 512", self.boot)
+    def test_boot_identity_map_covers_the_multiboot_and_acpi_window(self):
+        self.assertIn("4-GiB identity map", self.boot)
+        for index in range(4):
+            self.assertIn(f"pd_table_{index}:", self.boot)
+        self.assertEqual(self.boot.count(".rept 512"), 4)
         self.assertIn("(pd_index << 21) | 0x83", self.boot)
+
+    def test_identity_map_consumers_capture_before_vmm_replaces_it(self):
+        self.assertIn("#define BOOT_IDENTITY_LIMIT (4ULL << 30)", self.acpi)
+        memory = self.kernel.find("memory_init(multiboot_info);")
+        framebuffer = self.kernel.find(
+            "(void)fb_capture_boot_descriptor(multiboot_info);"
+        )
+        discover = self.kernel.find("(void)acpi_discover(multiboot_info);")
+        vmm = self.kernel.find("if (vmm_init()!=0)")
+        self.assertGreaterEqual(memory, 0)
+        self.assertGreater(framebuffer, memory)
+        self.assertGreater(discover, framebuffer)
+        self.assertGreater(vmm, discover)
+        framebuffer_init = function_body(self.fb, "int fb_init(void)")
+        self.assertIn("boot_framebuffer=candidate", self.fb)
+        self.assertNotIn("multiboot_info", framebuffer_init)
+        self.assertIn("boot_framebuffer_valid", framebuffer_init)
+        self.assertNotIn("acpi_discover(multiboot_info)", self.apic)
+        self.assertIn("if (!firmware->initialized)", self.apic)
 
     def test_multiboot_block_is_reserved_after_successful_parse(self):
         body = function_body(self.memory, "void memory_init(")
-        parse_end = body.find("if (!end_tag_found)")
+        parse_end = body.find("if (!end_tag_found || !memory_map_valid)")
         reserve = body.find(
             "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
         )
@@ -119,7 +150,7 @@ class MultibootInfoRangeTests(unittest.TestCase):
         self.assertIn("end=ZEROOS_MAX_PHYS_MEM", reserve_body)
 
         init_body = function_body(self.memory, "void memory_init(")
-        parse_end = init_body.find("if (!end_tag_found)")
+        parse_end = init_body.find("if (!end_tag_found || !memory_map_valid)")
         reserve = init_body.find(
             "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
         )
@@ -127,6 +158,47 @@ class MultibootInfoRangeTests(unittest.TestCase):
         self.assertGreater(reserve, parse_end)
         self.assertNotIn(
             "multiboot_info<=ZEROOS_MAX_PHYS_MEM", init_body[parse_end:reserve]
+        )
+
+    def test_mmap_parser_rejects_malformed_versions_payloads_ranges_and_end_tags(self):
+        body = function_body(self.memory, "void memory_init(")
+        for invariant in (
+            "info_reserved!=0",
+            "mmap->entry_version!=0",
+            "payload_size%mmap->entry_size!=0",
+            "entry->reserved!=0",
+            "entry->len>~0ULL-entry->addr",
+            "tag->size!=sizeof(struct multiboot_tag)",
+            "remaining!=sizeof(struct multiboot_tag)",
+            "if (!end_tag_found || !memory_map_valid)",
+        ):
+            self.assertIn(invariant, body)
+
+    def test_nonavailable_ranges_override_overlapping_available_ranges(self):
+        body = function_body(
+            self.memory, "static void reserve_multiboot_nonavailable_ranges("
+        )
+        self.assertIn("entry->type!=MULTIBOOT_MEMORY_AVAILABLE", body)
+        self.assertIn("reserve_range(entry->addr,entry->addr+entry->len)", body)
+        init_body = function_body(self.memory, "void memory_init(")
+        helper_call = init_body.find(
+            "reserve_multiboot_nonavailable_ranges(info_base,total_size)"
+        )
+        parse_failure = init_body.find("if (!end_tag_found || !memory_map_valid)")
+        metadata_reservation = init_body.find(
+            "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
+        )
+        self.assertGreater(helper_call, parse_failure)
+        self.assertGreater(metadata_reservation, helper_call)
+
+    def test_stage1_memory_core_gate_runs_production_mmap_fixtures(self):
+        self.assertIn("tests/multiboot_memory_map_test.c", self.makefile)
+        self.assertIn("$(BUILD)/multiboot-memory-map-test", self.makefile)
+        self.assertIn("stage1-scheduler-cert: elf fpu-core-test memory-core-test acpi-core-test",
+                      self.makefile)
+        self.assertIn(
+            "multiboot_memory_map_test: PASS (overlap precedence, duplicate entries, malformed-map fail-closed)",
+            (ROOT / "tests/multiboot_memory_map_test.c").read_text(encoding="utf-8"),
         )
 
     def test_ci_runs_this_regression_once_before_toolchain_install(self):

@@ -14,10 +14,17 @@ require_marker "stage2-userspace-cert" \
   "ZEROOS: capability IPC queue/backpressure self-test passed." \
   "ZEROOS: capability IPC negative/timeout semantics passed." \
   "ZEROOS: IPC pipe blocked-writer wakeup passed." \
+  "ZEROOS: IPC pipe concurrent-reader wakeup passed." \
+  "ZEROOS: IPC pipe concurrent-writer wakeup passed." \
+  "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." \
+  "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." \
   "ZEROOS: IPC capability generation/revocation stress passed." \
   "ZEROOS: blocking child wait/wakeup path passed." \
+  "ZEROOS: timed child wait timeout semantics passed." \
   "ZEROOS: event and pipe IPC foundations self-test passed." \
   "ZEROOS: IPC pipe partial-write byte ordering passed." \
+  "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." \
+  "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." \
   "ZEROOS: blocking event wait/wake path passed." \
   "ZEROOS: blocking IPC close-wakeup path passed." \
   "ZEROOS: blocking IPC send-wakeup path passed." \
@@ -41,14 +48,22 @@ require_marker "stage2-userspace-cert" "$repo_root/kernel/exec.c" -- \
   "ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE" \
   "source>~0ULL-length"
 
+require_marker "stage2-userspace-cert" "$repo_root/kernel/elf_dynamic.c" -- \
+  "ZEROOS_DYN_INTERP_PATH" "zeroos_dyn_plan_layout" "zeroos_dyn_plan_relocs"
+require_marker "stage2-userspace-cert" "$repo_root/kernel/elf_dynload.c" -- \
+  "elf_dynload_apply" "process_address_space_map_page" \
+  "ZEROOS_DYN_LOAD_BASE" "edl_unmap_object" "ZEROOS_ELF_DYN_PROBE_MARKER"
 require_symbols "stage2-userspace-cert" "$kernel_elf" \
   process_address_space_is_executable elf_load_image process_create \
-  ipc_send ipc_receive
+  ipc_send ipc_receive zeroos_dyn_parse zeroos_dyn_plan_relocs \
+  zeroos_dyn_plan_layout elf_dynload_apply
 
 # Real executable checks: the public/kernel ABI must agree, and the public
 # headers must compile against the ABI test.
 python3 "$repo_root/userspace/tests/abi_consistency.py"
 gcc -std=c11 -Wall -Wextra -Werror -m64 -I"$repo_root/userspace/include" \
   -fsyntax-only "$repo_root/userspace/tests/abi_compile.c"
+python3 "$repo_root/tools/test_stage2_ipc_pipe_contract.py"
+python3 "$repo_root/tools/test_stage2_timed_wait_contract.py"
 
 echo "stage2-userspace-cert: PASS"

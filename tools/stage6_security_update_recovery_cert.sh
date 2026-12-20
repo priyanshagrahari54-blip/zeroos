@@ -2,36 +2,190 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=cert_lib.sh
+source "$repo_root/tools/cert_lib.sh"
 
 # Build tree to certify; passed by the Makefile so BUILD= overrides are honored.
 build_dir="${1:-build}"
+kernel_elf="$(cert_resolve_build "$build_dir")/zeroos.elf"
 
-# Verify kernel and userspace security / update / recovery enforcement markers
-required_patterns=(
-  "net_fw_check_ipv6"
-  "net_fw_check_tcp"
-  "net_fw_check_icmp"
-  "sandbox_enforce_all"
-  "zd_update_verify_payload"
-  "zd_snapshots_bind_update"
-  "zd_vault_unlock"
-  "zd_pkg_install"
-  "zd_pkg_resolve_deps"
-  "zd_recovery_run_fsck"
-  "zd_recovery_trigger_rollback"
+# ---- 1. Enforcement markers in the sources --------------------------------
+# Security / update / recovery entry points that must exist in the tree.
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel" "$repo_root/userspace" -- \
+  "net_fw_check_ipv6" \
+  "net_fw_check_tcp" \
+  "net_fw_check_icmp" \
+  "sandbox_enforce_all" \
+  "zd_update_verify_payload" \
+  "zd_snapshots_bind_update" \
+  "zd_vault_unlock" \
+  "zd_pkg_install" \
+  "zd_pkg_stage" \
+  "zd_pkg_commit" \
+  "zd_pkg_abort" \
+  "zd_pkg_rollback" \
+  "zd_pkg_quarantine_lift" \
+  "zd_pkg_resolve_deps" \
+  "zd_recovery_run_fsck" \
+  "zd_recovery_trigger_rollback" \
   "zd_backup_create_job"
-)
 
-for pattern in "${required_patterns[@]}"; do
-  if ! grep -rnF "$pattern" "$repo_root/kernel" "$repo_root/userspace" >/dev/null; then
-    echo "stage6-security-cert: missing required marker: $pattern" >&2
-    exit 1
-  fi
-done
+# ---- 2. Stage 6 signed-trust surface ---------------------------------------
+# Keyed verification, trusted-root provisioning, anti-rollback and the audit
+# chain must be present in the verification core and the desktop trust layer.
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/verify_core.c" \
+  "$repo_root/kernel/verify_core.h" -- \
+  "zeroos_ed25519_verify" \
+  "zeroos_sha256" \
+  "zeroos_sha512" \
+  "zeroos_verify_roots_add" \
+  "zeroos_verify_roots_revoke" \
+  "zeroos_verify_manifest" \
+  "zeroos_verify_manifest_digest" \
+  "zeroos_verify_state_verify" \
+  "zeroos_verify_audit_append" \
+  "zeroos_verify_audit_verify" \
+  "ZEROOS-MANIFEST-v1" \
+  "ZEROOS-STATE-v1"
 
-# Run security / crypto / firewall / update / recovery unit test binaries
-"$repo_root/$build_dir/crypto-core-test" >/dev/null
-"$repo_root/$build_dir/net-stack-test" >/dev/null
-"$repo_root/$build_dir/net-stack-tx-test" >/dev/null
+require_marker "stage6-security-cert" \
+  "$repo_root/userspace/desktop/src/trust.c" \
+  "$repo_root/userspace/desktop/include/zeroos/desktop/trust.h" -- \
+  "zd_trust_provision_root" \
+  "zd_trust_revoke_root" \
+  "zd_trust_rotate_root" \
+  "zd_trust_verify_package_ref" \
+  "zd_trust_verify_update_ref" \
+  "zd_trust_adopt_state_anchor" \
+  "zd_trust_audit_verify" \
+  "zd_trust_accepted_sequence"
+
+# Signed enforcement must be wired into the package manager and the update
+# pipeline, not merely available as library functions.
+require_marker "stage6-security-cert" \
+  "$repo_root/userspace/desktop/src/package.c" -- \
+  "zd_pkg_install_signed" \
+  "zd_pkg_upgrade_signed" \
+  "zd_pkg_stage_signed" \
+  "zd_trust_verify_package_ref"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/userspace/desktop/src/update.c" -- \
+  "zd_update_authorize" \
+  "zd_trust_verify_update_ref" \
+  "signature_rejections"
+
+# The boot path must run the verification core self-test (published-vector
+# SHA-2 and Ed25519), so an image that cannot verify updates refuses to boot.
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/kernel.c" -- \
+  "zeroos_verify_core_self_test" \
+  "Stage 6 verification core self-test failed"
+
+# ---- 3. Linked-image evidence ----------------------------------------------
+# The verification core is linked into the actual kernel image and its
+# exported entry points resolve there (proves it is not dead source).
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/random.c" "$repo_root/kernel/random_core.c" \
+  "$repo_root/kernel/kernel.c" -- \
+  "random_init" \
+  "random_self_test" \
+  "ZEROOS: entropy core self-test passed" \
+  "zeroos_random_generate"
+
+require_symbols "stage6-security-cert" "$kernel_elf" \
+  random_init \
+  zeroos_random_generate \
+  net_socket_bridge_init \
+  zeroos_verify_core_self_test \
+  zeroos_ed25519_verify \
+  zeroos_verify_manifest \
+  zeroos_verify_roots_add \
+  zeroos_verify_audit_verify
+
+# ---- 4. Real test binaries -------------------------------------------------
+# verify-core-test: FIPS 180-4 SHA-2 vectors, RFC 8032 Ed25519 vectors,
+# roots/state/audit/manifest unit coverage.
+# desktop-tests: the full desktop suite, including the signed package/update
+# trust scenarios (test_trust.c).
+# crypto-core-test: RFC 8439 AEAD used by the update payload verifier.
+require_binary "stage6-security-cert" "$build_dir" verify-core-test
+require_binary "stage6-security-cert" "$build_dir" desktop-tests
+require_binary "stage6-security-cert" "$build_dir" crypto-core-test
+require_binary "stage6-security-cert" "$build_dir" random-core-test
+require_binary "stage6-security-cert" "$build_dir" net-socket-bridge-test
+require_binary "stage6-security-cert" "$build_dir" access-core-test
+require_binary "stage6-security-cert" "$build_dir" access-kernel-policy-test
+
+# ---- 5. Identity, sessions and capability gating (Stage 6 access spine) ----
+# Pure auth/session/shutdown core, the kernel glue, the syscall ABI and the
+# Ring-3 certification must all be present and linked into the image.
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/access_core.c" "$repo_root/kernel/access_core.h" -- \
+  "zeroos_access_authenticate" \
+  "zeroos_access_password_verify" \
+  "zeroos_access_check" \
+  "zeroos_access_userdb_recover_password" \
+  "zeroos_session_open" \
+  "zeroos_session_switch_console" \
+  "zeroos_session_logout" \
+  "zeroos_shutdown_init"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/access.c" "$repo_root/kernel/access.h" -- \
+  "access_system_init" \
+  "access_session_open" \
+  "access_session_ctl" \
+  "access_session_info" \
+  "access_check_ipc_grant" \
+  "access_process_release"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/shutdown.c" "$repo_root/kernel/shutdown.h" -- \
+  "shutdown_prepare" \
+  "shutdown_status_get" \
+  "ZEROOS_SHUTDOWN_FLUSH_STORAGE"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/syscall.c" "$repo_root/kernel/storage/fsyscall.c" -- \
+  "ZEROOS_SYS_SESSION_OPEN" \
+  "ZEROOS_SYS_SESSION_CTL" \
+  "ZEROOS_SYS_SESSION_INFO" \
+  "access_session_cap" \
+  "access_check_ipc_grant"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/kernel.c" -- \
+  "access_system_init" \
+  "ZEROOS: access-control core self-test passed." \
+  "shutdown_self_test"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/userspace/session/session.c" -- \
+  "zeroos_session_open" \
+  "zeroos_session_ctl" \
+  "zeroos_session_info" \
+  "ZEROOS: session identity and capability gating passed." \
+  "session locked files denied" \
+  "session logged-out files denied" \
+  "session revoked handle dead" \
+  "ZEROOS_SESSION_ACTION_SWITCH"
+
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/power.c" -- \
+  "shutdown_prepare"
+
+require_symbols "stage6-security-cert" "$kernel_elf" \
+  access_system_init \
+  access_session_open \
+  access_session_ctl \
+  access_check_ipc_grant \
+  zeroos_access_authenticate \
+  zeroos_access_userdb_recover_password \
+  zeroos_session_switch_console \
+  zeroos_shutdown_init \
+  shutdown_prepare
 
 echo "stage6-security-update-recovery-cert: PASS"

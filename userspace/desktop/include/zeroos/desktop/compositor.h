@@ -17,6 +17,13 @@
 #define ZD_MAX_DAMAGE_RECTS 32
 #define ZD_MAX_SCENE_NODES (ZD_MAX_WINDOWS + 8)
 #define ZD_COMPOSITOR_MAX_LISTENERS 4
+/* Section P: hard bounds on a client-supplied pixel buffer. A source whose
+ * dimensions/stride fall outside these limits is rejected and its node is
+ * skipped, so one bad graphics client can never make the compositor index
+ * outside its own buffer or overwrite another client's surface. */
+#define ZD_MAX_SOURCE_DIM 8192
+#define ZD_MAX_SOURCE_STRIDE 32768
+#define ZD_MAX_SOURCE_BYTES (32ULL * 1024ULL * 1024ULL)
 
 typedef uint32_t zd_node_id;
 
@@ -37,6 +44,7 @@ struct zd_compositor_stats {
     uint64_t cache_hits;
     uint64_t cache_misses;
     uint64_t cache_evictions;
+    uint64_t source_rejected;
 };
 
 struct zd_scene_node {
@@ -67,6 +75,11 @@ struct zd_frame_policy {
 struct zd_compositor {
     struct zd_wm *wm;
     struct zd_frame_policy policy;
+    /* Section Q (high-contrast behavior): resolved palette. Defaults are the
+     * normal theme; zd_compositor_set_contrast() swaps to the high-contrast
+     * palette so one setting drives every composited pixel. */
+    uint32_t background_color;
+    uint32_t fallback_window_color;
     struct zd_scene_node nodes[ZD_MAX_SCENE_NODES];
     uint32_t node_count;
     /* Damage entries are attributed to the node that produced them so
@@ -115,6 +128,10 @@ int zd_compositor_add_listener(struct zd_compositor *compositor,
                                void *context);
 void zd_compositor_set_policy(struct zd_compositor *compositor,
                               const struct zd_frame_policy *policy);
+/* Section Q: high-contrast palette. contrast=1 selects black background and
+ * pure white fallback window fills; contrast=0 restores the normal theme. */
+int zd_compositor_set_contrast(struct zd_compositor *compositor,
+                               uint32_t contrast);
 void zd_compositor_set_cache_budget(struct zd_compositor *compositor,
                                     uint64_t bytes);
 /* Retained scene rebuild from the window manager (explicit, not polled). */

@@ -91,6 +91,8 @@ void zd_fm_init(struct zd_fm *fm, zd_fm_source_fn source, void *ctx) {
     fm->hist_count = 0;
     fm->hist_pos = 0;
     fm->hist_state = 0;
+    fm->last_error = 0;
+    fm->media_available = 1;
     fm->source = source;
     fm->source_ctx = ctx;
     fm->ops.remove = 0;
@@ -102,6 +104,8 @@ void zd_fm_init(struct zd_fm *fm, zd_fm_source_fn source, void *ctx) {
     fm->stats.history_dropped = fm->stats.selects = 0;
     fm->stats.ops_perm_denied = fm->stats.removed = 0;
     fm->stats.mkdirs = fm->stats.op_errors = 0;
+    fm->stats.media_removed = fm->stats.media_returned = 0;
+    fm->stats.recovered_after_error = fm->stats.inaccessible = 0;
 }
 
 /* ---- sort (stable insertion over the raw array) ---- */
@@ -161,15 +165,35 @@ static int f_load(struct zd_fm *fm) {
     int r;
     if (!fm->source)
         return -22;
-    fm->hist_state = 1; /* loading */
-    r = fm->source(fm->source_ctx, fm->path, fm->entries, ZD_FM_MAX,
-                   &n);
+    if (!fm->media_available) {
+        fm->count = 0;
+        f_clear_sel(fm);
+        fm->hist_state = 4; /* media removed */
+        fm->last_error = -ZD_ENODEV;
+        return -ZD_ENODEV;
+    }
+    {
+        int had_error = (fm->last_error != 0);
+        fm->hist_state = 1; /* loading */
+        r = fm->source(fm->source_ctx, fm->path, fm->entries, ZD_FM_MAX,
+                       &n);
+        if (r < 0 && had_error) {
+            /* Repeated failure on an inaccessible path: counted as
+             * unavailable, still graceful. */
+            fm->stats.inaccessible++;
+        }
+    }
     if (r < 0) {
         fm->stats.source_errors++;
+        fm->last_error = r;
         fm->hist_state = 3; /* failed */
         fm->count = 0;
+        f_clear_sel(fm);
         return r;
     }
+    if (fm->last_error)
+        fm->stats.recovered_after_error++;
+    fm->last_error = 0;
     if (n > ZD_FM_MAX)
         n = ZD_FM_MAX;
     fm->count = n;
@@ -188,6 +212,12 @@ int zd_fm_open(struct zd_fm *fm, const char *path) {
         if (fm)
             fm->stats.rejected++;
         return -22;
+    }
+    if (!fm->media_available) {
+        /* Do not navigate to a stale path on a missing medium. */
+        fm->last_error = -ZD_ENODEV;
+        fm->hist_state = 4;
+        return -ZD_ENODEV;
     }
     f_copy(fm->path, ZD_FM_PATH, path);
     /* push history; drop forward entries when branching */
@@ -382,6 +412,10 @@ int zd_fm_remove(struct zd_fm *fm, uint32_t actor_perms,
             fm->stats.rejected++;
         return -22;
     }
+    if (!fm->media_available) {
+        fm->last_error = -ZD_ENODEV;
+        return -ZD_ENODEV;
+    }
     if (!fm->ops.remove)
         return -22;
     if (!(actor_perms & ZD_FM_PERM_WRITE)) {
@@ -411,6 +445,10 @@ int zd_fm_mkdir(struct zd_fm *fm, uint32_t actor_perms,
             fm->stats.rejected++;
         return -22;
     }
+    if (!fm->media_available) {
+        fm->last_error = -ZD_ENODEV;
+        return -ZD_ENODEV;
+    }
     if (!fm->ops.mkdir)
         return -22;
     if (!(actor_perms & ZD_FM_PERM_WRITE)) {
@@ -429,4 +467,49 @@ int zd_fm_mkdir(struct zd_fm *fm, uint32_t actor_perms,
     fm->stats.mkdirs++;
     (void)f_load(fm);
     return 0;
+}
+
+int zd_fm_media_removed(struct zd_fm *fm) {
+    uint32_t i;
+    if (!fm)
+        return -22;
+    if (!fm->media_available)
+        return 0; /* idempotent: second removal changes nothing */
+    fm->media_available = 0;
+    fm->count = 0;
+    fm->truncated = 0;
+    f_clear_sel(fm);
+    for (i = 0; i < ZD_FM_MAX; ++i)
+        fm->entries[i].name[0] = 0;
+    fm->hist_state = 4; /* media removed */
+    fm->last_error = -ZD_ENODEV;
+    ++fm->stats.media_removed;
+    return 0;
+}
+
+int zd_fm_media_returned(struct zd_fm *fm) {
+    if (!fm)
+        return -22;
+    if (fm->media_available)
+        return 0; /* idempotent */
+    fm->media_available = 1;
+    ++fm->stats.media_returned;
+    fm->last_error = 0;
+    if (!fm->path[0])
+        return 0;
+    return f_load(fm);
+}
+
+int zd_fm_media_missing(const struct zd_fm *fm) {
+    if (!fm)
+        return 0;
+    return fm->media_available ? 0 : 1;
+}
+
+int zd_fm_retry(struct zd_fm *fm) {
+    if (!fm || !fm->path[0])
+        return -22;
+    if (!fm->media_available)
+        return -ZD_ENODEV;
+    return f_load(fm);
 }

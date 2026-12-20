@@ -44,8 +44,11 @@ enum zd_cc_section {
     ZD_CC_SEC_COUNT
 };
 
-/* G560 Dashboard Snapshot */
+/* G560 Dashboard Snapshot. Numeric/device fields are unknown until a real
+ * collector supplies them; callers must gate their presentation on
+ * telemetry_valid rather than interpreting zero/defaults as observations. */
 struct zd_g560_dashboard {
+    uint8_t telemetry_valid;
     int32_t cpu_temp_celsius;
     int32_t gpu_temp_celsius;
     char fan_state[16];           /* "QUIET", "BALANCED", "MAX" */

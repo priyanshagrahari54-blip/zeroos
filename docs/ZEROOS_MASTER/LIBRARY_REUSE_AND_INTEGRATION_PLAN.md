@@ -66,7 +66,7 @@ Libraries provide mechanisms; ZEROOS retains policy, lifecycle and security owne
 3. **Scheduler:** fairness, latency budgets, priority inheritance where needed, starvation prevention and event-driven wakeups. Benchmark before/after; no blind CPU pinning.
 4. **Network:** socket-buffer budgets, safe congestion control, negotiated protocol fallback, capability-gated NIC offloads. Do not force BBR/QUIC/TFO or copy Linux sysctl values.
 5. **Browser:** lazy images/iframes, bounded JS heaps, background throttling, bfcache-like retained state, freeze/discard lifecycle. Preserve site isolation; do not merge unrelated sites just to save RAM.
-6. **Video:** detect codec/profile and hardware decoder, bounded frame queue, frame pacing, A/V clock, overlay/direct scanout when supported. G560 target is H.264/AVC 1080p30 certification, not a guaranteed result before physical testing.
+6. **Video:** detect codec/profile and hardware decoder, bounded frame queue, frame pacing, A/V clock, overlay/direct scanout when supported. The G560 acceptance target is sustained H.264/AVC 1920x1080 at 60 FPS for at least 3600 seconds, but this remains unverified and requires complete physical-device evidence; no decoder acceleration or measured result is claimed.
 7. **Boot/services:** minimal deterministic boot path, parallelize only independent init, lazy-start optional services, keep recovery path independent.
 8. **Build:** reproducible flags, LTO/PGO only after deterministic baseline and benchmark; target CPU features must be detected and legacy x86-64 safe.
 9. **Security:** no disabling NX/W^X, firewall, TLS verification, watchdog, mitigations, or audit records for benchmark wins.

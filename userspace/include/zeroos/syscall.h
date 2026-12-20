@@ -7,7 +7,16 @@
 #include <stdint.h>
 
 #define ZEROOS_SYSCALL_VECTOR 128U
-#define ZEROOS_SYSCALL_ABI_VERSION 1U
+/* ABI version encoding: major in bits 31..16, minor in bits 15..0. A major
+ * bump is a breaking layout/flag change; a minor bump is strictly additive
+ * (new feature bit or appended structure field) and older callers stay valid.
+ * The handshake compares the major field only. */
+#define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 5U
+#define ZEROOS_SYSCALL_ABI_VERSION \
+    ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
+#define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
+#define ZEROOS_SYSCALL_ABI_MINOR(version) ((version) & 0xffffU)
 #define ZEROOS_SYSCALL_MAX_TRANSFER 512U
 #define ZEROOS_IPC_MAX_MESSAGE 256U
 #define ZEROOS_IPC_PIPE_CAPACITY (ZEROOS_IPC_MAX_MESSAGE * 8U)
@@ -69,6 +78,18 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_POWER = 56,
+    ZEROOS_SYS_RANDOM = 57,
+    ZEROOS_SYS_CLOCK = 58,
+    ZEROOS_SYS_SOCKET_BIND = 59,
+    ZEROOS_SYS_SOCKET_SEND = 60,
+    ZEROOS_SYS_SOCKET_RECEIVE = 61,
+    ZEROOS_SYS_SOCKET_CLOSE = 62,
+    ZEROOS_SYS_SESSION_OPEN = 63,
+    ZEROOS_SYS_SESSION_CTL = 64,
+    ZEROOS_SYS_SESSION_INFO = 65,
+    ZEROOS_SYS_IPC_PEER_INFO = 66,
+    ZEROOS_SYS_PROC_ACCOUNT = 67,
     ZEROOS_SYS_MAX
 };
 
@@ -115,7 +136,11 @@ enum zeroos_error {
     ZEROOS_ENOTSUP = 95,
     ZEROOS_ESTALE = 116,
     ZEROOS_EUCLEAN = 117,
-    ZEROOS_ECANCELED = 125
+    ZEROOS_ECANCELED = 125,
+    ZEROOS_EADDRINUSE = 98,
+    ZEROOS_ENETUNREACH = 101,
+    ZEROOS_EMSGSIZE = 90,
+    ZEROOS_ENOBUFS = 105
 };
 
 #define ZEROOS_WAIT_FLAG_NONBLOCK (1ULL << 0)
@@ -151,6 +176,14 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_PRESENT (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_POWER (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_RANDOM (1ULL << 13)
+#define ZEROOS_ABI_FEATURE_TIME (1ULL << 14)
+#define ZEROOS_ABI_FEATURE_NET (1ULL << 15)
+#define ZEROOS_ABI_FEATURE_SESSION (1ULL << 16)
+#define ZEROOS_ABI_FEATURE_IPC_PEER (1ULL << 17)
+#define ZEROOS_ABI_FEATURE_SESSION_SWITCH (1ULL << 18)
+#define ZEROOS_ABI_FEATURE_PROC_ACCOUNT (1ULL << 19)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -273,6 +306,23 @@ struct zeroos_input_event {
     int32_t x, y, value;
     uint16_t code;
     uint8_t kind, flags;
+    uint32_t reserved;
+};
+
+/* Time (ZEROOS_SYS_CLOCK). Must match kernel/syscall.h byte for byte. */
+struct zeroos_clock_info {
+    uint64_t monotonic_ns;
+    uint64_t wallclock_seconds;
+    uint32_t tick_hz;
+    uint32_t padding;
+};
+
+/* Socket metadata (ZEROOS_SYS_SOCKET_RECEIVE): IPv4 addresses are host
+ * integers holding network-order bytes (192.0.2.1 = 0xc0000201U). */
+struct zeroos_socket_receive_info {
+    uint32_t source_address;
+    uint16_t source_port;
+    uint16_t length;
 };
 
 typedef uint64_t zeroos_handle_t;
@@ -325,6 +375,7 @@ struct zeroos_pci_device_info {
     uint8_t subclass;
     uint8_t prog_if;
     uint8_t header_type;
+    uint32_t reserved;   /* explicit padding: always zero on output */
     uint64_t bar_base[6];
     uint64_t bar_size[6];
 };
@@ -339,6 +390,35 @@ struct zeroos_abi_info {
 struct zeroos_ipc_pair {
     zeroos_ipc_handle_t local;
     zeroos_ipc_handle_t peer;
+};
+
+/* Authenticated sender identity of the next queued IPC message (Section K).
+ * Filled by ZEROOS_SYS_IPC_PEER_INFO from the kernel's process record at send
+ * time; never supplied by userspace. pid/generation identify the sender
+ * process (generation guards PID reuse), uid/gid its credentials, sequence
+ * the kernel's monotonic message counter. */
+struct zeroos_ipc_sender_info {
+    uint64_t pid;
+    uint64_t generation;
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t sequence;
+};
+
+/* Per-process resource accounting (Section G). Read-only snapshot filled by
+ * ZEROOS_SYS_PROC_ACCOUNT; every field is a monotonic charge except the
+ * ceilings, which are the explicit limits in force (0 = no ceiling).
+ * Must stay byte-identical between the public and kernel headers
+ * (userspace/tests/abi_consistency.py gates it). */
+struct zeroos_proc_account {
+    uint64_t pid;
+    uint64_t cpu_ticks;
+    uint64_t resident_pages;
+    uint64_t open_fds;
+    uint64_t ipc_handles;
+    uint64_t shm_handles;
+    uint64_t children;
+    uint64_t cpu_tick_limit;
 };
 
 static inline uint64_t zeroos_syscall6(uint64_t number,
@@ -558,6 +638,182 @@ static inline int64_t zeroos_pci_list(struct zeroos_pci_device_info *devices,
                                       uint64_t capacity) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_PCI_LIST,(uint64_t)(uintptr_t)devices,capacity,0,0,0,0));
+}
+
+/* ACPI power control. action is one of ZEROOS_POWER_ACTION_*:
+ *   POWEROFF (0) / REBOOT (1): quiesce filesystems, then issue the ACPI S5
+ *     or reset write plan. The call returns only on failure (negative errno).
+ *   STATUS (2): return the platform capability bits, without side effects.
+ * Requires uid 0 (root); other callers receive -EPERM. */
+#define ZEROOS_POWER_ACTION_POWEROFF 0U
+#define ZEROOS_POWER_ACTION_REBOOT   1U
+#define ZEROOS_POWER_ACTION_STATUS   2U
+#define ZEROOS_POWER_CAP_S5         (1U << 0)
+#define ZEROOS_POWER_CAP_FADT_RESET (1U << 1)
+#define ZEROOS_POWER_CAP_HW_REDUCED (1U << 2)
+
+static inline int64_t zeroos_power(uint64_t action) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_POWER,action,0,0,0,0,0));
+}
+
+/* ---- time / clock (ZEROOS_SYS_CLOCK) ---- */
+
+static inline int64_t zeroos_clock_info_get(struct zeroos_clock_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_CLOCK,(uint64_t)(uintptr_t)info,sizeof(*info),0,0,0,0));
+}
+
+static inline int64_t zeroos_clock_monotonic_ns(void) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_CLOCK,0,0,0,0,0,0));
+}
+
+static inline int64_t zeroos_clock_wallclock_seconds(void) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_CLOCK,0,0,0,1,0,0));
+}
+
+/* ---- entropy (ZEROOS_SYS_RANDOM) ---- */
+
+static inline int64_t zeroos_random(void *buffer, uint64_t length) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_RANDOM,(uint64_t)(uintptr_t)buffer,length,0,0,0,0));
+}
+
+/* ---- UDP sockets (ZEROOS_SYS_SOCKET_*) ----
+ * bind: local_port 0 asks for an ephemeral port; returns a generation-tagged
+ * handle (positive) or a negative errno. Handles are owner-bound: another
+ * process cannot use them.
+ * send: destination_address is the host-integer network-order IPv4 form
+ * (192.0.2.1 = 0xc0000201U). Returns bytes queued, or negative errno.
+ * receive: returns the datagram length, -EAGAIN when empty, -EMSGSIZE when
+ * `capacity` is too small (the datagram stays queued), -EBADF for a stale or
+ * foreign handle.
+ * close: releases the handle; a second close is -EBADF. */
+
+static inline int64_t zeroos_socket_bind(uint16_t local_port) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_BIND,local_port,0,0,0,0,0));
+}
+
+static inline int64_t zeroos_socket_send(uint64_t handle,
+                                         uint32_t destination_address,
+                                         uint16_t destination_port,
+                                         const void *payload,
+                                         uint16_t length) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_SEND,handle,destination_address,destination_port,
+        (uint64_t)(uintptr_t)payload,length,0));
+}
+
+static inline int64_t zeroos_socket_receive(
+    uint64_t handle, void *buffer, uint16_t capacity,
+    struct zeroos_socket_receive_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_RECEIVE,handle,(uint64_t)(uintptr_t)buffer,capacity,
+        (uint64_t)(uintptr_t)info,0,0));
+}
+
+static inline int64_t zeroos_socket_close(uint64_t handle) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SOCKET_CLOSE,handle,0,0,0,0,0));
+}
+
+/* ---- login sessions (ZEROOS_SYS_SESSION_*) ----
+ * open: name (UTF-8-free printable ASCII), uid/gid (root may select another
+ * identity), capability mask (ZEROOS_SESSION_CAP_*). Returns a handle
+ * (>0) that identifies this process's session; a process can hold at most
+ * one session. While bound, the process's IPC/file/socket/display syscalls
+ * are limited to the session's effective capabilities; a locked session has
+ * none, and after logout the mask is permanently zero.
+ * ctl: action is ZEROOS_SESSION_ACTION_LOCK/UNLOCK/LOGOUT/DETACH.
+ * info: fills struct zeroos_session_info (zeroed, bound=0 when unbound). */
+#define ZEROOS_SESSION_CAP_FILES    (1ULL << 0)
+#define ZEROOS_SESSION_CAP_IPC      (1ULL << 1)
+#define ZEROOS_SESSION_CAP_NET      (1ULL << 2)
+#define ZEROOS_SESSION_CAP_DISPLAY  (1ULL << 3)
+#define ZEROOS_SESSION_CAP_POWER    (1ULL << 4)
+#define ZEROOS_SESSION_CAP_ALL      (ZEROOS_SESSION_CAP_FILES | \
+                                     ZEROOS_SESSION_CAP_IPC | \
+                                     ZEROOS_SESSION_CAP_NET | \
+                                     ZEROOS_SESSION_CAP_DISPLAY | \
+                                     ZEROOS_SESSION_CAP_POWER)
+#define ZEROOS_SESSION_ACTION_LOCK   0U
+#define ZEROOS_SESSION_ACTION_UNLOCK 1U
+#define ZEROOS_SESSION_ACTION_LOGOUT 2U
+/* Detach: release the process's session binding. Only valid for a root
+ * process whose bound session is already LOGGED_OUT (so no capability is
+ * regained); unlocks are refused for logged-out sessions. Returns -EPERM
+ * while the session is ACTIVE or LOCKED, or for a non-root process. */
+#define ZEROOS_SESSION_ACTION_DETACH 3U
+/* Switch: fast user switching. Bring the caller's own session to the
+ * console. At most one ACTIVE session owns the console (DISPLAY capability);
+ * a second DISPLAY session opens LOCKED, and this action moves the
+ * console to its session. The outgoing owner stays live and is locked (zero
+ * effective capabilities, delegated handles revoked) so it can switch back
+ * without re-authenticating. Only the session owner may call it; no
+ * authentication is repeated and no capability is added. Returns -EBADF for
+ * a free/forged handle, -EINVAL for a logged-out session or one that did not
+ * request ZEROOS_SESSION_CAP_DISPLAY. */
+#define ZEROOS_SESSION_ACTION_SWITCH 4U
+#define ZEROOS_SESSION_STATE_FREE       0U
+#define ZEROOS_SESSION_STATE_ACTIVE     1U
+#define ZEROOS_SESSION_STATE_LOCKED     2U
+#define ZEROOS_SESSION_STATE_LOGGED_OUT 3U
+
+struct zeroos_session_info {
+    uint64_t handle;
+    uint64_t capabilities;
+    uint64_t granted;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t state;
+    uint32_t bound;
+};
+
+static inline int64_t zeroos_session_open(const char *name, uint32_t name_len,
+                                          uint32_t uid, uint32_t gid,
+                                          uint64_t capabilities,
+                                          uint64_t *handle_out) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SESSION_OPEN,(uint64_t)(uintptr_t)name,name_len,
+        (uint64_t)uid,(uint64_t)gid,capabilities,
+        (uint64_t)(uintptr_t)handle_out));
+}
+
+static inline int64_t zeroos_session_ctl(uint64_t handle, uint32_t action) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SESSION_CTL,handle,(uint64_t)action,0,0,0,0));
+}
+
+static inline int64_t zeroos_session_info(struct zeroos_session_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SESSION_INFO,(uint64_t)(uintptr_t)info,
+        sizeof(*info),0,0,0,0));
+}
+
+/* Authenticated sender of the next queued message on `handle` (receive right
+ * required). Returns 0 and fills `info`, -ZEROOS_EAGAIN when the queue is
+ * empty, -ZEROOS_EBADF for an invalid/insufficient handle, -ZEROOS_ENOTSUP if
+ * the kernel does not provide peer identity. */
+static inline int64_t zeroos_ipc_peer_info(zeroos_ipc_handle_t handle,
+                                           struct zeroos_ipc_sender_info *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_IPC_PEER_INFO,(uint64_t)(uintptr_t)info,
+        sizeof(*info),handle,0,0,0));
+}
+
+/* Snapshot the calling process's resource accounting (Section G). Pass
+ * pid=0 for the caller; any other pid must belong to the same uid or the
+ * caller must be uid 0. Returns 0 and fills info, -ZEROOS_EPERM for another
+ * user's process, -ZEROOS_ENOENT for an unknown pid, -ZEROOS_EFAULT for a
+ * short or unmapped buffer. */
+static inline int64_t zeroos_proc_account(uint64_t pid,
+                                          struct zeroos_proc_account *info) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_PROC_ACCOUNT,pid,(uint64_t)(uintptr_t)info,
+        sizeof(*info),0,0,0));
 }
 
 #endif

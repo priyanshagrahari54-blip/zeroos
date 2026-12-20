@@ -1,7 +1,10 @@
 #include "fb.h"
+#include "display_core.h"
+#include "gpu_core.h"
 #include "memory.h"
 #include "vmm.h"
 #include "sync.h"
+#include "timer.h"
 
 #include <zeroos/font8x8.h>
 
@@ -53,8 +56,17 @@ struct mb2_info_tag_framebuffer {
 #define MB2_TAG_MIN_SIZE 8U
 
 static struct zeroos_display_info display_state;
+/* Section P: the single GPU command/resource core. The present path is its
+ * only command producer today, so the core bounds it to one command in
+ * flight and fails closed with -EIO if a present overruns the timeout. */
+static struct zd_gpu_core present_gpu_core;
+static struct zeroos_display_info boot_framebuffer;
 static uint64_t fb_kernel_virtual;
+static uint8_t boot_framebuffer_valid;
+static const char *boot_framebuffer_error;
 static struct spinlock present_lock;
+static volatile uint32_t present_stopped;
+static volatile uint32_t presents_in_flight;
 
 static void fb_write_u64(uint64_t value) {
     char buffer[21];
@@ -305,7 +317,7 @@ static void fb_splash(void) {
     for (y = 0; y < 27U && y < display_state.height; ++y)
         for (x = 0; x < display_state.width; ++x)
             fb_splash_pixel(x, y, 0xFF101418U);
-    spinlock_init(&console_lock);
+    spinlock_init_rank(&console_lock,LOCK_RANK_LEAF);
     console_x = CONSOLE_LEFT;
     console_y = CONSOLE_TOP;
     console_ready = (display_state.height > CONSOLE_TOP + 16U) ? 1U : 0U;
@@ -318,23 +330,22 @@ static void fb_splash(void) {
     fb_console_write("\n");
 }
 
-int fb_init(uint64_t multiboot_info) {
+static void fb_parse_boot_descriptor(uint64_t multiboot_info) {
     const struct mb2_info_tag *tag;
     const struct mb2_info_tag *end;
     uint32_t total_size;
 
-    display_state.flags=0;
-    fb_kernel_virtual=0;
-    spinlock_init(&present_lock);
-
+    boot_framebuffer=(struct zeroos_display_info){0};
+    boot_framebuffer_valid=0;
+    boot_framebuffer_error="no linear framebuffer tag";
     if (!multiboot_info) {
-        degrade("no boot info");
-        return -1;
+        boot_framebuffer_error="no boot info";
+        return;
     }
     total_size=*(const uint32_t *)(uint64_t)multiboot_info;
     if (total_size<MB2_INFO_MIN_TOTAL || total_size>MB2_INFO_MAX_TOTAL) {
-        degrade("boot info size invalid");
-        return -1;
+        boot_framebuffer_error="boot info size invalid";
+        return;
     }
 
     tag=(const struct mb2_info_tag *)(uint64_t)(multiboot_info+8ULL);
@@ -346,45 +357,64 @@ int fb_init(uint64_t multiboot_info) {
             if (fb_validate_geometry((const struct
                                       mb2_info_tag_framebuffer *)tag,
                                       &candidate)==0) {
-                /* Keep VRAM out of the page allocator when it overlaps the
-                 * managed window; a no-op for typical high PCI LFBs. */
-                memory_reserve_physical(candidate.physical_address,
-                                        candidate.byte_size);
-                if (fb_map_and_verify(&candidate)!=0) {
-                    degrade("MMIO map/readback failed");
-                    return -1;
-                }
-                display_state=candidate;
-                fb_splash();
-                serial_write_public("ZEROOS: framebuffer acquired: ");
-                fb_write_u64(display_state.width);
-                serial_write_public("x");
-                fb_write_u64(display_state.height);
-                serial_write_public(" pitch=");
-                fb_write_u64(display_state.pitch);
-                serial_write_public(" bpp=");
-                fb_write_u64(display_state.bpp);
-                serial_write_public(" format=");
-                serial_write_public(format_name(display_state.format));
-                serial_write_public(" size=");
-                fb_write_u64(display_state.byte_size);
-                serial_write_public(" bytes.\n");
-                serial_write_public("ZEROOS: display primitive ready.\n");
-                serial_write_public("ZEROOS: framebuffer splash painted (build ");
-                serial_write_public(zeroos_build_revision);
-                serial_write_public(").\n");
-                return 0;
+                boot_framebuffer=candidate;
+                boot_framebuffer_valid=1;
+                boot_framebuffer_error=0;
+                return;
             }
+            boot_framebuffer_error="framebuffer geometry invalid";
         }
-        {
-            uint64_t step=(tag->size+7ULL)&~7ULL;
-            if (step<8ULL)
-                break;
-            tag=(const struct mb2_info_tag *)((const uint8_t *)tag+step);
-        }
+        uint64_t step=(tag->size+7ULL)&~7ULL;
+        if (step<8ULL)
+            break;
+        tag=(const struct mb2_info_tag *)((const uint8_t *)tag+step);
     }
-    degrade("no linear framebuffer tag");
-    return -1;
+}
+
+int fb_capture_boot_descriptor(uint64_t multiboot_info) {
+    fb_parse_boot_descriptor(multiboot_info);
+    return boot_framebuffer_valid ? 0 : -1;
+}
+
+int fb_init(void) {
+    display_state.flags=0;
+    fb_kernel_virtual=0;
+    spinlock_init_rank(&present_lock,LOCK_RANK_LEAF);
+    gpu_core_init(&present_gpu_core);
+
+    if (!boot_framebuffer_valid) {
+        degrade(boot_framebuffer_error ? boot_framebuffer_error :
+                "boot descriptor unavailable");
+        return -1;
+    }
+
+    display_state=boot_framebuffer;
+    memory_reserve_physical(display_state.physical_address,
+                            display_state.byte_size);
+    if (fb_map_and_verify(&display_state)!=0) {
+        display_state.flags=0;
+        degrade("MMIO map/readback failed");
+        return -1;
+    }
+    fb_splash();
+    serial_write_public("ZEROOS: framebuffer acquired: ");
+    fb_write_u64(display_state.width);
+    serial_write_public("x");
+    fb_write_u64(display_state.height);
+    serial_write_public(" pitch=");
+    fb_write_u64(display_state.pitch);
+    serial_write_public(" bpp=");
+    fb_write_u64(display_state.bpp);
+    serial_write_public(" format=");
+    serial_write_public(format_name(display_state.format));
+    serial_write_public(" size=");
+    fb_write_u64(display_state.byte_size);
+    serial_write_public(" bytes.\n");
+    serial_write_public("ZEROOS: display primitive ready.\n");
+    serial_write_public("ZEROOS: framebuffer splash painted (build ");
+    serial_write_public(zeroos_build_revision);
+    serial_write_public(").\n");
+    return 0;
 }
 
 const struct zeroos_display_info *fb_display_info(void) {
@@ -394,8 +424,75 @@ const struct zeroos_display_info *fb_display_info(void) {
 /* ---- Pixel-mapping primitives (DISPLAY_PRESENT scanout path) ---- */
 
 int fb_present_active(void) {
-    return (display_state.flags & ZEROOS_DISPLAY_FLAG_PRESENT) &&
-           fb_kernel_virtual!=0;
+    int live=(display_state.flags & ZEROOS_DISPLAY_FLAG_PRESENT) &&
+             fb_kernel_virtual!=0;
+    return display_present_admissible(
+        live,__atomic_load_n(&present_stopped,__ATOMIC_ACQUIRE) != 0);
+}
+
+/* STOP_DISPLAY phase (section AF): after this point no scanout write can be
+ * accepted, so a reboot during an active compositor present cannot race the
+ * power cut. Idempotent; the console mirror also stops. */
+void fb_stop_presentation(void) {
+    __atomic_store_n(&present_stopped,1U,__ATOMIC_RELEASE);
+}
+
+/* In-flight scanout present accounting (section AF): a DISPLAY_PRESENT call
+ * brackets its pixel copies with enter/leave, so the STOP_DISPLAY phase can
+ * report exactly how many presents a power transition interrupted instead of
+ * guessing from the mere presence of a scanout. */
+void fb_present_enter(void) {
+    __atomic_fetch_add(&presents_in_flight,1U,__ATOMIC_ACQ_REL);
+}
+
+void fb_present_leave(void) {
+    __atomic_sub_fetch(&presents_in_flight,1U,__ATOMIC_ACQ_REL);
+}
+
+uint32_t fb_presents_in_flight(void) {
+    return __atomic_load_n(&presents_in_flight,__ATOMIC_ACQUIRE);
+}
+
+/* ---- Section P: GPU command gating for the present path ---- */
+
+/* Bracket one present command in the GPU core: at most one in flight, and
+ * fail closed (-ZEROOS_EIO) while the core is hung. Returns 0 when the
+ * present may proceed, or a negative ZEROOS_* errno. */
+int fb_present_command_begin(void) {
+    int rc = gpu_core_begin_command(&present_gpu_core, timer_ticks());
+    if (rc == 0)
+        return 0;
+    if (rc == -16)
+        return -ZEROOS_EBUSY;
+    if (rc == -5)
+        return -ZEROOS_EIO;
+    return -ZEROOS_EINVAL;
+}
+
+void fb_present_command_end(int success) {
+    (void)gpu_core_end_command(&present_gpu_core, timer_ticks(), success);
+}
+
+/* Hang watchdog tick (called from the monitor loop): a present that has
+ * not completed within ZD_GPU_COMMAND_TIMEOUT_TICKS marks the core hung. */
+void fb_present_command_tick(void) {
+    gpu_core_tick(&present_gpu_core, timer_ticks());
+}
+
+/* Authorised GPU reset (kernel-only token): returns the core to READY after
+ * a hang so the display service can recover by re-attaching. */
+int fb_present_command_reset(void) {
+    if (!fb_presentation_stopped())
+        return gpu_core_reset(&present_gpu_core, ZD_GPU_RESET_AUTHORITY);
+    return -ZEROOS_EINVAL;
+}
+
+int fb_present_command_hung(void) {
+    return gpu_core_hung(&present_gpu_core);
+}
+
+int fb_presentation_stopped(void) {
+    return __atomic_load_n(&present_stopped,__ATOMIC_ACQUIRE) != 0;
 }
 
 static uint32_t fb_bytes_per_pixel(void) {

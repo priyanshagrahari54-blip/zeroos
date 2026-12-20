@@ -70,6 +70,10 @@ struct zd_a11y {
     struct zd_a11y_node nodes[ZD_A11Y_MAX_NODES];
     uint32_t next_id;
     uint32_t focused;
+    /* Section Q: when a modal dialog is open its node becomes the modal
+     * root; focus traversal is confined to that subtree so Tab can never
+     * move focus to a background control. 0 = no modal (full tree). */
+    uint32_t modal_root;
     struct zd_a11y_profile profile;
     uint32_t announcement_count;
     uint32_t announcement_head;
@@ -124,5 +128,13 @@ const struct zd_a11y_profile *zd_a11y_profile(const struct zd_a11y *a11y);
 /* Convenience predicates for shell UI states. */
 int zd_a11y_reduced_motion(const struct zd_a11y *a11y);
 int zd_a11y_high_contrast(const struct zd_a11y *a11y);
+/* Section Q (modal-dialog accessibility): declare a node as the modal root.
+ * Focus traversal (Tab/Shift-Tab) and focus_node are then confined to the
+ * modal subtree; a focus target outside it is refused with -ZD_ESTATE so
+ * background controls stay unreachable while the dialog is open. Passing 0
+ * (or an unknown/destroyed id) clears the modal restriction. Returns 0, or
+ * -ZD_EINVAL for a non-dialog/non-window node. */
+int zd_a11y_set_modal_root(struct zd_a11y *a11y, uint32_t id);
+uint32_t zd_a11y_modal_root(const struct zd_a11y *a11y);
 
 #endif

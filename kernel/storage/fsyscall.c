@@ -17,6 +17,7 @@
  * documented); msync additionally performs fsync(data).
  */
 #include "fsyscall.h"
+#include "../lock_core.h"
 #include "pagecache.h"
 #include "vfs.h"
 #include "zjfs.h"
@@ -26,6 +27,7 @@
 #include "../memory.h"
 #include "../process.h"
 #include "../syscall.h"
+#include "../access.h"
 #include "../user.h"
 #include "../vmm.h"
 
@@ -59,6 +61,14 @@ struct fs_region {
 
 static struct fs_region regions[FS_MMAP_TOTAL];
 static struct spinlock region_lock;     /* zero-initialised = unlocked */
+
+/* fsyscall.c has no init entry point (the VFS boot path owns the subsystem),
+ * so the policy rank of its zero-initialised spinlock is established by this
+ * one-shot helper called from the first syscall dispatch. The assignment is
+ * idempotent and the audit tool reads it as the lock's rank. */
+static void fsys_region_lock_rank(void) {
+    region_lock.rank = LOCK_RANK_STORAGE_NAMESPACE;
+}
 
 static struct vfs_cred fs_cred(const struct process *process) {
     struct vfs_cred cred={process->uid,process->gid};
@@ -105,6 +115,11 @@ static int fs_file(struct process *process, uint64_t fd, struct vfs_file **out) 
 
 static int64_t fs_transfer(struct vfs_file *file, uint64_t user, uint64_t length,
                            int writing, int positional, uint64_t offset) {
+    /* Documented short-count contract (docs/ZEROOS_MASTER/VFS.md, Limits):
+     * a transfer larger than ZEROOS_FILE_MAX_TRANSFER is truncated to the
+     * ceiling and the caller observes the shortened byte count. This is a
+     * bounded, explicit clamp - not a silent over-read: the copy loops below
+     * never touch more than `length` user bytes. */
     if (length>ZEROOS_FILE_MAX_TRANSFER)
         length=ZEROOS_FILE_MAX_TRANSFER;
     if (length==0)
@@ -323,6 +338,7 @@ void storage_process_exit(uint64_t pid, uint32_t generation) {
 }
 
 void fsyscall_deferred_work(void) {
+    fsys_region_lock_rank();
     for (uint32_t i=0; i<FS_MMAP_TOTAL; ++i) {
         uint64_t flags=spin_lock_irqsave(&region_lock);
         int dead=regions[i].state==REGION_DEAD;
@@ -341,12 +357,25 @@ void fsyscall_deferred_work(void) {
 /* ------------------------------------------------------------ dispatch */
 
 void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
+    fsys_region_lock_rank();
     char path[ZEROOS_PATH_MAX];
     char path2[ZEROOS_PATH_MAX];
     struct vfs_cred cred=fs_cred(process);
     struct vfs_file *file=0;
     int64_t rc;
 
+    /* A process bound to a login session may only touch the filesystem when
+     * its session currently grants the FILES capability. Reader/session
+     * queries (GETCRED/SETCRED) stay available so a locked or logged-out
+     * process can still discover its identity; the capability check is for
+     * filesystem access itself. */
+    if (frame->rax!=ZEROOS_SYS_GETCRED && frame->rax!=ZEROOS_SYS_SETCRED) {
+        int access=access_session_cap(process,ZEROOS_SESSION_CAP_FILES);
+        if (access!=0) {
+            frame->rax=(uint64_t)(int64_t)access;
+            return;
+        }
+    }
     switch (frame->rax) {
     case ZEROOS_SYS_OPEN: {
         rc=fs_copy_path(frame->rdi,path);
@@ -363,9 +392,16 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
         }
         rc=vfs_open(&cred,path,(uint32_t)frame->rsi,(uint32_t)frame->rdx&07777U,&file);
         if (rc==0) {
-            rc=vfs_fd_install(table,file);
-            if (rc<0)
-                vfs_file_put(file);
+            rc=process_account_charge_nolock(process,PROC_ACCT_OPEN_FDS,1);
+            if (rc==0) {
+                rc=vfs_fd_install(table,file);
+                if (rc<0) {
+                    (void)process_account_release_nolock(process,
+                                                         PROC_ACCT_OPEN_FDS,
+                                                         1);
+                    vfs_file_put(file);
+                }
+            }
         }
         file=0;
         break;
@@ -373,11 +409,24 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
     case ZEROOS_SYS_CLOSE: {
         struct vfs_fdtable *table=fs_table(process,0);
         rc=table && frame->rdi<ZEROOS_MAX_FDS ? vfs_fd_close(table,(int)frame->rdi) : -SE_BADF;
+        if (rc==0)
+            (void)process_account_release_nolock(process,PROC_ACCT_OPEN_FDS,
+                                                 1);
         break;
     }
     case ZEROOS_SYS_DUP: {
         struct vfs_fdtable *table=fs_table(process,0);
+        /* Charge the descriptor first so a refused ceiling never allocates a
+         * descriptor that then has to be rolled back by number. */
+        rc=process_account_charge_nolock(process,PROC_ACCT_OPEN_FDS,1);
+        if (rc) {
+            rc=-SE_MFILE;
+            break;
+        }
         rc=table && frame->rdi<ZEROOS_MAX_FDS ? vfs_fd_dup(table,(int)frame->rdi) : -SE_BADF;
+        if (rc<0)
+            (void)process_account_release_nolock(process,PROC_ACCT_OPEN_FDS,
+                                                 1);
         break;
     }
     case ZEROOS_SYS_READ:
@@ -487,9 +536,18 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
         else if (frame->rdi>0xffffffffULL || frame->rsi>0xffffffffULL)
             rc=-SE_INVAL;
         else {
-            process->uid=(uint32_t)frame->rdi;
-            process->gid=(uint32_t)frame->rsi;
-            rc=0;
+            /* Section G: the credential change re-books the process's
+             * outstanding charges into the new user's aggregate, so the
+             * per-user totals stay exact across the switch. */
+            int cred_rc=process_set_credentials(process,
+                                               (uint32_t)frame->rdi,
+                                               (uint32_t)frame->rsi);
+            if (cred_rc==-ZEROOS_EBUSY)
+                rc=-SE_BUSY;
+            else if (cred_rc!=0)
+                rc=-SE_INVAL;
+            else
+                rc=0;
         }
         break;
     case ZEROOS_SYS_MMAP: {

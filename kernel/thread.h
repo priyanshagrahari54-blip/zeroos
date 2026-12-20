@@ -59,6 +59,9 @@ int thread_create_kernel(struct process *process,
 int thread_create_user(struct process *process, uint64_t user_entry,
                        uint64_t user_stack, thread_id_t *tid_out);
 
+/* Called by process_thread_exited() while process_lock is held, preserving
+ * the global process_lock -> thread_lock order. */
+int thread_publish_exit_state(struct thread *thread, uint64_t exit_status);
 int thread_exit(uint64_t exit_status);
 int thread_reap(struct thread *thread, uint64_t *exit_status_out);
 int thread_debug_validate(void);

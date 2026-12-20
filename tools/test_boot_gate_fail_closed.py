@@ -126,6 +126,36 @@ sys.exit(0)
         self.assertIn("serial log not produced", result.stdout)
         self.assertNotIn("stale success evidence", result.stdout)
 
+    def test_offline_serial_gate_uses_the_requested_milestone_file(self):
+        serial = self.root / "custom-serial.log"
+        serial.write_text("custom required marker\n", encoding="utf-8")
+        milestones = self.root / "custom-milestones.txt"
+        milestones.write_text("custom required marker\n", encoding="utf-8")
+        passed = subprocess.run(
+            ["bash", str(BOOT_TEST), "--serial-log", str(serial),
+             "--milestones", str(milestones)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(passed.returncode, 0, passed.stdout)
+        self.assertIn("all 1 milestones present", passed.stdout)
+
+        milestones.write_text("missing marker\n", encoding="utf-8")
+        failed = subprocess.run(
+            ["bash", str(BOOT_TEST), "--serial-log", str(serial),
+             "--milestones", str(milestones)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertIn("missing: missing marker", failed.stdout)
+
     def test_expected_timeout_is_accepted_but_milestones_are_still_required(self):
         result = self.run_gate(timeout_status=124, mode="partial")
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -155,14 +185,23 @@ sys.exit(0)
                 self.assertNotIn(": FAIL -", result.stdout)
                 self.assertNotIn("boot_test: PASS", result.stdout)
 
+    def test_boot_runner_attaches_debug_exit_for_fail_fast_certification_panics(self):
+        script = BOOT_TEST.read_text(encoding="utf-8")
+        self.assertIn("isa-debug-exit,iobase=0xf4,iosize=0x04", script)
+        kernel = (ROOT / "kernel/kernel.c").read_text(encoding="utf-8")
+        panic = kernel.split("static void kernel_panic(", 1)[1].split("static void memory_self_test", 1)[0]
+        self.assertIn("#ifdef ZEROOS_TEST_SCHEDULER_SOAK", panic)
+        self.assertIn("qemu_failure_code=0x11U", panic)
+        self.assertIn('"outl %0, %1"', panic)
+
     def test_boot_gate_checks_timeout_supervisor_before_accepting_milestones(self):
         script = BOOT_TEST.read_text(encoding="utf-8")
         self.assertIn("timeout --verbose --kill-after=5s", script)
-        self.assertIn('2>"$build_root/timeout.log"', script)
+        self.assertIn('2>"$timeout_log"', script)
         deadline_guard = script.index(
             "without the timeout supervisor sending TERM at the requested deadline"
         )
-        milestone_check = script.index('assert_log "$build_root/serial.log"')
+        milestone_check = script.index('assert_log "$serial_log" "boot_test iteration')
         self.assertLess(deadline_guard, milestone_check)
 
     def test_workflow_diagnostic_trap_preserves_original_failure(self):

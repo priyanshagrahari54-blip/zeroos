@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write # publish the bootable image as a release asset
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -27,14 +29,47 @@ jobs:
       - name: Verify QEMU boot gate fails closed
         run: python3 tools/test_boot_gate_fail_closed.py
 
+      - name: Verify G560 benchmark evidence gates
+        run: python3 tools/test_g560_benchmark_fail_closed.py
+
+      - name: Verify G560 hardware inventory remains observation-only
+        run: python3 tools/test_g560_hardware_report.py
+
+      - name: Verify kernel FPU/SIMD ownership boundary
+        run: python3 tools/test_kernel_fp_policy.py
+
+      - name: Verify QEMU manifest integrity and provenance gates
+        run: python3 tools/test_qemu_manifest_fail_closed.py
+
+      - name: Verify completion matrix rejects static certification claims
+        run: python3 tools/test_completion_matrix_fail_closed.py
+
       - name: Verify scheduler affinity hot-offline race
         run: python3 tools/test_task_affinity_offline_race.py
 
       - name: Verify TLB shootdown wait occurs outside the IRQ-off lock
         run: python3 tools/test_tlb_shootdown_wait_contract.py
 
+      - name: Verify wait timeout wrap-safe elapsed-tick contract
+        run: python3 tools/test_sys_wait_timeout_contract.py
+
       - name: Verify Stage 1 scheduler certification contract
         run: python3 tools/test_stage1_scheduler_cert_contract.py
+      - name: Verify Stage 2 timed wait deadline contract
+        run: python3 tools/test_stage2_timed_wait_contract.py
+      - name: Verify Stage 2 IPC pipe byte-stream contract
+        run: python3 tools/test_stage2_ipc_pipe_contract.py
+
+      - name: Verify VMM frame lifetime and remote per-page TLB invalidation
+        run: python3 tools/test_vmm_tlb_release_order.py
+
+      - name: Verify atomic contiguous allocator release
+        run: python3 tools/test_memory_contiguous_free.py
+
+      - name: Verify bounded Stage 1 scheduler soak gate
+        run: python3 tools/test_scheduler_soak_contract.py
+      - name: Verify scheduler-soak failure diagnostics
+        run: python3 tools/test_scheduler_soak_failure_report.py
 
       - name: Verify Ring-3 interrupt GS ownership
         run: python3 tools/test_interrupt_gs_entry.py
@@ -59,6 +94,9 @@ jobs:
 
       - name: Verify process child reap ownership
         run: python3 tools/test_process_child_reap_claim.py
+
+      - name: Verify dynamic linker against real toolchain output
+        run: python3 tools/test_elf_dynamic_real.py
 
       - name: Verify process user-copy mapping stability
         run: python3 tools/test_process_user_copy_atomic.py
@@ -102,14 +140,23 @@ jobs:
       - name: Verify GPT partition unique GUID integrity
         run: python3 tools/test_gpt_unique_guid.py
 
+      - name: Verify shared-memory revoke two-phase preflight
+        run: python3 tools/test_shmem_revoke_order.py
+
       - name: Verify ZJFS ordered-data writeback failure handling
         run: python3 tools/test_zjfs_ordered_writeback.py
+
+      - name: Verify malicious ZJFS images and filesystem security policy
+        run: python3 tools/test_zjfs_malicious_images.py
 
       - name: Verify VFS forced unmount preserves live references
         run: python3 tools/test_vfs_forced_unmount_refs.py
 
       - name: Verify storage persistence gate fails closed
         run: python3 tools/test_storage_persistence_gate_fail_closed.py
+
+      - name: Verify storage reliability policy core and evidence wiring
+        run: python3 tools/test_block_reliability_policy.py
 
       - name: Verify pinned CI runner images
         run: python3 tools/test_ci_runner_image.py
@@ -118,6 +165,99 @@ jobs:
 
       - name: Verify ISO verifier warning classification
         run: python3 tools/test_verify_iso_summary.py
+
+      - name: Verify Stage 6 package lifecycle contract
+        run: python3 tools/test_package_lifecycle_cert.py
+
+      - name: Verify ACPI S5 power-off gate fails closed
+        run: python3 tools/test_poweroff_gate_fail_closed.py
+
+      - name: Verify reboot-during-active-work gate fails closed
+        run: python3 tools/test_reboot_active_gate_fail_closed.py
+
+      - name: Verify entropy readiness and starvation evidence
+        run: python3 tools/test_entropy_gate.py
+
+      - name: Verify lock policy inventory and LOCKING.md freshness
+        run: python3 tools/test_lock_inventory.py
+
+      - name: Verify ABI compatibility evidence
+        run: python3 tools/test_abi_compatibility.py
+
+      - name: Verify Stage 6 verification core against openssl
+        run: python3 tools/test_verify_core_interop.py
+
+      - name: Verify Section AG final gap audit
+        run: python3 tools/test_final_gap_audit.py
+
+      - name: Verify license, third-party provenance and release tooling
+        run: python3 tools/test_release_provenance.py
+
+      - name: Verify per-process resource accounting
+        run: python3 tools/test_proc_accounting.py
+
+      - name: Verify Section N network security evidence
+        run: python3 tools/test_network_security.py
+
+      - name: Verify Section P graphics security evidence
+        run: python3 tools/test_gpu_policy.py
+
+      - name: Verify Section Q display and input UX policy
+        run: python3 tools/test_ux_policy.py
+
+      - name: Verify Section R desktop reliability policy
+        run: python3 tools/test_desktop_reliability_policy.py
+
+      - name: Verify Section S package and sandbox policy
+        run: python3 tools/test_package_sandbox_policy.py
+
+      - name: Verify Section T browser untrusted content policy
+        run: python3 tools/test_browser_policy.py
+
+      - name: Verify Section U runtime operational policy
+        run: python3 tools/test_runtime_policy.py
+
+      - name: Verify Section V gaming performance policy
+        run: python3 tools/test_gaming_policy.py
+
+      - name: Verify Section X privacy policy
+        run: python3 tools/test_privacy_policy.py
+
+      - name: Verify Section Y data portability policy
+        run: python3 tools/test_portability_policy.py
+
+      - name: Verify Section Z observability operations policy
+        run: python3 tools/test_observability_policy.py
+
+      - name: Verify Section AA test infrastructure policy
+        run: python3 tools/test_testmeta_policy.py
+
+      - name: Verify Section AB formal invariants policy
+        run: python3 tools/test_formal_invariants_policy.py
+
+      - name: Verify Section AC documentation consistency policy
+        run: python3 tools/test_documentation_consistency_policy.py
+
+      - name: Verify Section AD release supply-chain policy
+        run: python3 tools/test_release_supply_chain_policy.py
+
+      - name: Verify Section AE installer first-boot policy
+        run: python3 tools/test_installer_policy.py
+
+      - name: Verify Section H crash-dump forensics policy
+        run: python3 tools/test_crash_dump_policy.py
+
+      - name: Verify Section I time-calendar-locale policy
+        run: python3 tools/test_time_calendar_policy.py
+
+      - name: Verify Section B boot-chain firmware policy
+        run: python3 tools/test_boot_chain_policy.py
+
+      - name: Verify Section C CPU ISA RAS policy
+        run: python3 tools/test_cpu_isa_policy.py
+
+      - name: Verify El Torito boot-image extent bounds
+        run: python3 tools/test_iso_boot_extent.py
 
       - name: Verify kernel formatter integer and width bounds
         run: make kstring-test
@@ -130,12 +270,31 @@ jobs:
       - name: Build ZEROOS
         run: make
 
+      - name: Release hygiene, symbols, SBOM and offline build
+        run: |
+          set -e
+          bash tools/check_release_hygiene.sh build
+          python3 tools/release_symbols.py build/zeroos.elf build/zeroos.map
+          make sbom
+          make offline-check
+
       - name: Run reproducible local release gate
         run: |
           # Rebuild from a clean tree so ZEROOS_BOOT_CERTIFICATION cannot be
           # masked by production objects from the preceding `make`.
           make clean
-          make check
+          # -k so every failing prerequisite is reported in one pass, and keep
+          # the output in a file so the failing tail is surfaced as an
+          # annotation even when the job log itself is unreachable.
+          set +e
+          make -k check > "$RUNNER_TEMP/release-gate.log" 2>&1
+          gate_status=$?
+          if [ "$gate_status" -ne 0 ]; then
+            tail -n 120 "$RUNNER_TEMP/release-gate.log"
+            summary=$(grep -E 'Error [0-9]+|FAIL|error:|missing required marker|not found' "$RUNNER_TEMP/release-gate.log" | head -20 | tr '\r\n' '  ' | sed 's/%/%25/g')
+            echo "::error title=Release gate failure::$summary"
+          fi
+          exit "$gate_status"
 
       - name: Verify kernel image
         run: |
@@ -190,10 +349,21 @@ jobs:
             exit 1
           fi
           grep -q "ZEROOS: SMP CPU topology: discovered=4 online=4." build/serial-smp4.log
-          grep -q "ZEROOS: remote TLB shootdown self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 8)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 0)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 8)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 0)." build/serial-smp4.log
+          grep -q "ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed." build/serial-smp4.log
+          grep -q "ZEROOS: contiguous allocator release atomicity self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: remote TLB full-flush acknowledgement self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed." build/serial-smp4.log
           grep -q "ZEROOS: AP local LAPIC clock-event contract verified." build/serial-smp4.log
           grep -q "ZEROOS: scheduler certification passed." build/serial-smp4.log
           grep -q "ZEROOS: scheduler fairness and latency stress passed." build/serial-smp4.log
+          grep -q "ZEROOS: per-task FPU/SSE state isolation passed." build/serial-smp4.log
+          grep -q "ZEROOS: FPU/SSE state survived forced cross-CPU migration." build/serial-smp4.log
           grep -q "ZEROOS: per-CPU scheduler ownership verified." build/serial-smp4.log
           grep -q "ZEROOS: CPU hot-offline queue evacuation and parking passed." build/serial-smp4.log
           grep -q "ZEROOS: service manager restarted failed service after IPC delivery." build/serial-smp4.log
@@ -208,8 +378,15 @@ jobs:
           grep -q "ZEROOS: userspace init syscall path passed." build/serial-smp4.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build/serial-smp4.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe concurrent-reader wakeup passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe concurrent-writer wakeup passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking event wait/wake path passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build/serial-smp4.log
+          grep -q "ZEROOS: timed child wait timeout semantics passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build/serial-smp4.log
           grep -q "ZEROOS: isolated service process setup complete." build/serial-smp4.log
@@ -258,10 +435,21 @@ jobs:
           fi
           grep -q "ZEROOS: CPU capabilities detected (APIC=1, NX=0" build/serial-nx-off.log
           grep -q "ZEROOS: foundation milestone reached." build/serial-nx-off.log
-          grep -q "ZEROOS: remote TLB shootdown self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 8)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI no-error probe passed (interrupted RSP mod 16 = 0)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 8)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR DF/ABI error-code probe passed (interrupted RSP mod 16 = 0)." build/serial-nx-off.log
+          grep -q "ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed." build/serial-nx-off.log
+          grep -q "ZEROOS: contiguous allocator release atomicity self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: remote TLB full-flush acknowledgement self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: remote per-page TLB invalidation and frame-reuse self-test passed." build/serial-nx-off.log
           grep -q "ZEROOS: AP local LAPIC clock-event contract verified." build/serial-nx-off.log
           grep -q "ZEROOS: scheduler certification passed." build/serial-nx-off.log
           grep -q "ZEROOS: scheduler fairness and latency stress passed." build/serial-nx-off.log
+          grep -q "ZEROOS: per-task FPU/SSE state isolation passed." build/serial-nx-off.log
+          grep -q "ZEROOS: FPU/SSE state survived forced cross-CPU migration." build/serial-nx-off.log
           grep -q "ZEROOS: per-CPU scheduler ownership verified." build/serial-nx-off.log
           grep -q "ZEROOS: CPU hot-offline queue evacuation and parking passed." build/serial-nx-off.log
           grep -q "ZEROOS: service worker grant denial passed." build/serial-nx-off.log
@@ -274,8 +462,15 @@ jobs:
           grep -q "ZEROOS: userspace init syscall path passed." build/serial-nx-off.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build/serial-nx-off.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe concurrent-reader wakeup passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe concurrent-writer wakeup passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking event wait/wake path passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build/serial-nx-off.log
+          grep -q "ZEROOS: timed child wait timeout semantics passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build/serial-nx-off.log
           grep -q "ZEROOS: isolated service process setup complete." build/serial-nx-off.log
@@ -318,6 +513,8 @@ jobs:
           grep -q "ZEROOS: SMP INIT/SIPI dispatch started (cpu=1, attempt=2)." build-fault/serial.log
           grep -q "ZEROOS: SMP startup recovery contract self-test passed." build-fault/serial.log
           grep -q "ZEROOS: scheduler certification passed." build-fault/serial.log
+          grep -q "ZEROOS: per-task FPU/SSE state isolation passed." build-fault/serial.log
+          grep -q "ZEROOS: FPU/SSE state survived forced cross-CPU migration." build-fault/serial.log
           grep -q "ZEROOS: service worker grant denial passed." build-fault/serial.log
           grep -q "ZEROOS: userspace service manager dependency/restart lifecycle passed." build-fault/serial.log
           grep -q "ZEROOS: userspace service manager process published." build-fault/serial.log
@@ -328,8 +525,15 @@ jobs:
           grep -q "ZEROOS: userspace init syscall path passed." build-fault/serial.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build-fault/serial.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe concurrent-reader wakeup passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe concurrent-writer wakeup passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." build-fault/serial.log
+          grep -q "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." build-fault/serial.log
           grep -q "ZEROOS: blocking event wait/wake path passed." build-fault/serial.log
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build-fault/serial.log
+          grep -q "ZEROOS: timed child wait timeout semantics passed." build-fault/serial.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build-fault/serial.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build-fault/serial.log
           grep -q "ZEROOS: isolated service process setup complete." build-fault/serial.log
@@ -341,6 +545,75 @@ jobs:
             grep "ZEROOS PANIC:" build-fault/serial.log
             exit 1
           fi
+
+      - name: Entropy-starvation fail-closed certification
+        run: |
+          set -e
+          mkdir -p build-norand
+          rm -f build-norand/serial.log build-norand/debug.log build-norand/qemu.log
+          make BUILD=build-norand EXTRA_CFLAGS=-DZEROOS_TEST_ENTROPY_STARVATION
+          set +e
+          timeout 20s qemu-system-x86_64 \
+            -smp 2 \
+            -cdrom build-norand/zeroos.iso \
+            -serial file:build-norand/serial.log \
+            -display none \
+            -no-reboot \
+            -no-shutdown \
+            -debugcon file:build-norand/debug.log \
+            -global isa-debugcon.iobase=0xe9 \
+            -d int,guest_errors,cpu_reset \
+            -D build-norand/qemu.log
+          qemu_status=$?
+          set -e
+          if [ "$qemu_status" -ne 124 ]; then
+            echo "entropy-starvation QEMU exited unexpectedly (status=$qemu_status; expected timeout 124)" >&2
+            tail -40 build-norand/serial.log 2>/dev/null || true
+            tail -40 build-norand/qemu.log 2>/dev/null || true
+            exit 1
+          fi
+          grep -q "ZEROOS: injected entropy starvation for fail-closed validation." build-norand/serial.log
+          grep -q "ZEROOS PANIC: kernel entropy source unavailable" build-norand/serial.log
+          if grep -q "entropy core self-test passed" build-norand/serial.log; then
+            echo "starved boot must not report a ready entropy core" >&2
+            exit 1
+          fi
+          if grep -q "Ring-3 transition" build-norand/serial.log; then
+            echo "starved boot must not reach Ring-3" >&2
+            exit 1
+          fi
+          echo "ZEROOS: entropy-starvation boot failed closed at the entropy gate as required."
+
+      - name: Attest the QEMU boot manifest
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: build/qemu_certification_manifest.json
+
+      - name: Generate attested completion matrix
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/completion_matrix.py --build-dir build \
+            --verify-qemu-attestation --qemu-repository "$GITHUB_REPOSITORY" \
+            --strict Boot=QEMU_CERTIFIED \
+            --strict Memory=QEMU_CERTIFIED \
+            --strict Process=QEMU_CERTIFIED \
+            --strict ELF=QEMU_CERTIFIED \
+            --strict Input=QEMU_CERTIFIED \
+            --strict Display=QEMU_CERTIFIED \
+            --strict IPC=QEMU_CERTIFIED \
+            --strict Scheduler=QEMU_CERTIFIED \
+            > build/completion-matrix-qemu.md
+
+      - name: Generate unattested pull-request completion matrix
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          python3 tools/completion_matrix.py --build-dir build \
+            > build/completion-matrix-qemu.md
 
       - name: Scheduler panic-diagnostics fault certification
         run: |
@@ -422,6 +695,33 @@ jobs:
           python3 tools/storage/zjfs.py --part 1 build/disks/sata.img fsck --repair
           python3 tools/storage/zjfs.py --part 1 build/disks/sata.img info | grep -q "state=CLEAN"
 
+      - name: ACPI S5 power-off certification (guest-initiated shutdown)
+        run: |
+          # The only QEMU gate that lets the guest terminate the emulator: a
+          # guest that never reaches SLP_EN is killed by the timeout and fails
+          # the gate, so a passing run proves a real ACPI power-off.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?"' ERR
+          make iso-poweroff
+          bash tools/poweroff_test.sh --build-dir build-poweroff --timeout 60
+          grep -q "ZEROOS: ACPI S5 certification shutdown triggered." build-poweroff/serial.log
+          grep -q "ZEROOS: ACPI S5 power-off plan issued." build-poweroff/serial.log
+
+      - name: Reboot during active work certification (guest-initiated reset)
+        run: |
+          # Arms active I/O, IPC and GPU work, runs the ordered shutdown and
+          # requests a real platform reset. QEMU runs with -no-reboot, so the
+          # guest reset terminates the emulator; a timeout means the reset
+          # plan was never issued and fails the gate.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-reboot-active/serial.log' ERR
+          make iso-reboot-active
+          bash tools/reboot_active_test.sh --build-dir build-reboot-active --timeout 60
+          grep -q "ZEROOS: reboot during active work gate triggered." build-reboot-active/serial.log
+          grep -q "ZEROOS: shutdown active-work quiesced: phases=8" build-reboot-active/serial.log
+          grep -q "ZEROOS: reboot during active work evidence verified:" build-reboot-active/serial.log
+          grep -q "ZEROOS: platform reset requested (" build-reboot-active/serial.log
+
       - name: Build production release image
         run: |
           # Build the real long-lived desktop image separately from the finite
@@ -472,6 +772,7 @@ jobs:
             build-production/zeroos.iso
             build-production/zeroos.elf
             build-production/zeroos.map
+            build/zeroos-sbom.json
             build/g560_certification_report.json
             build-production/serial.log
             build-production/qemu.log
@@ -714,10 +1015,16 @@ jobs:
             build/zeroos.elf
             build/zeroos.map
             build/zeroos.iso
+            build/qemu_certification_manifest.json
+            build/completion-matrix-qemu.md
             build/serial.log
             build/timeout.log
             build/debug.log
             build/qemu.log
+            build/serial-iteration-*.log
+            build/timeout-iteration-*.log
+            build/debug-iteration-*.log
+            build/qemu-iteration-*.log
             build/serial-nx-off.log
             build/debug-nx-off.log
             build/qemu-nx-off.log

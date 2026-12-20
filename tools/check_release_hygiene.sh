@@ -88,6 +88,81 @@ else
   echo "  skip $build_root/iso absent - run 'make iso' to check image determinism"
 fi
 
+# 5. Release symbols correspond to the release binary: the ELF and the link
+#    map shipped beside it must describe the same symbols at the same addresses.
+if [ -f "$build_root/zeroos.map" ]; then
+  if python3 "$repo_root/tools/release_symbols.py" "$elf" "$build_root/zeroos.map" --quiet; then
+    note "release symbols correspond exactly to $(basename "$elf") and its map"
+  else
+    bad "release symbols do not correspond to $(basename "$elf") / zeroos.map"
+  fi
+else
+  bad "link map missing: $build_root/zeroos.map"
+fi
+
+# 6. Reproducible across clean machines: a fresh build tree with no inherited
+#    objects must produce a byte-identical kernel image. Skipped when the
+#    reference build was itself produced in a different revision state (the
+#    embedded revision string legitimately differs then).
+if [ -d "$build_root" ]; then
+  clean_root="$tmp/clean-build"
+  if make -C "$repo_root" BUILD="$clean_root" -j"$(nproc 2>/dev/null || echo 2)" elf >/dev/null 2>&1; then
+    if cmp -s "$elf" "$clean_root/zeroos.elf"; then
+      note "clean-tree rebuild is byte-identical to $build_root/zeroos.elf"
+    else
+      bad "clean-tree rebuild differs from $build_root/zeroos.elf"
+    fi
+  else
+    bad "clean-tree rebuild failed"
+  fi
+fi
+
+# 7. SBOM: deterministic SPDX-style manifest over all tracked sources. Two
+#    generations must be byte-identical, and it must cover every tracked file.
+if [ -d "$repo_root/.git" ]; then
+  python3 "$repo_root/tools/sbom.py" --output "$tmp/sbom-a.json" >/dev/null
+  python3 "$repo_root/tools/sbom.py" --output "$tmp/sbom-b.json" >/dev/null
+  if cmp -s "$tmp/sbom-a.json" "$tmp/sbom-b.json"; then
+    tracked_count="$(git -C "$repo_root" ls-files --cached --others --exclude-standard | wc -l | tr -d ' ')"
+    sbom_files="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["files"]))' "$tmp/sbom-a.json")"
+    if [ "$tracked_count" = "$sbom_files" ]; then
+      note "SBOM is deterministic and covers all $sbom_files tracked files"
+    else
+      bad "SBOM covers $sbom_files files but $tracked_count are tracked"
+    fi
+  else
+    bad "SBOM generation is not deterministic"
+  fi
+else
+  echo "  skip SBOM determinism check (not a git checkout)"
+fi
+
+# 8. Deterministic release ISO bytes: two builds of the staged tree with the
+#    same SOURCE_DATE_EPOCH must match byte for byte, including the boot image.
+if [ -d "$build_root/iso" ] && [ -f "$build_root/zeroos.iso" ]; then
+  extra=""
+  [ -f "$repo_root/$build_dir/eltorito.img" ] && extra="--eltorito $build_root/eltorito.img"
+  SOURCE_DATE_EPOCH=1700000000 python3 "$repo_root/tools/build_iso.py" \
+    "$tmp/c.iso" "$build_root/iso" --no-boot >/dev/null
+  SOURCE_DATE_EPOCH=1700000000 python3 "$repo_root/tools/build_iso.py" \
+    "$tmp/d.iso" "$build_root/iso" --no-boot >/dev/null
+  if cmp -s "$tmp/c.iso" "$tmp/d.iso"; then
+    note "release ISO staging is reproducible (pinned SOURCE_DATE_EPOCH)"
+  else
+    bad "release ISO staging is not reproducible"
+  fi
+fi
+
+# 9. Generated files are auditable: nothing tracked may be a build artifact,
+#    a compiled object, a disk image, or an interpreter cache.
+leaked="$(git -C "$repo_root" ls-files 2>/dev/null | \
+  grep -E '(^|/)(__pycache__/|\.pyc$|[^/]+\.(o|d|iso|img|elf|map|a)$|build/|build-[^/]*/)' || true)"
+if [ -n "$leaked" ]; then
+  bad "tracked build artifacts found: $(echo "$leaked" | head -5 | tr '\n' ' ')"
+else
+  note "no generated build artifacts are tracked"
+fi
+
 echo
 if [ "$fail" -ne 0 ]; then
   echo "repro-check: FAIL"

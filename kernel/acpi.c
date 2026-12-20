@@ -4,7 +4,7 @@
 #define MULTIBOOT_TAG_TYPE_ACPI_OLD 14U
 #define MULTIBOOT_TAG_TYPE_ACPI_NEW 15U
 
-#define BOOT_IDENTITY_LIMIT (1ULL << 30)
+#define BOOT_IDENTITY_LIMIT (4ULL << 30)
 #define BOOT_INFO_MAX (16ULL * 1024ULL * 1024ULL)
 #define ACPI_HEADER_SIZE 36U
 #define ACPI_RSDP_V1_SIZE 20U
@@ -112,8 +112,15 @@ static int table_valid(uint64_t physical, const char *signature,
     return 1;
 }
 
-static int find_madt(uint64_t root_physical, uint8_t xsdt,
-                     uint64_t *madt_out) {
+/* Result of one RSDT/XSDT walk: the MADT and (optionally) the FADT. */
+struct acpi_root_scan {
+    uint64_t madt_physical;
+    uint64_t fadt_physical;
+    uint32_t fadt_length;
+};
+
+static int find_tables(uint64_t root_physical, uint8_t xsdt,
+                       struct acpi_root_scan *out) {
     const struct acpi_sdt_header *root;
     if (!table_valid(root_physical,xsdt ? "XSDT" : "RSDT",&root))
         return 0;
@@ -133,14 +140,48 @@ static int find_madt(uint64_t root_physical, uint8_t xsdt,
             table_physical=*(const uint32_t *)(entries+i*4ULL);
 
         const struct acpi_sdt_header *header;
-        if (!table_valid(table_physical,0,&header))
+        if (!table_valid(table_physical,0,&header)) {
+            /* A malformed entry before the MADT is a broken root table and
+             * fails the scan exactly as before. Once the MADT is found, an
+             * unrelated bad entry (no valid FADT) is skipped: the FADT is
+             * optional for boot and only powers ACPI shutdown. */
+            if (out->madt_physical!=0)
+                continue;
             return 0;
+        }
         if (signature_is(header->signature,"APIC")) {
-            *madt_out=table_physical;
-            return 1;
+            out->madt_physical=table_physical;
+        } else if (signature_is(header->signature,"FACP")) {
+            out->fadt_physical=table_physical;
+            out->fadt_length=header->length;
         }
     }
-    return 0;
+    return out->madt_physical!=0;
+}
+
+static int append_processor(uint32_t processor_uid, uint32_t apic_id,
+                            uint32_t flags) {
+    if (!(flags&1U))
+        return 1;
+
+    for (uint32_t i=0; i<state.processor_count; ++i) {
+        struct acpi_processor *existing=&state.processors[i];
+        if (existing->apic_id!=apic_id)
+            continue;
+        if (existing->processor_uid!=processor_uid)
+            return 0;
+        existing->flags|=flags;
+        return 1;
+    }
+
+    if (state.processor_count>=ZEROOS_ACPI_MAX_PROCESSORS)
+        return 0;
+    state.processors[state.processor_count++]=(struct acpi_processor){
+        .processor_uid=processor_uid,
+        .apic_id=apic_id,
+        .flags=flags
+    };
+    return 1;
 }
 
 static int parse_madt(uint64_t physical) {
@@ -164,17 +205,24 @@ static int parse_madt(uint64_t physical) {
             return 0;
 
         switch (type) {
-        case 0: /* Processor Local APIC. */
-            if (length<8U || state.processor_count>=ZEROOS_ACPI_MAX_PROCESSORS)
+        case 0: { /* Processor Local APIC. */
+            if (length<8U)
                 return 0;
-            if (*(const uint32_t *)(bytes+cursor+4U)&1U) {
-                state.processors[state.processor_count].processor_uid=bytes[cursor+2U];
-                state.processors[state.processor_count].apic_id=bytes[cursor+3U];
-                state.processors[state.processor_count].flags=
-                    *(const uint32_t *)(bytes+cursor+4U);
-                ++state.processor_count;
-            }
+            uint32_t flags=*(const uint32_t *)(bytes+cursor+4U);
+            if (!append_processor(bytes[cursor+2U],bytes[cursor+3U],flags))
+                return 0;
             break;
+        }
+        case 9: { /* Processor Local x2APIC. */
+            if (length<16U)
+                return 0;
+            uint32_t apic_id=*(const uint32_t *)(bytes+cursor+4U);
+            uint32_t flags=*(const uint32_t *)(bytes+cursor+8U);
+            uint32_t processor_uid=*(const uint32_t *)(bytes+cursor+12U);
+            if (!append_processor(processor_uid,apic_id,flags))
+                return 0;
+            break;
+        }
         case 1: /* IOAPIC. */
             if (length<12U || state.ioapic_count>=ZEROOS_ACPI_MAX_IOAPICS)
                 return 0;
@@ -302,13 +350,15 @@ int acpi_discover(uint64_t multiboot_info) {
         }
     }
 
-    uint64_t madt_physical=0;
-    if (!find_madt(root_physical,xsdt,&madt_physical)) {
+    struct acpi_root_scan scan={0};
+    if (!find_tables(root_physical,xsdt,&scan)) {
         state.error=ZEROOS_ACPI_ERROR_BAD_ROOT;
         return 0;
     }
-    state.madt_physical=madt_physical;
-    if (!parse_madt(madt_physical)) {
+    state.madt_physical=scan.madt_physical;
+    state.fadt_physical=scan.fadt_physical;
+    state.fadt_length=scan.fadt_length;
+    if (!parse_madt(scan.madt_physical)) {
         state.error=ZEROOS_ACPI_ERROR_BAD_MADT;
         return 0;
     }

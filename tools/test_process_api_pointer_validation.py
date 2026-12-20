@@ -97,6 +97,14 @@ class ProcessApiPointerValidationTests(unittest.TestCase):
         for signature, parameter in POINTER_APIS.items():
             with self.subTest(api=signature):
                 body = strip_c_comments(function_body(source, signature))
+                if signature == "int process_child_wait_prepare(":
+                    self.assertIn(
+                        "process_child_wait_prepare_common(parent,pid,0,0,flags_out)",
+                        body,
+                    )
+                    body = strip_c_comments(
+                        function_body(source, "static int process_child_wait_prepare_common(")
+                    )
                 guard = body.find(f"process_pointer_valid({parameter})")
                 dereference = body.find(f"{parameter}->")
                 self.assertGreaterEqual(

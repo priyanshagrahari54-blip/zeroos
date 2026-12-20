@@ -23,6 +23,7 @@ struct net_stack_stats {
     uint64_t frames, malformed, unsupported, policy_drops, fragments;
     uint64_t udp_delivered, udp_checksum_errors, callback_errors;
     uint64_t udp_transmitted, transmit_errors;
+    uint64_t icmp_validated;   /* ICMPv4/ICMPv6 messages that passed validation */
 };
 
 /* Caller serializes state access. IPv4 is default-deny through firewall;

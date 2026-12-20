@@ -61,7 +61,7 @@ static int mapped_test(const uint8_t *bitmap, uint64_t index) {
 }
 
 int elf_system_init(void) {
-    spinlock_init(&elf_workspace.lock);
+    spinlock_init_rank(&elf_workspace.lock,LOCK_RANK_ELF_WORKSPACE);
     elf_workspace.initialized=1;
     for (uint32_t i=0; i<sizeof(elf_workspace.mapped); ++i)
         elf_workspace.mapped[i]=0;
@@ -121,7 +121,7 @@ static int elf_collect(const void *image, uint64_t image_size,
 
         if (program->type==ZEROOS_ELF_PT_INTERP ||
             program->type==ZEROOS_ELF_PT_DYNAMIC)
-            return -ZEROOS_EINVAL; /* No implicit dynamic loader in v1. */
+            return -ZEROOS_EINVAL; /* Static path: dynamic images go through elf_dynload.c. */
         if (program->type!=ZEROOS_ELF_PT_LOAD)
             continue;
         uint64_t file_end;

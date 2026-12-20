@@ -21,6 +21,78 @@ void zd_notify_init(struct zd_notify *notify) {
     notify->global_capacity = 32;
     notify->global_tokens = 32;
     notify->global_refill_ns = 0;
+    notify->storm_threshold = 8;
+}
+
+void zd_notify_set_policy(struct zd_notify *notify, uint32_t max_per_window,
+                          uint64_t rate_window_ns, uint32_t storm_threshold) {
+    if (!notify)
+        return;
+    if (max_per_window) {
+        notify->max_per_window = max_per_window > 32U ? 32U : max_per_window;
+        notify->global_capacity = max_per_window * 4U;
+        if (notify->global_capacity < 4U)
+            notify->global_capacity = 4U;
+        if (notify->global_capacity > 64U)
+            notify->global_capacity = 64U;
+        if (notify->global_tokens > notify->global_capacity)
+            notify->global_tokens = notify->global_capacity;
+    }
+    if (rate_window_ns)
+        notify->rate_window_ns = rate_window_ns;
+    if (storm_threshold)
+        notify->storm_threshold = storm_threshold > 64U ? 64U :
+                                  storm_threshold;
+}
+
+uint32_t zd_notify_storm_backoff_active(const struct zd_notify *notify,
+                                        uint64_t now_ns) {
+    uint32_t index;
+    if (!notify)
+        return 0;
+    for (index = 0; index < ZD_NOTIFY_MAX_APPS; ++index)
+        if (notify->apps[index].in_use &&
+            notify->apps[index].storm_backoff_until_ns > now_ns)
+            return 1U;
+    return 0U;
+}
+
+static uint32_t app_storm_active(const struct zd_notify *notify,
+                                 const char *app_id, uint64_t now_ns) {
+    uint32_t index;
+    for (index = 0; index < ZD_NOTIFY_MAX_APPS; ++index)
+        if (notify->apps[index].in_use &&
+            zd_str_equal(notify->apps[index].app_id, app_id) &&
+            notify->apps[index].storm_backoff_until_ns > now_ns)
+            return 1U;
+    return 0U;
+}
+
+/* Backoff record for a rate-limited post; returns 1 when the post tripped a
+ * new storm backoff. */
+static int note_rate_limited(struct zd_notify *notify, const char *app_id,
+                             uint64_t now_ns) {
+    uint32_t index;
+    for (index = 0; index < ZD_NOTIFY_MAX_APPS; ++index) {
+        if (!notify->apps[index].in_use ||
+            !zd_str_equal(notify->apps[index].app_id, app_id))
+            continue;
+        ++notify->apps[index].storm_run;
+        if (notify->storm_threshold &&
+            notify->apps[index].storm_run >= notify->storm_threshold) {
+            uint32_t windows = notify->apps[index].storm_backoff_windows ?
+                notify->apps[index].storm_backoff_windows : 1U;
+            notify->apps[index].storm_backoff_until_ns =
+                now_ns + (uint64_t)windows * notify->rate_window_ns;
+            notify->apps[index].storm_backoff_windows =
+                windows >= 512U ? 512U : windows * 2U;
+            notify->apps[index].storm_run = 0;
+            ++notify->stats.backoff_events;
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
 }
 
 int zd_notify_add_listener(struct zd_notify *notify, void (*on_post)(void *,
@@ -71,6 +143,9 @@ static void refill_tokens(struct zd_notify *notify, const char *app_id,
             notify->apps[index].capacity = notify->max_per_window;
             notify->apps[index].tokens = notify->max_per_window;
             notify->apps[index].last_refill_ns = now_ns;
+            notify->apps[index].storm_run = 0;
+            notify->apps[index].storm_backoff_until_ns = 0;
+            notify->apps[index].storm_backoff_windows = 0;
             return;
         }
     /* No slot: enforce with the global bucket only. */
@@ -169,7 +244,12 @@ int zd_notify_post(struct zd_notify *notify, const struct zd_notify_post *post,
         return 0;
     }
 
-    if (consume_token(notify, app_id, now_ns) != 0) {
+    /* Storm backoff: once a source has hammered the limiter, all new posts
+     * are refused (not queued) until the backoff expires, keeping the center
+     * from thrashing under a flood. Critical alerts are never suppressed. */
+    if (post->priority != ZD_NOTIFY_CRITICAL &&
+        app_storm_active(notify, app_id, now_ns)) {
+        ++notify->stats.storms_suppressed;
         ++notify->stats.rate_limited;
         for (listener = 0; listener < notify->listener_count; ++listener)
             if (notify->listeners[listener].on_rate_limited)
@@ -177,6 +257,20 @@ int zd_notify_post(struct zd_notify *notify, const struct zd_notify_post *post,
                     notify->listeners[listener].context, app_id);
         return -ZD_EAGAIN;
     }
+    if (consume_token(notify, app_id, now_ns) != 0) {
+        ++notify->stats.rate_limited;
+        if (note_rate_limited(notify, app_id, now_ns))
+            ++notify->stats.storms_suppressed;
+        for (listener = 0; listener < notify->listener_count; ++listener)
+            if (notify->listeners[listener].on_rate_limited)
+                notify->listeners[listener].on_rate_limited(
+                    notify->listeners[listener].context, app_id);
+        return -ZD_EAGAIN;
+    }
+    for (index = 0; index < ZD_NOTIFY_MAX_APPS; ++index)
+        if (notify->apps[index].in_use &&
+            zd_str_equal(notify->apps[index].app_id, app_id))
+            notify->apps[index].storm_run = 0;
 
     /* Event-driven reclamation: apply pending expiries for this timestamp
      * and free dismissed/expired slots before allocating. No polling
