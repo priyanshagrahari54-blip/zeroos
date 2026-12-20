@@ -69,6 +69,8 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_SPAWN2 = 56,
+    ZEROOS_SYS_MPROTECT = 57,
     ZEROOS_SYS_MAX
 };
 
@@ -151,6 +153,8 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_PRESENT (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_SPAWN2 (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_MPROTECT (1ULL << 13)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -195,6 +199,12 @@ struct zeroos_display_info {
 #define ZEROOS_SEEK_END 2U
 #define ZEROOS_FSYNC_DATAONLY 1U
 #define ZEROOS_MMAP_PROT_WRITE 1U
+/* MPROTECT protection bits (feature ZEROOS_ABI_FEATURE_MPROTECT).  Read is
+ * mandatory (x86-64 has no PKU), write and execute are mutually exclusive
+ * under the W^X contract. */
+#define ZEROOS_PROT_READ  1U
+#define ZEROOS_PROT_WRITE 2U
+#define ZEROOS_PROT_EXEC  4U
 #define ZEROOS_S_IFMT 0xf000U
 #define ZEROOS_S_IFREG 0x8000U
 #define ZEROOS_S_IFDIR 0x4000U
@@ -433,6 +443,87 @@ static inline int64_t zeroos_spawn(const void *image, uint64_t image_size,
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_SPAWN,(uint64_t)(uintptr_t)image,image_size,
         (uint64_t)(uintptr_t)argv,argc,(uint64_t)(uintptr_t)envp,envc));
+}
+
+/* SPAWN2 dynamic-execution ABI (feature ZEROOS_ABI_FEATURE_SPAWN2).
+ * Mirrors kernel/exec.h; abi_consistency.py checks the numeric parity of
+ * ZEROOS_SPAWN2_* and ZEROOS_AUXV_ZO_PRELOAD_TABLE.  The descriptor is
+ * versioned by `size` (bytes): v1 is exactly
+ * ZEROOS_SPAWN2_DESC_WORDS * 8 bytes and a kernel rejects anything larger
+ * than it understands.  See docs/ZEROOS_MASTER/DYNAMIC_LINKING.md. */
+#define ZEROOS_SPAWN2_MAX_LIBRARIES 4U
+#define ZEROOS_SPAWN2_DESC_WORDS 12U
+#define ZEROOS_AUXV_ZO_PRELOAD_TABLE 0x5a4f0001ULL
+/* ZEROOS auxv extension (dynamic spawns): the static-TLS description the
+ * kernel builds for the child (auxv key ZEROOS_AUXV_ZO_TLS).  tp is the
+ * thread pointer (TCB address, FS base); module slots follow main image
+ * first, then preload libraries in spawn order; tpoff[i] is the module's
+ * TLS block base offset from tp (<= 0), zero when the module carries no
+ * PT_TLS. */
+#define ZEROOS_AUXV_ZO_TLS 0x5a4f0002ULL
+
+/* SPAWN2 descriptor flags (v2).  Zero keeps the v1 contract byte-for-byte:
+ * interpreter bytes required, every DT_NEEDED satisfied by the preload
+ * list.  The acquisition bits let the kernel resolve image files through
+ * the VFS at spawn time, fail-closed with the same validation as supplied
+ * images. */
+#define ZEROOS_SPAWN2_FLAG_FS_NEEDED (1ULL << 0)
+#define ZEROOS_SPAWN2_FLAG_FS_INTERP (1ULL << 1)
+#define ZEROOS_SPAWN2_FLAG_MASK \
+    (ZEROOS_SPAWN2_FLAG_FS_NEEDED | ZEROOS_SPAWN2_FLAG_FS_INTERP)
+
+struct zeroos_spawn2_library {
+    uint64_t image;
+    uint64_t image_size;
+};
+
+struct zeroos_spawn2_desc {
+    uint64_t size;
+    uint64_t flags;
+    uint64_t image;
+    uint64_t image_size;
+    uint64_t interpreter;
+    uint64_t interpreter_size;
+    uint64_t libraries;
+    uint64_t library_count;
+    uint64_t argv;
+    uint64_t argc;
+    uint64_t envp;
+    uint64_t envc;
+};
+
+/* ZEROOS auxv extension: dynamic children find their preloaded libraries
+ * through this table (auxv key ZEROOS_AUXV_ZO_PRELOAD_TABLE).  The kernel
+ * pushes it at the top of the initial stack; static spawns never do. */
+struct zeroos_zo_preload_entry {
+    uint64_t base;
+    uint64_t phdr;
+    uint64_t phnum;
+};
+
+struct zeroos_zo_preload_table {
+    uint64_t count;
+    struct zeroos_zo_preload_entry entries[ZEROOS_SPAWN2_MAX_LIBRARIES];
+};
+
+/* Static-TLS description pushed for every SPAWN2 child (auxv key
+ * ZEROOS_AUXV_ZO_TLS).  Layout mirrors kernel/exec.h and is checked by
+ * abi_consistency.py. */
+struct zeroos_zo_tls {
+    uint64_t tp;    /* thread pointer;0 when no module carries PT_TLS */
+    uint64_t module_count; /* main + preload libraries */
+    int64_t tpoff[ZEROOS_SPAWN2_MAX_LIBRARIES + 1U];
+};
+
+static inline int64_t zeroos_mprotect(uint64_t address, uint64_t length,
+                                      uint64_t prot) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_MPROTECT,address,length,prot,0,0,0));
+}
+
+static inline int64_t zeroos_spawn2(const struct zeroos_spawn2_desc *desc) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_SPAWN2,(uint64_t)(uintptr_t)desc,0,0,0,0,0));
 }
 
 static inline int64_t zeroos_wait(uint64_t pid, uint64_t *status,

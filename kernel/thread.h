@@ -32,6 +32,9 @@ struct thread {
     uint8_t user_mode;
     uint64_t user_entry;
     uint64_t user_stack;
+    /* FS base loaded at every context switch into this thread (static
+     * TLS thread pointer; zero means "leave FS alone"). */
+    uint64_t fs_base;
 
     /* Low-level scheduler context owned by the task layer. */
     uint64_t scheduler_task_id;

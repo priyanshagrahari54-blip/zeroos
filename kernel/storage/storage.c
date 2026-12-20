@@ -224,7 +224,9 @@ static void storage_run_user_probe(void) {
     uint32_t generation=process ? process->generation : 0;
     void *stack=page_alloc_zero();
     if (!process || process_set_limits(process,1,1,512)!=0 ||
-        elf_load_image(process,storage_probe_image_start,image_size,&load)!=0 || !stack ||
+        elf_load_image(process,storage_probe_image_start,image_size,
+                       ZEROOS_USER_BASE,ZEROOS_ELF_LOAD_STATIC,&load)!=0 ||
+        !stack ||
         process_address_space_map_page(process,ZEROOS_USER_STACK_PAGE,(uint64_t)stack,
                                        VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0)
         storage_fail("user probe image load");

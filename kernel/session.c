@@ -53,6 +53,7 @@ static void session_main(void *argument) {
     if (!process || process_set_limits(process, 1, 1, 1024) != 0)
         session_fail("process limits");
     if (elf_load_image(process, session_probe_image_start, image_size,
+                       ZEROOS_USER_BASE, ZEROOS_ELF_LOAD_STATIC,
                        &load) != 0)
         session_fail("image load");
     /* Stack: ZEROOS_USER_STACK_PAGES frames-worth of pages below

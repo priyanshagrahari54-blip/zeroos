@@ -111,6 +111,7 @@ static void thread_reset_locked(struct thread *thread) {
     thread->user_mode=0;
     thread->user_entry=0;
     thread->user_stack=0;
+    thread->fs_base=0;
     thread->scheduler_task_id=0;
     thread->exit_status=0;
     thread->next_in_process=0;
@@ -236,6 +237,9 @@ static int thread_create_common(struct process *process,
     thread->user_mode=user_mode;
     thread->user_entry=user_entry;
     thread->user_stack=user_stack;
+    /* Static-TLS thread pointer published by SPAWN2 (zero for static
+     * images and TLS-less dynamics). */
+    thread->fs_base=process ? process->tls_tp : 0;
     thread->scheduler_task_id=0;
     thread->exit_status=0;
     thread->next_in_process=0;

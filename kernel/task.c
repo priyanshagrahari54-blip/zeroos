@@ -11,6 +11,9 @@
 #include "apic.h"
 #include "vmm.h"
 
+/* IA32_FS_BASE: the static-TLS thread pointer published per thread. */
+#define MSR_FS_BASE 0xc0000100U
+
 extern void context_switch_ex(uint64_t *old_sp, const uint64_t *new_sp,
                               struct interrupt_frame *new_frame);
 extern void task_trampoline(void);
@@ -1141,6 +1144,13 @@ static void dispatch_locked(struct task *previous, struct task *target,
     handoff_tasks[cpu]=previous;
     task_validate_table_at(where,previous);
     spin_unlock(&task_lock);
+
+    /* Static TLS (DYNAMIC_LINKING.md section 8): publish the target
+     * thread's FS base before it runs.  The kernel never touches FS
+     * itself, so there is nothing to save on the way in; threads with
+     * fs_base==0 (static images) leave the register as-is. */
+    if (target->thread && target->thread->user_mode)
+        cpu_write_msr(MSR_FS_BASE,target->thread->fs_base);
 
     context_switch_ex(&previous->saved_stack,
                       &target->saved_stack,

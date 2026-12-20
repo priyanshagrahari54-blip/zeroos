@@ -16,6 +16,16 @@
 #define ZEROOS_USER_STACK_PAGES 16ULL
 #define ZEROOS_USER_STACK_TOP (ZEROOS_USER_BASE + 0x200000ULL - 16ULL)
 
+/* Dynamic spawn layout (DYNAMIC_LINKING.md section 2): the interpreter and
+ * each preloaded library get a fixed 2 MiB slot directly above the stack
+ * region, inside the same PML4 slot 254 window.  Slots are disjoint from
+ * the main image ([BASE, STACK_PAGE)) and from the stack region
+ * [STACK_PAGE - 16 pages, STACK_TOP]; exec_spawn2 rejects any image whose
+ * collected range does not fit its slot. */
+#define ZEROOS_USER_SLOT_SIZE 0x200000ULL
+#define ZEROOS_USER_INTERP_BASE (ZEROOS_USER_BASE + ZEROOS_USER_SLOT_SIZE)
+#define ZEROOS_USER_LIB_BASE (ZEROOS_USER_INTERP_BASE + ZEROOS_USER_SLOT_SIZE)
+
 int userspace_system_init(void);
 int userspace_start_init(void);
 int userspace_service_step(void);
