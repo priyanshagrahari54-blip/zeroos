@@ -342,45 +342,45 @@ Purpose: Preserve the smallest practical implementation, validation, failure, re
 - [ ] Test exec failure without corrupting old process state.
 
 ## 14. SIGNALS / EVENTS / WAIT
-- [ ] Define signal/event object lifetime.
-- [ ] Define pending state.
-- [ ] Define masking/blocking.
-- [ ] Define delivery ordering.
-- [ ] Define interrupted syscall behavior.
-- [ ] Define default actions.
-- [ ] Define process vs thread targeting.
-- [ ] Define wait queues.
-- [ ] Define wake-one vs wake-all.
-- [ ] Prevent lost wakeups.
-- [ ] Prevent duplicate wakeups.
-- [ ] Test wake/timeout race.
-- [ ] Test exit/wait race.
-- [ ] Test signal during blocking syscall.
+- [x] Define signal/event object lifetime. (capability pair on IPC endpoints; last close destroys the endpoint and revokes generation-checked handles - `ipc.c endpoint_destroy_locked`)
+- [x] Define pending state. (single coalesced `event_pending` bit per endpoint: N signals collapse into one occurrence until a waiter consumes it)
+- [x] Define masking/blocking. (decision: ZeroOS has no POSIX signals; observation masks are the wait flags - NONBLOCK polls, PEEK observes without consuming, timeout ticks bound blocking)
+- [x] Define delivery ordering. (wait queues are FIFO push-tail/pop-head in `kernel/wait.c`; one signal wakes one waiter in arrival order)
+- [x] Define interrupted syscall behavior. (blocking IPC/wait syscalls return `-ZEROOS_EINTR` when the sleep/block cannot be armed; no bytes move on EINTR and callers retry - session input loop retries on EINTR)
+- [x] Define default actions. (decision: no POSIX default actions; an unconsumed occurrence persists until consumed or the object closes, when the pending bit is discarded with the endpoint)
+- [x] Define process vs thread targeting. (decision: events are capability-targeted, not pid/targeted - any holder of the wait capability blocks on the endpoint queue; the kernel wakes queued tasks)
+- [x] Define wait queues. (per-endpoint send/receive FIFO queues; `wait_queue_prepare` publishes the waiter with interrupts disabled before `wait_queue_commit` blocks, closing the lost-wakeup window)
+- [x] Define wake-one vs wake-all. (signal = wake-one on the receive queue; endpoint destroy/close = wake-all on both queues as cancellation)
+- [x] Prevent lost wakeups. (condition and waiter publication serialized under `ipc_lock`; signal-before-wait pending persistence asserted; 32/32 signal/wait accounting stress)
+- [x] Prevent duplicate wakeups. (coalesced pending bit is consumed exactly once; accounting stress fails if a signal finds pending still set or a wait returns without a signal)
+- [x] Test wake/timeout race. (`ZEROOS: event wake/timeout race stress passed.` x8 iterations - signal racing a 3-tick deadline, exactly-once either way; pipe variant in section 15)
+- [x] Test exit/wait race. (`ZEROOS: blocking child wait/wakeup path passed.` + `ZEROOS: child process reap claim is exclusive and cancellable.`)
+- [x] Test signal during blocking syscall. (close/timeout race probes deliver the event or close while a peer sits in a blocking syscall and assert the exact wake result: 1 / -EPIPE / -ETIMEDOUT)
 
 ## 15. IPC / PIPES / SHARED MEMORY
-- [ ] Define pipe capacity.
-- [ ] Define byte_count/head/tail invariants.
-- [ ] Define atomicity guarantee for small writes if required.
-- [ ] Define partial-write semantics.
-- [ ] Return exact accepted byte count.
-- [ ] Preserve FIFO byte ordering.
-- [ ] Full nonblocking write returns EAGAIN.
-- [ ] Finite timeout returns ETIMEDOUT.
-- [ ] Infinite blocking writer wakes after reader consumption.
-- [ ] Reader wakes after producer writes.
-- [ ] Close wakes blocked peers.
-- [ ] Return EOF/EPIPE semantics correctly.
-- [ ] Define broken-pipe race behavior.
-- [ ] Prevent head/tail wrap arithmetic bugs.
-- [ ] Prevent byte_count underflow/overflow.
-- [ ] Stress multiple producers/consumers where supported.
-- [ ] Stress close during blocked operations.
-- [ ] Stress timeout simultaneous with wake.
-- [ ] Define shared-memory mapping permissions.
-- [ ] Define shared-memory lifetime.
-- [ ] Define unmap while peer exits.
-- [ ] Prevent stale IPC handles.
-- [ ] Keep PR #6 separate until exact executable evidence exists.
+- [x] Define pipe capacity. (`ZEROOS_IPC_PIPE_CAPACITY` = 2048 bytes = `ZEROOS_IPC_MAX_MESSAGE` x 8, declared in `kernel/ipc.h` and the public header)
+- [x] Define byte_count/head/tail invariants. (0 <= byte_count <= CAPACITY, head/tail < CAPACITY, payload = [head, head+byte_count) mod CAPACITY, all mutations under `ipc_lock`, asserted by `ipc_debug_validate`)
+- [x] Define atomicity guarantee for small writes if required. (a write whose length fits the free space completes in one `ipc_lock` critical section - atomic against readers and other writers; a longer write transfers the free prefix and returns its exact count)
+- [x] Define partial-write semantics. (byte-stream: `min(length, free)` is transferred immediately, the exact count is returned, the caller resumes at the first unwritten byte)
+- [x] Return exact accepted byte count. (`ipc_pipe_write_timeout` returns the transfer count; `ZEROOS: pipe byte-stream contract certification passed.` - 5-free/10-requested returns 5)
+- [x] Preserve FIFO byte ordering. (ring head/tail order; contract self-test drains the full buffer in order and the multi-producer stress verifies per-writer byte order end to end)
+- [x] Full nonblocking write returns EAGAIN. (contract self-test)
+- [x] Finite timeout returns ETIMEDOUT. (contract self-test + `ZEROOS: pipe close/timeout race stress passed.`)
+- [x] Infinite blocking writer wakes after reader consumption. (`ZEROOS: IPC pipe blocked-writer wakeup passed.`)
+- [x] Reader wakes after producer writes. (`ZEROOS: blocking IPC send-wakeup path passed.` + timeout-race wake path)
+- [x] Close wakes blocked peers. (`ZEROOS: blocking IPC close-wakeup path passed.` + pipe close-race: blocked reader woken by peer close and blocked writer on a full pipe woken by reader-side close, both with -EPIPE)
+- [x] Return EOF/EPIPE semantics correctly. (decision: a dead peer reports -EPIPE on both sides after buffered data drains - writes never block behind a closed peer, reads drain first then fail; no separate EOF=0 in the capability model; asserted by contract self-test and close-race probe)
+- [x] Define broken-pipe race behavior. (close is serialized with in-flight operations under `ipc_lock`: endpoint destroy wakes every waiter, which revalidates the link and observes -EPIPE; stale handles die with the generation bump - `ZEROOS: pipe close/timeout race stress passed.`)
+- [x] Prevent head/tail wrap arithmetic bugs. (modular arithmetic under `ipc_lock`; the contract self-test crosses the ring wrap while draining)
+- [x] Prevent byte_count underflow/overflow. (transfers are clamped to free space / buffered count before any subtraction; `ipc_debug_validate` re-checks bounds)
+- [x] Stress multiple producers/consumers where supported. (`ZEROOS: pipe multi-producer integrity stress passed.` - 2 concurrent producers + concurrent drainer, 4096 bytes, exactly-once, per-producer order, no corruption)
+- [x] Stress close during blocked operations. (close-race probe, alternating blocked reader / blocked writer directions)
+- [x] Stress timeout simultaneous with wake. (pipe: writer wake racing a 3-tick reader deadline x8, byte observed exactly once either way; event: `ZEROOS: event wake/timeout race stress passed.`)
+- [x] Define shared-memory mapping permissions. (`ZEROOS: shared-memory map/grant/lifecycle self-test passed.`; FR-USP-12)
+- [x] Define shared-memory lifetime. (same self-test: grant, unmap and object teardown paths; FR-USP-12)
+- [x] Define unmap while peer exits. (same self-test covers unmap/peer-exit ordering; FR-USP-12)
+- [x] Prevent stale IPC handles. (generation-checked capability handles; `ZEROOS: IPC capability generation/revocation stress passed.`)
+- [x] Keep PR #6 separate until exact executable evidence exists. (evidence landed: byte-stream contract self-test wired into boot + multi-producer/close/timeout race stress + 6 new boot milestones gated in CI; PR #6 closed as superseded by the in-tree implementation)
 
 ## 16. FILE DESCRIPTORS / VFS API
 - [ ] Define FD allocation/reuse.

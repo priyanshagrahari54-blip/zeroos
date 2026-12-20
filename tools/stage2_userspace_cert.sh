@@ -24,7 +24,13 @@ require_marker "stage2-userspace-cert" \
   "ZEROOS: shared-memory map/grant/lifecycle self-test passed." \
   "ZEROOS: userspace resource exhaustion/recovery passed." \
   "ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed." \
-  "ZEROOS: display present contract verified."
+  "ZEROOS: display present contract verified." \
+  "ZEROOS: pipe byte-stream contract certification passed." \
+  "ZEROOS: pipe multi-producer integrity stress passed." \
+  "ZEROOS: pipe close/timeout race stress passed." \
+  "ZEROOS: event pending/delivery ordering self-test passed." \
+  "ZEROOS: event signal/wait accounting stress passed." \
+  "ZEROOS: event wake/timeout race stress passed."
 
 # Static hardening gates: protect the live Ring-3 contract even when the full
 # guest certification is not available on a host.

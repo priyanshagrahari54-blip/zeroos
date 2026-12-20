@@ -326,7 +326,7 @@ When implementation changes a contract, update the closest subsystem document an
 
 
 ## Current implementation status
-The live percentage/evidence snapshot is maintained in `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md`. The latest reviewed estimate remains ~43% (Stage 1 92%, Stage 2 84%, Stage 3 48%, Stage 4 43%, Stage 5 44%, Stage 6 22%, Stage 7 15%, Stage 8 13%, Stage 9 16%, Stage 10 10%). These are engineering estimates, not certification or source-line percentages; documentation maturity and CI pass counts do not increase implementation.
+The live percentage/evidence snapshot is maintained in `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md`. The latest reviewed estimate remains ~44% (Stage 1 92%, Stage 2 90%, Stage 3 48%, Stage 4 43%, Stage 5 44%, Stage 6 22%, Stage 7 15%, Stage 8 13%, Stage 9 16%, Stage 10 10%). Stage 2 rose on certified implementation (dynamic linker v2, FR-USP-11 pipe exact semantics, FR-USP-15 events/wait), not on CI or documentation work. These are engineering estimates, not certification or source-line percentages; documentation maturity and CI pass counts do not increase implementation.
 
 ## Release pipeline status — 2026-10-24
 The main-only stable ISO publishing guard is under review on `fix/stable-iso-main-only-20261024`. The workflow regression test is `tools/test_release_publish_guard.py`. Candidate workflow #1429 and documentation-synchronized head workflow #1435 passed; post-merge `main` and stable release-asset verification remain pending. See `VALIDATION.md` and `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md`. This change does not certify additional OS functionality.

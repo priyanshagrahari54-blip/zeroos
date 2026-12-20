@@ -61,6 +61,7 @@ ZEROOS: PID/TID reuse protection self-test passed.
 ZEROOS: per-task kernel-stack/TSS handoff self-test passed.
 ZEROOS: Ring-3 GDT and versioned syscall ABI initialized.
 ZEROOS: bounded capability IPC core initialized.
+ZEROOS: pipe byte-stream contract certification passed.
 ZEROOS: ELF loader, W^X mapping, and capability IPC gates initialized.
 ZEROOS: executable spawn/argv/auxv and wait ABI initialized.
 ZEROOS: userspace init process published.
@@ -74,6 +75,11 @@ ZEROOS: IPC pipe partial-write byte ordering passed.
 ZEROOS: blocking event wait/wake path passed.
 ZEROOS: blocking IPC close-wakeup path passed.
 ZEROOS: blocking IPC send-wakeup path passed.
+ZEROOS: event pending/delivery ordering self-test passed.
+ZEROOS: event signal/wait accounting stress passed.
+ZEROOS: event wake/timeout race stress passed.
+ZEROOS: pipe multi-producer integrity stress passed.
+ZEROOS: pipe close/timeout race stress passed.
 ZEROOS: isolated service process setup complete.
 ZEROOS: shared-memory map/grant/lifecycle self-test passed.
 ZEROOS: userspace resource exhaustion/recovery passed.

@@ -1,3 +1,13 @@
+## 2026-12-18 — Stage 2 FR-USP-11 and FR-USP-15 certified; PR #6 review closed
+
+- The two remaining PARTIAL Stage 2 requirement rows are now QEMU_CERTIFIED on `arena/60b81923-zeroos`:
+  - **FR-USP-11 pipe exact semantics (the named Stage 2 exit gate):** ported the deterministic byte-stream contract self-test (`ipc_pipe_contract_self_test`, wired before `bounded capability IPC core initialized`), added a two-producer/concurrent-drainer integrity stress (exactly-once, per-producer order, 4096 bytes through the 2048-byte ring), and a close/timeout race stress (blocked reader + peer close, blocked writer on a full pipe + reader close, writer wake racing a 3-tick reader deadline x8 - byte observed exactly once either way). EPIPE-on-both-sides-after-drain, atomic-fit writes, and byte-stream partial transfer are now explicit documented decisions (MICRO-REQ section 15 fully checked).
+  - **FR-USP-15 signals/events/wait:** event pending/coalesce/PEEK ordering self-test (signal-before-wait persistence, exactly-once consumption, finite-timeout expiry), a 32-round signal/wait accounting stress (one signal = one wakeup, no lost/duplicate), and an 8-iteration wake/timeout race where the waiter itself re-verifies exactly-once while it is still the live thread. EINTR retry semantics documented; no POSIX signals by decision (MICRO-REQ section 14 fully checked).
+- Six new boot milestones are gated everywhere: `boot_milestones.txt` (122 ZEROOS lines), `stage2_userspace_cert.sh`, and the SMP4/NX-off/fault CI variant gates in `build.yml`.
+- Evidence: `make check` rc=0 (host suites + stage2-userspace-cert PASS), `boot_test` 3/3 with all 133 milestones, no failure markers.
+- **PR #6** ("stage2: harden bounded byte-stream pipe semantics") review closed: its write-path change was already in tree, its contract self-test is now ported and boot-gated, and the concurrency evidence the roadmap asked for exists.
+- Estimates: Stage 2 84% -> 90%, overall ~43% -> ~44% (implementation credit only). Physical gates (G560, power-loss, ACPI S5, installer, desktop hardware) and the 600-second scheduler soak remain open and are unchanged by this entry.
+
 ## 2026-12-03 — PR #66 merged; post-merge main CI in progress
 
 - PR #66 merged by squash as `d95c2f2e788f5691c06b5020b83bc89124564499`. It validates nullable type/unique partition GUID arguments before device allocation/copy and clears the optional output pointer on invalid input.

@@ -243,4 +243,4 @@ A stage may remain PARTIAL when a genuine external dependency blocks activation,
 
 
 ## Current Stage Snapshot — 2026-10-04
-Implementation estimates: Stage 1 **92%**, Stage 2 **82%**, Stage 3 **45%**, Stage 4 **39%**, Stage 5 **41%**, Stage 6 **20%**, Stage 7 **12%**, Stage 8 **12%**, Stage 9 **12%**, Stage 10 **6%**; overall **~44%**. These are evidence-weighted engineering estimates, not code-line percentages. Stage 2 is the active priority after recent exec/timed-wait/ELF hardening.
+Implementation estimates: Stage 1 **92%**, Stage 2 **90%**, Stage 3 **45%**, Stage 4 **39%**, Stage 5 **41%**, Stage 6 **20%**, Stage 7 **12%**, Stage 8 **12%**, Stage 9 **12%**, Stage 10 **6%**; overall **~45%**. These are evidence-weighted engineering estimates, not code-line percentages. Stage 2 requirement rows are all now certified (dynamic linker v2, pipe exact semantics, events/wait); remaining Stage 2 work is exit-gate evidence consolidation, while physical gates stay Stage 1/4-bound.
