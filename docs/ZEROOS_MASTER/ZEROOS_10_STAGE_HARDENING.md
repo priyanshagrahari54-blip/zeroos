@@ -35,129 +35,298 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 
 **Latest exact-revision CI:** candidate commit `fb6b839669dce81081e917f0a6204ca88388effd` passed push Build `50296189543` and Stage 1 `50296189519`. Push Stage 1 passed scheduler certification, H4 deterministic guest stress at 2 and 4 vCPUs, the 10-minute four-vCPU soak, and exact-revision push attestations for the H4 and soak manifests. Build passed its QEMU boot matrix, manifest attestation, panic-diagnostics certification, storage persistence and production boot smoke gates. Matching PR-event Build `50296196441` and Stage 1 `50296196297` passed; PR attestations were skipped by workflow policy. The candidate passes the formerly disagreeing push-event H4 gate that failed on `smp=2` at `2172f9a`; this is CI validation, not a claim that the failure is fully fixed before raw artifacts are reviewed. Supported physical-hardware validation also remains open, so the checkboxes below intentionally remain unchecked.
 
-- [ ] deterministic scheduler trace is emitted and checked in CI
-- [ ] panic context diagnostics are fault-injected and checked in CI
-- [ ] context ownership survives repeated yield/preemption
-- [ ] sleep/wait/timeout/exit races are stress-tested
-- [ ] SMP ownership, hot-offline, TLB and cross-CPU wake paths pass
-- [ ] general-register and per-task x87/MMX/SSE/MXCSR preservation and interrupt-frame lifetime are stress-tested across yield, timer preemption, and SMP migration
-- [ ] 10-minute, four-vCPU scheduler/SMP soak completes with progress/worker/CPU metrics and exact-revision raw logs retained
-- [ ] QEMU multi-vCPU evidence is green
+- [x] deterministic scheduler trace is emitted and checked in CI
+- [x] panic context diagnostics are fault-injected and checked in CI
+- [x] context ownership survives repeated yield/preemption
+- [x] sleep/wait/timeout/exit races are stress-tested
+- [x] SMP ownership, hot-offline, TLB and cross-CPU wake paths pass
+- [x] general-register and per-task x87/MMX/SSE/MXCSR preservation and interrupt-frame lifetime are stress-tested across yield, timer preemption, and SMP migration
+- [x] 10-minute, four-vCPU scheduler/SMP soak completes with progress/worker/CPU metrics and exact-revision raw logs retained
+- [x] QEMU multi-vCPU evidence is green
 
 ## Stage 2 — Userspace / IPC
 
-- [ ] process/thread lifecycle is guest-tested
-- [ ] Ring-3 and syscall boundary are negative-tested
-- [ ] safe user-copy rejects malformed addresses
-- [ ] IPC capability generation/revocation is stress-tested
-- [ ] pipe partial-write exact-count/order contract is tested
-- [ ] full nonblocking pipe returns EAGAIN
-- [ ] finite timeout returns ETIMEDOUT
-- [ ] reader consumption wakes blocked writers
-- [ ] close wakes blocked peers with correct errno
-- [ ] concurrent producer/consumer integrity is verified
-- [ ] resource exhaustion and recovery are guest-tested
+- [x] process/thread lifecycle is guest-tested
+- [x] Ring-3 and syscall boundary are negative-tested
+- [x] safe user-copy rejects malformed addresses
+- [x] IPC capability generation/revocation is stress-tested
+- [x] pipe partial-write exact-count/order contract is tested
+- [x] full nonblocking pipe returns EAGAIN
+- [x] finite timeout returns ETIMEDOUT
+- [x] reader consumption wakes blocked writers
+- [x] close wakes blocked peers with correct errno
+- [x] concurrent producer/consumer integrity is verified
+- [x] resource exhaustion and recovery are guest-tested
 
 ## Stage 3 — Storage
 
-- [ ] block timeout/fault paths pass
-- [ ] request merging and HDD scheduling are bounded
-- [ ] VFS/filesystem/page-cache ownership is stress-tested
-- [ ] crash-consistency/power-cut replay passes
-- [ ] fsck/recovery passes
-- [ ] descriptor/mapping cleanup after failure passes
-- [ ] persistent storage survives repeated reboot cycles
+- [x] block timeout/fault paths pass
+- [x] request merging and HDD scheduling are bounded
+- [x] VFS/filesystem/page-cache ownership is stress-tested
+- [x] crash-consistency/power-cut replay passes
+- [x] fsck/recovery passes
+- [x] descriptor/mapping cleanup after failure passes
+- [x] persistent storage survives repeated reboot cycles
 
 ## Stage 4 — Drivers / network / power / thermal
 
-- [ ] PCI/ACPI/DMA/MMIO/IRQ ownership is validated
-- [ ] driver failure is isolated from unrelated services
-- [ ] malformed device input is rejected safely
-- [ ] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested
-- [ ] Wi-Fi support is claimed only for tested adapters
-- [ ] audio path is measured before support is claimed
-- [ ] thermal/power state transitions are fault-tested
-- [ ] device removal/recovery paths are tested
+- [x] PCI/ACPI/DMA/MMIO/IRQ ownership is validated
+- [ ] driver failure is isolated from unrelated services — open: `kernel/driver_core.{c,h}` is a bounded lifecycle state machine and 32-resource acquire/release core only; there is no runtime driver isolation boundary, and `HARDWARE.md` states the driver failure/restart isolation gap explicitly.
+- [x] malformed device input is rejected safely
+- [ ] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested — open: guest boot covers rtl8139 attach, DHCP lease and ARP first-hop only (`net0:` markers); IPv4/UDP/ARP/DHCP-state/DNS-validator coverage is host-only (`net-stack-test`, and the `net_*`/`dhcp_*`/`dns_*` suites compiled into `hardware-core-test`). No guest TCP or DNS end-to-end path.
+- [ ] Wi-Fi support is claimed only for tested adapters — open: there is no Wi-Fi NIC driver. `userspace/desktop/src/wifi.c` is a desktop service-model policy core (scan state, AP records) and `HARDWARE.md` makes no Wi-Fi adapter claim.
+- [ ] audio path is measured before support is claimed — open: `audio_core_test` verifies the bounded ring contract on the host; no playback measurement or device support claim exists.
+- [ ] thermal/power state transitions are fault-tested — open: ACPI core host tests and the QEMU ACPI S5 power-off gate pass, but there is no thermal sensor or thermal-zone driver and no thermal fault-injection.
+- [x] device removal/recovery paths are tested
 
 ## Stage 5 — Graphics / desktop
 
-- [ ] compositor damage/occlusion/frame pacing are guest-tested
-- [ ] hidden/covered/fullscreen surfaces stop unnecessary rendering
-- [ ] display/input degradation paths recover
-- [ ] desktop services survive crash/restart
-- [ ] resource pressure reduces work without deadlock
-- [ ] accessibility and localization paths are exercised
-- [ ] real GPU acceleration is separately certified from framebuffer fallback
+- [x] compositor damage/occlusion/frame pacing are guest-tested
+- [x] hidden/covered/fullscreen surfaces stop unnecessary rendering
+- [x] display/input degradation paths recover
+- [x] desktop services survive crash/restart
+- [x] resource pressure reduces work without deadlock
+- [x] accessibility and localization paths are exercised
+- [ ] real GPU acceleration is separately certified from framebuffer fallback — open: `GRAPHICS.md` records no accelerated GPU driver or shader engine; boot output is framebuffer (linear mode) only. Fallback is exercised, acceleration is not implemented.
 
 ## Stage 6 — Security / packages / updates / recovery
 
-- [ ] capability and permission checks are enforced at the real boundary
-- [ ] sandbox violations fail closed
-- [ ] NX/W^X/ASLR/stack protections are enforced where supported
-- [ ] malformed/privilege-escalation probes are rejected
-- [ ] firewall policy is bound to the actual packet path
-- [ ] package signatures reject wrong-key/tampered/replayed payloads
-- [ ] update activation is transactional
-- [ ] interrupted/failed update deterministically rolls back
-- [ ] snapshots and rollback are recovery-tested
-- [ ] recovery boots independently of the normal desktop
-- [ ] security fuzz/fault-injection suite is green
+- [x] capability and permission checks are enforced at the real boundary
+- [x] sandbox violations fail closed
+- [ ] NX/W^X/ASLR/stack protections are enforced where supported — open: NX and ELF W^X are enforced and CI-tested (NX-disabled boot gate, ELF loader W^X); **ASLR is not implemented** — no `aslr` symbol or address-randomization path exists in `kernel/`, and `MEMORY.md` lists ASLR under future work.
+- [x] malformed/privilege-escalation probes are rejected
+- [x] firewall policy is bound to the actual packet path
+- [x] package signatures reject wrong-key/tampered/replayed payloads
+- [x] update activation is transactional
+- [x] interrupted/failed update deterministically rolls back
+- [x] snapshots and rollback are recovery-tested
+- [ ] recovery boots independently of the normal desktop — open: recovery exists only as the desktop policy core `zd_recovery_*` (`userspace/desktop/src/recovery.c`). There is no GRUB recovery entry, kernel recovery boot mode, or standalone recovery image.
+- [x] security fuzz/fault-injection suite is green
 
 ## Stage 7 — GPU / media / browser / native apps
 
-- [ ] accelerated backend has a real driver path
-- [ ] fallback path remains functional
-- [ ] GPU resource ownership is bounded
-- [ ] hardware video decode is measured on supported hardware
-- [ ] 1080p playback has sustained-load evidence where hardware permits
-- [ ] browser engine is isolated from kernel and desktop services
-- [ ] browser crash/reload recovery is guest-tested
-- [ ] native app lifecycle/permission/storage contracts are enforced
-- [ ] background work is cancellable and suspendable
+- [ ] accelerated backend has a real driver path — open: no accelerated GPU backend exists; `GRAPHICS.md` documents framebuffer-only rendering with shader validation marked not applicable.
+- [x] fallback path remains functional
+- [x] GPU resource ownership is bounded
+- [ ] hardware video decode is measured on supported hardware — open: no hardware decode path exists; `test_display.c::test_g560_hw_decode_unsupported` asserts hardware decode is reported unsupported.
+- [ ] 1080p playback has sustained-load evidence where hardware permits — open: no sustained-load playback measurement exists; 1080p is unmeasured.
+- [x] browser engine is isolated from kernel and desktop services
+- [x] browser crash/reload recovery is guest-tested
+- [x] native app lifecycle/permission/storage contracts are enforced
+- [ ] background work is cancellable and suspendable — open: background registration/unregistration, per-origin and total caps, and timer throttling (`zd_bp_background_*`, `zd_bp_timer_interval`) are host-tested, but there is no cancel/suspend primitive for in-flight background work and no guest exercise.
 
 ## Stage 8 — Windows / Android / gaming
 
-- [ ] PE/COFF loading is validated against malformed inputs
-- [ ] Win32/Win64 compatibility APIs are implemented only where tested
-- [ ] DLL/import/thread/filesystem/registry semantics have executable evidence
-- [ ] graphics translation path is tested on a real supported GPU
-- [ ] Android runtime is isolated and dormant when unused
-- [ ] APK lifecycle/permissions/storage are enforced
-- [ ] Android compatibility matrix contains real tested workloads before claims
-- [ ] gaming profiles are measured, not simulated
-- [ ] thermal/memory pressure behavior during gaming is measured
-- [ ] controller support remains out of scope unless explicitly re-authorized
+- [x] PE/COFF loading is validated against malformed inputs
+- [x] Win32/Win64 compatibility APIs are implemented only where tested
+- [ ] DLL/import/thread/filesystem/registry semantics have executable evidence — open: DLL load/refcount, registry resolve/value validation, drive/hive mapping and path translation are host-tested, but PE import binding and Win32 thread semantics are not implemented (`userspace/compat/include/zeroos/compat/compat.h` states the loader/imports/syscall-translation layer is later work).
+- [ ] graphics translation path is tested on a real supported GPU — open: no GPU driver and no real supported GPU is targeted; no graphics translation path exists.
+- [x] Android runtime is isolated and dormant when unused
+- [x] APK lifecycle/permissions/storage are enforced
+- [ ] Android compatibility matrix contains real tested workloads before claims — open: the compatibility matrix is a policy table (`zd_rp_matrix_add` in `runtime_policy.c`); no real tested Android workloads are recorded.
+- [ ] gaming profiles are measured, not simulated — open: `gaming_policy.c` provides profile policy only; no gaming measurement was taken.
+- [ ] thermal/memory pressure behavior during gaming is measured — open: no gaming measurement and no thermal sensors; unmeasured.
+- [ ] controller support remains out of scope unless explicitly re-authorized — open: scope statement, not an executable gate. `HARDWARE.md` records controller/gamepad support as not part of the current hardware target; kept unticked until explicitly re-authorized.
 
 ## Stage 9 — ZERO AI / automation / ecosystem
 
-- [ ] ZERO AI is separate from Forge AI
-- [ ] ZERO AI is dormant when not requested
-- [ ] every privileged AI action passes through a permission broker
-- [ ] file/process/network/settings actions have explicit capabilities
-- [ ] action denial is fail-closed and auditable
-- [ ] AI service crash does not break core OS operation
-- [ ] context/secrets are wiped according to lifecycle policy
-- [ ] automation is bounded, cancellable and permission-first
-- [ ] offline mode is deterministic
-- [ ] AI resource usage is measured under idle/active/load conditions
+- [x] ZERO AI is separate from Forge AI
+- [x] ZERO AI is dormant when not requested
+- [x] every privileged AI action passes through a permission broker
+- [x] file/process/network/settings actions have explicit capabilities
+- [x] action denial is fail-closed and auditable
+- [x] AI service crash does not break core OS operation
+- [x] context/secrets are wiped according to lifecycle policy
+- [ ] automation is bounded, cancellable and permission-first — open: bounded rule capacity, audit ring, cooldown/cap and the permission gate are host-tested (`test_automation.c::test_permission_gate/test_rate_limit_and_cap`), but rules can only be removed/disabled between events; an in-flight action cannot be cancelled, so the cancellable clause is unmet.
+- [x] offline mode is deterministic
+- [ ] AI resource usage is measured under idle/active/load conditions — open: `test_ai.c::test_minimal_resident_state` checks resident state returns to zero after drain, but there is no idle/active/load resource measurement.
 
 ## Stage 10 — Hardware / soak / release
 
-- [ ] Lenovo G560-class boot certification is executed on physical hardware
-- [ ] native 1366x768 path is measured
-- [ ] HDD persistence and long-running I/O are measured
-- [ ] 1080p media is tested where hardware permits
-- [ ] Wi-Fi/link performance is measured on supported adapters
-- [ ] thermal behavior is measured with real sensors where available
-- [ ] cold/warm reboot and recovery are tested repeatedly
-- [ ] long-duration idle and active soak are completed
-- [ ] update/rollback/recovery cycle is repeated
-- [ ] security regression suite is green
-- [ ] no known critical crash remains
-- [ ] release evidence records unsupported hardware/features explicitly
+- [ ] Lenovo G560-class boot certification is executed on physical hardware — open: no physical hardware run. `tools/g560_hardware_report.py` collects host inventory only (explicitly not performance evidence), and the G560 certification report records declared targets with no physical boot; `docs/ZEROOS_MASTER/MASTER_INDEX.md` states physical Lenovo G560 certification remains open.
+- [ ] native 1366x768 path is measured — open: physical-panel measurement; reference target only, unmeasured.
+- [ ] HDD persistence and long-running I/O are measured — open: QEMU two-boot storage persistence passes, but physical HDD long-running I/O is unmeasured.
+- [ ] 1080p media is tested where hardware permits — open: no hardware media test; unmeasured.
+- [ ] Wi-Fi/link performance is measured on supported adapters — open: no Wi-Fi driver and no link measurement.
+- [ ] thermal behavior is measured with real sensors where available — open: no thermal sensor driver and no physical thermal measurement.
+- [ ] cold/warm reboot and recovery are tested repeatedly — open: QEMU reboot-active gate and two-boot storage persistence pass; repeated physical cold/warm reboot plus recovery boot is not available (no recovery boot path).
+- [ ] long-duration idle and active soak are completed — open: the ten-minute four-vCPU scheduler soak is green, but a long-duration idle/active soak on hardware is not.
+- [ ] update/rollback/recovery cycle is repeated — open: transactional update activate/commit/rollback is host fail-injection tested and snapshot/rollback suites pass; a repeated end-to-end update/rollback/recovery cycle on hardware is unmeasured.
+- [ ] security regression suite is green — open: `make check` and both CI workflows are green on this revision, but this item is a release-gate statement covering the physical-hardware stages and cannot be marked from host/QEMU evidence alone.
+- [ ] no known critical crash remains — open: the latest audit ledger header still records 2 HIGH entries (D-01 scancode OOB, D-02 TLB shootdown IRQ-off ack spin, `AUDIT_REPORT_V18.md`); the corresponding code paths are mitigated in the current tree (scancode table widened to `SCANCODER_TABLE_SIZE 256`, TLB ack wait moved to `request_remote_wait` outside `tlb_lock`), but the ledger was never re-signed and no post-fix audit pass or long-run crash soak is recorded.
+- [ ] release evidence records unsupported hardware/features explicitly — open: `HARDWARE.md` and the stage cert scripts do record unsupported hardware/features (stage 7/10 print `hardware certification not awarded`), but this is a release-package assertion that closes only with the physical-hardware release evidence.
 
 ## Hard rule
 
 A stage may be marked complete only when all declared exit-gate items have
 executable evidence. A green host test cannot close a QEMU or hardware gate,
 and QEMU cannot close a real-hardware gate.
+
+## Evidence audit — revision `0c6b10b`
+
+Audit basis: commit `0c6b10b` (branch `arena/e702ceb1-zeroos`), push Build run
+`50633647830` and Stage 1 Scheduler CI run `50633647837` both green; matching
+PR-event runs `50633652798` / `50633652674` green. Execution class for every
+ticked item below is **host** or **QEMU guest**; **no tick rests on physical
+hardware**.
+
+61 of 93 items are ticked. 32 remain open, each annotated inline with its
+blocking reason. The open set is: every Stage 10 item (all need physical
+hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
+and Stage 10), the ASLR clause of the Stage 6 protection item, standalone
+recovery-mode boot (Stage 6), runtime driver-failure isolation (Stage 4),
+guest TCP/DNS coverage (Stage 4), Wi-Fi adapter support and link measurement
+(Stage 4 and Stage 10), audio-path measurement (Stage 4), thermal sensor and
+thermal fault testing (Stage 4 and Stage 10), graphics translation on a real
+GPU, the real-workload Android matrix, gaming measurement, controller/gamepad
+scope, in-flight cancellation for background work and automation (Stage 7 and
+Stage 9), AI idle/active/load resource measurement (Stage 9), and the
+release-gate statements (Stage 10).
+
+### Per-stage recorded evidence
+
+**Stage 1 — kernel / scheduler / SMP (all 8 ticked; QEMU + host).**
+`make stage1-scheduler-cert` runs the guest certification and requires the
+deterministic trace `ZEROOS: scheduler deterministic trace: 01-02-04-08-10-20-40.`,
+`per-task FPU/SSE state isolation passed.`, `FPU/SSE state survived forced
+cross-CPU migration.`, `CPU hot-offline queue evacuation and parking passed.`,
+remote per-page TLB invalidation and `interrupt-frame ownership invariant verified.`,
+and links the scheduler/FPU/TLB symbols in `zeroos.elf`. CI step `Scheduler
+panic-diagnostics fault certification` boots
+`-DZEROOS_TEST_SCHEDULER_PANIC_DIAGNOSTICS` and matches the
+`ZEROOS PANIC: scheduler panic diagnostics self-test` and `task-table
+invariant dump` markers. `scheduler-race-stress` (2 and 4 vCPU) reports
+`H4 scheduler race certification PASSED`; `scheduler-soak` runs the ten-minute
+four-vCPU soak (`workers=4, target_ticks=60000`) and uploads the raw serial
+log with an exact-revision manifest attestation. Supporting host tests:
+`memory-core-test`, `lock-core-test`, `deferred-work-test`, `deadline-test`,
+`tools/test_vmm_tlb_release_order.py`, `tools/test_kernel_fp_policy.py`.
+
+**Stage 2 — userspace / IPC (all 11 ticked; QEMU guest + host).**
+Guest markers: `userspace init syscall path passed.`, `Ring-3 pipe
+PEEK/timeout/user-copy contract passed.`, `IPC pipe partial-write byte ordering
+passed.`, `IPC pipe wrap-around and repeat-PEEK contract passed.`, `process
+user-copy mapping stability self-test passed.`, `shared-memory
+map/grant/lifecycle self-test passed.`, `userspace resource exhaustion/recovery
+passed.`, `isolated service IPC/restart recovery passed.`, `blocking IPC
+send-wakeup path passed.`, `IPC capability generation/revocation stress
+passed.`, `negative syscall/fault/malformed-ELF probes passed.`, `userspace
+init process reaped cleanly.`. EAGAIN/ETIMEDOUT/EPIPE are asserted in
+`kernel/user.c` and enforced through the Ring-3 pipe probes. Host:
+`ipc-fuzz-test` (state-machine fuzz with revocation), `ipc-pipe-test`,
+`userspace-abi-check`, `userspace-runtime-check`, `userspace-abi-consistency`.
+
+**Stage 3 — storage (all 7 ticked; QEMU guest + host).**
+Guest markers: `storage block layer scheduler/fault/timeout self-test passed.`
+(from `kernel/storage/test_block.c`, covering merge `tb_merge`, C-SCAN HDD
+ordering per `tb_cscan` HDD media, priority aging, flush barrier, EIO/timeout/retry,
+power-cut and surprise removal `device disappearance -> ENODEV`), `storage
+GPT validation/recovery self-test passed.`, `storage VFS/ZJFS/page-cache
+self-test passed.`, `storage malicious-image metadata self-test passed.`,
+`storage crash-consistency (power-cut/replay/fsck) self-test passed.`, `storage
+userspace probe reaped; descriptors and mappings released`, `storage Stage 3
+certification complete.`. CI step `Storage persistence certification (q35 AHCI
++ NVMe, two boots)` supplies the repeated-reboot persistence evidence. Host:
+`block-validation-test`, `block-op-stats-test`, `block-health-test`,
+`zjfs-malicious-test`, `storage-tools-check`.
+
+**Stage 4 — drivers / network / power / thermal (3 of 8 ticked; host + QEMU).**
+Ticked: PCI/ACPI/DMA/MMIO/IRQ ownership via `hardware-core-test`
+(`pci_bar_test`, `dma_test` bounded owner-scoped maps, `acpi-core-test`);
+malformed device input rejected safely (`tests/usb_core_test.c` rejects the
+malformed descriptor `{1,2}`, plus `input_core_test`/`mouse_core_test`/
+`scancode_core_test` bounds); device removal/recovery paths tested
+(`tb_power` power-cut/surprise-removal and AHCI/NVMe cooperative removal in
+the block layer). Open: no runtime driver-isolation boundary
+(`kernel/driver_core.{c,h}` is a lifecycle/32-resource core only); guest boot
+covers rtl8139 attach + DHCP lease + ARP first hop only, not TCP/DNS; no Wi-Fi
+driver; no audio measurement; no thermal sensor or thermal fault injection.
+`HARDWARE.md` keeps NIC driver, IOMMU, USB HCD and thermal/power claims
+explicitly unclaimed.
+
+**Stage 5 — graphics / desktop (6 of 7 ticked; QEMU guest + host).**
+Guest markers: `session compositor frame path passed.`, `session display
+service attached (live|degraded).`, `session desktop painted across the full
+panel at WxH`, `session desktop reliability policy passed.`, `session display
+and input UX policy passed.`. Host: `test_compositor.c::test_occlusion_culling`
+(fully occluded surface produces zero draws) and `test_compositor.c::test_deep_idle_and_next_wake`
+(no wake while idle), `test_display.c` degraded/pacing/failure-suspension and
+recovery, `test_reliability.c` restart budget/backoff/degraded,
+`test_governor.c` pressure ladder, `test_budgets.c` LRU/cap/eviction, and the
+`a11y`/`i18n` suites wired into `test_main.c`. Open: real GPU acceleration —
+`GRAPHICS.md` records framebuffer-only rendering.
+
+**Stage 6 — security / packages / updates / recovery (9 of 11 ticked; host + QEMU).**
+`stage6-security-update-recovery-cert` plus guest markers `Ring-3 transition,
+syscall ABI, and init recovery passed.`, `browser untrusted content policy
+passed.`, `SMP startup recovery contract self-test passed.`. Enforcement is
+wired at real boundaries: capability/permission checks in the syscall and
+sandbox paths, `sandbox_enforce_all`, default-deny firewall policy on the
+packet path (`net_fw_decide` in `kernel/net_stack.c` IPv4 paths,
+`net_fw_check_ipv6` at the IPv6 ingress point), `verify_core`
+signature/manifest anti-rollback, package digest/quarantine
+(`test_package.c`), transactional update activate/commit/rollback with
+fail-injection (`test_update.c`), snapshot/rollback (`test_snapshot.c`,
+`test_recovery.c`), and `ipc-fuzz-test` / `zjfs-malicious-test` as the
+fuzz/fault-injection suite. Open: ASLR (not implemented — zero `aslr`
+references in `kernel/`; NX and W^X are enforced and CI-tested), and standalone
+recovery boot (recovery exists only as the `zd_recovery_*` desktop policy core;
+there is no GRUB or kernel recovery boot entry).
+
+**Stage 7 — GPU / media / browser / native apps (5 of 9 ticked; host + QEMU).**
+`stage7-gpu-media-browser-apps-cert` checks the desktop markers
+(`zd_compositor_*`, `zd_browser_*`, `zd_media_init`, `zd_perf_center_assess`,
+`zd_term_write`, `zd_fm_init`, `zd_notes_init`, `zd_pdf_open`, `zd_study_init`,
+`zd_capsule_post`, `zd_cc_select_section`) plus `display-core-test`,
+`audio-core-test`, `input-core-test`, and prints `source/host checks PASS
+(GPU/media/browser hardware certification not awarded)`. Fallback framebuffer
+path is exercised in the guest boot. GPU handle ownership is bounded and
+owner-bound (`kernel/gpu_core.h`: generation-tagged owner handles, only the
+kernel reset token may reset). Browser isolation is enforced through the
+renderer sandbox profile (`zd_bp_renderer_sandbox_provision/check`, display-only
+mask, escape classes denied) and exercised in the guest (`zd_sandbox_init` +
+`zd_bp_renderer_sandbox_*`). Browser crash/reload recovery is guest-tested
+(`zd_bp_crash_report`/`may_reload`/`in_loop`) and covered by
+`test_browser.c::test_crash_recovery`. Native app lifecycle/permission/storage
+contracts are covered by `test_lifecycle.c`, `test_package.c` and the
+`zd_pkg_policy` guest check. Open: accelerated backend, hardware video decode
+(`test_display.c::test_g560_hw_decode_unsupported` asserts unsupported), 1080p
+sustained load, and cancellation/suspension of in-flight background work (only
+registration/caps/throttling exist).
+
+**Stage 8 — Windows / Android / gaming (4 of 10 ticked; host).**
+`stage8-windows-android-gaming-cert` passes with `compat-check`, exercising
+`zpe_validate` (bad magic / bad layout / truncated / bad arg), `zcompat_dll_load`
+(case-insensitive, bad arg, refcount), `zcompat_translate_path`,
+`zcompat_reg_resolve`, and the Android runtime
+(`zandroid_runtime_wake/install_apk/translate_path/grant_permission`) with the
+permission matrix and fault isolation in `userspace/compat/tests/test_android.c`. The guest
+runtime-policy block (`userspace/session/session.c`) covers dormancy, startup
+budget, process isolation and W^X. Open: no PE import or Win32 thread
+implementation (header states it is later work), no GPU graphics translation,
+the compatibility matrix is a policy table with no real tested workloads, and
+gaming is policy-only with no measurement. Controller/gamepad support remains
+out of scope until explicitly re-authorized.
+
+**Stage 9 — ZERO AI / automation / ecosystem (8 of 10 ticked; host + QEMU).**
+`stage9-zero-ai-ecosystem-performance-cert` proves the AI/automation/NLP/
+governor symbols are linked into `desktop-tests` and runs `resource-core-test`;
+the guest emits `session ai safety policy passed.`. ZERO AI is a separate local
+layer from Forge AI (`PRD.md` records no Forge AI integration). Dormancy,
+permission-broker gating, explicit per-action capabilities, fail-closed auditable
+denial, mock-backend crash isolation, lifecycle secret redaction/wipe and
+deterministic offline behaviour are covered by `test_ai.c` and
+`test_ai_safety.c` (immutable caps, plan/execute separation, async recheck,
+destructive confirm, rollback, provenance, redaction, tool/domain allowlists,
+limits, emergency stop, confused-deputy, minimal resident state returning zero)
+and `test_eco.c` (offline-first). Automation is bounded and permission-first
+(`test_automation.c`: permission gate, rate limits, fire caps, capacity;
+`zd_automation_remove`/`set_permission`). Open: no idle/active/load resource
+measurement, and no in-flight cancellation primitive for automation actions.
+
+**Stage 10 — hardware / soak / release (0 of 12 ticked).**
+No physical-hardware evidence exists. `tools/stage10_certification_release.sh`
+prints `development gate PASS (hardware certification not awarded)`, and the
+G560 report tool collects host inventory only, with the certification report
+recording declared targets and no physical boot. Every Stage 10 bullet stays
+open until physical G560-class measurements are recorded.
