@@ -337,6 +337,88 @@ int main(void) {
               "second teardown closes nothing");
     }
 
+    /* ---- Section N: PMTU - a datagram above the path MTU is EMSGSIZE ---- */
+    {
+        uint64_t dh = 0;
+        static uint8_t big[600];
+
+        check(net_socket_bridge_bind(12U, 42000, &dh) == 0,
+              "pmtu socket bound");
+        fake_interface.mtu = 600;
+        memset(big, 'p', sizeof(big));
+        check(net_socket_bridge_send(12U, dh, 0xc0000201U, 53, big,
+                                     sizeof(big)) == -ZEROOS_EMSGSIZE,
+              "payload above interface MTU returns EMSGSIZE");
+        fake_interface.mtu = 1500;
+        check(net_socket_bridge_close(12U, dh) == 0, "pmtu socket closed");
+    }
+
+    /* ---- Section N: one firewall for every datagram path ---- */
+    {
+        uint64_t da = 0, db = 0;
+        uint8_t buffer[64];
+        struct zd_fw *fw = net_socket_bridge_firewall();
+        struct zd_fw_rule deny_udp = {
+            .dir = ZD_FW_OUT, .proto = ZD_FW_UDP, .action = ZD_FW_DENY
+        };
+        uint32_t n;
+
+        check(fw != 0, "bridge exposes its live firewall");
+        check(net_socket_bridge_bind(10U, 41000, &da) == 0 &&
+              net_socket_bridge_bind(11U, 41001, &db) == 0,
+              "bypass-test sockets bound");
+        n = fw->rule_count;
+        check(n >= 2 && net_fw_add(fw, &deny_udp, 1) == 0,
+              "deny-out rule added at the head");
+        /* Loopback send is refused by the outbound rule (no alternate path). */
+        check(net_socket_bridge_send(10U, da, 0x7f000001U, 41001,
+                                     payload, sizeof(payload)) ==
+                  -ZEROOS_EACCES,
+              "deny-out also blocks loopback");
+        check(net_socket_bridge_receive(11U, db, buffer, sizeof(buffer),
+                                        &info) == -ZEROOS_EAGAIN,
+              "denied loopback datagram not queued");
+        /* External send is refused by the same rule. */
+        fake_route_ok = 1;
+        check(net_socket_bridge_send(10U, da, 0xc0000201U, 53,
+                                     payload, sizeof(payload)) ==
+                  -ZEROOS_EACCES,
+              "deny-out blocks external send");
+        check(net_fw_remove(fw, fw->rules[0].id) == 0,
+              "deny-out rule removed");
+        /* Inbound frame is denied by an inbound deny at the head. */
+        {
+            struct zd_fw_rule deny_in = {
+                .dir = ZD_FW_IN, .proto = ZD_FW_UDP, .action = ZD_FW_DENY
+            };
+            uint8_t frame3[64];
+            uint16_t frame3_len;
+            uint8_t body[4] = { 'd', 'e', 'n', 'y' };
+
+            check(net_fw_add(fw, &deny_in, 1) == 0,
+                  "deny-in rule added at the head");
+            frame3_len = build_ipv4_udp(frame3, 0xc0000201U, 0xc000020aU,
+                                        5300, 41001, body, sizeof(body));
+            net_socket_bridge_frame(frame3, frame3_len);
+            check(net_socket_bridge_receive(11U, db, buffer, sizeof(buffer),
+                                            &info) == -ZEROOS_EAGAIN,
+                  "deny-in blocks the inbound frame path");
+            check(net_fw_remove(fw, fw->rules[0].id) == 0,
+                  "deny-in rule removed");
+        }
+        /* With the default policy back, both paths work again. */
+        check(net_socket_bridge_send(10U, da, 0x7f000001U, 41001,
+                                     payload, sizeof(payload)) ==
+                  (int)sizeof(payload),
+              "loopback works after rule removal");
+        check(net_socket_bridge_receive(11U, db, buffer, sizeof(buffer),
+                                        &info) == (int)sizeof(payload),
+              "loopback datagram queued after rule removal");
+        check(net_socket_bridge_close(10U, da) == 0 &&
+              net_socket_bridge_close(11U, db) == 0,
+              "bypass-test sockets closed");
+    }
+
     /* ---- validation edges ---- */
     check(net_socket_bridge_bind(5U, 7000, NULL) == -ZEROOS_EINVAL,
           "bind rejects NULL handle");

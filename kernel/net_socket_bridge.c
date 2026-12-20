@@ -256,6 +256,8 @@ static int bridge_send_locked(uint32_t owner, uint64_t handle,
                                          payload, length);
         if (rc == -3)
             return -ZEROOS_EACCES;
+        if (rc == -2)
+            return -ZEROOS_EMSGSIZE; /* Section N: exceeds the interface MTU. */
         if (rc != 0)
             return -ZEROOS_EIO;
     }
@@ -336,6 +338,10 @@ int net_socket_bridge_close_owner(uint32_t owner) {
     closed = net_udp_socket_close_owner(&socket_table, owner);
     bridge_lock_release(flags);
     return closed;
+}
+
+struct zd_fw *net_socket_bridge_firewall(void) {
+    return bridge_initialized ? &network_stack.ipv4_firewall : 0;
 }
 
 int net_socket_bridge_debug_validate(void) {

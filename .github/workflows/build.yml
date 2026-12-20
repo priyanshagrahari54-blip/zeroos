@@ -155,6 +155,9 @@ jobs:
       - name: Verify per-process resource accounting
         run: python3 tools/test_proc_accounting.py
 
+      - name: Verify Section N network security evidence
+        run: python3 tools/test_network_security.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

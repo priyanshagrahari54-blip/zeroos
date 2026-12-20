@@ -59,6 +59,11 @@ int net_socket_bridge_close(uint32_t owner, uint64_t handle);
 /* Process teardown: close every socket still owned by `owner`. */
 int net_socket_bridge_close_owner(uint32_t owner);
 
+/* Live IPv4 firewall of the system network stack. Every datagram path
+ * (inbound frame, external send, loopback) consults it, so policy added
+ * here applies everywhere. NULL before net_socket_bridge_init(). */
+struct zd_fw *net_socket_bridge_firewall(void);
+
 /* Diagnostics / self-test: returns 0 when the bridge state is coherent. */
 int net_socket_bridge_debug_validate(void);
 

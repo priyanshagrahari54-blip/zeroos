@@ -98,6 +98,118 @@ socket datagram, so adding narrower rules restricts this API as well.
 range otherwise, probing past collisions. The whole bind is under the bridge
 lock, so two processes cannot race to the same port.
 
+### 4.5 ICMPv4 and ICMPv6 validation
+
+ZEROOS never emits, replies to or forwards ICMP. Inbound ICMP is still
+validated so a malformed message can never be mistaken for a valid probe or
+used as a parsing oracle:
+
+- **ICMPv4** (`net_icmp4_validate` in `kernel/net_icmp.c`): the ICMP header
+  checksum is mandatory and covers the whole message; the header must be at
+  least 8 bytes; echo requires code 0; destination-unreachable, time-exceeded
+  and parameter-problem require zero reserved bytes and must quote at least
+  the original 8-byte header (destination-unreachable code ≤ 15,
+  time-exceeded code ≤ 1, parameter-problem code 0). A valid message of a
+  known type is dropped as `unsupported` and counted in
+  `stats.icmp_validated`; a valid message of an unknown type is dropped the
+  same way; a malformed message is counted as `malformed` and fails closed.
+- **ICMPv6** (`net_icmp6_validate`): next header 58 is parsed after the
+  extension-header chain, the checksum is verified over the IPv6 pseudo-header
+  (the checksum field may not be all-zeroes), and the same per-type layout
+  rules apply with ICMPv6 types (destination-unreachable ≤ 6, packet-too-big
+  MTU ≥ 1280, time-exceeded ≤ 1, parameter-problem ≤ 2). The firewall's
+  fail-closed IPv6 check still runs after validation and denies the message,
+  so ICMPv6 is validated *then* dropped, never delivered.
+
+### 4.6 Random-source requirements
+
+- The DHCP transaction id is drawn per boot from the kernel CSPRNG
+  (`random_u64()` in `kernel/net_nic.c: net_dhcp_transaction_id`) so an
+  on-link attacker cannot pre-compute a reply the client accepts as its own;
+  a zero draw falls back to a timer-mixed value, never to 0.
+- Ephemeral ports use `fast_random_u64()` only while `fast_random_ready()`
+  is true; the fast PRNG is seeded from the CSPRNG and is never exposed
+  through `ZEROOS_SYS_RANDOM` (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` §1).
+- No network protocol here is a cryptographic secret source; the CSPRNG
+  remains the only cryptographic source and fails closed if unseeded.
+
+### 4.7 MTU and PMTU behaviour
+
+- Every outbound IPv4 frame is built with Don't Fragment (`0x4000`) and is
+  never fragmented. A datagram whose IPv4+UDP frame would exceed the
+  interface MTU is refused with `-ZEROOS_EMSGSIZE` (socket bridge maps
+  `net_stack_send_udp_ipv4`'s `-2` to `EMSGSIZE`), so a caller can shrink
+  the payload; the socket API's 1472-byte ceiling already fits a 1500-byte
+  Ethernet MTU.
+- Inbound fragments are counted (`stats.fragments`) and dropped; ZEROOS
+  never reassembles, so there is no fragment-reassembly memory exposure.
+- There is no path-MTU discovery: ICMP packet-too-big/destination-unreachable
+  messages are validated and dropped (§4.5), so PMTU is static at the
+  interface MTU (1500 for rtl8139). A future PMTU cache would consume the
+  validated ICMP packet-too-big case.
+
+### 4.8 Checksum-offload and hardware-offload assumptions
+
+- Checksums are computed in software by the kernel: IPv4 header checksum and
+  UDP checksum in `net_stack_send_udp_ipv4()`, and ICMPv4/ICMPv6 checksums
+  are verified in software on receive.
+- The rtl8139 is programmed with no TX/RX checksum offload
+  (`RTL_TXCONFIG`/`RTL_RXCONFIG` in `kernel/net_nic.c`, polled, interrupts
+  masked), so there is no NIC-provided checksum metadata to trust or fail to
+  trust.
+- Hardware-offload fallback policy: ZEROOS does not enable, advertise or
+  negotiate any hardware offload (checksum, segmentation, scatter-gather,
+  VLAN). If a future driver enables one, the fallback is the current software
+  path: the core builders/parsers above remain authoritative and a driver
+  that cannot complete an offloaded transmit must fall back to
+  `netif_send()`'s software frame, not drop silently. The single NIC driver
+  in-tree needs no such fallback because it never enables an offload.
+
+### 4.9 MAC and address-change handling
+
+- The interface MAC is read from the NIC at attach and used as the source
+  address for every frame; a zero MAC aborts attach rather than transmitting
+  with an unusable identity.
+- A DHCP lease that moves the host to a different IPv4 address flushes the ARP
+  cache and re-resolves the gateway (`net_apply_lease`); a lease expiry does
+  the same. A renewal for the same address keeps existing mappings.
+- Inbound Ethernet frames must be addressed to this interface's unicast MAC
+  (or broadcast/multicast) and carry a non-zero unicast source MAC
+  (`net_stack_input`), so a foreign unicast frame is a policy drop.
+
+### 4.10 Network namespace policy
+
+- ZEROOS has one global network identity per boot: one `struct netif`, one
+  IPv4 address obtained by DHCP, one socket table. There are no per-process
+  network namespaces and Ring-3 cannot create, enter or configure one.
+- The kernel sandbox's `ZD_SANDBOX_RES_NETWORK`/interface-name rule
+  (`net_stack_input`, `net_stack_send_udp_ipv4`) is interface-scoped system
+  policy, not a namespace; process attribution is the owner-bound socket
+  table (handle = process pid, §3).
+- Per-user network resource ceilings use the Section G per-user accounting
+  table (`docs/ZEROOS_MASTER/PROCESS.md` "Per-user limits").
+
+### 4.11 Firewall coverage: no alternate data path
+
+Every datagram path evaluates the same `ipv4_firewall` instance on
+`network_stack` (reachable for policy/tests as `net_socket_bridge_firewall()`):
+
+- **Inbound**: `net_nic.c: net_handle_ipv4` → `net_socket_bridge_frame` →
+  `net_stack_input` → `net_fw_decide(IN)` (UDP and, before the unsupported
+  drop, TCP/ICMP via the same decision function).
+- **External send**: `bridge_send_locked` → `net_stack_send_udp_ipv4` →
+  `net_fw_decide(OUT)`.
+- **Loopback**: `bridge_send_locked` evaluates **both** the outbound and
+  inbound rule for the looped flow before dispatching into the socket table,
+  so a deny rule at the head of either direction blocks loopback as well as
+  external traffic (`tests/net_socket_bridge_test.c`: "one firewall for every
+  datagram path", "deny-out also blocks loopback", "deny-in blocks the inbound
+  frame path").
+
+There is no raw socket, no loopback shortcut that skips the firewall, and no
+driver path that injects payloads into the socket table without passing
+`net_stack_input`.
+
 ## 5. Limitations (explicitly not claimed)
 
 - UDP only. TCP (handshake/retransmit/window), ICMP, IPv6 sockets, DNS
@@ -108,16 +220,22 @@ lock, so two processes cannot race to the same port.
 - No receive wakeup: `receive` is non-blocking (`-EAGAIN` when empty); a
   caller polls or waits on an event.
 - No PMTU, no SO_* options, no multicast, no raw sockets.
-- Section N items such as SYN/resource-exhaustion defence, ICMP validation
-  and network namespaces remain open in the gap-closure checklist.
+- Section N: TCP is not implemented (no SYN state is ever allocated, so SYN
+  exhaustion is structurally impossible; inbound TCP is validated then
+  dropped); ICMP/ICMPv6 are validated then dropped, not answered (§4.5);
+  there is no PMTU discovery (§4.7); and per-process network namespaces are
+  not supported (§4.10).
 
 ## 6. Evidence
 
 | Claim | Evidence |
 | --- | --- |
-| Bridge state machine: binds, ownership, loopback, external send, inbound delivery, checksum/destination/port drops, ephemeral uniqueness, teardown | `tests/net_socket_bridge_test.c` — 194 checks, `net-socket-bridge-test` in `hardware-core-test` |
+| Bridge state machine: binds, ownership, loopback, external send, inbound delivery, checksum/destination/port drops, ephemeral uniqueness, teardown | `tests/net_socket_bridge_test.c` — 210 checks, `net-socket-bridge-test` in `hardware-core-test` |
 | Socket table + net stack + firewall behaviour | `net-socket-test`, `net-stack-test`, `net-stack-tx-test`, `net-firewall`-backed suites |
 | Boot path reaches the bridge | `kernel/kernel.c` calls `net_socket_bridge_init()`; `net_nic.c` forwards frames and lease updates |
 | Ring-3 syscalls work end-to-end (loopback send/receive, EAGAIN, EMSGSIZE, EADDRINUSE, EBADF) | `userspace/session/session.c` section 10; boot milestone `ZEROOS: session clock, entropy and UDP socket syscalls passed.` |
 | Live NIC path (rtl8139 + DHCP) | existing milestones `ZEROOS: net0: rtl8139 attached`, `dhcp bound address=10.0.2.15`, `first hop 10.0.2.2 resolved` |
+| ICMPv4/ICMPv6 strict validation and malformed-input sweep | `tests/net_icmp_test.c` (`net-icmp-test` in `hardware-core-test`), `tests/net_stack_test.c` ICMP checks (`stats.icmp_validated`), guard `tools/test_network_security.py` |
+| Firewall cannot be bypassed by loopback or inbound paths | `tests/net_socket_bridge_test.c` Section N block, `net_socket_bridge_firewall()` |
+| DHCP xid from CSPRNG, ARP flush on address change, PMTU refusal | `kernel/net_nic.c` (`net_dhcp_transaction_id`, `net_apply_lease`, `DHCP_ACTION_EXPIRED`), `kernel/net_socket_bridge.c` (`-ZEROOS_EMSGSIZE`) |
 | Matrix row | `Networking | QEMU_CERTIFIED` in `docs/ZEROOS_MASTER/COMPLETION_MATRIX.md` |

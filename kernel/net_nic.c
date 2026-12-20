@@ -14,6 +14,7 @@
 #include "net_socket_bridge.h"
 #include "netif.h"
 #include "pci.h"
+#include "random.h"
 #include "sync.h"
 #include "task.h"
 #include "timer.h"
@@ -352,6 +353,25 @@ static int net_tx_udp(uint32_t src_ip, uint32_t dst_ip,
 
 /* ---- DHCP ---- */
 
+/* Section N (random-source requirements): the DHCP transaction id is an
+ * unpredictable per-boot value drawn from the kernel CSPRNG (the same
+ * source ZEROOS_SYS_RANDOM serves). It is not a secret, but a fixed id
+ * would let an off-path/on-link attacker pre-compute a reply that the
+ * client accepts as its own; a zero draw means the CSPRNG is not ready,
+ * which must not happen after random_init() panicked on failure, so fall
+ * back to a timer-derived non-zero id rather than 0. */
+static uint32_t net_dhcp_transaction_id(void) {
+    uint64_t value = random_u64();
+    uint32_t id;
+
+    if (!value) {
+        uint64_t ticks = timer_ticks();
+        value = (ticks << 32) ^ (ticks * 0x9E3779B97F4A7C15ULL) ^ 0x5A05C0DEULL;
+    }
+    id = (uint32_t)(value ^ (value >> 32));
+    return id ? id : 1U;
+}
+
 static uint16_t dhcp_build_request(uint8_t *packet, uint8_t message_type) {
     uint32_t offset = 236U;
     uint32_t i;
@@ -408,6 +428,15 @@ static void dhcp_transmit(uint8_t message_type) {
 static void net_apply_lease(void) {
     uint32_t mask = 0xFFFFFF00U;
 
+    /* Section N (MAC/address-change): a new or renewed lease can move this
+     * host to a different address. Cached ARP entries learned for the old
+     * identity are stale, so an address change flushes the cache and forces
+     * the gateway to be resolved again. A renewal for the same address
+     * keeps the existing mappings. */
+    if (net_local_ipv4 != dhcp.address) {
+        net_arp_cache_init(&arp_cache);
+        net_gateway_resolved = 0;
+    }
     net_local_ipv4 = dhcp.address;
     net_socket_bridge_set_ipv4(net_local_ipv4);
     klog("ZEROOS: net0: dhcp bound address=%u.%u.%u.%u lease=%us.",
@@ -779,7 +808,7 @@ static void net_task(void *argument) {
                 task_sleep_ticks(5U);
                 continue;
             }
-            (void)dhcp_client_start(&dhcp, 0x5A05C0DEU, (uint32_t)now);
+            (void)dhcp_client_start(&dhcp, net_dhcp_transaction_id(), (uint32_t)now);
             arp_deadline = now;
             klog("ZEROOS: net0: link up, starting dhcp.");
         }
@@ -805,6 +834,8 @@ static void net_task(void *argument) {
             net_local_ipv4 = 0;
             net_socket_bridge_set_ipv4(0);
             net_gateway_resolved = 0;
+            /* Address loss invalidates every cached next-hop mapping. */
+            net_arp_cache_init(&arp_cache);
             (void)dhcp_client_start(&dhcp, dhcp.xid, (uint32_t)now);
             break;
         default:

@@ -1,4 +1,5 @@
 #include "net_stack.h"
+#include "net_icmp.h"
 #include "net_ipv6.h"
 #include "net_l2.h"
 #include "net_transport.h"
@@ -164,6 +165,21 @@ int net_stack_input(struct net_stack *stack, const struct netif *interface,
                 stack->stats.policy_drops++;
                 return 1;
             }
+            if (ipv4.protocol == 1U) {
+                /* Section N: ICMPv4 is validated (mandatory checksum, fixed
+                 * type/length rules) before it is counted as an unsupported
+                 * transport. A malformed message fails closed as malformed so
+                 * it can never be mistaken for a valid probe or used as a
+                 * parsing oracle. A valid message is still dropped: ZEROOS
+                 * does not implement ICMP. */
+                uint8_t icmp_type = 0, icmp_code = 0;
+                if (net_icmp4_validate(transport, transport_length,
+                                       &icmp_type, &icmp_code) < 0) {
+                    stack->stats.malformed++;
+                    return -1;
+                }
+                stack->stats.icmp_validated++;
+            }
             stack->stats.unsupported++;
             return 1;
         }
@@ -231,6 +247,20 @@ int net_stack_input(struct net_stack *stack, const struct netif *interface,
          * unsupported. Only TCP/UDP have port-aware rules today; all other
          * next headers fail closed in net_fw_check_ipv6(). */
         uint16_t src_port = 0, dst_port = 0;
+        if (ipv6.next_header == 58U) {
+            /* Section N: validate ICMPv6 strictly (pseudo-header checksum
+             * and per-type layout) before the firewall's fail-closed deny.
+             * A malformed message is counted as malformed, not as a policy
+             * drop, so a bad checksum is never reported as a firewall rule. */
+            uint8_t icmp_type = 0, icmp_code = 0;
+            if (net_icmp6_validate(ipv6.payload, ipv6.upper_layer_length,
+                                   ipv6.source, ipv6.destination,
+                                   &icmp_type, &icmp_code) < 0) {
+                stack->stats.malformed++;
+                return -1;
+            }
+            stack->stats.icmp_validated++;
+        }
         if (ipv6.next_header == 6U || ipv6.next_header == 17U) {
             if (ipv6.upper_layer_length < 4U) {
                 stack->stats.malformed++;

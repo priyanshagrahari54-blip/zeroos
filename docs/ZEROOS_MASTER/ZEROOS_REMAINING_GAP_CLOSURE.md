@@ -185,18 +185,18 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Test sparse files if supported. ZJFS supports holes (a zero pointer in the block map). Guest `tf_sparse` writes a 4 KiB head and tail around a 2 MiB hole, asserts the hole costs no data blocks and reads zeros across a remount (`ZEROOS: storage sparse file: 2 MiB hole`); host `case_sparse` builds a 4 MiB file with a 1,024-block hole using 3 blocks total and verifies it with fsck.
 
 ## N. NETWORK SECURITY
-- [ ] Define random-source requirements for network security.
+- [x] Define random-source requirements for network security. The DHCP transaction id is drawn per boot from the kernel CSPRNG (`random_u64()` in `kernel/net_nic.c: net_dhcp_transaction_id`, timer-mixed fallback, never 0) so an on-link attacker cannot pre-compute an accepted reply; ephemeral ports use the CSPRNG-seeded fast PRNG only while `fast_random_ready()` (`kernel/net_socket_bridge.c`), and the CSPRNG remains the only cryptographic source (`docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` §1). Documented in `docs/ZEROOS_MASTER/NETWORKING.md` §4.6.
 - [x] Define ephemeral-port allocation. `net_socket_bridge_bind(owner, 0)` chooses from 49152–65535 using `random_u64()` (sequential cursor when entropy is not ready) under the bridge lock (`kernel/net_socket_bridge.c`, `docs/ZEROOS_MASTER/NETWORKING.md` section 4.4).
 - [x] Prevent port allocation races. Ephemeral selection and `net_udp_socket_bind` run inside one bridge-lock critical section, and the table rejects a second bind on the same port (`-EADDRINUSE`); covered by `tests/net_socket_bridge_test.c`.
 - [x] Bound connection tables. The UDP socket table is fixed at 16 sockets x 4 queued datagrams x 1472 bytes; exhaustion returns `-ENOBUFS` and full queues drop the newest datagram (`tests/net_socket_bridge_test.c`).
-- [ ] Defend against SYN/resource exhaustion where relevant.
-- [ ] Validate ICMP/ICMPv6 inputs.
-- [ ] Define MTU/PMTU behavior.
-- [ ] Define checksum-offload assumptions.
-- [ ] Define hardware offload fallback.
-- [ ] Define MAC/address-change handling.
-- [ ] Define network namespace policy if supported.
-- [ ] Ensure firewall rules cannot be bypassed by alternate paths.
+- [x] Defend against SYN/resource exhaustion where relevant. TCP is not implemented (`net_stack_input` validates the TCP header then counts `stats.unsupported` and drops), so no SYN state can ever be allocated; structural defence, not queue tuning. UDP resource use is bounded by the fixed 16-socket / 4-datagram / 1472-byte tables (`kernel/net_socket.h`), full queues drop newest, fragments are counted and dropped rather than reassembled (`stats.fragments`), and inbound frames per poll pass are bounded by `net_stack_poll`s budget. `NETWORKING.md` §3, §4.7.
+- [x] Validate ICMP/ICMPv6 inputs. `kernel/net_icmp.c` (`net_icmp4_validate`, `net_icmp6_validate`) enforces the mandatory ICMPv4 header checksum, the ICMPv6 pseudo-header checksum with non-zero checksum field, per-type code/reserved-byte/quote-length rules for echo, destination-unreachable, time-exceeded, parameter-problem and IPv6 packet-too-big (MTU >= 1280); `net_stack_input` calls them for IPv4 protocol 1 and IPv6 next header 58 before the firewall/drop outcome and counts `stats.icmp_validated`; malformed ICMP fails closed as `malformed`. Host tests `tests/net_icmp_test.c` (including a 5,000-iteration malformed sweep) and `tests/net_stack_test.c`. `NETWORKING.md` §4.5.
+- [x] Define MTU/PMTU behavior. Outbound IPv4 frames carry Don't Fragment (`0x4000`) and are never fragmented; a datagram above the interface MTU returns `-ZEROOS_EMSGSIZE` at the socket bridge (`net_stack_send_udp_ipv4` -2 mapped), surfacing to Ring-3 as `EMSGSIZE`. Inbound fragments are dropped. There is no PMTU discovery (validated ICMP packet-too-big is dropped, §4.5); PMTU is static at the 1500-byte rtl8139 MTU. `NETWORKING.md` §4.7.
+- [x] Define checksum-offload assumptions. All checksums are computed and verified in software by the kernel (IPv4 header, UDP in `net_stack_send_udp_ipv4`; ICMPv4/ICMPv6 in `net_icmp.c`); no NIC-provided checksum metadata is trusted. The rtl8139 is programmed with TX/RX offload disabled (`RTL_TXCONFIG`/`RTL_RXCONFIG`, interrupts masked). `NETWORKING.md` §4.8.
+- [x] Define hardware offload fallback. ZEROOS does not enable, advertise or negotiate any hardware offload (checksum, segmentation, scatter-gather, VLAN); the in-tree rtl8139 driver never enables one, so no fallback path executes today. The policy for a future driver is the current software path: the core builders/parsers stay authoritative and an unsupported offload falls back to `netif_send()`s software frame instead of dropping silently. `NETWORKING.md` §4.8.
+- [x] Define MAC/address-change handling. The NIC MAC is read at attach (zero MAC aborts attach); a DHCP lease that changes the IPv4 address flushes the ARP cache and re-resolves the gateway (`net_apply_lease`), a lease expiry does the same (`DHCP_ACTION_EXPIRED`), a same-address renewal keeps mappings; inbound frames must target this unicast MAC or broadcast/multicast and have a non-zero unicast source MAC (`net_stack_input`). `NETWORKING.md` §4.9.
+- [x] Define network namespace policy if supported. Not supported: ZEROOS has one global network identity per boot (one `netif`, one DHCP address, one socket table); Ring-3 cannot create or enter a namespace. The sandbox's interface-name network rule is interface-scoped system policy, not a namespace; per-process attribution is the owner-bound socket table and per-user network resource ceilings use the Section G per-user accounting table. `NETWORKING.md` §4.10.
+- [x] Ensure firewall rules cannot be bypassed by alternate paths. Every datagram path consults the same `ipv4_firewall` instance (`net_socket_bridge_firewall()`): inbound via `net_stack_input`/`net_fw_decide(IN)`, external send via `net_stack_send_udp_ipv4`/`net_fw_decide(OUT)`, and loopback via `bridge_send_locked`, which evaluates **both** directions before dispatch; there is no raw socket and no driver path that injects payloads into the socket table without `net_stack_input`. Proved in `tests/net_socket_bridge_test.c` ("one firewall for every datagram path"). `NETWORKING.md` §4.11.
 
 ## O. RANDOMNESS / ENTROPY
 - [x] Define early-boot entropy source. `random_init()` mixes RDRAND, TSC, PIT ticks, CMOS wall clock, stack address and CPU identity into a SHA-256 seed (`kernel/random.c`, `docs/ZEROOS_MASTER/ENTROPY_AND_TIME.md` section 1.1).
@@ -487,8 +487,8 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | AG check | Result | Evidence |
 | --- | --- | --- |
 | Placeholders (TODO/FIXME/XXX/HACK/STUB, `#if 0`, unreachable, panic placeholders) | PASS | 0 token(s), 0 conditional, 0 panic placeholder(s) |
-| Empty success paths | PASS | 1682 functions scanned, 2 empty body, 1 success-only returns |
-| Ignored return values in privileged code | PASS | 607 non-void header declarations, 211 explicit `(void)` casts, 230 uncast statement calls, 91 allow-list entries (all justified below) |
+| Empty success paths | PASS | 1691 functions scanned, 2 empty body, 1 success-only returns |
+| Ignored return values in privileged code | PASS | 608 non-void header declarations, 211 explicit `(void)` casts, 230 uncast statement calls, 91 allow-list entries (all justified below) |
 | Unchecked user-controlled lengths | PASS | 47 user-copy sites, 37 validated in the same function |
 | Unchecked allocation results | PASS | 80 allocation sites, 72 checked immediately |
 | Missing cleanup on error branches | PASS | 49 allocating functions, 32 free in-function, 14 publish to a struct field |
@@ -500,7 +500,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Queue insertion without ownership transfer | PASS | 6 block_submit sites, 5 with a free or completion callback |
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
-| Debug-only behaviour required by release | PASS | 119 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
+| Debug-only behaviour required by release | PASS | 120 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
 | Doc claims unsupported by tests | PASS | 69 doc files, 311 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
