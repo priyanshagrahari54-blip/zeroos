@@ -15,6 +15,11 @@
 static struct process processes[ZEROOS_MAX_PROCESSES];
 static struct spinlock process_lock;
 
+/* Section G: per-user resource ceilings and usage totals. Lock-free (CAS
+ * counters, see proc_accounting.h), so charging a process adds no lock-order
+ * edge to the process/ipc/shmem lock graph. */
+static struct proc_acct_table user_accounting_table;
+
 static int process_pointer_valid(const struct process *process) {
     uint64_t address;
     uint64_t base;
@@ -183,7 +188,16 @@ static int process_thread_link_locked(struct process *process,
     return *cursor ? -1 : 0;
 }
 
+static void process_account_dispose_locked(struct process *process);
+static int process_account_charge_locked(struct process *process,
+                                         enum proc_acct_kind kind,
+                                         uint64_t amount);
+static void process_account_release_locked_void(struct process *process,
+                                                enum proc_acct_kind kind,
+                                                uint64_t amount);
+
 static void process_reset_locked(struct process *process) {
+    process_account_dispose_locked(process);
     process->pid=0;
     process->state=PROCESS_UNUSED;
     process->parent=0;
@@ -216,6 +230,7 @@ static void process_reset_locked(struct process *process) {
 
 int process_system_init(void) {
     spinlock_init_rank(&process_lock,LOCK_RANK_PROCESS);
+    proc_acct_table_init(&user_accounting_table);
     for (uint32_t i=0;i<ZEROOS_MAX_PROCESSES;++i) {
         processes[i].pid=0;
         processes[i].generation=0;
@@ -236,6 +251,7 @@ int process_system_init(void) {
         processes[i].max_children=0;
         processes[i].max_address_space_pages=0;
         processes[i].resident_pages=0;
+        proc_acct_init(&processes[i].accounting);
         processes[i].exit_status=0;
         processes[i].uid=0;
         processes[i].gid=0;
@@ -319,9 +335,33 @@ int process_create(struct process *parent, process_id_t *pid_out) {
     process->max_children=ZEROOS_PROCESS_DEFAULT_MAX_CHILDREN;
     process->max_address_space_pages=ZEROOS_PROCESS_DEFAULT_MAX_ADDRESS_SPACE_PAGES;
     process->resident_pages=0;
+    proc_acct_init(&process->accounting);
+    /* Section G defaults: the natural kernel ceilings become the accounting
+     * limits, so a runaway descriptor/IPC/child leak is refused with a clean
+     * error before it exhausts the shared table. */
+    (void)proc_acct_set_limit(&process->accounting,PROC_ACCT_OPEN_FDS,
+                              ZEROOS_MAX_FDS);
+    (void)proc_acct_set_limit(&process->accounting,PROC_ACCT_IPC_HANDLES,
+                              ZEROOS_IPC_MAX_CAPABILITIES);
+    (void)proc_acct_set_limit(&process->accounting,PROC_ACCT_SHM_HANDLES,
+                              ZEROOS_SHMEM_MAX_CAPABILITIES);
+    (void)proc_acct_set_limit(&process->accounting,PROC_ACCT_CHILDREN,
+                              ZEROOS_PROCESS_DEFAULT_MAX_CHILDREN);
     process->exit_status=0;
 
     if (parent) {
+        if (process_account_charge_locked(parent,PROC_ACCT_CHILDREN,1)!=0) {
+            (void)vmm_space_destroy(&process->address_space);
+            process->address_space.root=0;
+            process->address_space.root_physical=0;
+            process->address_space.mapped_pages=0;
+            process->address_space.max_pages=0;
+            process->state=PROCESS_UNUSED;
+            process->pid=0;
+            process->parent=0;
+            spin_unlock_irqrestore(&process_lock,flags);
+            return -1;
+        }
         process->next_sibling=parent->first_child;
         parent->first_child=process;
         ++parent->child_count;
@@ -878,6 +918,7 @@ int process_reap(struct process *process, uint64_t *exit_status_out) {
     if (parent) {
         *parent_link=process->next_sibling;
         --parent->child_count;
+        process_account_release_locked_void(parent,PROC_ACCT_CHILDREN,1);
         parent_to_wake=parent;
     }
     process_reset_locked(process);
@@ -924,6 +965,7 @@ int process_abort_new(struct process *process) {
         if (parent) {
             *parent_link=process->next_sibling;
             --parent->child_count;
+            process_account_release_locked_void(parent,PROC_ACCT_CHILDREN,1);
             parent_to_wake=parent;
         }
         process_reset_locked(process);
@@ -957,6 +999,13 @@ int process_set_limits(struct process *process, uint64_t max_threads,
     process->max_threads=max_threads;
     process->max_children=max_children;
     process->max_address_space_pages=max_address_space_pages;
+    if (proc_acct_set_limit(&process->accounting,PROC_ACCT_CHILDREN,
+                            max_children)!=PROC_ACCT_OK ||
+        proc_acct_set_limit(&process->accounting,PROC_ACCT_RESIDENT_PAGES,
+                            max_address_space_pages)!=PROC_ACCT_OK) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -1;
+    }
     spin_unlock_irqrestore(&process_lock,flags);
     return 0;
 }
@@ -979,6 +1028,226 @@ int process_get_limits(const struct process *process, uint64_t *max_threads,
     return 0;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Section G: process resource accounting                                     */
+/* ------------------------------------------------------------------------- */
+
+/* Charge under process_lock for internal callers that already hold it. The
+ * core is lock-free, so this only adds the validation the public API does. */
+static int process_account_charge_locked(struct process *process,
+                                         enum proc_acct_kind kind,
+                                         uint64_t amount) {
+    int result=proc_acct_charge_user(&process->accounting,
+                                     &user_accounting_table,process->uid,
+                                     kind,amount);
+    if (result==PROC_ACCT_ERR_LIMIT || result==PROC_ACCT_ERR_OVERFLOW)
+        return -ZEROOS_EBUSY;
+    if (result!=PROC_ACCT_OK)
+        return -ZEROOS_EINVAL;
+    return 0;
+}
+
+static int process_account_release_locked(struct process *process,
+                                          enum proc_acct_kind kind,
+                                          uint64_t amount) {
+    int result=proc_acct_release_user(&process->accounting,
+                                      &user_accounting_table,process->uid,
+                                      kind,amount);
+    if (result==PROC_ACCT_ERR_UNDERFLOW)
+        return -ZEROOS_EINVAL;
+    if (result!=PROC_ACCT_OK)
+        return -ZEROOS_EINVAL;
+    return 0;
+}
+
+int process_account_charge(struct process *process,
+                           enum proc_acct_kind kind, uint64_t amount) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return -ZEROOS_EINVAL;
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EINVAL;
+    }
+    int result=process_account_charge_locked(process,kind,amount);
+    spin_unlock_irqrestore(&process_lock,flags);
+    return result;
+}
+
+int process_account_release(struct process *process,
+                            enum proc_acct_kind kind, uint64_t amount) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return -ZEROOS_EINVAL;
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    /* A zombie's charges are still released during teardown; an unused slot
+     * has no owner and is never a valid accounting target. */
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EINVAL;
+    }
+    int result=process_account_release_locked(process,kind,amount);
+    spin_unlock_irqrestore(&process_lock,flags);
+    return result;
+}
+
+int process_account_charge_nolock(struct process *process,
+                                  enum proc_acct_kind kind, uint64_t amount) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return -ZEROOS_EINVAL;
+    int result=proc_acct_charge_user(&process->accounting,
+                                     &user_accounting_table,process->uid,
+                                     kind,amount);
+    if (result==PROC_ACCT_ERR_LIMIT || result==PROC_ACCT_ERR_OVERFLOW)
+        return -ZEROOS_EBUSY;
+    if (result!=PROC_ACCT_OK)
+        return -ZEROOS_EINVAL;
+    return 0;
+}
+
+int process_account_release_nolock(struct process *process,
+                                   enum proc_acct_kind kind, uint64_t amount) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return -ZEROOS_EINVAL;
+    int result=proc_acct_release_user(&process->accounting,
+                                      &user_accounting_table,process->uid,
+                                      kind,amount);
+    return result==PROC_ACCT_OK ? 0 : -ZEROOS_EINVAL;
+}
+
+void process_account_cpu_tick(struct process *process) {
+    if (!process_pointer_valid(process))
+        return;
+    /* The core raises quota_exceeded itself when the CPU ceiling is reached;
+     * the scheduling/trap path reads it to contain the process. */
+    (void)proc_acct_charge_user(&process->accounting,
+                                &user_accounting_table,process->uid,
+                                PROC_ACCT_CPU_TICKS,1);
+}
+
+/* Process-locked variant for internal callers (e.g. teardown of IPC handles
+ * while process_lock is held). */
+static void process_account_release_locked_void(struct process *process,
+                                                enum proc_acct_kind kind,
+                                                uint64_t amount) {
+    (void)process_account_release_locked(process,kind,amount);
+}
+
+/* Teardown: return every outstanding charge to the per-user aggregate before
+ * the process slot is reset, so a user ceiling can never leak usage from a
+ * process that exited without closing everything. Runs under process_lock
+ * with the process's uid still valid. */
+static void process_account_dispose_locked(struct process *process) {
+    for (uint32_t kind=0; kind<PROC_ACCT_KIND_COUNT; ++kind) {
+        uint64_t charge=proc_acct_get(&process->accounting,
+                                      (enum proc_acct_kind)kind);
+        if (charge)
+            (void)proc_acct_release_user(&process->accounting,
+                                         &user_accounting_table,
+                                         process->uid,
+                                         (enum proc_acct_kind)kind,charge);
+    }
+    proc_acct_init(&process->accounting);
+}
+
+uint64_t process_account_get(const struct process *process,
+                             enum proc_acct_kind kind) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return 0;
+    /* Lock-free read: the charge is a CAS-updated 64-bit word. */
+    return proc_acct_get(&process->accounting,kind);
+}
+
+int process_account_set_limit(struct process *process,
+                              enum proc_acct_kind kind, uint64_t limit) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return -ZEROOS_EINVAL;
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EINVAL;
+    }
+    int result=proc_acct_set_limit(&process->accounting,kind,limit);
+    spin_unlock_irqrestore(&process_lock,flags);
+    if (result==PROC_ACCT_ERR_LIMIT)
+        return -ZEROOS_EBUSY;
+    if (result!=PROC_ACCT_OK)
+        return -ZEROOS_EINVAL;
+    return 0;
+}
+
+uint64_t process_account_limit(const struct process *process,
+                               enum proc_acct_kind kind) {
+    if (!process_pointer_valid(process) || (int)kind<0 ||
+        kind>=PROC_ACCT_KIND_COUNT)
+        return 0;
+    return proc_acct_limit(&process->accounting,kind);
+}
+
+uint64_t process_user_usage(uint32_t uid, enum proc_acct_kind kind) {
+    return proc_acct_user_usage(&user_accounting_table,uid,kind);
+}
+
+int process_user_set_limit(uint32_t uid, enum proc_acct_kind kind,
+                           uint64_t ceiling) {
+    int result=proc_acct_user_set_limit(&user_accounting_table,uid,kind,
+                                        ceiling);
+    if (result==PROC_ACCT_ERR_LIMIT)
+        return -ZEROOS_EBUSY;
+    if (result!=PROC_ACCT_OK)
+        return -ZEROOS_EINVAL;
+    return 0;
+}
+
+uint64_t process_user_limit(uint32_t uid, enum proc_acct_kind kind) {
+    return proc_acct_user_limit(&user_accounting_table,uid,kind);
+}
+
+int process_set_cpu_quota_preempt(struct process *process, uint64_t ticks) {
+    if (!process_pointer_valid(process) || ticks==0)
+        return -ZEROOS_EINVAL;
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EINVAL;
+    }
+    int result=proc_acct_set_limit(&process->accounting,
+                                   PROC_ACCT_CPU_TICKS,ticks);
+    spin_unlock_irqrestore(&process_lock,flags);
+    if (result==PROC_ACCT_ERR_LIMIT)
+        return -ZEROOS_EBUSY;
+    return result==PROC_ACCT_OK ? 0 : -ZEROOS_EINVAL;
+}
+
+int process_quota_exceeded(const struct process *process) {
+    if (!process_pointer_valid(process))
+        return 0;
+    return process->accounting.quota_exceeded ? 1 : 0;
+}
+
+int process_cpu_quota_reset(struct process *process) {
+    if (!process_pointer_valid(process))
+        return -ZEROOS_EINVAL;
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EINVAL;
+    }
+    process->accounting.quota_exceeded=0;
+    spin_unlock_irqrestore(&process_lock,flags);
+    return 0;
+}
+
 int process_address_space_map_page(struct process *process,
                                    uint64_t virtual_address,
                                    uint64_t physical_address,
@@ -992,8 +1261,14 @@ int process_address_space_map_page(struct process *process,
         spin_unlock_irqrestore(&process_lock,irq_flags);
         return -1;
     }
+    if (process_account_charge_locked(process,PROC_ACCT_RESIDENT_PAGES,1)!=0) {
+        spin_unlock_irqrestore(&process_lock,irq_flags);
+        return -1;
+    }
     if (vmm_space_map_page(&process->address_space,virtual_address,
                            physical_address,flags)!=0) {
+        process_account_release_locked_void(process,
+                                            PROC_ACCT_RESIDENT_PAGES,1);
         spin_unlock_irqrestore(&process_lock,irq_flags);
         return -1;
     }
@@ -1018,6 +1293,7 @@ int process_address_space_unmap_page(struct process *process,
         return -1;
     }
     --process->resident_pages;
+    process_account_release_locked_void(process,PROC_ACCT_RESIDENT_PAGES,1);
     spin_unlock_irqrestore(&process_lock,irq_flags);
     return 0;
 }
@@ -1064,6 +1340,8 @@ int process_address_space_unmap_range(struct process *process,
             return -1;
         }
     process->resident_pages-=page_count;
+    process_account_release_locked_void(process,PROC_ACCT_RESIDENT_PAGES,
+                                        page_count);
     spin_unlock_irqrestore(&process_lock,irq_flags);
     return 0;
 }
@@ -1297,6 +1575,7 @@ int process_debug_validate(void) {
                 process->max_threads || process->max_children ||
                 wait_queue_count(&process->child_waiters) ||
                 process->max_address_space_pages || process->resident_pages ||
+                !proc_acct_is_idle(&process->accounting) ||
                 process->session_slot != -1 ||
                 process->session_generation != 0 ||
                 process->session_owner != 0 ||
@@ -1326,6 +1605,9 @@ int process_debug_validate(void) {
             process->child_count>process->max_children ||
             wait_queue_count(&process->child_waiters)>ZEROOS_MAX_TASKS ||
             process->resident_pages>process->max_address_space_pages ||
+            !proc_acct_valid(&process->accounting) ||
+            proc_acct_get(&process->accounting,PROC_ACCT_RESIDENT_PAGES)!=
+                process->resident_pages ||
             !process->address_space.root ||
             process->address_space.max_pages!=
                 process->max_address_space_pages ||

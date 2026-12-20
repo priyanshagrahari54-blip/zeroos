@@ -79,6 +79,19 @@ int process_acquire_live(process_id_t pid, struct process **out) {
     return -1;
 }
 int process_release_live(struct process *p) { (void)p; return 0; }
+/* Section G accounting hooks are CAS-only in the real kernel; the fuzz
+ * harness links the real ipc.c, so the charge/release entry points must be
+ * defined here (the accounting core itself is host-tested separately). */
+int process_account_charge_nolock(struct process *process,
+                                  enum proc_acct_kind kind, uint64_t amount) {
+    (void)process; (void)kind; (void)amount;
+    return 0;
+}
+int process_account_release_nolock(struct process *process,
+                                   enum proc_acct_kind kind, uint64_t amount) {
+    (void)process; (void)kind; (void)amount;
+    return 0;
+}
 
 /* Deterministic LCG so a failure is reproducible. */
 static uint64_t rng_state = 0x123456789abcdefULL;

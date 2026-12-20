@@ -2,6 +2,7 @@
 #define ZEROOS_SYSCALL_H
 
 #include "types.h"
+#include "proc_accounting.h"
 
 #define ZEROOS_SYSCALL_VECTOR 128U
 /* ABI version encoding: major in bits 31..16, minor in bits 15..0. A major
@@ -9,7 +10,7 @@
  * (new feature bit or appended structure field) and older callers stay valid.
  * The handshake compares the major field only. */
 #define ZEROOS_SYSCALL_ABI_VERSION_MAJOR 1U
-#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 4U
+#define ZEROOS_SYSCALL_ABI_VERSION_MINOR 5U
 #define ZEROOS_SYSCALL_ABI_VERSION \
     ((ZEROOS_SYSCALL_ABI_VERSION_MAJOR << 16) | ZEROOS_SYSCALL_ABI_VERSION_MINOR)
 #define ZEROOS_SYSCALL_ABI_MAJOR(version) ((version) >> 16)
@@ -84,6 +85,7 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_SESSION_CTL = 64,
     ZEROOS_SYS_SESSION_INFO = 65,
     ZEROOS_SYS_IPC_PEER_INFO = 66,
+    ZEROOS_SYS_PROC_ACCOUNT = 67,
     ZEROOS_SYS_MAX
 };
 
@@ -151,6 +153,7 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_SESSION  (1ULL << 16)
 #define ZEROOS_ABI_FEATURE_IPC_PEER (1ULL << 17)
 #define ZEROOS_ABI_FEATURE_SESSION_SWITCH (1ULL << 18)
+#define ZEROOS_ABI_FEATURE_PROC_ACCOUNT (1ULL << 19)
 
 /* ACPI power control (ZEROOS_SYS_POWER) action and capability bits. ABI copy
  * of the public header; userspace/tests/abi_consistency.py gates them. */
@@ -411,6 +414,22 @@ struct zeroos_ipc_sender_info {
     uint32_t uid;
     uint32_t gid;
     uint64_t sequence;
+};
+
+/* Per-process resource accounting (Section G). Read-only snapshot filled by
+ * ZEROOS_SYS_PROC_ACCOUNT; every field is a monotonic charge except the
+ * ceilings, which are the explicit limits in force (0 = no ceiling).
+ * Must stay byte-identical between the public and kernel headers
+ * (userspace/tests/abi_consistency.py gates it). */
+struct zeroos_proc_account {
+    uint64_t pid;
+    uint64_t cpu_ticks;
+    uint64_t resident_pages;
+    uint64_t open_fds;
+    uint64_t ipc_handles;
+    uint64_t shm_handles;
+    uint64_t children;
+    uint64_t cpu_tick_limit;
 };
 
 struct zeroos_syscall_abi_info {

@@ -10,6 +10,7 @@
 #include "tlb.h"
 #include "sync.h"
 #include "syscall.h"
+#include "process.h"
 
 struct idt_entry {
     uint16_t offset_low; uint16_t selector; uint8_t ist; uint8_t type_attr;
@@ -119,6 +120,22 @@ static int user_exception_containable(uint64_t vector) {
     return vector<32 && vector!=2 && vector!=8 && vector!=15 && vector!=18;
 }
 
+/*
+ * Section G runaway containment: a Ring-3 process whose CPU-tick ceiling has
+ * been reached is terminated at the next trap boundary, mirroring the user
+ * exception path. Kernel threads are trusted and are never terminated here.
+ */
+static void contain_user_quota(struct interrupt_frame *frame) {
+    struct thread *thread=thread_current();
+    if (!thread || !thread_is_user(thread) || !thread->process ||
+        !process_quota_exceeded(thread->process))
+        return;
+    cpu_irq_exit();
+    if (thread_exit(0x1feULL)!=0)
+        halt_exception(frame);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
 static void contain_user_exception(struct interrupt_frame *frame) {
     struct thread *thread=thread_current();
 
@@ -221,6 +238,7 @@ uint64_t interrupt_dispatch(struct interrupt_frame *frame) {
     }
 
     if (frame->vector==ZEROOS_SYSCALL_VECTOR) {
+        contain_user_quota(frame);
         syscall_dispatch(frame);
         if (task_current() && task_current()->state==TASK_RUNNING &&
             task_need_resched())
@@ -230,6 +248,8 @@ uint64_t interrupt_dispatch(struct interrupt_frame *frame) {
     }
 
     if (frame->vector==ZEROOS_SCHEDULER_TICK_VECTOR) {
+        if ((frame->cs & 3ULL)==3ULL)
+            contain_user_quota(frame);
         if (cpu_current_id()!=0 && task_scheduler_ready()) {
             scheduler_tick_remote();
             result=task_reschedule_from_interrupt(frame);
@@ -261,6 +281,8 @@ uint64_t interrupt_dispatch(struct interrupt_frame *frame) {
     }
 
     if (frame->vector >= 32 && frame->vector < 48) {
+        if ((frame->cs & 3ULL)==3ULL)
+            contain_user_quota(frame);
         uint8_t irq=(uint8_t)(frame->vector-32);
         struct irq_binding *binding=&irq_bindings[irq];
         if (binding->handler)

@@ -11,6 +11,7 @@
 #include "apic.h"
 #include "vmm.h"
 #include "deferred_reclaim.h"
+#include "process.h"
 
 extern void context_switch_ex(uint64_t *old_sp, const uint64_t *new_sp,
                               struct interrupt_frame *new_frame);
@@ -1936,6 +1937,11 @@ void task_scheduler_tick(void) {
 
     if (task!=&tasks[ZEROOS_IDLE_SLOT]) {
         ++task->runtime_ticks;
+        /* Section G: charge one CPU tick to the owning process. The core is
+         * lock-free and sets the containment flag itself when the process's
+         * CPU ceiling is reached; no scheduler lock is held here. */
+        if (task->thread && task->thread->process)
+            process_account_cpu_tick(task->thread->process);
         if (task->timeslice_ticks==0 ||
             task->runtime_ticks % task->timeslice_ticks==0)
             task->need_resched=1;

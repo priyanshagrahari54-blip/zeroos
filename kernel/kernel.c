@@ -536,6 +536,123 @@ static void process_thread_probe_monitor_step(void) {
         serial_write_public("ZEROOS: process child-list corruption guards passed.\n");
 
         {
+            /* Section G: live-process resource accounting. The parent has one
+             * child (charged by process_create) and the child has a fence
+             * ceiling set by process_set_limits. */
+            uint64_t before=process_account_get(process_probe_parent,
+                                                PROC_ACCT_CHILDREN);
+            if (before!=1 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_RESIDENT_PAGES)!=0 ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_OPEN_FDS)!=
+                    ZEROOS_MAX_FDS ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_IPC_HANDLES)!=
+                    ZEROOS_IPC_MAX_CAPABILITIES ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_SHM_HANDLES)!=
+                    ZEROOS_SHMEM_MAX_CAPABILITIES ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_CHILDREN)!=2 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_CPU_TICKS)!=0)
+                process_thread_probe_fail("process accounting defaults invalid");
+
+            /* Charging and releasing the open-fd counter, with the ceiling
+             * refusing one charge and leaving the counter unchanged. */
+            if (process_account_charge(process_probe_parent,
+                                       PROC_ACCT_OPEN_FDS,1)!=0 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_OPEN_FDS)!=1 ||
+                process_account_release(process_probe_parent,
+                                        PROC_ACCT_OPEN_FDS,2)!=-
+                    ZEROOS_EINVAL ||
+                process_account_set_limit(process_probe_parent,
+                                          PROC_ACCT_OPEN_FDS,
+                                          ZEROOS_MAX_FDS)!=0 ||
+                process_account_release(process_probe_parent,
+                                        PROC_ACCT_OPEN_FDS,1)!=0 ||
+                process_account_get(process_probe_parent,
+                                    PROC_ACCT_OPEN_FDS)!=0)
+                process_thread_probe_fail("process accounting charge/release invalid");
+
+            /* A ceiling below the current charge is refused and leaves the
+             * limit untouched. */
+            if (process_account_charge(process_probe_parent,
+                                       PROC_ACCT_CHILDREN,1)!=0 ||
+                process_account_set_limit(process_probe_parent,
+                                          PROC_ACCT_CHILDREN,1)!=-
+                    ZEROOS_EBUSY ||
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_CHILDREN)!=2 ||
+                process_account_release(process_probe_parent,
+                                        PROC_ACCT_CHILDREN,1)!=0)
+                process_thread_probe_fail("process accounting ceiling invariant failed");
+
+            /* Per-user aggregate accounting: the probe parent belongs to uid
+             * 0. Compare deltas against the current aggregate so the check
+             * holds whatever else boot has already created. A ceiling below
+             * current usage is refused; a ceiling at current usage makes the
+             * next charge fail with -EBUSY and leaves the aggregate unchanged;
+             * clearing the ceiling restores charging. */
+            {
+                uint64_t usage=process_user_usage(0,PROC_ACCT_CHILDREN);
+                if (usage==0 ||
+                    process_user_set_limit(0,PROC_ACCT_CHILDREN,usage-1)!=
+                        -ZEROOS_EBUSY)
+                    process_thread_probe_fail("per-user ceiling below usage was accepted");
+                if (process_user_set_limit(0,PROC_ACCT_CHILDREN,usage)!=0 ||
+                    process_user_limit(0,PROC_ACCT_CHILDREN)!=usage)
+                    process_thread_probe_fail("per-user ceiling setup failed");
+                if (process_account_charge(process_probe_parent,
+                                           PROC_ACCT_CHILDREN,1)!=
+                        -ZEROOS_EBUSY ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage ||
+                    process_account_get(process_probe_parent,
+                                        PROC_ACCT_CHILDREN)!=1)
+                    process_thread_probe_fail("per-user ceiling was not enforced");
+                if (process_user_set_limit(0,PROC_ACCT_CHILDREN,0)!=0 ||
+                    process_user_limit(0,PROC_ACCT_CHILDREN)!=0 ||
+                    process_user_usage(0,PROC_ACCT_CHILDREN)!=usage)
+                    process_thread_probe_fail("per-user resource ceiling reset failed");
+            }
+
+            /* Runaway containment: a CPU ceiling of 1 tick raises the
+             * containment flag on the first charge and the reservation path
+             * refuses a further tick; the flag is cleared by resetting. */
+            if (process_set_cpu_quota_preempt(process_probe_child,1)!=0 ||
+                process_quota_exceeded(process_probe_child)!=0 ||
+                process_account_get(process_probe_child,
+                                    PROC_ACCT_CPU_TICKS)!=0)
+                process_thread_probe_fail("cpu quota setup failed");
+            process_account_cpu_tick(process_probe_child);
+            if (process_quota_exceeded(process_probe_child)!=1)
+                process_thread_probe_fail("cpu quota containment flag not raised");
+            process_account_cpu_tick(process_probe_child);
+            if (process_account_get(process_probe_child,
+                                    PROC_ACCT_CPU_TICKS)!=1)
+                process_thread_probe_fail("cpu quota ceiling was breached");
+            if (process_cpu_quota_reset(process_probe_child)!=0 ||
+                process_quota_exceeded(process_probe_child)!=0)
+                process_thread_probe_fail("cpu quota reset failed");
+            if (process_set_cpu_quota_preempt(process_probe_child,
+                                              ZEROOS_ACCT_LIMIT_UNLIMITED)!=0)
+                process_thread_probe_fail("cpu quota could not be lifted");
+            if (process_account_limit(process_probe_child,
+                                      PROC_ACCT_CPU_TICKS)!=
+                    ZEROOS_ACCT_LIMIT_UNLIMITED)
+                process_thread_probe_fail("cpu quota lift did not clear the ceiling");
+            if (process_account_charge(process_probe_child,
+                                       PROC_ACCT_CHILDREN,1)!=0 ||
+                process_account_release(process_probe_child,
+                                        PROC_ACCT_CHILDREN,1)!=0)
+                process_thread_probe_fail("child accounting on the probe child failed");
+
+            serial_write_public("ZEROOS: process resource accounting charge and quota self-test passed.\n");
+        }
+
+        {
             struct process *pinned_child=0;
             if (process_acquire_live(process_probe_child_pid,
                                      &pinned_child)!=0 ||
@@ -1774,6 +1891,9 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     serial_write_public("ZEROOS: deferred reclamation core self-test passed.\n");
     if (abi_policy_self_test()!=0)
         kernel_panic("syscall ABI policy self-test failed");
+    if (proc_acct_self_test()!=0)
+        kernel_panic("process resource accounting self-test failed");
+    serial_write_public("ZEROOS: process resource accounting self-test passed.\n");
     serial_write_public("ZEROOS: syscall ABI version, padding and flag policy self-test passed.\n");
     /* Runtime lock-order diagnostics (diagnostic/certification builds): report
      * violations instead of hanging. Reports use a lock-free serial writer, so

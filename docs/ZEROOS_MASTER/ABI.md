@@ -16,7 +16,7 @@ is `kernel/syscall.h` (plus `kernel/ipc.h`, `kernel/input_core.h`,
 
 ```
 major = version >> 16        ZEROOS_SYSCALL_ABI_VERSION_MAJOR  (currently 1)
-minor = version & 0xffff     ZEROOS_SYSCALL_ABI_VERSION_MINOR  (currently 4)
+minor = version & 0xffff     ZEROOS_SYSCALL_ABI_VERSION_MINOR  (currently 5)
 ```
 
 - A **major** bump is a breaking change: a removed/renamed syscall, a changed
@@ -123,6 +123,7 @@ only deep in a subsystem:
 | `CLOCK` scalar selector | `r10` | `0`/`1` | `-EINVAL` (`syscall.c`) |
 | `SESSION_CTL` | `rsi` action | `LOCK`/`UNLOCK`/`LOGOUT`/`DETACH`/`SWITCH` | `-EINVAL` (`access.c`) |
 | `IPC_PEER_INFO` | none (syscall 66) | — | `-EINVAL` on bad handle kind, `-EBADF` wrong right/owner |
+| `PROC_ACCOUNT` | none (syscall 67) | — | `-EFAULT` short/unmapped buffer, `-ENOENT` unknown pid, `-EPERM` another user's pid |
 
 ## 7. Optional fields
 

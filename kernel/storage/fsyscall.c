@@ -392,9 +392,16 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
         }
         rc=vfs_open(&cred,path,(uint32_t)frame->rsi,(uint32_t)frame->rdx&07777U,&file);
         if (rc==0) {
-            rc=vfs_fd_install(table,file);
-            if (rc<0)
-                vfs_file_put(file);
+            rc=process_account_charge_nolock(process,PROC_ACCT_OPEN_FDS,1);
+            if (rc==0) {
+                rc=vfs_fd_install(table,file);
+                if (rc<0) {
+                    (void)process_account_release_nolock(process,
+                                                         PROC_ACCT_OPEN_FDS,
+                                                         1);
+                    vfs_file_put(file);
+                }
+            }
         }
         file=0;
         break;
@@ -402,11 +409,24 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
     case ZEROOS_SYS_CLOSE: {
         struct vfs_fdtable *table=fs_table(process,0);
         rc=table && frame->rdi<ZEROOS_MAX_FDS ? vfs_fd_close(table,(int)frame->rdi) : -SE_BADF;
+        if (rc==0)
+            (void)process_account_release_nolock(process,PROC_ACCT_OPEN_FDS,
+                                                 1);
         break;
     }
     case ZEROOS_SYS_DUP: {
         struct vfs_fdtable *table=fs_table(process,0);
+        /* Charge the descriptor first so a refused ceiling never allocates a
+         * descriptor that then has to be rolled back by number. */
+        rc=process_account_charge_nolock(process,PROC_ACCT_OPEN_FDS,1);
+        if (rc) {
+            rc=-SE_MFILE;
+            break;
+        }
         rc=table && frame->rdi<ZEROOS_MAX_FDS ? vfs_fd_dup(table,(int)frame->rdi) : -SE_BADF;
+        if (rc<0)
+            (void)process_account_release_nolock(process,PROC_ACCT_OPEN_FDS,
+                                                 1);
         break;
     }
     case ZEROOS_SYS_READ:

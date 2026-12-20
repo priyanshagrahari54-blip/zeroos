@@ -42,6 +42,7 @@ _Static_assert(sizeof(struct zeroos_pci_device_info)==112U,"pci_device_info size
 _Static_assert(sizeof(struct zeroos_syscall_abi_info)==24U,"abi_info size");
 _Static_assert(sizeof(struct zeroos_session_info)==40U,"session_info size");
 _Static_assert(sizeof(struct zeroos_ipc_sender_info)==32U,"ipc_sender_info size");
+_Static_assert(sizeof(struct zeroos_proc_account)==64U,"proc_account size");
 _Static_assert(__builtin_offsetof(struct zeroos_input_event,reserved)==28U,
                "input_event reserved offset");
 _Static_assert(__builtin_offsetof(struct zeroos_pci_device_info,reserved)==12U,
@@ -396,7 +397,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_NET |
                       ZEROOS_ABI_FEATURE_SESSION |
                       ZEROOS_ABI_FEATURE_IPC_PEER |
-                      ZEROOS_ABI_FEATURE_SESSION_SWITCH,
+                      ZEROOS_ABI_FEATURE_SESSION_SWITCH |
+                      ZEROOS_ABI_FEATURE_PROC_ACCOUNT,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         /* Versioned handshake: the caller passes its buffer capacity in rsi.
@@ -1109,6 +1111,50 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                    syscall_error(ZEROOS_EFAULT) : 0;
         break;
     }
+    case ZEROOS_SYS_PROC_ACCOUNT: {
+        /* Section G: snapshot the caller's (or a same-uid target's) resource
+         * accounting. Never exposes another user's usage; pid 0 is self. */
+        struct zeroos_proc_account info;
+        struct process *target=process;
+        if (frame->rdi!=0) {
+            if (process->uid!=0) {
+                frame->rax=syscall_error(ZEROOS_EPERM);
+                break;
+            }
+            struct process *found=process_lookup(frame->rdi);
+            if (!found) {
+                frame->rax=syscall_error(ZEROOS_ENOENT);
+                break;
+            }
+            target=found;
+        }
+        if (frame->rsi==0 || frame->rdx<sizeof(info) ||
+            !process_address_space_is_user_range(process,frame->rsi,
+                                                 sizeof(info),1) ||
+            !process_address_space_is_user_range(process,frame->rsi,
+                                                 sizeof(info),0)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        memset(&info,0,sizeof(info));
+        info.pid=target->pid;
+        info.cpu_ticks=process_account_get(target,PROC_ACCT_CPU_TICKS);
+        info.resident_pages=process_account_get(target,
+                                                PROC_ACCT_RESIDENT_PAGES);
+        info.open_fds=process_account_get(target,PROC_ACCT_OPEN_FDS);
+        info.ipc_handles=process_account_get(target,PROC_ACCT_IPC_HANDLES);
+        info.shm_handles=process_account_get(target,PROC_ACCT_SHM_HANDLES);
+        info.children=process_account_get(target,PROC_ACCT_CHILDREN);
+        info.cpu_tick_limit=process_account_limit(target,
+                                                  PROC_ACCT_CPU_TICKS);
+        if (info.cpu_tick_limit==ZEROOS_ACCT_LIMIT_UNLIMITED)
+            info.cpu_tick_limit=0;
+        if (copy_to_user(frame->rsi,&info,sizeof(info))!=0)
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+        else
+            frame->rax=0;
+        break;
+    }
     default:
         if (frame->rax>=ZEROOS_SYS_OPEN && frame->rax<=ZEROOS_SYS_CHOWN) {
             fsyscall_dispatch(frame,process);
@@ -1153,7 +1199,8 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_SESSION_OPEN+1U!=ZEROOS_SYS_SESSION_CTL ||
         ZEROOS_SYS_SESSION_CTL+1U!=ZEROOS_SYS_SESSION_INFO ||
         ZEROOS_SYS_SESSION_INFO+1U!=ZEROOS_SYS_IPC_PEER_INFO ||
-        ZEROOS_SYS_IPC_PEER_INFO+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_IPC_PEER_INFO+1U!=ZEROOS_SYS_PROC_ACCOUNT ||
+        ZEROOS_SYS_PROC_ACCOUNT+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

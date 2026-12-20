@@ -250,6 +250,19 @@ ALLOW = {
     ("background-loop", "kernel/sync.c", "rwlock_read_lock", None):
         "spin-retry over the guard lock until the writer flag clears; the "
         "only loop body is lock/check/unlock + cpu_relax()",
+    # Lock-free CAS retry loops (Section G): a compare-and-swap loop exits on
+    # success or overflow/underflow; each failure means another context
+    # changed the counter, so the loop already made global progress.
+    ("background-loop", "kernel/proc_accounting.c", "acct_add_saturating",
+     None):
+        "CAS retry on a 64-bit counter; exits on success or saturation, and "
+        "a failed CAS means another context already advanced the counter",
+    ("background-loop", "kernel/proc_accounting.c", "acct_sub_exact", None):
+        "CAS retry on a 64-bit counter; returns underflow before spinning and "
+        "exits on success",
+    ("background-loop", "kernel/proc_accounting.c", "proc_acct_charge", None):
+        "CAS retry on one 64-bit counter; returns overflow/limit before "
+        "spinning and exits on success",
     ("background-loop", "kernel/sync.c", "rwlock_write_lock", None):
         "spin-retry over the guard lock until readers/writer clear",
     ("background-loop", "kernel/storage/nvme.c", "nvme_reap_locked", None):

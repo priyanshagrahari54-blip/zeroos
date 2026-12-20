@@ -4,6 +4,7 @@
 #include "types.h"
 #include "vmm.h"
 #include "wait.h"
+#include "proc_accounting.h"
 
 #define ZEROOS_PROCESS_DEFAULT_MAX_THREADS 32ULL
 #define ZEROOS_PROCESS_DEFAULT_MAX_CHILDREN 16ULL
@@ -52,6 +53,13 @@ struct process {
     uint64_t max_children;
     uint64_t max_address_space_pages;
     uint64_t resident_pages;
+
+    /* Section G: per-process resource accounting (pure core in
+     * proc_accounting.h). Charges for CPU ticks, resident/virtual pages,
+     * open descriptors, IPC/SHM handles and queued IPC bytes are kept here so
+     * every limit check and every release goes through one overflow-safe
+     * helper. A refused charge leaves the counter unchanged. */
+    struct proc_accounting accounting;
 
     uint64_t exit_status;
 
@@ -121,6 +129,49 @@ int process_abort_new(struct process *process);
 int process_set_limits(struct process *process, uint64_t max_threads,
                        uint64_t max_children,
                        uint64_t max_address_space_pages);
+/* Section G: accounting accessors. process_account_* operate on the process's
+ * proc_accounting table under process_lock; the limit variants mirror
+ * process_set_limits()'s locking. All return 0 on success, a negative
+ * ZEROOS_E* on refusal (accounting unchanged, see proc_accounting.h). */
+int process_account_charge(struct process *process,
+                           enum proc_acct_kind kind, uint64_t amount);
+int process_account_release(struct process *process,
+                            enum proc_acct_kind kind, uint64_t amount);
+uint64_t process_account_get(const struct process *process,
+                             enum proc_acct_kind kind);
+int process_account_set_limit(struct process *process,
+                              enum proc_acct_kind kind, uint64_t limit);
+uint64_t process_account_limit(const struct process *process,
+                               enum proc_acct_kind kind);
+/* Lock-free variants: the accounting core is CAS-based, so these add no
+ * lock-order edge and are safe while any other kernel lock is held (fd, IPC
+ * and shared-memory tables use them). They still validate the process
+ * pointer against the process table's address range. */
+int process_account_charge_nolock(struct process *process,
+                                  enum proc_acct_kind kind, uint64_t amount);
+int process_account_release_nolock(struct process *process,
+                                   enum proc_acct_kind kind, uint64_t amount);
+/* Scheduler-tick accounting: charges one CPU tick to the process and raises
+ * the containment flag when its CPU ceiling is reached. Lock-free. */
+void process_account_cpu_tick(struct process *process);
+
+/* Per-user ceiling: caps the sum of every live process's charge for a kind.
+ * A zero ceiling means no ceiling. process_account_charge() enforces it in
+ * addition to the per-process limit: a charge that would exceed the user
+ * ceiling returns -EBUSY and is not recorded. */
+uint64_t process_user_usage(uint32_t uid, enum proc_acct_kind kind);
+int process_user_set_limit(uint32_t uid, enum proc_acct_kind kind,
+                           uint64_t ceiling);
+uint64_t process_user_limit(uint32_t uid, enum proc_acct_kind kind);
+/* Runaway containment: a process whose CPU tick charge reaches its
+ * PROC_ACCT_CPU_TICKS limit is flagged for termination at the next Ring-3
+ * scheduling boundary (timer tick), so a spinning user process cannot
+ * consume the CPU without bound. Kernel threads are trusted: they are only
+ * preempted. process_quota_exceeded() reads the flag, and the boot selftest
+ * clears it with process_cpu_quota_reset(). */
+int process_set_cpu_quota_preempt(struct process *process, uint64_t ticks);
+int process_quota_exceeded(const struct process *process);
+int process_cpu_quota_reset(struct process *process);
 int process_get_limits(const struct process *process, uint64_t *max_threads,
                        uint64_t *max_children,
                        uint64_t *max_address_space_pages);

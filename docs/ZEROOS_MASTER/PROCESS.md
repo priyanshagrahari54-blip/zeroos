@@ -117,6 +117,87 @@ are scheduler/storage-independent policy data, so later service/resource
 governance can expose them without changing process identity or lifetime
 semantics.
 
+## Resource accounting (Section G)
+
+Every live process carries a `struct proc_accounting` table (pure core in
+`kernel/proc_accounting.h`) that the kernel charges through one place, so a
+runaway process is contained by a clean error instead of an OOM or a hang.
+
+### CPU accounting
+
+`task_scheduler_tick()` charges one tick to the owning process through
+`process_account_cpu_tick()`. The counter is `PROC_ACCT_CPU_TICKS`; the tick
+frequency is `timer_frequency_hz()`, so ticks convert to wall time as
+`ticks / hz`.
+
+### Memory RSS
+
+`PROC_ACCT_RESIDENT_PAGES` counts mapped user pages: the address-space map and
+unmap wrappers charge and release it under `process_lock`, in lockstep with
+`process->resident_pages` (the validator requires the two to agree). Virtual
+size has no separate counter because mappings are eagerly populated (no demand
+paging): the address-space page ceiling is the virtual-size limit.
+
+### File descriptors
+
+`PROC_ACCT_OPEN_FDS` is charged by `OPEN` and `DUP` and released by `CLOSE`
+in `kernel/storage/fsyscall.c`, with the default ceiling `ZEROOS_MAX_FDS`.
+
+### IPC and shared memory
+
+`PROC_ACCT_IPC_HANDLES` is charged when an IPC capability is allocated and
+released when it is dropped (`kernel/ipc.c`); `PROC_ACCT_SHM_HANDLES` does the
+same for shared-memory capabilities (`kernel/shmem.c`). Ceilings default to the
+table capacities (`ZEROOS_IPC_MAX_CAPABILITIES`,
+`ZEROOS_SHMEM_MAX_CAPABILITIES`).
+
+### Children
+
+`PROC_ACCT_CHILDREN` is charged when a child is linked in `process_create()`
+and released when the child is reaped (`process_reap()`) or aborted
+(`process_abort_new()`); a refused charge rolls the creation back.
+
+### Quotas and limits
+
+Each counter has an explicit 64-bit ceiling (`proc_acct_set_limit()`), with
+`ZEROOS_ACCT_LIMIT_UNLIMITED` meaning no ceiling. A ceiling can never be
+lowered below the current charge, so `charge <= limit` is a table invariant.
+`process_set_limits()` installs the natural ceilings (children, resident
+pages) alongside its existing thread/child/page limits.
+
+### Runaway containment
+
+When a CPU-tick charge reaches its ceiling the table raises `quota_exceeded`.
+`interrupt_dispatch()` checks it at the Ring-3 trap boundary (timer IRQ,
+scheduler tick, syscall entry) and terminates the process through the user
+exception path with exit status `0x1fe`. Kernel threads are trusted: the flag
+is never acted on for them. `process_cpu_quota_reset()` clears the flag after
+a diagnostic stop.
+
+### Per-user limits
+
+A fixed per-user table (`proc_acct_user_*`) keeps the running total of each
+uid's live processes (uid 0 is a valid user). A per-user ceiling is enforced
+in addition to the per-process ceiling; a refused charge leaves both the
+process counter and the user aggregate unchanged. Usage is returned by
+`process_user_usage()` and ceilings by `process_user_set_limit()`.
+
+### Overflow safety
+
+Counters are 64-bit CAS words: an add that would overflow saturates at
+`ZEROOS_ACCT_MAX` and reports `-EOVERFLOW`; a subtract larger than the charge
+is refused (`-EUNDERFLOW`); a charge above the ceiling is refused (`-ELIMIT`).
+A refused operation leaves every counter unchanged. The accounting core is
+lock-free, so charging from under `process_lock`, `ipc_lock` or a scheduler
+tick adds no lock-order edge.
+
+### Ring-3 access
+
+`ZEROOS_SYS_PROC_ACCOUNT` (syscall 67, feature
+`ZEROOS_ABI_FEATURE_PROC_ACCOUNT`, ABI minor 5) fills
+`struct zeroos_proc_account` with the caller's counters (pid 0 means self; a
+non-root caller may only query a same-uid process, root may query any pid).
+
 ## Thread creation
 
 thread_create_kernel() is the canonical process-owned kernel-thread creation

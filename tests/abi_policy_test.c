@@ -93,6 +93,9 @@ int main(void) {
     CHECK(sizeof(struct zeroos_ipc_pair) == 16U);
     CHECK(sizeof(struct zeroos_ipc_sender_info) == 32U);
     CHECK(ZEROOS_SYS_IPC_PEER_INFO == 66U);
+    CHECK(ZEROOS_SYS_PROC_ACCOUNT == 67U);
+    CHECK(ZEROOS_ABI_FEATURE_PROC_ACCOUNT == (1ULL << 19));
+    CHECK(sizeof(struct zeroos_proc_account) == 64U);
     CHECK(ZEROOS_ABI_FEATURE_IPC_PEER == (1ULL << 17));
     CHECK(ZEROOS_ABI_FEATURE_SESSION_SWITCH == (1ULL << 18));
     CHECK(ZEROOS_SESSION_ACTION_SWITCH == 4U);
@@ -106,6 +109,8 @@ int main(void) {
         8 + 8 + 8 + 8 + 8 + 4 + 4);
     NO_IMPLICIT_PADDING(struct zeroos_dirent,
         8 + 4 + 4 + 256);
+    NO_IMPLICIT_PADDING(struct zeroos_proc_account,
+        8 + 8 + 8 + 8 + 8 + 8 + 8 + 8);
     NO_IMPLICIT_PADDING(struct zeroos_input_event,
         8 + 4 + 4 + 4 + 4 + 2 + 1 + 1 + 4);
     NO_IMPLICIT_PADDING(struct zeroos_clock_info,

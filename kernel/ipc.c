@@ -151,6 +151,9 @@ static void capability_drop_locked(struct ipc_capability *capability) {
     if (!capability || !capability->used)
         return;
     endpoint=capability->endpoint;
+    if (capability->owner)
+        (void)process_account_release_nolock(capability->owner,
+                                             PROC_ACCT_IPC_HANDLES,1);
     capability->used=0;
     capability->owner=0;
     capability->endpoint=0;
@@ -190,6 +193,7 @@ static int capability_alloc_locked(struct process *owner,
         capability->owner=owner;
         capability->endpoint=endpoint;
         ++endpoint->reserved;
+        (void)process_account_charge_nolock(owner,PROC_ACCT_IPC_HANDLES,1);
         if (handle_out)
             *handle_out=capability_make_handle(i,capability->generation);
         return 0;

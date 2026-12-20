@@ -1,6 +1,6 @@
 #include "shmem.h"
-#include "memory.h"
 #include "process.h"
+#include "memory.h"
 #include "sync.h"
 #include "user.h"
 #include "vmm.h"
@@ -96,6 +96,9 @@ static void capability_drop_locked(struct shmem_capability *capability) {
     if (!capability || !capability->used)
         return;
     object=capability->object;
+    if (capability->owner)
+        (void)process_account_release_nolock(capability->owner,
+                                             PROC_ACCT_SHM_HANDLES,1);
     capability->used=0;
     capability->owner=0;
     capability->object=0;
@@ -121,6 +124,7 @@ static int capability_alloc_locked(struct process *owner,
         capability->owner=owner;
         capability->object=object;
         ++object->cap_refs;
+        (void)process_account_charge_nolock(owner,PROC_ACCT_SHM_HANDLES,1);
         if (handle_out)
             *handle_out=capability_make_handle(i,capability->generation);
         return 0;
