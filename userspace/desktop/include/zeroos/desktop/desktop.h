@@ -76,5 +76,6 @@
 #include <zeroos/desktop/docledger.h>
 #include <zeroos/desktop/release_trust.h>
 #include <zeroos/desktop/installer.h>
+#include <zeroos/desktop/crashreport.h>
 
 #endif

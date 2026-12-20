@@ -203,6 +203,9 @@ jobs:
       - name: Verify Section AE installer first-boot policy
         run: python3 tools/test_installer_policy.py
 
+      - name: Verify Section H crash-dump forensics policy
+        run: python3 tools/test_crash_dump_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

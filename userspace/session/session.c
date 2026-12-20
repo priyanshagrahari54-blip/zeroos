@@ -1948,6 +1948,71 @@ int session_main(void) {
         say("ZEROOS: installer and first-boot policy passed.");
     }
 
+    /* 6p. Crash dumps and panic forensics policy (Section H), exercised from
+     * Ring 3 over the freestanding core: panic reason codes, CPU/task/process
+     * identifiers, register state, stack trace where valid, scheduler and
+     * allocator state, recent fault context, validation before parsing,
+     * rate-limited crash persistence, sensitive-data redaction, retention, and
+     * panic scenarios with locks/interrupts held, after allocator corruption
+     * and from multiple CPUs. */
+    {
+        static struct zd_cr crash;
+        static const uint64_t crash_frames[2] = {0x401000ULL, 0x402000ULL};
+        char crash_blob[384];
+        struct zd_cr_dump crash_parsed;
+        struct zd_cr_fault crash_record;
+        int crash_blob_len;
+
+        zd_cr_init(&crash);
+        for (unsigned crash_i = 0;
+             crash_i < (uint32_t)sizeof(crash_record); ++crash_i)
+            ((uint8_t *)&crash_record)[crash_i] = 0;
+        crash_record.reason = ZD_CR_REASON_PAGE_FAULT;
+        crash_record.address = 0xdead0000ULL;
+        crash_record.instruction_pointer = 0x401000ULL;
+        crash_record.timestamp_ns = 1000U;
+        crash_record.cpu = 1U;
+        if (zd_cr_reason_code(ZD_CR_REASON_ALLOCATOR_CORRUPTION) == 0 ||
+            zd_cr_reason_text(ZD_CR_REASON_PAGE_FAULT) == 0 ||
+            zd_cr_fault_record(&crash, ZD_CR_REASON_PAGE_FAULT, 0x1000U,
+                               0x401000U, 500U, 0U, 0U, 0U) != 0 ||
+            zd_cr_collect(&crash, &crash_record, 7U, 42U, "fault context") !=
+                0 ||
+            zd_cr_set_registers(&crash, 0x7ffe0000ULL, 1U, 2U) != 0 ||
+            zd_cr_set_stack(&crash, crash_frames, 2U, 1) != 0 ||
+            zd_cr_set_scheduler(&crash, 5U, 9U) != 0 ||
+            zd_cr_set_allocator(&crash, 4096U, 8192U, 3U, 0) != 0)
+            return fail("cr crash dump capture fields", 0);
+        if (zd_cr_validate(zd_cr_dump(&crash, 0)) != 0 ||
+            (crash_blob_len =
+                 zd_cr_serialize(zd_cr_dump(&crash, 0), crash_blob,
+                                 (uint32_t)sizeof(crash_blob))) <= 0 ||
+            zd_cr_parse(&crash, crash_blob, (uint32_t)crash_blob_len,
+                        &crash_parsed) != 0 ||
+            crash_parsed.cpu != 1U || crash_parsed.task_id != 7U ||
+            crash_parsed.process_id != 42U)
+            return fail("cr crash dump validate before parse", 0);
+        crash_blob[0] = 0;
+        if (zd_cr_parse(&crash, crash_blob, (uint32_t)crash_blob_len,
+                        &crash_parsed) != -22 ||
+            crash.stats.parse_failures != 1U)
+            return fail("cr malformed crash dump refused", 0);
+        if (zd_cr_set_context(&crash, "login password=hunter2") != 0 ||
+            zd_cr_redact(&crash, 0) != 0 || crash.stats.redactions == 0U)
+            return fail("cr crash dump redaction", 0);
+        if (zd_cr_persist(&crash, 0, 1000U) != 0 ||
+            zd_cr_persisted(&crash) != 1U ||
+            zd_cr_purge_expired(&crash,
+                                999U + ZD_CR_DEFAULT_RETENTION_NS) != 0U)
+            return fail("cr crash dump persistence", 0);
+        if (zd_cr_panic_with_locks(&crash, 3U, 1U, 2000U) != 0 ||
+            zd_cr_panic_allocator_corruption(&crash, 3000U) != 0 ||
+            zd_cr_panic_multicpu(&crash, 0U, 1U, 4000U) != 0 ||
+            zd_cr_multicpu_count(&crash) != 1U)
+            return fail("cr panic scenarios", 0);
+        say("ZEROOS: crash dumps and panic forensics policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

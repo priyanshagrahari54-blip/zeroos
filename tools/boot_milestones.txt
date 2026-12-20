@@ -150,6 +150,7 @@ ZEROOS: formal invariants and proof-oriented checks passed.
 ZEROOS: documentation consistency ledger passed.
 ZEROOS: release and supply-chain security policy passed.
 ZEROOS: installer and first-boot policy passed.
+ZEROOS: crash dumps and panic forensics policy passed.
 ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.
