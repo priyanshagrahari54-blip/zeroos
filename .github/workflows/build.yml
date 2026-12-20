@@ -167,6 +167,9 @@ jobs:
       - name: Verify Section R desktop reliability policy
         run: python3 tools/test_desktop_reliability_policy.py
 
+      - name: Verify Section S package and sandbox policy
+        run: python3 tools/test_package_sandbox_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

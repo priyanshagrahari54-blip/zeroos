@@ -869,6 +869,115 @@ int session_main(void) {
         say("ZEROOS: session desktop reliability policy passed.");
     }
 
+    /* 6d. Package / application sandbox policy (Section S), exercised from
+     * Ring 3 over the freestanding core: identity, strict version compare,
+     * required/optional dependency constraints, conflicts/replacements,
+     * path separation, requested-only permissions, orphan grace + sweep,
+     * bounded cache GC, script privilege denial, and install limits. */
+    {
+        static struct zd_pkg_policy pkg;
+        struct zd_pp_identity ident;
+        struct zd_pp_identity other;
+        struct zd_pp_version v1, v2;
+        struct zd_pp_installed_view view[1];
+        struct zd_pp_dependency dep;
+        struct zd_pp_relation rel;
+        struct zd_pp_relation_result rel_result;
+        struct zd_pp_dep_result dep_result;
+        char data_dir[ZD_PP_PATH_CAP];
+        uint32_t tx = 0, granted = 0, swept = 0;
+        uint64_t now = 1000ULL;
+
+        zd_pp_init(&pkg);
+        zd_memset(&ident, 0, sizeof(ident));
+        ident.name[0] = 'z'; ident.name[1] = 'n'; ident.name[2] = 0;
+        ident.publisher[0] = 'z';
+        ident.publisher[1] = 'o';
+        ident.publisher[2] = 0;
+        ident.version.major = 1;
+        ident.version.minor = 2;
+        ident.version.patch = 3;
+        ident.version_code = 100;
+        ident.digest[0] = 0x5A;
+        if (!zd_pp_identity_valid(&ident))
+            return fail("pkg identity valid", 0);
+        if (zd_pp_version_parse("1.10.0", &v1) != 0 ||
+            zd_pp_version_parse("1.9.0", &v2) != 0 ||
+            zd_pp_version_compare(&v1, &v2) != 1 ||
+            zd_pp_version_parse("1.2", &v1) != -22)
+            return fail("pkg version comparison", 0);
+        view[0].name[0] = 'l'; view[0].name[1] = 'c'; view[0].name[2] = 0;
+        view[0].version.major = 2;
+        zd_memset(&dep, 0, sizeof(dep));
+        dep.name[0] = 'l'; dep.name[1] = 'c'; dep.name[2] = 0;
+        dep.kind = ZD_PP_DEP_REQUIRED;
+        dep.constraint.op = ZD_PP_CONSTRAINT_GE;
+        dep.constraint.version.major = 2;
+        if (zd_pp_verify_dependencies(&dep, 1, view, 1, &dep_result) != 0 ||
+            dep_result.required_satisfied != 1U)
+            return fail("pkg dependency constraint", 0);
+        dep.kind = ZD_PP_DEP_OPTIONAL;
+        dep.constraint.version.major = 9;
+        if (zd_pp_verify_dependencies(&dep, 1, view, 1, &dep_result) != 0 ||
+            dep_result.optional_mismatched != 1U)
+            return fail("pkg optional dependency", 0);
+        zd_memset(&rel, 0, sizeof(rel));
+        rel.name[0] = 'l'; rel.name[1] = 'c'; rel.name[2] = 0;
+        rel.kind = ZD_PP_RELATION_CONFLICT;
+        if (zd_pp_check_relations(&rel, 1, view, 1, &rel_result) != -16)
+            return fail("pkg conflict detection", 0);
+        if (zd_pp_data_dir("zn", data_dir, sizeof(data_dir)) != 0 ||
+            zd_pp_path_writable("zn", "/home/user/.local/share/zn/db") != 1 ||
+            zd_pp_path_writable("zn", "/opt/zeroos/zn/1.2.3/bin/zn") != 0 ||
+            zd_pp_classify_path("zn", "/etc/passwd") != ZD_PP_PATH_FORBIDDEN)
+            return fail("pkg path separation", 0);
+        if (zd_pp_install_app(&pkg, &ident,
+                              ZD_PP_PERM_BIT(ZD_PP_PERM_FILES)) != 0 ||
+            zd_pp_permission_check(&pkg, "zn", ZD_PP_PERM_FILES) != 0 ||
+            zd_pp_permission_grant(&pkg, "zn", ZD_PP_PERM_FILES, 1) != 0 ||
+            zd_pp_permission_check(&pkg, "zn", ZD_PP_PERM_FILES) != 1 ||
+            zd_pp_permission_grant(&pkg, "zn", ZD_PP_PERM_LOCATION, 1) != -3)
+            return fail("pkg permissions default deny", 0);
+        pkg.apps[0].data_present = 1;
+        pkg.apps[0].data_bytes = 256;
+        if (zd_pp_uninstall(&pkg, "zn", 0, now) != 0 ||
+            zd_pp_orphan_count(&pkg) != 1U ||
+            zd_pp_orphan_sweep(&pkg, now + ZD_PP_ORPHAN_GRACE_NS, &swept) != 0 ||
+            swept != 1U)
+            return fail("pkg orphan grace and sweep", 0);
+        pkg.cache_budget = 250;
+        if (zd_pp_cache_put(&pkg, "zn", 1, 100, 100) != 0 ||
+            zd_pp_cache_put(&pkg, "zn", 2, 100, 200) != 0 ||
+            zd_pp_cache_put(&pkg, "zn", 3, 100, 300) != 0 ||
+            pkg.cache_bytes > 250ULL ||
+            zd_pp_cache_put(&pkg, "zn", 9, 999, 400) != -28)
+            return fail("pkg cache bounds", 0);
+        if (zd_pp_install_begin(&pkg, &ident, 0, &tx) != 0)
+            return fail("pkg install begin", 0);
+        if (zd_pp_script_authorize(&pkg, "zn",
+                                   ZD_PP_SCRIPT_BIT(ZD_PP_SCRIPT_ROOT),
+                                   ZD_PP_SCRIPT_BIT(ZD_PP_SCRIPT_ROOT),
+                                   &granted) != -3 ||
+            zd_pp_script_tick(&pkg, ZD_PP_MAX_SCRIPT_TICKS + 1) != -16)
+            return fail("pkg script privilege denied", 0);
+        if (zd_pp_install_account(&pkg, tx, 1024, 2) != 0 ||
+            zd_pp_install_finish(&pkg, tx) != 0 ||
+            pkg.stats.installs != 1U)
+            return fail("pkg install transaction", 0);
+        if (zd_pp_check_install_limits(&pkg, &ident,
+                                       ZD_PP_MAX_INSTALL_BYTES + 1ULL, 1) != -28)
+            return fail("pkg install limits", 0);
+        zd_memset(&other, 0, sizeof(other));
+        other.name[0] = 'z'; other.name[1] = 'n'; other.name[2] = 0;
+        other.publisher[0] = 'z'; other.publisher[1] = 'x'; other.publisher[2] = 0;
+        other.version.major = 1; other.version_code = 100;
+        other.digest[0] = 1;
+        if (zd_pp_identity_same_app(&ident, &other) != 0 ||
+            zd_pp_identity_same_app(&ident, &ident) != 1)
+            return fail("pkg identity publisher boundary", 0);
+        say("ZEROOS: session package and sandbox policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

@@ -64,5 +64,6 @@
 #include <zeroos/desktop/ux.h>
 #include <zeroos/desktop/budgets.h>
 #include <zeroos/desktop/reliability.h>
+#include <zeroos/desktop/pkg_policy.h>
 
 #endif
