@@ -477,6 +477,12 @@ int shmem_process_revoke(struct process *owner) {
                 return -ZEROOS_EBUSY;
             }
             --owner->resident_pages;
+            /* Keep the Section G RSS charge in lockstep with the raw
+             * counter: this teardown bypasses the process_address_space_*
+             * wrappers, and process_debug_validate() requires the accounting
+             * charge to equal resident_pages for every live process. */
+            (void)process_account_release_nolock(owner,
+                                                 PROC_ACCT_RESIDENT_PAGES,1);
         }
         if (mapping->object->mapping_refs)
             --mapping->object->mapping_refs;

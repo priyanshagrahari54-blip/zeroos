@@ -116,6 +116,15 @@ int proc_acct_charge_user(struct proc_accounting *acct,
 int proc_acct_release_user(struct proc_accounting *acct,
                            struct proc_acct_table *table, uint32_t uid,
                            enum proc_acct_kind kind, uint64_t amount);
+/* Re-book every outstanding charge of `acct` from `old_uid`'s aggregate to
+ * `new_uid`'s. A credential change (SETCRED) calls this before switching the
+ * process's uid, so a charge booked under the old user is never orphaned:
+ * every later release debits the user aggregate the process belongs to at
+ * that moment. Changes nothing and returns PROC_ACCT_ERR_LIMIT when the new
+ * user's ceiling would be exceeded by the move. */
+int proc_acct_user_migrate(struct proc_accounting *acct,
+                           struct proc_acct_table *table,
+                           uint32_t old_uid, uint32_t new_uid);
 
 /* Boot-path self-test; returns 0 on success. */
 int proc_acct_self_test(void);

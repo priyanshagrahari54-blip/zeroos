@@ -134,6 +134,14 @@ check("PROC_ACCT_OPEN_FDS" in body(fsyscall_c, "void fsyscall_dispatch("),
       "fd open/close/dup charge and release the descriptor counter")
 check("PROC_ACCT_IPC_HANDLES" in ipc_c, "IPC handle alloc/drop charged")
 check("PROC_ACCT_SHM_HANDLES" in shmem_c, "shared-memory handle alloc/drop charged")
+check("PROC_ACCT_RESIDENT_PAGES" in body(shmem_c, "int shmem_process_revoke("),
+      "shared-memory revoke releases the RSS charge with the raw page counter")
+check("proc_acct_user_migrate" in acc_h and "proc_acct_user_migrate" in acc_c,
+      "credential changes re-book per-user charges")
+check("process_set_credentials" in process_h and "process_set_credentials" in process_c,
+      "process API exposes the credential-change migration")
+check("process_set_credentials(process" in fsyscall_c,
+      "SETCRED migrates the per-user charges before switching uid")
 
 # --- syscall surface
 check("ZEROOS_SYS_PROC_ACCOUNT = 67" in syscall_h and

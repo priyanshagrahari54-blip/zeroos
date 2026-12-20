@@ -163,6 +163,13 @@ uint64_t process_user_usage(uint32_t uid, enum proc_acct_kind kind);
 int process_user_set_limit(uint32_t uid, enum proc_acct_kind kind,
                            uint64_t ceiling);
 uint64_t process_user_limit(uint32_t uid, enum proc_acct_kind kind);
+/* Credential change (SETCRED): re-books this process's outstanding charges
+ * from the old uid's per-user aggregate to the new uid's, then switches the
+ * identity. Returns 0 on success, -ZEROOS_EBUSY when the new user's per-user
+ * ceiling would be exceeded (credentials unchanged), -ZEROOS_EINVAL on a
+ * bad process pointer or state. */
+int process_set_credentials(struct process *process, uint32_t uid,
+                            uint32_t gid);
 /* Runaway containment: a process whose CPU tick charge reaches its
  * PROC_ACCT_CPU_TICKS limit is flagged for termination at the next Ring-3
  * scheduling boundary (timer tick), so a spinning user process cannot

@@ -266,6 +266,49 @@ int proc_acct_release_user(struct proc_accounting *acct,
     return result;
 }
 
+int proc_acct_user_migrate(struct proc_accounting *acct,
+                           struct proc_acct_table *table,
+                           uint32_t old_uid, uint32_t new_uid) {
+    if (!acct || !table)
+        return PROC_ACCT_ERR_INVALID;
+    if (old_uid==new_uid)
+        return PROC_ACCT_OK;
+    int any=0;
+    for (uint32_t k=0; k<PROC_ACCT_KIND_COUNT; ++k)
+        if (acct_load(&acct->charge[k]))
+            any=1;
+    if (!any)
+        return PROC_ACCT_OK;
+    struct proc_acct_user *to=acct_user_slot(table,new_uid,1);
+    if (!to)
+        return PROC_ACCT_ERR_LIMIT;   /* no target slot: refuse, never orphan */
+    struct proc_acct_user *from=acct_user_slot(table,old_uid,0);
+    /* Preflight every kind against the target user's ceilings so a refused
+     * migration leaves both aggregates untouched. */
+    for (uint32_t k=0; k<PROC_ACCT_KIND_COUNT; ++k) {
+        uint64_t amount=acct_load(&acct->charge[k]);
+        if (!amount)
+            continue;
+        uint64_t ceiling=to->limit[k];
+        if (ceiling) {
+            uint64_t current=acct_load(&to->charge[k]);
+            uint64_t projected;
+            if (__builtin_add_overflow(current,amount,&projected) ||
+                projected>ceiling)
+                return PROC_ACCT_ERR_LIMIT;
+        }
+    }
+    for (uint32_t k=0; k<PROC_ACCT_KIND_COUNT; ++k) {
+        uint64_t amount=acct_load(&acct->charge[k]);
+        if (!amount)
+            continue;
+        acct_add_saturating(&to->charge[k],amount);
+        if (from)
+            (void)acct_sub_exact(&from->charge[k],amount);
+    }
+    return PROC_ACCT_OK;
+}
+
 int proc_acct_self_test(void) {
     struct proc_accounting acct;
     struct proc_acct_table table;

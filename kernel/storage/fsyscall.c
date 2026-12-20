@@ -536,9 +536,18 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process) {
         else if (frame->rdi>0xffffffffULL || frame->rsi>0xffffffffULL)
             rc=-SE_INVAL;
         else {
-            process->uid=(uint32_t)frame->rdi;
-            process->gid=(uint32_t)frame->rsi;
-            rc=0;
+            /* Section G: the credential change re-books the process's
+             * outstanding charges into the new user's aggregate, so the
+             * per-user totals stay exact across the switch. */
+            int cred_rc=process_set_credentials(process,
+                                               (uint32_t)frame->rdi,
+                                               (uint32_t)frame->rsi);
+            if (cred_rc==-ZEROOS_EBUSY)
+                rc=-SE_BUSY;
+            else if (cred_rc!=0)
+                rc=-SE_INVAL;
+            else
+                rc=0;
         }
         break;
     case ZEROOS_SYS_MMAP: {

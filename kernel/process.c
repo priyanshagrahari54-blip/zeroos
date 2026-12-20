@@ -1211,6 +1211,39 @@ uint64_t process_user_limit(uint32_t uid, enum proc_acct_kind kind) {
     return proc_acct_user_limit(&user_accounting_table,uid,kind);
 }
 
+/* Credential change (SETCRED): re-book this process's outstanding charges
+ * from the old uid's per-user aggregate to the new one under process_lock,
+ * then switch the identity. A refused migration (new user's ceiling) leaves
+ * the credentials unchanged, so a user aggregate can never be orphaned and
+ * every later release debits the uid the process actually belongs to. */
+int process_set_credentials(struct process *process, uint32_t uid,
+                            uint32_t gid) {
+    if (!process_pointer_valid(process))
+        return -ZEROOS_EINVAL;
+    uint64_t flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -ZEROOS_EINVAL;
+    }
+    if (process->uid==uid) {
+        process->gid=gid;
+        spin_unlock_irqrestore(&process_lock,flags);
+        return 0;
+    }
+    int result=proc_acct_user_migrate(&process->accounting,
+                                      &user_accounting_table,
+                                      process->uid,uid);
+    if (result!=PROC_ACCT_OK) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return result==PROC_ACCT_ERR_LIMIT ? -ZEROOS_EBUSY : -ZEROOS_EINVAL;
+    }
+    process->uid=uid;
+    process->gid=gid;
+    spin_unlock_irqrestore(&process_lock,flags);
+    return 0;
+}
+
 int process_set_cpu_quota_preempt(struct process *process, uint64_t ticks) {
     if (!process_pointer_valid(process) || ticks==0)
         return -ZEROOS_EINVAL;

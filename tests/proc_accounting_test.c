@@ -95,6 +95,50 @@ int main(void) {
     assert(proc_acct_user_set_limit(&table, 1000, PROC_ACCT_OPEN_FDS, 0) ==
            PROC_ACCT_OK);
 
+    /* --- credential migration re-books outstanding charges (SETCRED) --- */
+    proc_acct_init(&a);
+    proc_acct_table_init(&table);
+    assert(proc_acct_charge_user(&a, &table, 0, PROC_ACCT_OPEN_FDS, 2) ==
+           PROC_ACCT_OK);
+    assert(proc_acct_charge_user(&a, &table, 0, PROC_ACCT_CPU_TICKS, 5) ==
+           PROC_ACCT_OK);
+    assert(proc_acct_user_usage(&table, 0, PROC_ACCT_OPEN_FDS) == 2);
+    assert(proc_acct_user_usage(&table, 0, PROC_ACCT_CPU_TICKS) == 5);
+    assert(proc_acct_user_migrate(&a, &table, 0, 1000) == PROC_ACCT_OK);
+    assert(proc_acct_user_usage(&table, 0, PROC_ACCT_OPEN_FDS) == 0);
+    assert(proc_acct_user_usage(&table, 0, PROC_ACCT_CPU_TICKS) == 0);
+    assert(proc_acct_user_usage(&table, 1000, PROC_ACCT_OPEN_FDS) == 2);
+    assert(proc_acct_user_usage(&table, 1000, PROC_ACCT_CPU_TICKS) == 5);
+    /* the process-side charges are untouched by the re-book */
+    assert(proc_acct_get(&a, PROC_ACCT_OPEN_FDS) == 2);
+    assert(proc_acct_get(&a, PROC_ACCT_CPU_TICKS) == 5);
+    /* a release now debits the new user's aggregate exactly */
+    assert(proc_acct_release_user(&a, &table, 1000, PROC_ACCT_OPEN_FDS, 1) ==
+           PROC_ACCT_OK);
+    assert(proc_acct_user_usage(&table, 1000, PROC_ACCT_OPEN_FDS) == 1);
+    /* a target-user ceiling below the moved charge refuses the migration and
+     * leaves both aggregates untouched (the process still holds 5 CPU ticks
+     * and 1 open fd, so a CPU ceiling of 4 must block the whole move) */
+    assert(proc_acct_user_set_limit(&table, 2000, PROC_ACCT_CPU_TICKS, 4) ==
+           PROC_ACCT_OK);
+    assert(proc_acct_user_migrate(&a, &table, 1000, 2000) ==
+           PROC_ACCT_ERR_LIMIT);
+    assert(proc_acct_user_usage(&table, 1000, PROC_ACCT_CPU_TICKS) == 5);
+    assert(proc_acct_user_usage(&table, 1000, PROC_ACCT_OPEN_FDS) == 1);
+    assert(proc_acct_user_usage(&table, 2000, PROC_ACCT_CPU_TICKS) == 0);
+    assert(proc_acct_user_usage(&table, 2000, PROC_ACCT_OPEN_FDS) == 0);
+    /* raising the ceiling to the exact charge allows the whole migration */
+    assert(proc_acct_user_set_limit(&table, 2000, PROC_ACCT_CPU_TICKS, 5) ==
+           PROC_ACCT_OK);
+    assert(proc_acct_user_migrate(&a, &table, 1000, 2000) == PROC_ACCT_OK);
+    assert(proc_acct_user_usage(&table, 1000, PROC_ACCT_CPU_TICKS) == 0);
+    assert(proc_acct_user_usage(&table, 2000, PROC_ACCT_CPU_TICKS) == 5);
+    assert(proc_acct_user_usage(&table, 2000, PROC_ACCT_OPEN_FDS) == 1);
+    /* same-uid migration is a no-op; bad pointers are refused */
+    assert(proc_acct_user_migrate(&a, &table, 1000, 1000) == PROC_ACCT_OK);
+    assert(proc_acct_user_migrate(NULL, &table, 1000, 2000) ==
+           PROC_ACCT_ERR_INVALID);
+
     /* --- bad inputs --- */
     assert(proc_acct_charge(&a, (enum proc_acct_kind)PROC_ACCT_KIND_COUNT, 1) ==
            PROC_ACCT_ERR_INVALID);

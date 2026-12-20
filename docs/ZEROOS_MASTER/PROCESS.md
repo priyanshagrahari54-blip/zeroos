@@ -182,6 +182,13 @@ in addition to the per-process ceiling; a refused charge leaves both the
 process counter and the user aggregate unchanged. Usage is returned by
 `process_user_usage()` and ceilings by `process_user_set_limit()`.
 
+A credential change (`SETCRED` → `process_set_credentials()`) migrates every
+outstanding charge of the process from the old uid's aggregate to the new
+one's before the identity switches. The migration is preflighted against the
+new user's ceilings, so a refused move leaves both aggregates and the
+credentials untouched, and a later release always debits the uid the process
+actually belongs to.
+
 ### Overflow safety
 
 Counters are 64-bit CAS words: an add that would overflow saturates at

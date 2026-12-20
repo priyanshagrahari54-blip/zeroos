@@ -666,6 +666,29 @@ static void process_thread_probe_monitor_step(void) {
                                         PROC_ACCT_CHILDREN,1)!=0)
                 process_thread_probe_fail("child accounting on the probe child failed");
 
+            /* Credential change (SETCRED): the probe child's outstanding CPU
+             * charge moves to the new uid's aggregate when its credentials
+             * change, so the old user's total cannot leak and a later release
+             * debits the uid the process belongs to. uid 4242 is unused by
+             * any other probe, so its aggregate is deterministic. */
+            {
+                uint64_t child_ticks=process_account_get(process_probe_child,
+                                                         PROC_ACCT_CPU_TICKS);
+                uint64_t other_before=process_user_usage(4242,
+                                                         PROC_ACCT_CPU_TICKS);
+                if (child_ticks==0 ||
+                    process_set_credentials(process_probe_child,4242,4242)!=0 ||
+                    process_probe_child->uid!=4242 ||
+                    process_probe_child->gid!=4242 ||
+                    process_user_usage(4242,PROC_ACCT_CPU_TICKS)!=
+                        other_before+child_ticks)
+                    process_thread_probe_fail("credential change did not migrate the per-user charge");
+                if (process_set_credentials(process_probe_child,0,0)!=0 ||
+                    process_probe_child->uid!=0 ||
+                    process_user_usage(4242,PROC_ACCT_CPU_TICKS)!=other_before)
+                    process_thread_probe_fail("credential change did not restore the per-user charge");
+            }
+
             serial_write_public("ZEROOS: process resource accounting charge and quota self-test passed.\n");
         }
 
