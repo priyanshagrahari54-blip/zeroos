@@ -153,6 +153,7 @@ ZEROOS: installer and first-boot policy passed.
 ZEROOS: crash dumps and panic forensics policy passed.
 ZEROOS: time, calendar and locale policy passed.
 ZEROOS: boot chain and firmware edge-case policy passed.
+ZEROOS: cpu ISA and RAS policy passed.
 ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.

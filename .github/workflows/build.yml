@@ -212,6 +212,9 @@ jobs:
       - name: Verify Section B boot-chain firmware policy
         run: python3 tools/test_boot_chain_policy.py
 
+      - name: Verify Section C CPU ISA RAS policy
+        run: python3 tools/test_cpu_isa_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

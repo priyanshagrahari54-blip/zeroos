@@ -79,5 +79,6 @@
 #include <zeroos/desktop/crashreport.h>
 #include <zeroos/desktop/timepolicy.h>
 #include <zeroos/desktop/bootpolicy.h>
+#include <zeroos/desktop/cpupolicy.h>
 
 #endif

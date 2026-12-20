@@ -2147,6 +2147,72 @@ int session_main(void) {
         say("ZEROOS: boot chain and firmware edge-case policy passed.");
     }
 
+    /* 6s. CPU, ISA and RAS policy (Section C), exercised from Ring 3 over the
+     * freestanding core: minimum x86-64 ISA baseline, optional ISA extension
+     * detection and guarding (AVX/AVX2/AVX-512), XSAVE/XCR0 policy, FPU state
+     * across threads, SIMD state across preemption, machine-check handling,
+     * corrected-error reporting, unrecoverable CPU error behaviour, topology
+     * assumptions, invariant-TSC absence and APIC timer across power states. */
+    {
+        static struct zd_cp cpu;
+
+        zd_cp_init(&cpu);
+        if (zd_cp_check_baseline(&cpu) != -3 ||
+            zd_cp_set_features(&cpu, ZD_CP_BASELINE) != 0 ||
+            zd_cp_check_baseline(&cpu) != 0 ||
+            zd_cp_guard_optional(&cpu, ZD_CP_F_AVX) != -3)
+            return fail("cp isa baseline and optional guard", 0);
+        zd_cp_init(&cpu);
+        if (zd_cp_set_features(&cpu, ZD_CP_BASELINE | ZD_CP_F_XSAVE |
+                                            ZD_CP_F_AVX | ZD_CP_F_AVX2) != 0 ||
+            zd_cp_detect_extensions(&cpu) != 0 ||
+            zd_cp_extension_enabled(&cpu, ZD_CP_F_AVX2) != 1 ||
+            zd_cp_guard_optional(&cpu, ZD_CP_F_AVX2) != 0 ||
+            zd_cp_guard_optional(&cpu, ZD_CP_F_AVX512) != -3 ||
+            zd_cp_xsave_configure(&cpu, 0) != -3 ||
+            zd_cp_xsave_configure(&cpu, 1) != 0 ||
+            (zd_cp_xcr0(&cpu) & ZD_CP_XCR0_AVX) == 0U)
+            return fail("cp extension detection, guard and xcr0", 0);
+        if (zd_cp_fpu_switch(&cpu, 0) != 0 ||
+            zd_cp_fpu_fill_current(&cpu, 0xAAAAU) != 0 ||
+            zd_cp_fpu_switch(&cpu, 1) != 0 ||
+            zd_cp_fpu_fill_current(&cpu, 0xBBBBU) != 0 ||
+            zd_cp_fpu_marker(&cpu, 0) != 0xAAAAU ||
+            zd_cp_fpu_marker(&cpu, 1) != 0xBBBBU ||
+            zd_cp_simd_save(&cpu) != 0 ||
+            zd_cp_simd_preempted(&cpu) != 1 ||
+            zd_cp_simd_restore(&cpu) != 0)
+            return fail("cp fpu across threads and simd across preemption", 0);
+        if (zd_cp_mca_configure(&cpu, 1) != -3)
+            return fail("cp mca requires mce", 0);
+        cpu.supported |= ZD_CP_F_MCE;
+        if (zd_cp_mca_configure(&cpu, 1) != 0 ||
+            zd_cp_mce_corrected(&cpu, 2) != 0 ||
+            zd_cp_corrected_total(&cpu) != 2U ||
+            zd_cp_mce_corrected(&cpu, 7) != 1 ||
+            zd_cp_corrected_escalated(&cpu) != 1 ||
+            zd_cp_mce_unrecoverable(&cpu, "uncorrectable machine check") != 0 ||
+            zd_cp_unrecoverable(&cpu) != 1)
+            return fail("cp machine check, corrected and unrecoverable", 0);
+        if (zd_cp_topology_set(&cpu, 1, 2, 2, 4) != 0 ||
+            zd_cp_topology_consistent(&cpu) != 1 ||
+            zd_cp_topology_set(&cpu, 1, 2, 2, 5) != -22 ||
+            zd_cp_topology_problem(&cpu) != 1)
+            return fail("cp unsupported topology assumptions", 0);
+        zd_cp_init(&cpu);
+        if (zd_cp_set_features(&cpu, ZD_CP_BASELINE) != 0 ||
+            zd_cp_tsc_check(&cpu) != -3 ||
+            zd_cp_timekeeping_uses_pit(&cpu) != 1 ||
+            zd_cp_set_features(&cpu, ZD_CP_BASELINE | ZD_CP_F_INVARIANT_TSC |
+                                           ZD_CP_F_APIC_TIMER) != 0 ||
+            zd_cp_tsc_check(&cpu) != 0 ||
+            zd_cp_apic_timer_configure(&cpu, 2, 250) != 0 ||
+            zd_cp_apic_timer_power_transition(&cpu, 3) != 0 ||
+            cpu.apic_recalibrations != 1U)
+            return fail("cp invariant tsc absence and apic timer states", 0);
+        say("ZEROOS: cpu ISA and RAS policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an
