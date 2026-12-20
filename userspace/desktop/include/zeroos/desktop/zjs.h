@@ -17,7 +17,9 @@
 #define ZJS_CODE_ARENA   32768u
 #define ZJS_STACK        2048
 #define ZJS_FRAMES       256
-#define ZJS_JIT_THRESHOLD 4u   /* calls before tier-2 promotion */
+#define ZJS_JIT_THRESHOLD 4u   /* calls before tier-2 (baseline) promotion */
+#define ZJS_JIT_HOT_THRESHOLD 24u /* calls before type-specialized recompile */
+#define ZJS_FB_ARGS        8   /* type-feedback arity cap */
 #define ZJS_LOCALS       64
 #define ZJS_NATIVES      32
 #define ZJS_PRINT_CAP    512
@@ -83,6 +85,10 @@ struct zjs_obj {
     int32_t native;
     uint32_t call_count;       /* hot-call counter for tier promotion */
     int32_t jit_off;           /* native offset in jit buffer, -1 = none */
+    uint8_t fb_sig[ZJS_FB_ARGS]; /* observed arg types: 0 none, type+1 */
+    uint8_t fb_mono;           /* 1 = all observations agree so far */
+    uint8_t tier;              /* 0 interp, 1 baseline native, 2 specialized */
+    uint8_t fb_pad[2];
     uint32_t proto;            /* prototype obj idx, UINT32_MAX = none */
     uint32_t arr_off, arr_len;
     struct {
@@ -107,6 +113,7 @@ struct zjs_global {
 struct zjs_stats {
     uint32_t lex_tokens, bytecode_ops, vm_ops, calls, errors;
     uint32_t jit_compiles, jit_entries, jit_slowcalls;
+    uint32_t jit_hot_compiles, jit_deopts, jit_cfi_rejects, fb_poly;
 };
 
 struct zjs {
@@ -139,6 +146,9 @@ struct zjs {
     uint8_t *jit_code;
     uint32_t jit_cap, jit_used;
     int jit_force_interp;      /* A/B testing + fallback */
+    int jit_deopt;             /* set by specialized-code guard exit */
+    uint32_t jit_ent[32];      /* CFI: valid native entry offsets */
+    uint8_t jit_nent;
 };
 
 typedef struct zjs_val (*zjs_native_fn)(struct zjs *j,
@@ -175,6 +185,13 @@ void zjs_jit_invalidate(struct zjs *j);       /* drop all native code */
  * -ZD_ENOSPC (arena full) / -ZD_EINVAL.  Internal use + tests. */
 int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
                     int32_t *native_off);
+/* Type-specialized recompile of a hot function body (tier 3): argument
+ * type guards with a deopt exit, unchecked numeric fast paths for
+ * typed slots.  0 / -ZD_ENOSPC (stays on the baseline tier). */
+int zjs_jit_compile_hot(struct zjs *j, const struct zjs_obj *f,
+                        int32_t *native_off);
+/* CFI: 1 iff `off` is a registered entry point of the live arena. */
+int zjs_jit_valid_entry(const struct zjs *j, int32_t off);
 typedef void (*zjs_jit_fn)(struct zjs *j, struct zjs_val *result);
 
 /* engine-side primitives shared by the VM and JIT slow paths */

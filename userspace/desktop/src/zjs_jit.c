@@ -302,6 +302,69 @@ static void x_pop(struct asm *a, int reg) {
     a_b(a, (uint8_t)(0x58 + (reg & 7)));
 }
 
+/* ---------------- tier 3: typed fast paths ---------------- */
+
+/* unchecked NUMBER arith: both operands are NUMBER, result NUMBER.
+ * a.u at [r14-24], b.u at [r14-8]; result collapses to [r14-32/-24]. */
+static void e_arith_typed(struct asm *a, uint8_t op) {
+    x_movsd_load(a, 14, -24);
+    switch (op) {
+    case ZJS_OP_ADD:
+        x_addsd(a, 14, -8);
+        break;
+    case ZJS_OP_SUB:
+        x_subsd(a, 14, -8);
+        break;
+    case ZJS_OP_MUL:
+        x_mulsd(a, 14, -8);
+        break;
+    default:
+        x_divsd(a, 14, -8);
+        break;
+    }
+    x_store_i32(a, 14, -32, (uint32_t)ZJS_T_NUMBER);
+    x_movsd_store(a, 14, -24);
+    x_sub_ri8(a, 14, 16);
+}
+
+/* unchecked NUMBER compare: result BOOL (NaN -> false, != -> true) */
+static void e_cmp_typed(struct asm *a, uint8_t op) {
+    x_movsd_load(a, 14, -24);
+    x_ucomisd(a, 14, -8);
+    switch (op) {
+    case ZJS_OP_EQ:
+        x_setcc(a, 4);
+        a_b(a, 0x0F); a_b(a, 0x9B); a_b(a, 0xC1); /* setnp cl */
+        a_b(a, 0x20); a_b(a, 0xC8);
+        break;
+    case ZJS_OP_NE:
+        x_setcc(a, 5);
+        a_b(a, 0x0F); a_b(a, 0x9A); a_b(a, 0xC1); /* setp cl */
+        a_b(a, 0x08); a_b(a, 0xC8);
+        break;
+    case ZJS_OP_LT:
+        x_setcc(a, 2);
+        a_b(a, 0x0F); a_b(a, 0x9B); a_b(a, 0xC1);
+        a_b(a, 0x20); a_b(a, 0xC8);
+        break;
+    case ZJS_OP_LE:
+        x_setcc(a, 6);
+        a_b(a, 0x0F); a_b(a, 0x9B); a_b(a, 0xC1);
+        a_b(a, 0x20); a_b(a, 0xC8);
+        break;
+    case ZJS_OP_GT:
+        x_setcc(a, 7);
+        break;
+    default:
+        x_setcc(a, 3);
+        break;
+    }
+    x_movzx_al(a);
+    x_store_i32(a, 14, -32, (uint32_t)ZJS_T_BOOL);
+    x_store_r(a, 14, -24, 0);
+    x_sub_ri8(a, 14, 16);
+}
+
 /* ---------------- compile state ---------------- */
 
 #define JIT_MAX_FIX 256
@@ -309,6 +372,14 @@ static void x_pop(struct asm *a, int reg) {
 struct jit_fix {
     uint32_t at;      /* native rel32 slot */
     uint32_t target;  /* bytecode offset */
+};
+
+#define JIT_MAX_BLOCKS 512
+
+struct jblk {
+    uint32_t bc;
+    uint8_t in[ZJS_LOCALS];
+    uint8_t out[ZJS_LOCALS];
 };
 
 struct jctx {
@@ -320,7 +391,60 @@ struct jctx {
     uint32_t nfix;
     uint32_t epilogue_fix[64];
     uint32_t n_epi;
+    /* tier-3 (hot) mode */
+    const struct zjs_obj *f;        /* NULL = baseline compile */
+    uint8_t slot_ty[ZJS_LOCALS];    /* working slot types (AS_*) */
+    uint8_t astk[32];               /* operand-stack type marks */
+    uint8_t asp;
+    uint8_t typed;                  /* binop operands both NUMBER */
+    uint32_t deopt_fix[16];         /* guard-fail jumps -> deopt stub */
+    uint32_t n_deopt;
+    struct jblk blk_cache[JIT_MAX_BLOCKS]; /* converged block states */
+    uint32_t nblk;
 };
+
+/* ---- abstract type lattice + operand marks (sound-by-default) ---- */
+#define AS_TOP 0u
+#define AS_NUM 1u
+#define AS_UNK 2u
+
+static void as_flush(struct jctx *c) { c->asp = 0; }
+static void as_push(struct jctx *c, uint8_t t) {
+    if (c->asp < 32)
+        c->astk[c->asp++] = t;
+}
+static uint8_t as_pop(struct jctx *c) {
+    return c->asp ? c->astk[--c->asp] : AS_UNK;
+}
+/* sound per-slot join */
+static uint8_t ty_meet(uint8_t a, uint8_t b) {
+    if (a == AS_TOP)
+        return b;
+    if (b == AS_TOP)
+        return a;
+    return a == b ? a : AS_UNK;
+}
+
+/* argument type guards for the specialized tier: on mismatch the stub
+ * sets j->jit_deopt and leaves through the shared epilogue (no work
+ * done yet), so the caller can rerun the frame interpreted. */
+static void e_arg_guards(struct jctx *c) {
+    struct asm *a = &c->a;
+    const struct zjs_obj *f = c->f;
+    uint32_t k;
+    for (k = 0; k < f->arity && k < ZJS_FB_ARGS; ++k) {
+        if (c->slot_ty[k] == 1) {
+            uint32_t at;
+            x_lea_scaled(a, 1, 3, 13, (int32_t)((2 + k) * 16));
+            x_load32(a, 0, 1, 0);
+            x_cmp_ri8(a, 0, (uint8_t)ZJS_T_NUMBER);
+            at = x_jcc(a, 5); /* jne deopt */
+            if (c->n_deopt < 16)
+                c->deopt_fix[c->n_deopt++] = at;
+        }
+    }
+}
+
 
 /* field offsets inside struct zjs */
 #define OFF_SP   ((int32_t)offsetof(struct zjs, sp))
@@ -328,6 +452,7 @@ struct jctx {
 #define OFF_FRM  ((int32_t)offsetof(struct zjs, frames))
 #define OFF_STK  ((int32_t)offsetof(struct zjs, stack))
 #define OFF_BSE  ((int32_t)offsetof(struct zjs_frame, base))
+#define OFF_DEOPT ((int32_t)offsetof(struct zjs, jit_deopt))
 
 /* emit: rax = (r14 - r13) >> 4 ; [r12+OFF_SP] = eax   (sync sp) */
 static void e_sync_sp(struct asm *a) {
@@ -439,9 +564,13 @@ static void e_cmp(struct jctx *c, uint8_t op) {
             break;
         case ZJS_OP_LT:
             x_setcc(a, 2);       /* setb */
+            a_b(a, 0x0F); a_b(a, 0x9B); a_b(a, 0xC1); /* setnp cl */
+            a_b(a, 0x20); a_b(a, 0xC8);               /* and al, cl */
             break;
         case ZJS_OP_LE:
             x_setcc(a, 6);       /* setbe */
+            a_b(a, 0x0F); a_b(a, 0x9B); a_b(a, 0xC1); /* setnp cl */
+            a_b(a, 0x20); a_b(a, 0xC8);               /* and al, cl */
             break;
         case ZJS_OP_GT:
             x_setcc(a, 7);       /* seta */
@@ -602,10 +731,208 @@ static void jctx_jump(struct jctx *c, uint32_t at, uint32_t target) {
     }
 }
 
+/* ---------------- tier-3 CFG slot-type analysis ----------------
+ * Worklist fixpoint over per-block slot types.  The lattice is
+ * TOP(unreached) / NUM / UNK with a sound meet; a slot is NUM at a point
+ * only if every reaching path says NUM.  Operand-stack marks stay
+ * straight-line (flushed at block entries) — safe by construction. */
+
+#define JIT_MAX_EDGES  1024
+
+static int32_t blk_find(const struct jblk *blks, uint32_t n, uint32_t bc) {
+    uint32_t i;
+    for (i = 0; i < n; ++i)
+        if (blks[i].bc == bc)
+            return (int32_t)i;
+    return -1;
+}
+
+static void ty_vec_meet(uint8_t *dst, const uint8_t *src, uint32_t n,
+                        int *changed) {
+    uint32_t k;
+    for (k = 0; k < n; ++k) {
+        uint8_t m = ty_meet(dst[k], src[k]);
+        if (m != dst[k]) {
+            dst[k] = m;
+            *changed = 1;
+        }
+    }
+}
+
+/* transfer one block: in -> out (also models operand marks) */
+static void blk_transfer(struct jctx *c, struct jblk *b, uint32_t end) {
+    uint8_t slots[ZJS_LOCALS];
+    uint32_t bc = b->bc;
+
+    zd_memcpy(slots, b->in, ZJS_LOCALS);
+    c->asp = 0;
+    zd_memcpy(c->slot_ty, slots, ZJS_LOCALS);
+    while (bc < end) {
+        uint8_t op = c->j->code[bc];
+        uint8_t n32 = op_u32s(op);
+        uint32_t opnd[4], k;
+        for (k = 0; k < n32; ++k)
+            opnd[k] = u32_at(c->j->code, bc + 1 + 4 * k);
+        bc += 1 + 4 * n32;
+        switch (op) {
+        case ZJS_OP_PUSH_NUM:
+            as_push(c, AS_NUM);
+            break;
+        case ZJS_OP_PUSH_UNDEF:
+        case ZJS_OP_PUSH_NULL:
+        case ZJS_OP_PUSH_TRUE:
+        case ZJS_OP_PUSH_FALSE:
+        case ZJS_OP_PUSH_STR:
+            as_push(c, AS_UNK);
+            break;
+        case ZJS_OP_GET_LOCAL:
+            as_push(c, (opnd[0] < ZJS_LOCALS && slots[opnd[0]] == AS_NUM)
+                           ? AS_NUM
+                           : AS_UNK);
+            break;
+        case ZJS_OP_SET_LOCAL: {
+            uint8_t m = as_pop(c);
+            if (opnd[0] < ZJS_LOCALS)
+                slots[opnd[0]] = (m == AS_NUM) ? AS_NUM : AS_UNK;
+            as_push(c, m);
+            break;
+        }
+        case ZJS_OP_POP:
+            (void)as_pop(c);
+            break;
+        case ZJS_OP_ADD:
+        case ZJS_OP_SUB:
+        case ZJS_OP_MUL:
+        case ZJS_OP_DIV:
+        case ZJS_OP_MOD: {
+            uint8_t mb = as_pop(c), ma = as_pop(c);
+            as_push(c, (ma == AS_NUM && mb == AS_NUM) ? AS_NUM : AS_UNK);
+            break;
+        }
+        case ZJS_OP_EQ:
+        case ZJS_OP_NE:
+        case ZJS_OP_LT:
+        case ZJS_OP_LE:
+        case ZJS_OP_GT:
+        case ZJS_OP_GE:
+        case ZJS_OP_NOT:
+        case ZJS_OP_NEG:
+            (void)as_pop(c);
+            (void)as_pop(c);
+            as_push(c, AS_UNK);
+            break;
+        default:
+            as_flush(c);
+            break;
+        }
+    }
+    zd_memcpy(b->out, slots, ZJS_LOCALS);
+}
+
+static void jit_analyze(struct jctx *c) {
+    struct jblk *blks = c->blk_cache;
+    static uint32_t edge_src[JIT_MAX_EDGES], edge_dst[JIT_MAX_EDGES];
+    uint32_t nblk = 0, nedge = 0, bc, i, round;
+    const struct zjs *j = c->j;
+
+    /* collect block starts: region entry + every jump target */
+    blks[nblk++].bc = c->code_off;
+    bc = c->code_off;
+    while (bc < c->code_end && nblk < JIT_MAX_BLOCKS) {
+        uint8_t op = j->code[bc];
+        uint8_t n32 = op_u32s(op);
+        if (op == ZJS_OP_JMP || op == ZJS_OP_JMP_IF_FALSE ||
+            op == ZJS_OP_JMP_IF_TRUE || op == ZJS_OP_JMP_IF_FALSE_KEEP ||
+            op == ZJS_OP_JMP_IF_TRUE_KEEP) {
+            uint32_t t = u32_at(j->code, bc + 1);
+            if (t >= c->code_off && t < c->code_end && blk_find(blks, nblk, t) < 0)
+                blks[nblk++].bc = t;
+        }
+        bc += 1 + 4 * n32;
+    }
+    /* sort block starts (insertion sort: nblk is small) */
+    for (i = 1; i < nblk; ++i) {
+        struct jblk tmp = blks[i];
+        uint32_t p = i;
+        while (p > 0 && blks[p - 1].bc > tmp.bc) {
+            blks[p] = blks[p - 1];
+            --p;
+        }
+        blks[p] = tmp;
+    }
+
+    /* edges: jumps target blocks; fall-through to the next block */
+    for (i = 0; i < nblk; ++i) {
+        uint32_t start = blks[i].bc;
+        uint32_t end = (i + 1 < nblk) ? blks[i + 1].bc : c->code_end;
+        uint8_t last = 0;
+        bc = start;
+        while (bc < end) {
+            last = j->code[bc];
+            if (last == ZJS_OP_JMP || last == ZJS_OP_JMP_IF_FALSE ||
+                last == ZJS_OP_JMP_IF_TRUE || last == ZJS_OP_JMP_IF_FALSE_KEEP ||
+                last == ZJS_OP_JMP_IF_TRUE_KEEP) {
+                uint32_t t = u32_at(j->code, bc + 1);
+                int32_t d = blk_find(blks, nblk, t);
+                if (d >= 0 && nedge < JIT_MAX_EDGES) {
+                    edge_src[nedge] = i;
+                    edge_dst[nedge] = (uint32_t)d;
+                    nedge++;
+                }
+            }
+            bc += 1 + 4 * op_u32s(last);
+        }
+        if (last != ZJS_OP_JMP && last != ZJS_OP_RET && last != ZJS_OP_HALT &&
+            i + 1 < nblk && nedge < JIT_MAX_EDGES) {
+            edge_src[nedge] = i;
+            edge_dst[nedge] = i + 1;
+            nedge++;
+        }
+    }
+
+    /* init states */
+    for (i = 0; i < nblk; ++i) {
+        uint32_t k;
+        for (k = 0; k < ZJS_LOCALS; ++k) {
+            blks[i].in[k] = AS_TOP;
+            blks[i].out[k] = AS_TOP;
+        }
+    }
+    {
+        uint32_t k;
+        for (k = 0; k < ZJS_LOCALS; ++k) {
+            uint8_t t = AS_UNK;
+            if (k < c->f->arity && k < ZJS_FB_ARGS &&
+                c->f->fb_sig[k] == (uint8_t)ZJS_T_NUMBER + 1u)
+                t = AS_NUM;
+            blks[0].in[k] = t;
+        }
+    }
+
+    /* round-robin fixpoint */
+    for (round = 0; round < 16; ++round) {
+        int changed = 0;
+        for (i = 0; i < nblk; ++i) {
+            blk_transfer(c, &blks[i], (i + 1 < nblk) ? blks[i + 1].bc
+                                                     : c->code_end);
+        }
+        for (i = 0; i < nedge; ++i) {
+            int ch = 0;
+            ty_vec_meet(blks[edge_dst[i]].in, blks[edge_src[i]].out,
+                        ZJS_LOCALS, &ch);
+            if (ch)
+                changed = 1;
+        }
+        if (!changed)
+            break;
+    }
+    c->nblk = nblk;
+}
+
 /* ---------------- the compiler ---------------- */
 
-int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
-                    int32_t *native_off) {
+static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
+                    const struct zjs_obj *f, int32_t *native_off) {
     static struct jctx c;
     struct asm *a;
     uint32_t bc, i;
@@ -621,6 +948,9 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
     c.code_end = code_end;
     c.nfix = 0;
     c.n_epi = 0;
+    c.f = f;
+    c.n_deopt = 0;
+    c.asp = 0;
     a = &c.a;
     a->buf = j->jit_code + j->jit_used;
     a->cap = j->jit_cap - j->jit_used;
@@ -629,7 +959,15 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
     for (i = 0; i < ZJS_CODE_ARENA; ++i)
         c.map[i] = 0xffffffffu;
 
-    e_prologue(a);
+    if (f) {
+        jit_analyze(&c);
+        for (i = 0; i < ZJS_LOCALS; ++i)
+            c.slot_ty[i] = (c.blk_cache[0].in[i] == AS_NUM) ? 1 : 0;
+        e_prologue(a);
+        e_arg_guards(&c);
+    } else {
+        e_prologue(a);
+    }
 
     bc = code_off;
     while (bc < code_end && !a->err) {
@@ -638,6 +976,23 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
         uint32_t opnd[4], k;
 
         c.map[bc] = a->len;
+        if (f) {
+            /* block entry: converged slot types; conservative marks */
+            int32_t bi = blk_find(c.blk_cache, c.nblk, bc);
+            if (bi >= 0) {
+                for (i = 0; i < ZJS_LOCALS; ++i)
+                    c.slot_ty[i] = (c.blk_cache[bi].in[i] == AS_NUM) ? 1 : 0;
+                c.asp = 0;
+            }
+            /* ops without a mark model flush before executing */
+            if (!(op == ZJS_OP_PUSH_NUM || op == ZJS_OP_PUSH_STR ||
+                  op == ZJS_OP_PUSH_UNDEF || op == ZJS_OP_PUSH_NULL ||
+                  op == ZJS_OP_PUSH_TRUE || op == ZJS_OP_PUSH_FALSE ||
+                  op == ZJS_OP_POP || op == ZJS_OP_GET_LOCAL ||
+                  op == ZJS_OP_SET_LOCAL ||
+                  (op >= ZJS_OP_ADD && op <= ZJS_OP_GE)))
+                c.asp = 0;
+        }
         /* resolve forward fixups targeted here */
         for (i = 0; i < c.nfix; ++i) {
             if (c.fixes[i].target == bc) {
@@ -654,28 +1009,42 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             break;
         case ZJS_OP_PUSH_UNDEF:
             e_push_imm(a, (uint32_t)ZJS_T_UNDEFINED, 0);
+            if (f)
+                as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_NULL:
             e_push_imm(a, (uint32_t)ZJS_T_NULL, 0);
+            if (f)
+                as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_TRUE:
             e_push_imm(a, (uint32_t)ZJS_T_BOOL, 1);
+            if (f)
+                as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_FALSE:
             e_push_imm(a, (uint32_t)ZJS_T_BOOL, 0);
+            if (f)
+                as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_NUM: {
             double d = opnd[0] < 256 ? j->numbers[opnd[0]] : 0.0;
             uint64_t bits = 0;
             zd_memcpy(&bits, &d, sizeof(bits));
             e_push_imm(a, (uint32_t)ZJS_T_NUMBER, bits);
+            if (f)
+                as_push(&c, AS_NUM);
             break;
         }
         case ZJS_OP_PUSH_STR:
             e_push_imm(a, (uint32_t)ZJS_T_STRING, opnd[0]);
+            if (f)
+                as_push(&c, AS_UNK);
             break;
         case ZJS_OP_POP:
             x_sub_ri8(a, 14, 16);
+            if (f)
+                (void)as_pop(&c);
             break;
         case ZJS_OP_DUP:
             e_push_copy(a, 14, -16);
@@ -702,29 +1071,51 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             break;
         }
         case ZJS_OP_ADD:
-            e_arith(&c, ZJS_OP_ADD);
-            break;
         case ZJS_OP_SUB:
-            e_arith(&c, ZJS_OP_SUB);
-            break;
         case ZJS_OP_MUL:
-            e_arith(&c, ZJS_OP_MUL);
-            break;
         case ZJS_OP_DIV:
-            e_arith(&c, ZJS_OP_DIV);
+        case ZJS_OP_MOD: {
+            int typed = 0;
+            if (f) {
+                uint8_t mb = as_pop(&c), ma = as_pop(&c);
+                typed = (ma == AS_NUM && mb == AS_NUM && op != ZJS_OP_MOD);
+            }
+            if (typed && op <= ZJS_OP_DIV) {
+                e_arith_typed(a, op);
+                if (f)
+                    as_push(&c, AS_NUM);
+            } else if (op == ZJS_OP_MOD) {
+                x_mov_ri(a, 2, ZJS_OP_MOD);
+                e_helper_call(a, (void *)(uintptr_t)zjs_jh_binop);
+                if (f)
+                    as_push(&c, AS_UNK);
+            } else {
+                e_arith(&c, op);
+                if (f)
+                    as_push(&c, AS_UNK); /* slow path may concat */
+            }
             break;
-        case ZJS_OP_MOD:
-            x_mov_ri(a, 2, ZJS_OP_MOD);
-            e_helper_call(a, (void *)(uintptr_t)zjs_jh_binop);
-            break;
+        }
         case ZJS_OP_EQ:
         case ZJS_OP_NE:
         case ZJS_OP_LT:
         case ZJS_OP_LE:
         case ZJS_OP_GT:
-        case ZJS_OP_GE:
-            e_cmp(&c, op);
+        case ZJS_OP_GE: {
+            int typed = 0;
+            if (f) {
+                uint8_t mb = as_pop(&c), ma = as_pop(&c);
+                typed = (ma == AS_NUM && mb == AS_NUM);
+            }
+            if (typed) {
+                e_cmp_typed(a, op);
+            } else {
+                e_cmp(&c, op);
+            }
+            if (f)
+                as_push(&c, AS_UNK);
             break;
+        }
         case ZJS_OP_NOT:
             x_mov_ri(a, 2, 0);
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_not);
@@ -762,10 +1153,20 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
         case ZJS_OP_GET_LOCAL:
             e_local_addr(a, opnd[0]);
             e_push_copy(a, 1, 0);
+            if (f)
+                as_push(&c, (opnd[0] < ZJS_LOCALS && c.slot_ty[opnd[0]] == 1)
+                                ? AS_NUM
+                                : AS_UNK);
             break;
         case ZJS_OP_SET_LOCAL:
             e_local_addr(a, opnd[0]);
             e_copy16(a, 1, 0, 14, -16);
+            if (f) {
+                uint8_t m = as_pop(&c);
+                if (opnd[0] < ZJS_LOCALS)
+                    c.slot_ty[opnd[0]] = (m == AS_NUM) ? 1 : 0;
+                as_push(&c, m);
+            }
             break;
         case ZJS_OP_GET_GLOBAL:
             x_mov_ri(a, 2, opnd[0]);
@@ -818,12 +1219,54 @@ int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
     for (i = 0; i < c.n_epi; ++i)
         a_patch_u32(a, c.epilogue_fix[i], epi_pos);
 
+    if (f && !a->err) {
+        /* shared deopt exit: set j->jit_deopt = 1, leave via the
+         * epilogue with the stack exactly as entered */
+        uint32_t deopt_pos = a->len;
+        x_mov_ri(a, 0, 1);
+        x_store32(a, 12, OFF_DEOPT, 0); /* mov [r12+OFF_DEOPT], eax */
+        a_patch_u32(a, x_jmp(a), epi_pos);
+        for (i = 0; i < c.n_deopt; ++i)
+            a_patch_u32(a, c.deopt_fix[i], deopt_pos);
+    }
+
     if (a->err || a->len > a->cap)
         return -ZD_ENOSPC;
     if (native_off)
         *native_off = (int32_t)j->jit_used;
     j->jit_used += a->len;
+    /* CFI: only registered entry offsets may be called */
+    if (j->jit_nent < 32) {
+        j->jit_ent[j->jit_nent] =
+            (uint32_t)(native_off ? *native_off : (int32_t)(j->jit_used));
+        j->jit_nent++;
+    }
     j->stats.jit_compiles++;
+    return 0;
+}
+
+int zjs_jit_compile(struct zjs *j, uint32_t code_off, uint32_t code_end,
+                    int32_t *native_off) {
+    return jcompile(j, code_off, code_end, NULL, native_off);
+}
+
+int zjs_jit_compile_hot(struct zjs *j, const struct zjs_obj *f,
+                        int32_t *native_off) {
+    if (!f || !j)
+        return -ZD_EINVAL;
+    return jcompile(j, f->code_off, f->code_end, f, native_off);
+}
+
+int zjs_jit_valid_entry(const struct zjs *j, int32_t off) {
+    uint32_t i;
+    if (!j || off < 0 || (uint32_t)off >= j->jit_used)
+        return 0;
+    /* entries are registered in arena order; the newest is the hot one */
+    if (j->jit_nent && j->jit_ent[j->jit_nent - 1] == (uint32_t)off)
+        return 1;
+    for (i = 0; i + 1 < j->jit_nent; ++i)
+        if (j->jit_ent[i] == (uint32_t)off)
+            return 1;
     return 0;
 }
 
@@ -845,10 +1288,13 @@ void zjs_jit_invalidate(struct zjs *j) {
     if (!j)
         return;
     j->jit_used = 0;
+    j->jit_nent = 0;
+    j->jit_deopt = 0;
     for (i = 0; i < ZJS_OBJECTS; ++i) {
         if (j->objects[i].used) {
             j->objects[i].jit_off = -1;
             j->objects[i].call_count = 0;
+            j->objects[i].tier = 0;
         }
     }
 }

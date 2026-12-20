@@ -170,6 +170,110 @@ static void jit_engagement(void) {
     ZD_CHECK(promoted);
 }
 
+/* NaN comparisons must follow JS semantics on every tier */
+static void jit_nan(void) {
+    ab_bool("0 / 0 < 1", 0);
+    ab_bool("1 < 0 / 0", 0);
+    ab_bool("0 / 0 <= 1", 0);
+    ab_bool("1 <= 0 / 0", 0);
+    ab_bool("0 / 0 > 1", 0);
+    ab_bool("0 / 0 >= 1", 0);
+    ab_bool("0 / 0 == 0 / 0", 0);
+    ab_bool("0 / 0 != 0 / 0", 1);
+}
+
+/* tier 3: hot functions recompile type-specialized and stay correct */
+static void jit_hot_parity(void) {
+    struct zjs j;
+    struct zjs_val r;
+    const char *src =
+        "function fib(n) { if (n < 2) return n; return fib(n - 1) + "
+        "fib(n - 2); } var i = 0; var acc = 0; while (i < 20) { acc = "
+        "fib(10); i = i + 1; } acc";
+
+    if (!jit_setup(&j, 0))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, src, (uint32_t)strlen(src), &r));
+    ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 55.0);
+    ZD_CHECK(j.stats.jit_hot_compiles > 0);
+}
+
+/* a specialized function called with a wrong-type argument must deopt
+ * and produce the interpreted result */
+static void jit_hot_deopt(void) {
+    struct zjs j;
+    struct zjs_val r;
+    const char *src =
+        "function f(n) { return n + 1; } var i = 0; var last = 0;"
+        "while (i < 30) { last = f(i); i = i + 1; } last + f(\"x\")";
+
+    if (!jit_setup(&j, 0))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, src, (uint32_t)strlen(src), &r));
+    ZD_CHECK(r.type == ZJS_T_STRING && r.u.str < j.str_count);
+    if (r.type == ZJS_T_STRING && r.u.str < j.str_count)
+        ZD_CHECK(j.str_len[r.u.str] == 4 &&
+                 memcmp(j.str_arena + j.str_off[r.u.str], "30x1", 4) == 0);
+    ZD_CHECK(j.stats.jit_deopts > 0);
+}
+
+/* mixed argument types keep the function polymorphic: no specialization */
+static void jit_hot_poly(void) {
+    struct zjs j;
+    struct zjs_val r;
+    const char *src =
+        "function g(n) { return n; } var i = 0; var acc = 0;"
+        "while (i < 30) { acc = i > 15 ? g(1) : g(\"s\"); i = i + 1; } acc";
+
+    if (!jit_setup(&j, 0))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, src, (uint32_t)strlen(src), &r));
+    ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 1.0);
+    ZD_CHECK(j.stats.fb_poly > 0);
+    ZD_CHECK_EQ(j.stats.jit_hot_compiles, 0u);
+}
+
+/* CFI: only registered entry offsets are callable */
+static void jit_cfi(void) {
+    struct zjs j;
+    struct zjs_val r;
+    const char *src = "function f(n) { return n; } f(1)";
+
+    if (!jit_setup(&j, 0))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, src, (uint32_t)strlen(src), &r));
+    /* recompile something so the arena has entries */
+    zjs_jit_invalidate(&j);
+    zjs_eval(&j, src, (uint32_t)strlen(src), &r);
+    ZD_CHECK(zjs_jit_valid_entry(&j, 0)); /* top-level entry */
+    ZD_CHECK(!zjs_jit_valid_entry(&j, -1));
+    ZD_CHECK(!zjs_jit_valid_entry(&j, 99999));
+    ZD_CHECK(!zjs_jit_valid_entry(&j, 12345));
+}
+
+/* re-eval invalidates old native code: stale arena offsets must not be
+ * callable and the fresh compilation must still be correct */
+static void jit_reval(void) {
+    struct zjs j;
+    struct zjs_val r;
+    const char *s1 = "function f(n) { return n + 1; } var i = 0; var a = 0;"
+                     "while (i < 10) { a = f(i); i = i + 1; } a";
+    const char *s2 = "var s = 0; for (var i = 0; i < 10; i++) s += i; s";
+
+    if (!jit_setup(&j, 0))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, s1, (uint32_t)strlen(s1), &r));
+    ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 10.0);
+    ZD_CHECK_OK(zjs_eval(&j, s2, (uint32_t)strlen(s2), &r));
+    ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 45.0);
+    /* old mid-arena entries were dropped by invalidate */
+    ZD_CHECK(!zjs_jit_valid_entry(&j, 100));
+    ZD_CHECK(!zjs_jit_valid_entry(&j, 250));
+    /* the fresh top-level entry is registered */
+    ZD_CHECK(zjs_jit_valid_entry(&j, 0));
+    ZD_CHECK(j.jit_nent <= 32);
+}
+
 /* a code arena too small to compile anything must fall back cleanly */
 static void jit_fallback(void) {
     struct zjs j;
@@ -190,5 +294,11 @@ void zd_test_zjs_jit_suite(void) {
     ZD_RUN(jit_objects);
     ZD_RUN(jit_classes);
     ZD_RUN(jit_engagement);
+    ZD_RUN(jit_nan);
+    ZD_RUN(jit_hot_parity);
+    ZD_RUN(jit_hot_deopt);
+    ZD_RUN(jit_hot_poly);
+    ZD_RUN(jit_cfi);
+    ZD_RUN(jit_reval);
     ZD_RUN(jit_fallback);
 }

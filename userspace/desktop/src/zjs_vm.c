@@ -190,6 +190,8 @@ static int obj_new(struct zjs *j, uint8_t kind, uint32_t *idx_out) {
             o->jit_off = -1;
             o->call_count = 0;
             o->code_end = 0;
+            o->fb_mono = 1;
+            o->tier = 0;
             if (i >= j->obj_count)
                 j->obj_count = i + 1; /* high-water mark for iteration */
             *idx_out = i;
@@ -1788,12 +1790,42 @@ int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
         return -ZD_EINVAL;
     f->call_count++;
     j->stats.calls++;
-    /* tier promotion: compile once hot */
-    if (f->jit_off < 0 && j->jit_code && !j->jit_force_interp &&
+    /* type feedback: stamp observed argument types */
+    if (argc <= ZJS_FB_ARGS) {
+        for (k = 0; k < argc; ++k) {
+            uint8_t t = (uint8_t)j->stack[callee_idx + 2 + k].type + 1u;
+            if (!f->fb_sig[k])
+                f->fb_sig[k] = t;
+            else if (f->fb_sig[k] != t) {
+                f->fb_sig[k] = 0; /* polymorphic slot */
+                if (f->fb_mono) {
+                    f->fb_mono = 0;
+                    j->stats.fb_poly++;
+                }
+            }
+        }
+    } else if (f->fb_mono) {
+        f->fb_mono = 0;
+        j->stats.fb_poly++;
+    }
+    /* tier promotion: baseline once warm, specialized once hot + mono */
+    if (j->jit_code && !j->jit_force_interp &&
         f->call_count >= ZJS_JIT_THRESHOLD) {
-        int32_t no;
-        if (zjs_jit_compile(j, f->code_off, f->code_end, &no) == 0)
-            f->jit_off = no;
+        if (f->jit_off < 0) {
+            int32_t no;
+            if (zjs_jit_compile(j, f->code_off, f->code_end, &no) == 0) {
+                f->jit_off = no;
+                f->tier = 1;
+            }
+        } else if (f->tier == 1 && f->fb_mono && f->arity <= ZJS_FB_ARGS &&
+                   f->call_count >= ZJS_JIT_HOT_THRESHOLD) {
+            int32_t no2;
+            if (zjs_jit_compile_hot(j, f, &no2) == 0) {
+                f->jit_off = no2;
+                f->tier = 2;
+                j->stats.jit_hot_compiles++;
+            }
+        }
     }
     depth = j->frame_count;
     if (depth >= ZJS_FRAMES)
@@ -1810,12 +1842,30 @@ int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
         }
         j->stack[j->sp++] = mk_undef();
     }
-    if (f->jit_off >= 0 && !j->jit_force_interp && j->jit_code) {
+    if (f->jit_off >= 0 && !j->jit_force_interp && j->jit_code &&
+        zjs_jit_valid_entry(j, f->jit_off)) {
         zjs_jit_fn fn = (zjs_jit_fn)(void *)(j->jit_code + (uint32_t)f->jit_off);
+        int rv;
         j->stats.jit_entries++;
+        j->jit_deopt = 0;
         fn(j, &res);
+        if (j->jit_deopt) {
+            /* guard mismatch before any work: run the frame interpreted */
+            j->jit_deopt = 0;
+            j->stats.jit_deopts++;
+            rv = vm_run(j, &res, depth);
+            if (rv < 0) {
+                j->frame_count = depth;
+                j->sp = callee_idx;
+                return rv;
+            }
+        }
     } else {
-        int rv = vm_run(j, &res, depth);
+        int rv;
+        if (f->jit_off >= 0 && j->jit_code && !j->jit_force_interp &&
+            !zjs_jit_valid_entry(j, f->jit_off))
+            j->stats.jit_cfi_rejects++;
+        rv = vm_run(j, &res, depth);
         if (rv < 0) {
             j->frame_count = depth;
             j->sp = callee_idx;
