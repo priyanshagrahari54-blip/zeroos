@@ -1091,6 +1091,111 @@ int session_main(void) {
         say("ZEROOS: browser untrusted content policy passed.");
     }
 
+    /* 6f. Windows / Android runtime operational policy (Section U), exercised
+     * from Ring 3 over the freestanding core: startup cost budgets, dormancy,
+     * process isolation, W^X foreign-code permissions, syscall translation
+     * boundary with unsupported-call diagnostics, shutdown cleanup, per-app
+     * limits, graphics translation cache, filesystem/network mapping security,
+     * runtime update compatibility and versioned compatibility matrices. */
+    {
+        static struct zd_rp rp;
+        struct zd_rp_limits lim;
+        struct zd_rp_diag diag;
+        enum zd_rp_compat_status status = ZD_RP_COMPAT_UNSUPPORTED;
+        char mapped[ZD_RP_PATH_CAP];
+        uint32_t a = 0, b = 0, host_nr = 0, i;
+        uint64_t blob = 0, blob2 = 0;
+
+        zd_rp_init(&rp);
+        if (zd_rp_runtime_dormant(&rp, ZD_RP_RUNTIME_ANDROID) != 1 ||
+            zd_rp_runtime_start(&rp, ZD_RP_RUNTIME_ANDROID,
+                                ZD_RP_STARTUP_COLD_BUDGET_TICKS + 1) != -28 ||
+            zd_rp_runtime_get_state(&rp, ZD_RP_RUNTIME_ANDROID) !=
+                ZD_RP_STATE_DORMANT)
+            return fail("rp startup budget", 0);
+        if (zd_rp_runtime_start(&rp, ZD_RP_RUNTIME_ANDROID, 10) != 0 ||
+            zd_rp_runtime_resident(&rp, ZD_RP_RUNTIME_ANDROID) == 0ULL ||
+            zd_rp_process_create(&rp, ZD_RP_RUNTIME_ANDROID, "calc", &a) != 0 ||
+            zd_rp_process_create(&rp, ZD_RP_RUNTIME_ANDROID, "notes", &b) != 0 ||
+            zd_rp_process_isolated(&rp, a, b) != 1 ||
+            zd_rp_process_access(&rp, a, b) != -3)
+            return fail("rp process isolation", 0);
+        if (zd_rp_mem_map(&rp, a, 0x1000, 0x1000,
+                          ZD_RP_MEM_R | ZD_RP_MEM_W | ZD_RP_MEM_X) != -3 ||
+            zd_rp_mem_map(&rp, a, 0x1000, 0x1000,
+                          ZD_RP_MEM_R | ZD_RP_MEM_X) != 0 ||
+            zd_rp_mem_executable(&rp, a, 0x1000) != 1 ||
+            zd_rp_mem_map(&rp, a, 0x2000, 0x1000,
+                          ZD_RP_MEM_R | ZD_RP_MEM_W) != 0 ||
+            zd_rp_mem_executable(&rp, a, 0x2000) != 0)
+            return fail("rp W^X memory permissions", 0);
+        if (zd_rp_syscall_register(&rp, ZD_RP_RUNTIME_ANDROID, 12, 44, 2) != 0 ||
+            zd_rp_syscall_invoke(&rp, a, 12, 2, 50, &host_nr) != 0 ||
+            host_nr != 44U ||
+            zd_rp_syscall_invoke(&rp, a, 77, 1, 51, &host_nr) != -38 ||
+            zd_rp_diagnostic_count(&rp) < 1U ||
+            zd_rp_diagnostic_get(&rp, 0, &diag) != 0 ||
+            diag.code != (uint32_t)-38)
+            return fail("rp syscall translation boundary", 0);
+        zd_memset(&lim, 0, sizeof(lim));
+        lim.memory_bytes = 4096;
+        lim.cpu_ticks = 100;
+        if (zd_rp_limits_set(&rp, ZD_RP_RUNTIME_ANDROID, "calc", &lim) != 0 ||
+            zd_rp_limits_charge(&rp, ZD_RP_RUNTIME_ANDROID, "calc",
+                                ZD_RP_RES_MEMORY, 4096) != 0 ||
+            zd_rp_limits_charge(&rp, ZD_RP_RUNTIME_ANDROID, "calc",
+                                ZD_RP_RES_MEMORY, 1) != -28)
+            return fail("rp per-app resource limits", 0);
+        if (zd_rp_gfx_put(&rp, "shader:a", 2048, &blob) != 0 ||
+            zd_rp_gfx_get(&rp, "shader:a", &blob2) != 1 ||
+            blob2 != blob || zd_rp_gfx_used(&rp) != 2048ULL)
+            return fail("rp graphics translation cache", 0);
+        if (zd_rp_fs_map(&rp, ZD_RP_RUNTIME_ANDROID, "org.zeroos.calc",
+                         "/sdcard/notes.txt", mapped, sizeof(mapped)) != 0 ||
+            zd_rp_fs_within_app(mapped, "org.zeroos.calc") != 1 ||
+            zd_rp_fs_map(&rp, ZD_RP_RUNTIME_ANDROID, "org.zeroos.calc",
+                         "/sdcard/../etc/passwd", mapped,
+                         sizeof(mapped)) != -22)
+            return fail("rp filesystem mapping security", 0);
+        if (zd_rp_net_map_register(&rp, ZD_RP_RUNTIME_ANDROID, "10.0.0.1",
+                                   80, 80) != -3 ||
+            zd_rp_net_map_register(&rp, ZD_RP_RUNTIME_ANDROID, "127.0.0.1",
+                                   8080, 18080) != 0 ||
+            zd_rp_net_connect(&rp, ZD_RP_RUNTIME_ANDROID, "calc",
+                              "127.0.0.1", 8080) != 0 ||
+            zd_rp_net_connect(&rp, ZD_RP_RUNTIME_ANDROID, "calc",
+                              "10.0.0.1", 80) != -3 ||
+            zd_rp_net_socket_class(ZD_RP_RUNTIME_ANDROID, 4) != -38)
+            return fail("rp network mapping security", 0);
+        if (zd_rp_runtime_declare(&rp, ZD_RP_RUNTIME_ANDROID, "14.0", 34,
+                                  30, 36) != 0 ||
+            zd_rp_app_compatible(&rp, ZD_RP_RUNTIME_ANDROID, 34) != 1 ||
+            zd_rp_app_compatible(&rp, ZD_RP_RUNTIME_ANDROID, 35) != 0 ||
+            zd_rp_runtime_update(&rp, ZD_RP_RUNTIME_ANDROID, "15.0", 40) != -38 ||
+            zd_rp_matrix_add(&rp, ZD_RP_RUNTIME_ANDROID, 34, 34, "camera",
+                             ZD_RP_COMPAT_SUPPORTED) != 0 ||
+            zd_rp_matrix_query(&rp, ZD_RP_RUNTIME_ANDROID, 34, 34, "camera",
+                               &status) != 1 ||
+            status != ZD_RP_COMPAT_SUPPORTED ||
+            zd_rp_matrix_query(&rp, ZD_RP_RUNTIME_ANDROID, 0, 34, "camera",
+                               &status) != -22)
+            return fail("rp update compatibility and matrix", 0);
+        if (zd_rp_runtime_start(&rp, ZD_RP_RUNTIME_WINDOWS, 5) != 0)
+            return fail("rp windows runtime start", 0);
+        for (i = 0; i < 8U; ++i) {
+            if (zd_rp_mem_map(&rp, a, 0x9000 + (uint64_t)i * 0x1000ULL,
+                              0x1000, ZD_RP_MEM_R) != 0)
+                return fail("rp mapping before shutdown", 0);
+        }
+        if (zd_rp_shutdown(&rp, ZD_RP_RUNTIME_ANDROID) != 0 ||
+            zd_rp_shutdown_clean(&rp, ZD_RP_RUNTIME_ANDROID) != 1 ||
+            zd_rp_runtime_resident(&rp, ZD_RP_RUNTIME_ANDROID) != 0ULL ||
+            zd_rp_shutdown(&rp, ZD_RP_RUNTIME_WINDOWS) != 0 ||
+            zd_rp_gfx_used(&rp) != 0ULL)
+            return fail("rp shutdown cleanup", 0);
+        say("ZEROOS: runtime operational policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

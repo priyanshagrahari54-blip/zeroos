@@ -50,8 +50,8 @@ repository until a real hardware run is recorded.
 | Bluetooth | TESTED | source: 1/1; host-tested by desktop-tests |
 | Video | TESTED | source: 1/1; host-tested by desktop-tests |
 | Browser | TESTED | source: 1/1; host-tested by desktop-tests |
-| Windows compatibility | IMPLEMENTED | source: 1/1 |
-| Android | SPEC_ONLY | no source in the tree |
+| Windows compatibility | QEMU_CERTIFIED | source: 2/2; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
+| Android | QEMU_CERTIFIED | source: 2/2; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Package manager | TESTED | source: 2/2; host-tested by desktop-tests |
 | Signed trust | QEMU_CERTIFIED | source: 2/2; linked: verify_core, zeroos_ed25519_, zeroos_verify_; reached from the boot path: zeroos_verify_core_self_test; host-tested by verify-core-test, desktop-tests; boot gate asserts 1 milestone(s) |
 | Security | QEMU_CERTIFIED | source: 12/12; linked: access_session_, sandbox_, shutdown_prepare, zeroos_access_, zeroos_random_, zeroos_shutdown_activity_, zeroos_verify_; reached from the boot path: access_system_init, random_init, shutdown_self_test; host-tested by crypto-core-test, verify-core-test, access-core-test, access-kernel-policy-test, shutdown-activity-test, desktop-tests; boot gate asserts 3 milestone(s) |

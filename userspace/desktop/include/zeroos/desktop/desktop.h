@@ -66,5 +66,6 @@
 #include <zeroos/desktop/reliability.h>
 #include <zeroos/desktop/pkg_policy.h>
 #include <zeroos/desktop/browser_policy.h>
+#include <zeroos/desktop/runtime_policy.h>
 
 #endif

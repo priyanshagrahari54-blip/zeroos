@@ -16,6 +16,7 @@ void zd_test_budgets_suite(void);
 void zd_test_reliability_suite(void);
 void zd_test_pkg_policy_suite(void);
 void zd_test_browser_policy_suite(void);
+void zd_test_runtime_policy_suite(void);
 void zd_test_search_suite(void);
 void zd_test_settings_suite(void);
 void zd_test_notify_suite(void);
@@ -133,6 +134,7 @@ int main(void) {
     zd_test_reliability_suite();
     zd_test_pkg_policy_suite();
     zd_test_browser_policy_suite();
+    zd_test_runtime_policy_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");
