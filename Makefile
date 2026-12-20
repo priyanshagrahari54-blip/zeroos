@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test
 
 all: iso
 
@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -72,6 +72,9 @@ browser-policy-test:
 
 runtime-policy-test:
 	python3 tools/test_runtime_policy.py
+
+gaming-policy-test:
+	python3 tools/test_gaming_policy.py
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
@@ -352,7 +355,8 @@ SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/search.c userspace/desktop/src/pkg_policy.c \
 	userspace/desktop/src/browser_policy.c \
 	userspace/desktop/src/sandbox.c userspace/desktop/src/url.c \
-	userspace/desktop/src/runtime_policy.c
+	userspace/desktop/src/runtime_policy.c \
+	userspace/desktop/src/gaming_policy.c
 SESSION_DESKTOP_OBJS := $(patsubst userspace/desktop/src/%.c,$(BUILD)/session_desktop_%.o,$(SESSION_DESKTOP_SRCS))
 SESSION_DEPS := userspace/session/session.c userspace/session/session_start.S \
 	userspace/include/zeroos/font8x8.h \
@@ -379,6 +383,7 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/sandbox.c -o $(BUILD)/session_desktop_sandbox.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/url.c -o $(BUILD)/session_desktop_url.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/runtime_policy.c -o $(BUILD)/session_desktop_runtime_policy.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/gaming_policy.c -o $(BUILD)/session_desktop_gaming_policy.o
 	$(LD) -m elf_x86_64 -T userspace/session/session.ld -nostdlib -o $@ \
 		$(BUILD)/session_start.o $(BUILD)/session_probe_user.o $(SESSION_DESKTOP_OBJS)
 

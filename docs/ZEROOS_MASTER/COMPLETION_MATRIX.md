@@ -60,7 +60,7 @@ repository until a real hardware run is recorded.
 | ZERO AI | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Control Center | TESTED | source: 1/1; host-tested by desktop-tests |
 | Search | TESTED | source: 1/1; host-tested by desktop-tests |
-| Gaming | TESTED | source: 2/2; host-tested by desktop-tests |
+| Gaming | QEMU_CERTIFIED | source: 3/3; host-tested by desktop-tests; boot gate asserts 1 milestone(s) |
 | Study | TESTED | source: 2/2; host-tested by desktop-tests |
 | Backup | TESTED | source: 2/2; host-tested by desktop-tests |
 | Accessibility | TESTED | source: 2/2; host-tested by desktop-tests |

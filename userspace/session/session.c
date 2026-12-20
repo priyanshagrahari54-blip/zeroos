@@ -1197,6 +1197,111 @@ int session_main(void) {
         say("ZEROOS: runtime operational policy passed.");
     }
 
+    /* 6g. Gaming / performance engineering policy (Section V), exercised from
+     * Ring 3 over the freestanding core: performance/balanced/power-save
+     * budgets with automatic fallback, CPU governor band, GPU policy,
+     * background suppression scope, shader scheduling, asset cache eviction,
+     * frame percentiles with 1%/0.1% lows, separate CPU/GPU utilisation,
+     * thermal hysteresis, memory/paging, load times, and reproducible
+     * cold/warm benchmark configurations. */
+    {
+        static struct zd_gpf gpf;
+        struct zd_gpf_mode_policy mp;
+        struct zd_gpf_cpu_plan plan;
+        struct zd_gpf_gpu_policy gp;
+        const struct zd_gpf_bench_run *run;
+        uint32_t i;
+
+        zd_gpf_init(&gpf);
+        zd_gpf_mode_policy(ZD_GPF_MODE_PERFORMANCE, &mp);
+        if (mp.frame_budget_ms != 8U || mp.target_fps != 120U ||
+            zd_gpf_mode_set(&gpf, ZD_GPF_MODE_PERFORMANCE) != 0 ||
+            zd_gpf_mode_frame_budget(&gpf) != 8U)
+            return fail("gpf mode budgets", 0);
+        if (zd_gpf_mode_auto(&gpf, 1, 0, 10) != 1 ||
+            zd_gpf_mode_get(&gpf) != ZD_GPF_MODE_POWER_SAVE ||
+            gpf.mode_state.fallback_reason != ZD_GPF_FALLBACK_BATTERY)
+            return fail("gpf automatic power-save fallback", 0);
+        if (zd_gpf_mode_auto(&gpf, 0, 0, 10) != 0 ||
+            zd_gpf_mode_get(&gpf) != ZD_GPF_MODE_BALANCED)
+            return fail("gpf fallback clears to balanced", 0);
+        zd_gpf_cpu_plan(ZD_GPF_MODE_PERFORMANCE, ZD_GPF_CPU_PERFORMANCE,
+                        &plan);
+        if (plan.min_pct > plan.max_pct || plan.max_pct > 100U ||
+            zd_gpf_cpu_set(&gpf, ZD_GPF_CPU_PERFORMANCE) != 0 ||
+            zd_gpf_cpu_step(&gpf) != 0)
+            return fail("gpf cpu governor band", 0);
+        zd_memset(&gp, 0, sizeof(gp));
+        gp.gpu_budget_pct = 60;
+        gp.effects_allowed = 0x3U;
+        gp.shader_units_per_frame = 2;
+        gp.idle_power_gate = 1;
+        if (zd_gpf_gpu_configure(&gpf, &gp) != 0 ||
+            zd_gpf_gpu_policy(&gpf)->gpu_budget_pct != 60U)
+            return fail("gpf gpu policy", 0);
+        if (zd_gpf_mode_set(&gpf, ZD_GPF_MODE_PERFORMANCE) != 0 ||
+            zd_gpf_background_suppressed(&gpf, ZD_GPF_BG_SYNC) != 1 ||
+            zd_gpf_background_suppressed(&gpf, ZD_GPF_BG_UPDATE) != 0)
+            return fail("gpf background suppression scope", 0);
+        if (zd_gpf_shader_submit(&gpf, "fg:main", 1, 2) != 0 ||
+            zd_gpf_shader_submit(&gpf, "bg:probe", 0, 1) != 0 ||
+            zd_gpf_shader_step(&gpf, 0) != 2 ||
+            zd_gpf_shader_pending(&gpf, 0) != 1U ||
+            zd_gpf_shader_step(&gpf, 1) != 1)
+            return fail("gpf shader scheduling", 0);
+        if (zd_gpf_asset_put(&gpf, "tex:rock", 1024) != 0 ||
+            zd_gpf_asset_get(&gpf, "tex:rock") != 1 ||
+            zd_gpf_asset_get(&gpf, "tex:missing") != 0 ||
+            zd_gpf_asset_put(&gpf, "tex:huge",
+                             ZD_GPF_ASSET_BUDGET + 1) != -28)
+            return fail("gpf asset cache", 0);
+        for (i = 0; i < 118U; ++i)
+            if (zd_gpf_frame_record(&gpf, 8000, 16667) != 0)
+                return fail("gpf frame record", 0);
+        if (zd_gpf_frame_record(&gpf, 50000, 16667) != 0 ||
+            zd_gpf_frame_record(&gpf, 50000, 16667) != 0 ||
+            zd_gpf_frame_report(&gpf) != 0 ||
+            zd_gpf_frame_p50(&gpf) != 8000U ||
+            zd_gpf_frame_low1_fps_milli(&gpf) != 20000U ||
+            zd_gpf_frame_low01_fps_milli(&gpf) != 20000U ||
+            gpf.frames.avg_fps_milli <= 20000U)
+            return fail("gpf frame percentiles and lows", 0);
+        if (zd_gpf_record_cpu(&gpf, 42) != 0 ||
+            zd_gpf_record_gpu(&gpf, 87) != 0 ||
+            zd_gpf_cpu_pct(&gpf) != 42U || zd_gpf_gpu_pct(&gpf) != 87U)
+            return fail("gpf separate cpu/gpu utilisation", 0);
+        if (zd_gpf_thermal_record(&gpf, 90) != 0 ||
+            zd_gpf_thermal_record(&gpf, 90) != 0 ||
+            zd_gpf_thermal_record(&gpf, 90) != 0 ||
+            zd_gpf_thermal_step(&gpf) != 1U ||
+            zd_gpf_thermal_clock_pct(&gpf) != 80U)
+            return fail("gpf thermal clock behaviour", 0);
+        if (zd_gpf_memory_record(&gpf, 2048, 1536, 256) != 0 ||
+            zd_gpf_memory_pressure(&gpf) != 75U ||
+            zd_gpf_paging_record(&gpf, 2, 3) != 0 ||
+            zd_gpf_paging_active(&gpf) != 1U)
+            return fail("gpf memory pressure and paging", 0);
+        if (zd_gpf_load_record(&gpf, 250000, 1) != 0 ||
+            zd_gpf_shader_warm_record(&gpf, 9000) != 0 ||
+            gpf.load.level_loads != 1U ||
+            gpf.load.worst_load_us != 250000U)
+            return fail("gpf load times separate from fps", 0);
+        if (zd_gpf_config_begin(&gpf, "g560-render", 1920, 1080, 60,
+                                ZD_GPF_MODE_PERFORMANCE, 0x1234, 1,
+                                0xABCD) != 0 ||
+            zd_gpf_config_hash(&gpf) == 0U ||
+            zd_gpf_bench_record(&gpf, ZD_GPF_BENCH_COLD) != 0 ||
+            zd_gpf_bench_record(&gpf, ZD_GPF_BENCH_WARM) != 0 ||
+            zd_gpf_bench_both_phases(&gpf) != 1)
+            return fail("gpf reproducible benchmark config and repetitions", 0);
+        run = zd_gpf_bench_get(&gpf, 0);
+        if (!run || run->config_hash != zd_gpf_config_hash(&gpf) ||
+            run->phase != ZD_GPF_BENCH_COLD ||
+            run->avg_fps_milli == 0U)
+            return fail("gpf benchmark run record", 0);
+        say("ZEROOS: gaming and performance policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

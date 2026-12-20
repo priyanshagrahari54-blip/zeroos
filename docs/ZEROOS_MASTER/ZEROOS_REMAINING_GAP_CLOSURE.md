@@ -295,20 +295,20 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Build versioned compatibility matrices rather than generic claims. Evidence: `zd_rp_matrix_add` explicit (runtime, guest API, host API, feature) rows, generic rows refused -22, exact `zd_rp_matrix_query`, declared host version stamp; `test_runtime_policy.c::test_rp_compatibility_matrices`; `RUNTIME_COMPAT_POLICY.md` §13.
 
 ## V. GAMING / PERFORMANCE ENGINEERING
-- [ ] Define performance mode vs balanced/power-save policy.
-- [ ] Define CPU frequency/governor interaction.
-- [ ] Define GPU power/performance policy.
-- [ ] Define background suppression scope.
-- [ ] Define shader compilation scheduling.
-- [ ] Define asset-cache eviction.
-- [ ] Define frame-time percentile reporting (not only average FPS).
-- [ ] Record 1%, 0.1% lows where meaningful.
-- [ ] Record CPU/GPU utilization separately.
-- [ ] Record thermal clock behavior.
-- [ ] Record memory pressure and paging.
-- [ ] Record load times separately from runtime FPS.
-- [ ] Repeat tests after cold boot and warm cache.
-- [ ] Keep benchmark configurations reproducible.
+- [x] Define performance mode vs balanced/power-save policy. Evidence: `userspace/desktop/include/zeroos/desktop/gaming_policy.h` `zd_gpf_mode_policy` (8/16/33 ms budgets, 120/60/30 fps, GPU/CPU budgets), `zd_gpf_mode_set` and `zd_gpf_mode_auto` automatic power-save fallback; `test_gaming_policy.c::test_gpf_mode_policy`; `GAMING_PERFORMANCE_POLICY.md` §1.
+- [x] Define CPU frequency/governor interaction. Evidence: `zd_gpf_cpu_plan` bounded band per (mode, tier) with turbo only in performance mode, `zd_gpf_cpu_set`, `zd_gpf_cpu_step` walking within the band; `test_gaming_policy.c::test_gpf_cpu_governor`; `GAMING_PERFORMANCE_POLICY.md` §2.
+- [x] Define GPU power/performance policy. Evidence: `struct zd_gpf_gpu_policy` (budget %, effects mask, shader units per frame, idle gate) via `zd_gpf_gpu_configure`/`zd_gpf_gpu_policy` with bound validation; `test_gaming_policy.c::test_gpf_gpu_policy`; `GAMING_PERFORMANCE_POLICY.md` §3.
+- [x] Define background suppression scope. Evidence: per-mode masks `ZD_GPF_BG_MASK_*`, `ZD_GPF_BG_NEVER_SUPPRESS` keeping in-flight updates alive, `zd_gpf_background_suppressed`/`zd_gpf_background_mask` with counters; `test_gaming_policy.c::test_gpf_background_suppression`; `GAMING_PERFORMANCE_POLICY.md` §4.
+- [x] Define shader compilation scheduling. Evidence: `zd_gpf_shader_submit`/`zd_gpf_shader_step` FIFO foreground drain within `per_frame_budget`, deferral counted, background compiles idle-only; `test_gaming_policy.c::test_gpf_shader_scheduling`; `GAMING_PERFORMANCE_POLICY.md` §5.
+- [x] Define asset-cache eviction. Evidence: `zd_gpf_asset_put`/`get`/`clear` byte budget 4 MiB and 16 slots with LRU eviction; `test_gaming_policy.c::test_gpf_asset_cache`; `GAMING_PERFORMANCE_POLICY.md` §6.
+- [x] Define frame-time percentile reporting (not only average FPS). Evidence: `zd_gpf_frame_record`/`zd_gpf_frame_report` compute p50/p95/p99/worst/average from sorted samples; `test_gaming_policy.c::test_gpf_frame_percentiles`; `GAMING_PERFORMANCE_POLICY.md` §7.
+- [x] Record 1%, 0.1% lows where meaningful. Evidence: 1% low = average FPS of the worst ceil(1%) tail frames, 0.1% low = worst frame FPS, in `zd_gpf_frame_low1_fps_milli`/`low01_fps_milli`; `test_gaming_policy.c::test_gpf_frame_percentiles` (average looks fast while the 1% low exposes stutter); `GAMING_PERFORMANCE_POLICY.md` §7.
+- [x] Record CPU/GPU utilization separately. Evidence: independent `zd_gpf_record_cpu`/`zd_gpf_record_gpu` fields and counters, never summed; `test_gaming_policy.c::test_gpf_utilization_separate`; `GAMING_PERFORMANCE_POLICY.md` §8.
+- [x] Record thermal clock behavior. Evidence: `zd_gpf_thermal_record` with 3-sample hysteresis, 3 throttle steps (20% clock each), recoveries counted; `test_gaming_policy.c::test_gpf_thermal_and_memory`; `GAMING_PERFORMANCE_POLICY.md` §9.
+- [x] Record memory pressure and paging. Evidence: `zd_gpf_memory_record` pressure %, paged bytes and `zd_gpf_paging_record` page-in/page-out counters and active flag; `test_gaming_policy.c::test_gpf_thermal_and_memory`; `GAMING_PERFORMANCE_POLICY.md` §10.
+- [x] Record load times separately from runtime FPS. Evidence: `zd_gpf_load_record` level/asset counters and `zd_gpf_shader_warm_record`, separate from frame samples; `test_gaming_policy.c::test_gpf_load_times`; `GAMING_PERFORMANCE_POLICY.md` §11.
+- [x] Repeat tests after cold boot and warm cache. Evidence: `zd_gpf_bench_record` with `ZD_GPF_BENCH_COLD`/`WARM` phases, separate phase counters, `zd_gpf_bench_both_phases` tied to the config hash; `test_gaming_policy.c::test_gpf_reproducible_benchmarks`; `GAMING_PERFORMANCE_POLICY.md` §12.
+- [x] Keep benchmark configurations reproducible. Evidence: `zd_gpf_config_begin` requires resolution/target/mode/seed/vsync/build hash, deterministic FNV-1a `hash`, `zd_gpf_config_comparable`; `test_gaming_policy.c::test_gpf_reproducible_benchmarks`; `GAMING_PERFORMANCE_POLICY.md` §13.
 
 ## W. ZERO AI SAFETY / AGENT ENGINEERING
 - [x] Define immutable system capabilities AI cannot grant itself. `zd_ai_safety_lock_immutable` removes bits from the grant set and blocks re-grant; `zd_ai_safety_self_grant` always returns `-ZD_EPERM` (`userspace/desktop/src/ai_safety.c`, `docs/ZEROOS_MASTER/ZERO_AI_SAFETY.md`; host test `test_immutable_capabilities`, Ring-3 session milestone `ZEROOS: session ai safety policy passed.`).
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 75 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 76 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions

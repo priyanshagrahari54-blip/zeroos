@@ -176,6 +176,9 @@ jobs:
       - name: Verify Section U runtime operational policy
         run: python3 tools/test_runtime_policy.py
 
+      - name: Verify Section V gaming performance policy
+        run: python3 tools/test_gaming_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update
