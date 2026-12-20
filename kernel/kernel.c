@@ -555,8 +555,9 @@ static void process_thread_probe_monitor_step(void) {
                     ZEROOS_SHMEM_MAX_CAPABILITIES ||
                 process_account_limit(process_probe_parent,
                                       PROC_ACCT_CHILDREN)!=2 ||
-                process_account_get(process_probe_parent,
-                                    PROC_ACCT_CPU_TICKS)!=0)
+                process_account_limit(process_probe_parent,
+                                      PROC_ACCT_CPU_TICKS)!=
+                    ZEROOS_ACCT_LIMIT_UNLIMITED)
                 process_thread_probe_fail("process accounting defaults invalid");
 
             /* Charging and releasing the open-fd counter, with the ceiling
