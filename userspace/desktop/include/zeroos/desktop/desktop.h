@@ -68,5 +68,6 @@
 #include <zeroos/desktop/browser_policy.h>
 #include <zeroos/desktop/runtime_policy.h>
 #include <zeroos/desktop/gaming_policy.h>
+#include <zeroos/desktop/privacy_policy.h>
 
 #endif

@@ -142,6 +142,7 @@ ZEROOS: session package and sandbox policy passed.
 ZEROOS: browser untrusted content policy passed.
 ZEROOS: runtime operational policy passed.
 ZEROOS: gaming and performance policy passed.
+ZEROOS: privacy policy passed.
 ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.

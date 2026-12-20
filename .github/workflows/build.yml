@@ -179,6 +179,9 @@ jobs:
       - name: Verify Section V gaming performance policy
         run: python3 tools/test_gaming_policy.py
 
+      - name: Verify Section X privacy policy
+        run: python3 tools/test_privacy_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

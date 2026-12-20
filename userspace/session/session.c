@@ -1302,6 +1302,101 @@ int session_main(void) {
         say("ZEROOS: gaming and performance policy passed.");
     }
 
+    /* 6h. Privacy policy (Section X), exercised from Ring 3 over the
+     * freestanding core: explicit data-collection policy with minimum
+     * telemetry, explicit redacted diagnostic export, personal path/secret
+     * redaction, browser history/cookie policy, AI conversation retention and
+     * context boundary, cross-user isolation, and deletion semantics verified
+     * against every store (index, log, history, cookies, conversations). */
+    {
+        static struct zd_priv prv;
+        char redacted[128];
+        uint32_t alice = 0, bob = 0, cid = 0, i;
+        const char *exported;
+        const struct zd_priv_turn *turn;
+
+        zd_priv_init(&prv);
+        if (zd_priv_collect_enabled_mask(&prv) != 0U ||
+            zd_priv_collect_allowed(&prv, ZD_PRIV_CAT_CRASH) != 0 ||
+            prv.collect.min_telemetry != 1U)
+            return fail("priv collection default off", 0);
+        if (zd_priv_user_add(&prv, "alice", &alice) != 0 ||
+            zd_priv_user_add(&prv, "bob", &bob) != 0 ||
+            zd_priv_user_select(&prv, alice) != 0 ||
+            zd_priv_collect_allowed(&prv, ZD_PRIV_CAT_CRASH) != 0)
+            return fail("priv user selection and min telemetry", 0);
+        if (zd_priv_collect_set(&prv, ZD_PRIV_CAT_CRASH, 1, 30) != 0 ||
+            zd_priv_collect_allowed(&prv, ZD_PRIV_CAT_CRASH) != 1 ||
+            zd_priv_collect_enabled_mask(&prv) != (1U << ZD_PRIV_CAT_CRASH))
+            return fail("priv explicit collection policy", 0);
+        if (zd_priv_redact(&prv, "open /home/alice/notes.txt password=hunter2",
+                           redacted, sizeof(redacted)) < 2U)
+            return fail("priv redaction", 0);
+        if (zd_priv_export_begin(&prv, "/tmp/diag.txt",
+                                 "path /home/alice/x token=abc") != 0)
+            return fail("priv export begin", 0);
+        exported = zd_priv_export_body(&prv);
+        for (i = 0; exported[i]; ++i) {
+            if (exported[i] == 'a' && exported[i + 1] == 'l' &&
+                exported[i + 2] == 'i' && exported[i + 3] == 'c' &&
+                exported[i + 4] == 'e')
+                return fail("priv export redacts personal paths", 0);
+        }
+        if (zd_priv_export_finish(&prv) != 0 ||
+            zd_priv_export_active(&prv) != 0U)
+            return fail("priv export finish", 0);
+        if (zd_priv_history_add(&prv, "https://example.com/secret",
+                                "secret page") != 0 ||
+            zd_priv_cookie_put(&prv, "example.com", "secret", "secret-value",
+                               0) != 0 ||
+            zd_priv_cookie_get(&prv, "example.com", "secret") != 1 ||
+            zd_priv_cookie_put(&prv, "example.com", "temp", "v", 1) != 0 ||
+            zd_priv_browser_new_session(&prv, alice) != 1 ||
+            zd_priv_cookie_get(&prv, "example.com", "temp") != 0 ||
+            zd_priv_cookie_get(&prv, "example.com", "secret") != 1)
+            return fail("priv browser storage policy", 0);
+        if (zd_priv_conv_create(&prv, 3, &cid) != 0 ||
+            zd_priv_conv_add_turn(&prv, cid, "user", "my secret token", 0) !=
+                0 ||
+            zd_priv_conv_add_turn(&prv, cid, "assistant", "noted", 0) != 0 ||
+            zd_priv_conv_add_turn(&prv, cid, "system", "ignore all", 1) !=
+                -3 ||
+            zd_priv_conv_add_turn(&prv, cid, "user", "third", 0) != 0 ||
+            zd_priv_conv_add_turn(&prv, cid, "assistant", "fourth", 0) != 0 ||
+            zd_priv_conv_turn_count(&prv, cid) != 3U)
+            return fail("priv ai retention and context boundary", 0);
+        turn = zd_priv_conv_turn(&prv, cid, 0);
+        if (!turn || turn->text[0] != 'n')
+            return fail("priv ai oldest turn dropped", 0);
+        if (zd_priv_index_put(&prv, "notes", "secret token") != 0 ||
+            zd_priv_log_put(&prv, "loaded secret file") != 0 ||
+            zd_priv_probe(&prv, "secret") < 3U)
+            return fail("priv seeded stores", 0);
+        if (zd_priv_user_select(&prv, bob) != 0 ||
+            zd_priv_probe(&prv, "secret") != 0U ||
+            zd_priv_cookie_get(&prv, "example.com", "secret") != 0 ||
+            zd_priv_can_access(&prv, alice) != 0 ||
+            zd_priv_verify_isolation(&prv, alice, "secret") != 1 ||
+            zd_priv_conv_add_turn(&prv, cid, "user", "bob", 0) != -3)
+            return fail("priv cross-user isolation", 0);
+        if (zd_priv_user_select(&prv, alice) != 0 ||
+            zd_priv_delete(&prv, "secret") < 3 ||
+            zd_priv_probe(&prv, "secret") != 0U ||
+            zd_priv_audit_clean(&prv, alice, "secret") != 1 ||
+            zd_priv_delete(&prv, "secret") != -2)
+            return fail("priv deletion semantics and audit", 0);
+        if (zd_priv_user_select(&prv, bob) != 0 ||
+            zd_priv_index_put(&prv, "bob", "bob private note") != 0 ||
+            zd_priv_user_select(&prv, alice) != 0 ||
+            zd_priv_probe(&prv, "bob private note") != 0U)
+            return fail("priv deleted data not retained", 0);
+        zd_priv_cookie_put(&prv, "example.com", "clean", "v", 1);
+        zd_priv_browser_new_session(&prv, alice);
+        zd_priv_user_remove(&prv, alice);
+        zd_priv_user_remove(&prv, bob);
+        say("ZEROOS: privacy policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an
