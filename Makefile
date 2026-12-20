@@ -387,6 +387,9 @@ SESSION_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector
 	-Wall -Wextra -Werror -O2 -Iuserspace/include -Iuserspace/desktop/include -Ikernel \
 	-DSESSION_BUILD_REVISION='"$(BUILD_REVISION)$(BUILD_DIRTY)"'
 SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
+	userspace/desktop/src/theme.c userspace/desktop/src/draw.c \
+	userspace/desktop/src/font.c userspace/desktop/src/font_atlas_data.c \
+	userspace/desktop/src/paint.c \
 	userspace/desktop/src/window.c userspace/desktop/src/compositor.c \
 	userspace/desktop/src/input.c userspace/desktop/src/display.c \
 	userspace/desktop/src/metrics.c userspace/desktop/src/ai_safety.c \
@@ -419,6 +422,11 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/session/session_start.S -o $(BUILD)/session_start.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/session/session.c -o $(BUILD)/session_probe_user.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/common.c -o $(BUILD)/session_desktop_common.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/theme.c -o $(BUILD)/session_desktop_theme.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/draw.c -o $(BUILD)/session_desktop_draw.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/font.c -o $(BUILD)/session_desktop_font.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/font_atlas_data.c -o $(BUILD)/session_desktop_font_atlas_data.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/paint.c -o $(BUILD)/session_desktop_paint.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/window.c -o $(BUILD)/session_desktop_window.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/compositor.c -o $(BUILD)/session_desktop_compositor.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/input.c -o $(BUILD)/session_desktop_input.o
