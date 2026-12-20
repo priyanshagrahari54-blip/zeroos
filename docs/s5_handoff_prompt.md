@@ -11,6 +11,11 @@
 > kaunse RFC/spec sections follow karne hain, kya galat mat karna. Poora padho.
 > Scope change chahiye to USER se pehle poochho (MCQ options + example/benefit
 > bata ke).
+> **KAAM KA TAREEKA (bohot zaroori):** poora S5 EK HI CONTINUOUS RUN me
+> khatam karo — har chhote step/module/commit ke baad rukna nahi hai,
+> "continue karun?" ya "aage badhu?" poochhna nahi hai, beech me progress
+> report dekar wait karna nahi hai. Bas chalte raho jab tak sab modules
+> complete + sab gates green + final commit na ho jaye (§0.1 padho).
 
 ---
 
@@ -33,6 +38,43 @@ or context. Everything you need is here or in the repo files referenced here.
      tests are written and registered.
 - Work style: small commits, green gates before every commit, terse English
   commit messages of the form `Sprint 5: <module> — <what>`.
+
+### 0.1 EXECUTION MODE — ONE CONTINUOUS RUN (read this before anything else)
+
+Earlier attempts of this handoff kept stopping every few lines and asking the
+user "continue?". Do NOT do that. Obey these rules literally:
+
+1. **Ek baar me pura khatam karo.** Start at Module 1 and do not stop until
+   ALL of §4–§14 are implemented, tested, gated, and committed. There is no
+   reason to pause between steps — every decision you need is already in this
+   document.
+2. **Never ask "continue?", "aage badhu?", "should I proceed?", "shall I
+   write the next file?"** — the answer is always yes. Just do it immediately.
+3. **No mid-way status reports that end your turn.** Do the work silently in
+   one uninterrupted flow. Write code → write tests → run gates → fix →
+   commit → next module. You may emit ONE final summary at the very end.
+4. **Small commits are checkpoints, NOT stopping points.** After
+   `git commit`/`git push`, continue to the next module in the SAME turn.
+5. **If your output length limit cuts you off, immediately continue in the
+   next message yourself** — do not wait for the user to say anything. If the
+   platform says "continue", continue. The only text that may precede more
+   work is a one-line "continuing: <what>".
+6. **Stop ONLY in these cases:**
+   (a) everything is done (all modules + tests + gates green + final commit
+   pushed + summary written);
+   (b) a genuine SCOPE change is needed (§15 rule — then ask the user with
+   MCQ + examples + benefits + losses, and WAIT only for that answer);
+   (c) something truly external is broken (GitHub auth, sandbox missing) and
+   no workaround exists.
+   Ordinary technical decisions? Decide yourself per this document. Never
+   ask the user about them.
+7. **If a test/gate fails, you debug and fix it yourself in the same run.**
+   Do not report the failure and stop. Read error → reason → patch → re-run.
+8. **Never deliver partial work as "done".** A module is done when its tests
+   are green in `make desktop-check` and it is committed. Keep a mental (or
+   scratch-file) checklist of §4→§14 and tick items off continuously.
+
+Work role by role, module by module, but always FORWARD. Rukna nahi hai.
 
 ---
 
@@ -873,5 +915,8 @@ final commit.
 
 ---
 
-_Good luck. Work role by role, gate by gate, RFC section by RFC section. jab
-koi scope-level doubt ho, band karo aur user se MCQ pucho with examples._
+_Good luck. Work role by role, gate by gate, RFC section by RFC section. Yaad
+rakho (§0.1): EK HI CONTINUOUS RUN me poora S5 khatam karo — beech me rukna
+nahi, "continue?" nahi poochna. Jab tak sab modules + gates + final commit
+na ho, tab tak chalte raho. Sirf scope-level doubt ho tab rukna, aur user se
+MCQ pucho with examples._
