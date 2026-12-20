@@ -122,9 +122,9 @@ static int exec_build_stack(const struct zeroos_elf_load_result *main_result,
         (preload && preload->count>ZEROOS_SPAWN2_MAX_LIBRARIES))
         return -ZEROOS_EINVAL;
     /* Dynamic children carry the preload table (16 words) and, when a TLS
-     * block was built, the zeroos_zo_tls struct (2 + module slots) plus
-     * its auxv pair: 9 more words. */
-    auxiliary_words=preload ? (tls ? 25ULL : 16ULL) : 14ULL;
+     * block was built, the zeroos_zo_tls struct (8 words, even so the
+     * auxv pair stream stays aligned) plus its auxv pair: 10 more. */
+    auxiliary_words=preload ? (tls ? 26ULL : 16ULL) : 14ULL;
     total_words=auxiliary_words+envc+1ULL+argc+1ULL+1ULL;
 
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
@@ -142,6 +142,25 @@ static int exec_build_stack(const struct zeroos_elf_load_result *main_result,
         if (exec_stack_push(&cursor,preload->count)!=0)
             return -ZEROOS_E2BIG;
         preload_address=ZEROOS_USER_STACK_PAGE+cursor;
+    }
+    if (tls) {
+        /* Static-TLS description above AT_NULL, exactly like the preload
+         * table: the auxv pair stream must not contain the struct's
+         * words, because zero tpoff slots would read as AT_NULL and end
+         * the loader's pair walk early (losing AT_ZO_PRELOAD_TABLE).
+         * Push order gives memory order tp, module_count, tpoff...,
+         * reserved (struct zeroos_zo_tls). */
+        if (exec_stack_push(&cursor,0) != 0)      /* reserved, highest */
+            return -ZEROOS_E2BIG;
+        for (uint64_t i=ZEROOS_SPAWN2_MAX_LIBRARIES+1U; i>0; --i) {
+            uint64_t slot=i-1U;
+            if (exec_stack_push(&cursor,(uint64_t)tls->tpoff[slot]) != 0)
+                return -ZEROOS_E2BIG;
+        }
+        if (exec_stack_push(&cursor,tls->module_count) != 0 ||
+            exec_stack_push(&cursor,tls->tp) != 0)
+            return -ZEROOS_E2BIG;
+        tls_address=ZEROOS_USER_STACK_PAGE+cursor;
     }
     for (uint64_t i=0; i<envc; ++i) {
         uint64_t offset=exec_workspace.environment_offsets[i];
@@ -203,18 +222,8 @@ static int exec_build_stack(const struct zeroos_elf_load_result *main_result,
          exec_stack_push(&cursor,ZEROOS_AUXV_ZO_PRELOAD_TABLE) != 0))
         return -ZEROOS_E2BIG;
     if (tls) {
-        /* Static-TLS description: struct words first (highest), then the
-         * auxv pair, so the struct lands immediately below the preload
-         * table and the pair below the envp terminator. */
-        for (uint64_t i=ZEROOS_SPAWN2_MAX_LIBRARIES+1U; i>0; --i) {
-            uint64_t slot=i-1U;
-            if (exec_stack_push(&cursor,(uint64_t)tls->tpoff[slot]) != 0)
-                return -ZEROOS_E2BIG;
-        }
-        if (exec_stack_push(&cursor,tls->module_count) != 0 ||
-            exec_stack_push(&cursor,tls->tp) != 0)
-            return -ZEROOS_E2BIG;
-        tls_address=ZEROOS_USER_STACK_PAGE+cursor;
+        /* Only the auxv pair lives in the pair stream; the description
+         * struct itself sits above AT_NULL (pushed with the table). */
         if (exec_stack_push(&cursor,tls_address) != 0 ||
             exec_stack_push(&cursor,ZEROOS_AUXV_ZO_TLS) != 0)
             return -ZEROOS_E2BIG;
@@ -866,13 +875,19 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
             goto fail_locked;
         }
         if (cursor) {
+            /* The block lives at the TOP of the slot-254 user window.
+             * Placing it below USER_BASE would leave PML4 index 254, and
+             * vmm_space_map_page only accepts the user PML4 entry.  The
+             * window's top (BASE + 1 GiB) is far above the fixed
+             * image/stack/interp/lib slots, and the cursor cap (1 MiB)
+             * keeps the block inside the window. */
             uint64_t page_start;
             uint64_t page_end;
-            tls_info.tp=(ZEROOS_USER_BASE-cursor)&~(align_max-1ULL);
+            uint64_t region_top=ZEROOS_USER_BASE+0x40000000ULL;
+            tls_info.tp=(region_top-cursor)&~(align_max-1ULL);
             page_start=(tls_info.tp-cursor)&~(VMM_PAGE_SIZE-1ULL);
             page_end=(tls_info.tp+(VMM_PAGE_SIZE-1ULL))&~(VMM_PAGE_SIZE-1ULL);
-            if (page_start<ZEROOS_USER_BASE-ZEROOS_USER_SLOT_SIZE ||
-                page_end>ZEROOS_USER_BASE) {
+            if (page_start<ZEROOS_USER_BASE || page_end>region_top) {
                 failure_result=-ZEROOS_EINVAL;
                 goto fail_locked;
             }

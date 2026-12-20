@@ -248,13 +248,20 @@ It gives the loader each library's load bias and phdr table without
 scanning the address space. Static `SPAWN` stacks keep the historical
 14-word auxiliary vector (7 pairs) and no table; dynamic `SPAWN2` stacks
 carry 16 words (8 pairs, the extra pair being `AT_ZO_PRELOAD_TABLE`).
-When a TLS block is present the vector grows to 25 words: the 16, plus
-the `AT_ZO_TLS` pair, plus the 7-word static-TLS description struct
-(`tp`, `module_count`, `tpoff[0..4]`) that the pair's value points at.
+When a TLS block is present the vector grows to 26 words: the 16, plus
+the `AT_ZO_TLS` pair, plus the 8-word static-TLS description struct
+(`tp`, `module_count`, `tpoff[0..4]`, `reserved`) that the pair's value
+points at.  The struct must stay even-sized: it sits inside the auxv
+pair stream, and an odd word count would shift every following
+`(type, value)` pair (the loader would lose `AT_ZO_PRELOAD_TABLE` and
+exit 120).
 
 Static TLS (v2, "Variant II"): the kernel copies each module's `PT_TLS`
-template into read/write, non-executable pages placed **below**
-`ZEROOS_USER_BASE`. The block is aligned to the maximum module alignment
+template into read/write, non-executable pages at the **top of the
+slot-254 user window** (`ZEROOS_USER_BASE + 1 GiB`, growing down; a
+block below `USER_BASE` would sit in PML4 index 253, which
+`vmm_space_map_page` rejects because user mappings must stay in the
+user PML4 entry). The block is aligned to the maximum module alignment
 (capped at 64 KiB; total cursor capped at 1 MiB), with the main image's
 template nearest the thread pointer so its `TPOFF` values are the small
 negative offsets that initial-exec code computes at compile time. For

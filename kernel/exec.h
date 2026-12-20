@@ -74,6 +74,8 @@ struct zeroos_zo_tls {
     uint64_t tp;
     uint64_t module_count;
     int64_t tpoff[ZEROOS_SPAWN2_MAX_LIBRARIES + 1U];
+    /* Pads to an even 8 words (auxv pair alignment; mirrors uapi). */
+    uint64_t reserved;
 };
 
 struct zeroos_exec_spawn_result {

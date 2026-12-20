@@ -2597,11 +2597,35 @@ static int userspace_finish_service(void) {
 int userspace_system_init(void) {
     if (userspace_initialized)
         return 0;
-    if (syscall_debug_validate()!=0 || ipc_debug_validate()!=0 ||
-        shmem_debug_validate()!=0 ||
-        elf_debug_validate()!=0 || elf_system_init()!=0 ||
-        exec_system_init()!=0 || exec_debug_validate()!=0)
+    /* Stage-tagged so a boot panic names the exact failing validator. */
+    if (syscall_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: syscall_debug_validate failed");
         return -1;
+    }
+    if (ipc_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: ipc_debug_validate failed");
+        return -1;
+    }
+    if (shmem_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: shmem_debug_validate failed");
+        return -1;
+    }
+    if (elf_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: elf_debug_validate failed");
+        return -1;
+    }
+    if (elf_system_init()!=0) {
+        klog("ZEROOS: userspace init: elf_system_init failed");
+        return -1;
+    }
+    if (exec_system_init()!=0) {
+        klog("ZEROOS: userspace init: exec_system_init failed");
+        return -1;
+    }
+    if (exec_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: exec_debug_validate failed");
+        return -1;
+    }
     init_process=0;
     init_thread=0;
     service_process=0;

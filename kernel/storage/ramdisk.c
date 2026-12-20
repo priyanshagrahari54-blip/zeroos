@@ -3,7 +3,9 @@
 #include "../memory.h"
 
 #define RAMDISK_SECTOR 512U
-#define RAMDISK_MAX 4U
+/* 4 self-test devices (ramtest0/ramhdd0/ramfs0/ramgpt0) plus the
+ * volatile namespace root (ramfs1, storage_mount_root). */
+#define RAMDISK_MAX 5U
 
 struct ramdisk_log_entry {
     uint64_t lba;

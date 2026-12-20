@@ -513,6 +513,10 @@ struct zeroos_zo_tls {
     uint64_t tp;    /* thread pointer;0 when no module carries PT_TLS */
     uint64_t module_count; /* main + preload libraries */
     int64_t tpoff[ZEROOS_SPAWN2_MAX_LIBRARIES + 1U];
+    /* Pads the descriptor to an even 8 words: it sits inside the auxv
+     * pair stream, and an odd-sized block would shift every following
+     * (type,value) pair by one word. */
+    uint64_t reserved;
 };
 
 static inline int64_t zeroos_mprotect(uint64_t address, uint64_t length,

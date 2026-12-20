@@ -502,7 +502,7 @@ int elf_debug_validate(void) {
     if (sizeof(struct zeroos_elf64_ehdr)!=64U ||
         sizeof(struct zeroos_elf64_phdr)!=56U ||
         sizeof(struct zeroos_elf_segment_range)!=16U ||
-        sizeof(struct zeroos_elf_load_result)!=568U ||
+        sizeof(struct zeroos_elf_load_result)!=608U ||
         VMM_PAGE_SIZE==0 || ZEROOS_ELF_MAX_PROGRAM_HEADERS==0 ||
         ZEROOS_ELF_MAX_TOTAL_PAGES==0 ||
         ZEROOS_ELF_MAX_TOTAL_PAGES%8U!=0 ||

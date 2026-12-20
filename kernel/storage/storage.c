@@ -177,10 +177,23 @@ static void storage_mount_root(void) {
     struct block_device *root=ramdisk_create("ramfs1",8U*1024U*1024U,
                                              BLOCK_MEDIA_SSD,8);
     struct zj_format_options options;
+    int rc;
     memset(&options,0,sizeof(options));
     options.label="root";
-    if (!root || zjfs_format(root,&options)!=0 || vfs_mount(root,"/",0)!=0)
+    if (!root) {
+        klog("ZEROOS: storage: root ramdisk create failed.");
         storage_fail("volatile / filesystem");
+    }
+    rc=zjfs_format(root,&options);
+    if (rc!=0) {
+        klog("ZEROOS: storage: root zjfs_format failed (%d).",rc);
+        storage_fail("volatile / filesystem");
+    }
+    rc=vfs_mount(root,"/",0);
+    if (rc!=0) {
+        klog("ZEROOS: storage: root vfs_mount(/) failed (%d).",rc);
+        storage_fail("volatile / filesystem");
+    }
 }
 
 /* Storage worker: event-driven. Wakes on fd-table teardown or when a
