@@ -1140,6 +1140,7 @@ static int scheduler_race_process_child_iteration(
     struct task *child_task=0;
     struct task *parent_task=task_current();
     struct scheduler_race_child_context context;
+    uint8_t child_wake_completed=0;
     int wait_result;
 
     if (!parent || !parent_task || !current_ids)
@@ -1200,17 +1201,22 @@ static int scheduler_race_process_child_iteration(
      * wait. Releasing it before commit deterministically exercises wake while
      * the parent is in the split BLOCKED/current-owner transition. */
     atomic_u64_store(&context.release_sequence,context.expected_release);
+    /* Process/thread zombie publication precedes queue wakeup so a waiter
+     * cannot claim a partially exited child. The remote CPU may be observed
+     * in that small publication-to-wake interval; wait for the complete wake
+     * transition rather than treating the interval as a lost wakeup. */
     for (uint64_t spins=0; spins<ZEROOS_RACE_CHILD_SPIN_LIMIT; ++spins) {
         if (__atomic_load_n(&thread->state,__ATOMIC_ACQUIRE)==THREAD_ZOMBIE &&
-            __atomic_load_n(&child->state,__ATOMIC_ACQUIRE)==PROCESS_ZOMBIE)
+            __atomic_load_n(&child->state,__ATOMIC_ACQUIRE)==PROCESS_ZOMBIE &&
+            __atomic_load_n(&parent_task->state,__ATOMIC_ACQUIRE)==TASK_RUNNABLE &&
+            __atomic_load_n(&parent_task->scheduler_transition,__ATOMIC_ACQUIRE)) {
+            child_wake_completed=1;
             break;
+        }
         cpu_relax();
     }
-    if (__atomic_load_n(&thread->state,__ATOMIC_ACQUIRE)!=THREAD_ZOMBIE ||
-        __atomic_load_n(&child->state,__ATOMIC_ACQUIRE)!=PROCESS_ZOMBIE ||
+    if (!child_wake_completed ||
         wait_queue_count(&parent->child_waiters)!=0 ||
-        __atomic_load_n(&parent_task->state,__ATOMIC_ACQUIRE)!=TASK_RUNNABLE ||
-        !__atomic_load_n(&parent_task->scheduler_transition,__ATOMIC_ACQUIRE) ||
         parent_task->wait_queue || parent_task->wait_next)
         return scheduler_race_fail("child exit failed to wake prepared parent",
                                    iteration);

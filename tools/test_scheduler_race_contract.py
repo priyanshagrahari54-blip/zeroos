@@ -165,6 +165,30 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
             self.assertIn("#ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS", source)
         self.assertIn("scheduler_race_stress_run()!=0", kernel)
 
+    def test_child_exit_probe_waits_for_the_deferred_wakeup(self) -> None:
+        source = (ROOT / "kernel/scheduler_race_stress.c").read_text(encoding="utf-8")
+        iteration = source.split("static int scheduler_race_process_child_iteration(", 1)[1].split(
+            "static int scheduler_race_process_lifecycle_test(", 1
+        )[0]
+        wake_poll = iteration.split(
+            "atomic_u64_store(&context.release_sequence,context.expected_release);", 1
+        )[1].split("if (wait_queue_commit(wait_flags)", 1)[0]
+
+        # process_thread_exited publishes both zombie states under process_lock,
+        # then drops that lock before it drains the parent's wait queue. The
+        # probe must allow that interval and assert only after task_wake has
+        # removed the waiter and published RUNNABLE on the queueing CPU.
+        for condition in (
+            "parent_task->state,__ATOMIC_ACQUIRE)==TASK_RUNNABLE",
+            "parent_task->scheduler_transition,__ATOMIC_ACQUIRE)",
+            "child_wake_completed=1",
+            "wait_queue_count(&parent->child_waiters)!=0",
+            "parent_task->wait_queue || parent_task->wait_next",
+            "if (!child_wake_completed ||",
+        ):
+            with self.subTest(condition=condition):
+                self.assertIn(condition, wake_poll)
+
     def test_guest_drives_production_race_and_lifecycle_apis(self) -> None:
         source = (ROOT / "kernel/scheduler_race_stress.c").read_text(encoding="utf-8")
         for api in (
