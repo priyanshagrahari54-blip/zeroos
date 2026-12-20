@@ -38,15 +38,15 @@ void spinlock_init_rank(struct spinlock *lock, uint32_t rank) {
     lock->rank=(uint16_t)rank;
 }
 
-int process_account_charge_nolock(struct process *process, uint32_t category,
-                                  uint64_t amount) {
-    (void)process; (void)category; (void)amount;
+int process_account_charge_nolock(struct process *process,
+                                  enum proc_acct_kind kind, uint64_t amount) {
+    (void)process; (void)kind; (void)amount;
     return 0;
 }
 
-int process_account_release_nolock(struct process *process, uint32_t category,
-                                   uint64_t amount) {
-    (void)process; (void)category; (void)amount;
+int process_account_release_nolock(struct process *process,
+                                   enum proc_acct_kind kind, uint64_t amount) {
+    (void)process; (void)kind; (void)amount;
     return 0;
 }
 
