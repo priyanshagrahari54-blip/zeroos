@@ -1805,6 +1805,77 @@ int session_main(void) {
         say("ZEROOS: documentation consistency ledger passed.");
     }
 
+    /* 6n. Release and supply-chain security policy (Section AD), exercised
+     * from Ring 3 over the freestanding core: signed release artifacts, keys
+     * never stored in source control, isolated CI signing, recorded
+     * provenance, published hashes, traceable build inputs, compromised
+     * dependency response with revocation, an emergency update path that
+     * rollback protection cannot block, and independently verified recovery
+     * images. */
+    {
+        static struct zd_rel rel;
+
+        zd_rel_init(&rel);
+        if (zd_rel_repo_contains_key(&rel) != 0)
+            return fail("rel no key in repo", 0);
+        /* Signing keys are never stored in source control. */
+        if (zd_rel_key_register(&rel, "leaked", "fp",
+                                ZD_REL_KEY_IN_REPO) != -3 ||
+            zd_rel_key_present(&rel, "leaked") != 0 ||
+            rel.stats.key_policy_refusals == 0U)
+            return fail("rel keys not in source control", 0);
+        /* Isolated CI signing. */
+        if (zd_rel_ci_signing(&rel, 1) != 0 ||
+            zd_rel_key_register(&rel, "release-ci", "fp-release",
+                                ZD_REL_KEY_CI_SECRET) != 0 ||
+            zd_rel_sign(&rel, "zeroos.iso", "sha256:release",
+                        "release-digest", "release-ci", 10) != 0 ||
+            zd_rel_verify_signature(&rel, "zeroos.iso") != 1 ||
+            rel.stats.artifacts_signed != 1U)
+            return fail("rel signed artifact with isolated CI", 0);
+        if (zd_rel_sign(&rel, "other.iso", "h", "d", "unknown", 1) != -3)
+            return fail("rel refuses unknown signer", 0);
+        /* Provenance and published hashes. */
+        if (zd_rel_record_provenance(&rel, "commit:zeroos") != 0 ||
+            zd_rel_provenance(&rel) == 0 ||
+            zd_rel_publish_hash(&rel, "zeroos.iso") != 0 ||
+            zd_rel_hash_published(&rel, "zeroos.iso") != 1)
+            return fail("rel provenance and published hashes", 0);
+        /* Traceable build inputs. */
+        if (zd_rel_inputs_traceable(&rel) != 0 ||
+            zd_rel_input_pin(&rel, "toolchain", "gcc-12.2", "sha256:t") != 0 ||
+            zd_rel_inputs_traceable(&rel) != 1 ||
+            zd_rel_input_count(&rel) != 1U)
+            return fail("rel build inputs traceable", 0);
+        /* Compromised dependency response: revoking a pinned input
+         * invalidates every artifact built from it. */
+        if (zd_rel_advisory(&rel, "toolchain", "CVE-2026-0001") != 0 ||
+            zd_rel_revoke(&rel, "toolchain", "CVE-2026-0001") != 0 ||
+            zd_rel_component_revoked(&rel, "toolchain") != 1 ||
+            zd_rel_artifact_revoked(&rel, "zeroos.iso") != 1 ||
+            zd_rel_verify_signature(&rel, "zeroos.iso") != 0)
+            return fail("rel compromised dependency response", 0);
+        /* Emergency update / revocation path: rollback protection refuses a
+         * downgrade, an authorized emergency recovery overrides it. */
+        if (zd_rel_accept_update(&rel, 5, 0, 0) != 0 ||
+            zd_rel_accept_update(&rel, 3, 0, 0) != -3 ||
+            zd_rel_accept_update(&rel, 3, 1, "") != -3 ||
+            zd_rel_accept_update(&rel, 3, 1, "incident-1") != 0 ||
+            zd_rel_security_epoch(&rel) != 3U ||
+            rel.stats.emergency_overrides != 1U)
+            return fail("rel emergency update path", 0);
+        /* Recovery image independent verification. */
+        if (zd_rel_key_register(&rel, "recovery-ci", "fp-rec",
+                                ZD_REL_KEY_CI_SECRET) != 0 ||
+            zd_rel_recovery_register(&rel, "digest-rec", "unknown") != -3 ||
+            zd_rel_recovery_register(&rel, "digest-rec", "recovery-ci") != 0 ||
+            zd_rel_recovery_verify(&rel, "wrong", "digest-rec") != -3 ||
+            zd_rel_recovery_verify(&rel, "digest-rec", "digest-rec") != 0 ||
+            rel.stats.recovery_verifications != 1U)
+            return fail("rel recovery image independent verification", 0);
+        say("ZEROOS: release and supply-chain security policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

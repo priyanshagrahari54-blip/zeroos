@@ -197,6 +197,9 @@ jobs:
       - name: Verify Section AC documentation consistency policy
         run: python3 tools/test_documentation_consistency_policy.py
 
+      - name: Verify Section AD release supply-chain policy
+        run: python3 tools/test_release_supply_chain_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

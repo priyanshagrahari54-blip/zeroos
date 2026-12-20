@@ -74,5 +74,6 @@
 #include <zeroos/desktop/testmeta.h>
 #include <zeroos/desktop/invariants.h>
 #include <zeroos/desktop/docledger.h>
+#include <zeroos/desktop/release_trust.h>
 
 #endif
