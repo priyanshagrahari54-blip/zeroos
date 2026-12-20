@@ -1037,7 +1037,7 @@ int session_main(void) {
             zd_bp_download_begin(&downloads, &a, "https://example.com/a.pdf",
                                  "a.pdf", 1024, &dl_id) != 0 ||
             zd_bp_download_scan(&downloads, dl_id, 1) != 0 ||
-            zd_bp_download_release(&downloads, dl_id, 0) != 0 ||
+            zd_bp_download_release(&downloads, dl_id, 1) != 0 ||
             zd_bp_download_may_open(&downloads, dl_id) != 1)
             return fail("bp download quarantine", 0);
         if (zd_bp_download_begin(&downloads, &a, "https://example.com/a.exe",
@@ -1069,19 +1069,20 @@ int session_main(void) {
         if (zd_bp_update_activate(&upd, "1.1.0") != 0 ||
             zd_bp_update_health(&upd, 0) != 1 ||
             zd_bp_update_activate(&upd, "1.1.0") != -3 ||
-            zd_bp_update_version(&upd) != 0 || upd.current[2] != '0')
+            upd.current[0] != '1' || upd.current[2] != '0')
             return fail("bp update rollback and failed version", 0);
         if (zd_bp_scan_html("<p onclick=\"x\"><script>bad()</script>ok</p>",
                             (uint32_t)slen(
                                 "<p onclick=\"x\"><script>bad()</script>ok</p>"),
                             &sr) != 0 ||
-            sr.rejected < 2U ||
+            sr.scripts < 1U || sr.event_handlers < 1U ||
             zd_bp_sanitize_html("<script>bad()</script><p>ok</p>",
                                 (uint32_t)slen("<script>bad()</script><p>ok</p>"),
                                 clean, sizeof(clean)) <= 0)
             return fail("bp html sanitizer", 0);
-        if (zd_bp_scan_media((const unsigned char *)"RIFF\x08\x00\x00\x00WAVE",
-                             12, &sr) != 0)
+        if (zd_bp_scan_media(
+                (const unsigned char *)"RIFF\x08\x00\x00\x00WAVEfmt ",
+                16, &sr) != 0)
             return fail("bp media validator", 0);
         zd_sandbox_init(&bsb);
         if (zd_bp_renderer_sandbox_provision(&bsb) != 0 ||
