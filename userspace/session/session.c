@@ -978,6 +978,119 @@ int session_main(void) {
         say("ZEROOS: session package and sandbox policy passed.");
     }
 
+    /* 6e. Browser untrusted-content policy (Section T), exercised from Ring 3
+     * over the freestanding core: origin isolation, storage quotas, permission
+     * persistence, download quarantine, popup/background bounds, renderer memory
+     * limits, crash-loop backoff, update rollback, malformed-content validators
+     * and the renderer sandbox profile. */
+    {
+        static struct zd_bp_storage storage;
+        static struct zd_bp_downloads downloads;
+        static struct zd_bp_popups popups;
+        static struct zd_bp_renderers renderers;
+        static struct zd_bp_crashes crashes;
+        static struct zd_bp_update upd;
+        static struct zd_sandbox bsb;
+        struct zd_bp_origin a, b, opaque, child;
+        struct zd_bp_permissions perms;
+        struct zd_bp_scan_result sr;
+        char clean[160];
+        uint32_t dl_id = 0, rid = 0;
+        if (zd_bp_origin_parse("https://example.com/a", &a) != 0 ||
+            zd_bp_origin_parse("https://example.com:443/b", &b) != 0 ||
+            zd_bp_origin_parse("http://example.com/", &opaque) != 0 ||
+            zd_bp_origin_same(&a, &b) != 1 ||
+            zd_bp_origin_same(&a, &opaque) != 0)
+            return fail("bp origin isolation", 0);
+        if (zd_bp_origin_parse("javascript:alert(1)", &opaque) != -22)
+            return fail("bp origin rejects javascript scheme", 0);
+        if (zd_bp_origin_parse("about:blank", &opaque) != 0 ||
+            zd_bp_origin_opaque(&opaque) != 1 ||
+            zd_bp_origin_same(&opaque, &opaque) != 0 ||
+            zd_bp_origin_child("about:blank", &a, &child) != 0 ||
+            zd_bp_origin_same(&child, &a) != 1)
+            return fail("bp opaque and child origins", 0);
+        zd_bp_storage_init(&storage);
+        if (zd_bp_storage_charge(&storage, &a, 0, 1024) != 0 ||
+            zd_bp_storage_origin_used(&storage, &a, 0) != 1024ULL ||
+            zd_bp_storage_charge(&storage, &a, 0,
+                                 ZD_BP_STORAGE_DEFAULT_QUOTA) != -28 ||
+            zd_bp_storage_accessible(&storage, &a, &b) != 1 ||
+            zd_bp_storage_accessible(&storage, &a, &opaque) != 0 ||
+            zd_bp_storage_clear_origin(&storage, &a) != 0 ||
+            storage.total_used != 0ULL)
+            return fail("bp storage quota and isolation", 0);
+        zd_bp_permissions_init(&perms);
+        if (zd_bp_permission_set(&perms, &a, ZD_BP_PERM_GEOLOCATION,
+                                             ZD_BP_PERM_PERSISTENT) != 0 ||
+            zd_bp_permission_set(&perms, &a, ZD_BP_PERM_CAMERA,
+                                             ZD_BP_PERM_SESSION) != 0 ||
+            zd_bp_permissions_new_session(&perms) != 0 ||
+            zd_bp_permission_check(&perms, &a,
+                                               ZD_BP_PERM_CAMERA) != 0 ||
+            zd_bp_permission_check(&perms, &a,
+                                               ZD_BP_PERM_GEOLOCATION) != 1)
+            return fail("bp permission persistence", 0);
+        zd_bp_downloads_init(&downloads);
+        if (zd_bp_filename_is_executable("setup.exe") != 1 ||
+            zd_bp_filename_is_executable("report.pdf") != 0 ||
+            zd_bp_download_begin(&downloads, &a, "https://example.com/a.pdf",
+                                 "a.pdf", 1024, &dl_id) != 0 ||
+            zd_bp_download_scan(&downloads, dl_id, 1) != 0 ||
+            zd_bp_download_release(&downloads, dl_id, 0) != 0 ||
+            zd_bp_download_may_open(&downloads, dl_id) != 1)
+            return fail("bp download quarantine", 0);
+        if (zd_bp_download_begin(&downloads, &a, "https://example.com/a.exe",
+                                 "a.exe", 4096, &dl_id) != 0 ||
+            zd_bp_download_scan(&downloads, dl_id, 1) != 0 ||
+            zd_bp_download_release(&downloads, dl_id, 0) == 0 ||
+            zd_bp_download_release(&downloads, dl_id, 1) != 0 ||
+            zd_bp_download_may_open(&downloads, dl_id) != 0)
+            return fail("bp executable download never opens", 0);
+        zd_bp_popups_init(&popups);
+        if (zd_bp_popup_request(&popups, &a, 10, 0) != -3 ||
+            zd_bp_popup_request(&popups, &a, 10, 1) != 0)
+            return fail("bp popup gesture gate", 0);
+        zd_bp_renderers_init(&renderers);
+        if (zd_bp_renderer_create(&renderers, 1, &a, &rid) != 0 ||
+            zd_bp_renderer_charge(&renderers, rid, 1024) != 0 ||
+            zd_bp_renderer_charge(&renderers, rid,
+                                  ZD_BP_RENDERER_MEMORY_LIMIT) != -28 ||
+            zd_bp_renderer_find(&renderers, rid)->oom_killed != 1)
+            return fail("bp renderer memory limit", 0);
+        zd_bp_crashes_init(&crashes);
+        if (zd_bp_crash_report(&crashes, &a, 10) != 1 ||
+            zd_bp_crash_report(&crashes, &a, 11) != 1 ||
+            zd_bp_crash_report(&crashes, &a, 12) != 0 ||
+            zd_bp_crash_may_reload(&crashes, &a, 12) != 0 ||
+            zd_bp_crash_in_loop(&crashes, &a) != 1)
+            return fail("bp crash loop detection", 0);
+        zd_bp_update_init(&upd, "1.0.0");
+        if (zd_bp_update_activate(&upd, "1.1.0") != 0 ||
+            zd_bp_update_health(&upd, 0) != 1 ||
+            zd_bp_update_activate(&upd, "1.1.0") != -3 ||
+            zd_bp_update_version(&upd) != 0 || upd.current[2] != '0')
+            return fail("bp update rollback and failed version", 0);
+        if (zd_bp_scan_html("<p onclick=\"x\"><script>bad()</script>ok</p>",
+                            (uint32_t)slen(
+                                "<p onclick=\"x\"><script>bad()</script>ok</p>"),
+                            &sr) != 0 ||
+            sr.rejected < 2U ||
+            zd_bp_sanitize_html("<script>bad()</script><p>ok</p>",
+                                (uint32_t)slen("<script>bad()</script><p>ok</p>"),
+                                clean, sizeof(clean)) <= 0)
+            return fail("bp html sanitizer", 0);
+        if (zd_bp_scan_media((const unsigned char *)"RIFF\x08\x00\x00\x00WAVE",
+                             12, &sr) != 0)
+            return fail("bp media validator", 0);
+        zd_sandbox_init(&bsb);
+        if (zd_bp_renderer_sandbox_provision(&bsb) != 0 ||
+            zd_bp_renderer_sandbox_check(&bsb, ZD_SB_DISPLAY) != 0 ||
+            zd_bp_renderer_sandbox_check(&bsb, ZD_SB_FS_WRITE) != -1)
+            return fail("bp renderer sandbox profile", 0);
+        say("ZEROOS: browser untrusted content policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

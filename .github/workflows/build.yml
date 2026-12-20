@@ -170,6 +170,9 @@ jobs:
       - name: Verify Section S package and sandbox policy
         run: python3 tools/test_package_sandbox_policy.py
 
+      - name: Verify Section T browser untrusted content policy
+        run: python3 tools/test_browser_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

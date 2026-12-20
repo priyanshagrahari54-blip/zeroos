@@ -266,18 +266,18 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Define install-time resource limits. Evidence: `zd_pp_check_install_limits`, single-transaction `zd_pp_install_begin`/`account`/`finish`/`abort` with byte/file ceilings and abort on overflow; `test_pkg_policy.c::test_install_limits_and_transaction`; `PACKAGE_SANDBOX_POLICY.md` §13.
 
 ## T. BROWSER / UNTRUSTED CONTENT
-- [ ] Define origin identity.
-- [ ] Define same-origin isolation.
-- [ ] Define storage quotas.
-- [ ] Define permission persistence.
-- [ ] Define download quarantine.
-- [ ] Define executable-download handling.
-- [ ] Define popup/background limits.
-- [ ] Define renderer process memory limits.
-- [ ] Define crash-loop handling.
-- [ ] Define browser update rollback.
-- [ ] Test malformed HTML/CSS/JS/media/fonts/PDFs.
-- [ ] Test renderer escape assumptions with sandbox tests.
+- [x] Define origin identity. Evidence: `userspace/desktop/include/zeroos/desktop/browser_policy.h` `struct zd_bp_origin` (scheme + lowercase host + effective port + canonical string, opaque `about:blank`), `zd_bp_origin_parse`/`valid`/`opaque` in `userspace/desktop/src/browser_policy.c`; `test_browser_policy.c::test_bp_origin`; `BROWSER_UNTRUSTED_CONTENT.md` §1.
+- [x] Define same-origin isolation. Evidence: `zd_bp_origin_same` (opaque never matches, scheme+host+port equality) and `zd_bp_origin_child` (about:blank inherits opener, opaque opener yields opaque child); `zd_bp_storage_accessible` cross-origin gate; `test_browser_policy.c::test_bp_origin` and `test_bp_storage`; `BROWSER_UNTRUSTED_CONTENT.md` §2.
+- [x] Define storage quotas. Evidence: `struct zd_bp_storage` (8 slots × 3 kinds, 8 MiB default origin quota, 64 MiB total budget) with `zd_bp_storage_charge`/`release`/`set_quota`/`clear_origin`/`clear_all` rejecting oversize -28; `test_browser_policy.c::test_bp_storage`; `BROWSER_UNTRUSTED_CONTENT.md` §3.
+- [x] Define permission persistence. Evidence: `struct zd_bp_permissions` DENIED/SESSION/PERSISTENT grants, `zd_bp_permission_set`/`check`, `zd_bp_permissions_new_session` revoking SESSION and preserving PERSISTENT; `test_browser_policy.c::test_bp_permissions`; `BROWSER_UNTRUSTED_CONTENT.md` §4.
+- [x] Define download quarantine. Evidence: `zd_bp_download_begin` enters QUARANTINED under a 128 MiB quarantine budget and origin-checked URL, `zd_bp_download_scan` CLEAN/DANGEROUS verdict, `zd_bp_download_release` only from CLEAN; `test_browser_policy.c::test_bp_downloads`; `BROWSER_UNTRUSTED_CONTENT.md` §5.
+- [x] Define executable-download handling. Evidence: `zd_bp_filename_is_executable` (dangerous extension list, path separators, unknown/empty extension default unsafe), confirmed-only release, `zd_bp_download_may_open` never for executable/dangerous/blocked; `test_browser_policy.c::test_bp_downloads`; `BROWSER_UNTRUSTED_CONTENT.md` §6.
+- [x] Define popup/background limits. Evidence: `zd_bp_popup_request` gesture gate -3 and per-origin budget -11, `zd_bp_background_register`/`unregister` 2 per origin / 8 total, `zd_bp_timer_interval` background throttling; `test_browser_policy.c::test_bp_popups_background`; `BROWSER_UNTRUSTED_CONTENT.md` §7.
+- [x] Define renderer process memory limits. Evidence: `struct zd_bp_renderers` 256 MiB per renderer / 512 MiB total, `zd_bp_renderer_charge` OOM-kills over per-renderer limit and refuses totals, `oom_killed` state; `test_browser_policy.c::test_bp_renderer_memory`; `BROWSER_UNTRUSTED_CONTENT.md` §8.
+- [x] Define crash-loop handling. Evidence: `zd_bp_crash_report` 3 crashes in 100 ticks enters loop with doubling backoff, `zd_bp_crash_may_reload`, `zd_bp_crash_user_reload` backoff gate (-16 pending) and reset; `test_browser_policy.c::test_bp_crash_loop`; `BROWSER_UNTRUSTED_CONTENT.md` §9.
+- [x] Define browser update rollback. Evidence: `zd_bp_update_activate` (refuses previously failed -3, same version -22) and `zd_bp_update_health` (unhealthy rolls back returning 1, -16 with no previous build); `test_browser_policy.c::test_bp_update_rollback`; `BROWSER_UNTRUSTED_CONTENT.md` §10.
+- [x] Test malformed HTML/CSS/JS/media/fonts/PDFs. Evidence: `zd_bp_scan_html`/`sanitize_html` (script/on*/javascript: stripped, depth cap, 64 KiB truncation), `zd_bp_scan_css`/`scan_js`/`scan_media`/`scan_font_glyph`, `zd_pdf_open` corpus and deterministic fuzz loop in `test_browser_policy.c::test_bp_malformed_html`, `test_bp_malformed_css_js_media_font`, `test_bp_pdf_and_fuzz`; `BROWSER_UNTRUSTED_CONTENT.md` §11.
+- [x] Test renderer escape assumptions with sandbox tests. Evidence: `zd_bp_renderer_sandbox_mask` (display only), `zd_bp_renderer_sandbox_provision` and `zd_bp_renderer_sandbox_check` over `zd_sandbox_check` with every other class denied and audited, re-provision after widening; `test_browser_policy.c::test_bp_renderer_sandbox`; `BROWSER_UNTRUSTED_CONTENT.md` §12.
 
 ## U. WINDOWS / ANDROID RUNTIME OPERATIONAL DETAILS
 - [ ] Define runtime startup cost.
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 73 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 74 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions
