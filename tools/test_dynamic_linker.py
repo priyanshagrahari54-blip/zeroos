@@ -139,11 +139,12 @@ def build_images(directory):
          "-o", loader,
          "userspace/loader/start.S", "userspace/loader/loader.c",
          "userspace/loader/dynlink.c"])
-    run(["gcc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
-         "-Wl,-soname,libdynstub.so", "-Wl,--hash-style=sysv",
+    run(["gcc", "-shared", "-nostdlib", "-fPIC", "-O2", "-Wall", "-Wextra",
+         "-Werror", "-Wl,-soname,libdynstub.so", "-Wl,--hash-style=sysv",
          "-o", lib, "userspace/loader/dynstub.c"])
     run(["gcc", "-pie", *LCFLAGS,
          "-Wl,--dynamic-linker=/lib/ld-zeroos.so", "-Wl,--hash-style=sysv",
+         "-Wl,--allow-shlib-undefined",
          "-o", main,
          "userspace/loader/dyn_main_start.S", "userspace/loader/dyn_main.c",
          "-L", directory, "-ldynstub"])
@@ -182,10 +183,15 @@ def test_image_contract(directory):
         "DT_PLTREL must be DT_RELA"
     main_types = program.rela_types(main_tags)
     assert main_types, "main must carry relocations"
-    assert set(main_types) <= {0, 1, 6, 7, 8}, \
-        "main reloc set outside the v1 contract: %s" % sorted(set(main_types))
-    assert 5 not in main_types, "COPY relocations are contract-rejected"
+    # v2 contract (DYNAMIC_LINKING.md section 8): the main set plus TLS,
+    # COPY, and ifunc indirection.
+    assert set(main_types) <= {0, 1, 5, 6, 7, 8, 10, 11, 16, 17, 18, 36,
+                               37}, \
+        "main reloc set outside the v2 contract: %s" % sorted(
+            set(main_types))
     assert 7 in main_types, "main needs JUMP_SLOT relocations"
+    assert 37 in main_types, "main needs the ifunc IRELATIVE relocation"
+    assert program.segments(7), "main must carry PT_TLS for static TLS"
     assert program.entry_in_executable_load(), \
         "main entry must land in an executable PT_LOAD"
 
@@ -199,10 +205,13 @@ def test_image_contract(directory):
     assert 6 in shared_tags, "library needs DT_SYMTAB"
     shared_types = shared.rela_types(shared_tags)
     assert shared_types, "library must carry relocations"
-    assert set(shared_types) <= {0, 6, 8}, \
-        "library reloc set outside the v1 contract: %s" % sorted(
+    assert set(shared_types) <= {0, 6, 7, 8, 16, 17}, \
+        "library reloc set outside the v2 contract: %s" % sorted(
             set(shared_types))
     assert 6 in shared_types, "library GLOB_DAT relocations expected"
+    assert {16, 17} <= set(shared_types), \
+        "library needs DTPMOD64/DTPOFF64 for its PT_TLS block"
+    assert shared.segments(7), "library must carry PT_TLS"
     # Shared objects carry e_entry 0; the kernel waives the
     # entry-in-executable-segment rule for library loads only
     # (ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY).

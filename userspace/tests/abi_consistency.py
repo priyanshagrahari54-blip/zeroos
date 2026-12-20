@@ -7,6 +7,9 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = (ROOT / "userspace/include/zeroos/syscall.h").read_text()
 KERNEL = (ROOT / "kernel/syscall.h").read_text()
+# The SPAWN2 descriptor flags and the ZEROOS auxv extension constants
+# live in the kernel's exec.h mirror of the public spawn2 ABI.
+KERNEL += "\n" + (ROOT / "kernel/exec.h").read_text()
 IPC = (ROOT / "kernel/ipc.h").read_text()
 INPUT_CORE = (ROOT / "kernel/input_core.h").read_text()
 MOUSE_CORE = (ROOT / "kernel/mouse_core.h").read_text()
@@ -71,7 +74,7 @@ if public_errors != kernel_errors:
     raise SystemExit("syscall error drift between public and kernel headers")
 
 # Feature bits and the file/VFS ABI (additive to v1) must match exactly.
-FILE_MACROS = sorted(set(re.findall(r"^#define\s+(ZEROOS_(?:ABI_FEATURE_|O_|SEEK_|S_IF|FSYNC_|MMAP_|FILE_|PATH_MAX|NAME_MAX|MAX_FDS)[A-Z0-9_]*)\s", PUBLIC, re.MULTILINE)))
+FILE_MACROS = sorted(set(re.findall(r"^#define\s+(ZEROOS_(?:ABI_FEATURE_|O_|SEEK_|S_IF|FSYNC_|MMAP_|FILE_|PATH_MAX|NAME_MAX|MAX_FDS|PROT_|SPAWN2_|AUXV_ZO_)[A-Z0-9_]*)\s", PUBLIC, re.MULTILINE)))
 if len(FILE_MACROS) < 20:
     raise SystemExit("file ABI macros missing from public header")
 for name in FILE_MACROS:

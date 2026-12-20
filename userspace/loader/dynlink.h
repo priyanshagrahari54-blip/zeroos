@@ -81,6 +81,10 @@ void dyn_tls_init(uint64_t tp, uint64_t module_count, const int64_t *tpoff);
 /* __tls_get_addr: General-Dynamic access, ti = {module_id, offset}. */
 void *dyn_tls_get_addr(uint64_t *ti);
 
+/* TLSDESC resolver (assembly in dynlink.c): entered with %rax pointing
+ * at the descriptor, returns descriptor[1] (the item's TP offset). */
+extern uint64_t dyn_tlsdesc_resolver(void);
+
 /* Resolve `name` across the global scope (modules in load order: preloads
  * first, main last).  Defined symbols win; UNDEF entries fall through to
  * the next module.  Returns DYN_EXIT_OK and stores the runtime value, or

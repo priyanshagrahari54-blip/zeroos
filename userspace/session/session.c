@@ -736,6 +736,98 @@ int session_main(void) {
         say("ZEROOS: session dynamic link self-test passed.\n");
     }
 
+    /* 8c. Filesystem acquisition: the interpreter and the shared object
+     * are staged under /lib and requested through FS_INTERP|FS_NEEDED
+     * with no embedded buffers at all (DYNAMIC_LINKING.md section 4).
+     * The kernel must resolve PT_INTERP through the VFS, acquire each
+     * missing DT_NEEDED by name, and produce the same exit status 42. */
+    {
+        struct zeroos_spawn2_desc desc;
+        uint64_t status = ~0ULL;
+        int64_t pid;
+        int64_t fd;
+        uint64_t zero_i;
+        int64_t rc;
+
+        rc = zeroos_mkdir("/lib", 0755);
+        if (rc < 0 && rc != -ZEROOS_EEXIST)
+            return fail("fs-acquire mkdir /lib", rc);
+
+        fd = zeroos_open("/lib/ld-zeroos.so",
+                         ZEROOS_O_WRONLY | ZEROOS_O_CREAT | ZEROOS_O_TRUNC,
+                         0755);
+        if (fd < 0)
+            return fail("fs-acquire open interpreter", fd);
+        rc = zeroos_file_write(fd, dyn_image_loader, dyn_image_loader_size);
+        zeroos_close(fd);
+        if (rc != (int64_t)dyn_image_loader_size)
+            return fail("fs-acquire write interpreter", rc);
+
+        fd = zeroos_open("/lib/libdynstub.so",
+                         ZEROOS_O_WRONLY | ZEROOS_O_CREAT | ZEROOS_O_TRUNC,
+                         0755);
+        if (fd < 0)
+            return fail("fs-acquire open library", fd);
+        rc = zeroos_file_write(fd, dyn_image_lib0, dyn_image_lib0_size);
+        zeroos_close(fd);
+        if (rc != (int64_t)dyn_image_lib0_size)
+            return fail("fs-acquire write library", rc);
+
+        for (zero_i = 0; zero_i < sizeof(desc); ++zero_i)
+            ((unsigned char *)&desc)[zero_i] = 0;
+        desc.size = sizeof(desc);
+        desc.image = (uint64_t)(uintptr_t)dyn_image_main;
+        desc.image_size = dyn_image_main_size;
+        desc.interpreter = 0;          /* resolved from /lib via FS_INTERP */
+        desc.interpreter_size = 0;
+        desc.libraries = 0;            /* acquired by name via FS_NEEDED */
+        desc.library_count = 0;
+        desc.flags = ZEROOS_SPAWN2_FLAG_FS_INTERP |
+                     ZEROOS_SPAWN2_FLAG_FS_NEEDED;
+        pid = zeroos_spawn2(&desc);
+        if (pid <= 0)
+            return fail("fs-acquire spawn2", pid);
+        if (zeroos_wait((uint64_t)pid, &status, 0, 5000) <= 0)
+            return fail("fs-acquire child wait", (int64_t)status);
+        if (status != 42)
+            return fail("fs-acquire child status", (int64_t)status);
+        say("ZEROOS: session dynamic link FS-acquisition self-test passed.\n");
+    }
+
+    /* 8d. RELRO denial: a dynamic image that stores into its own
+     * .data.rel.ro must fault once the loader has downgraded the
+     * PT_GNU_RELRO range to read-only.  A faulted thread exits with
+     * 0x100 + vector (kernel/interrupts.c); page fault is vector 14, so
+     * the child's status must be exactly 270 (DYNAMIC_LINKING.md
+     * section 7). */
+    {
+        struct zeroos_spawn2_desc desc;
+        struct zeroos_spawn2_library libs[1];
+        uint64_t status = ~0ULL;
+        int64_t pid;
+        uint64_t zero_i;
+
+        for (zero_i = 0; zero_i < sizeof(desc); ++zero_i)
+            ((unsigned char *)&desc)[zero_i] = 0;
+        desc.size = sizeof(desc);
+        desc.image = (uint64_t)(uintptr_t)dyn_image_relro_bad;
+        desc.image_size = dyn_image_relro_bad_size;
+        desc.interpreter = (uint64_t)(uintptr_t)dyn_image_loader;
+        desc.interpreter_size = dyn_image_loader_size;
+        libs[0].image = (uint64_t)(uintptr_t)dyn_image_lib0;
+        libs[0].image_size = dyn_image_lib0_size;
+        desc.libraries = (uint64_t)(uintptr_t)libs;
+        desc.library_count = 1;
+        pid = zeroos_spawn2(&desc);
+        if (pid <= 0)
+            return fail("relro-denial spawn2", pid);
+        if (zeroos_wait((uint64_t)pid, &status, 0, 5000) <= 0)
+            return fail("relro-denial child wait", (int64_t)status);
+        if (status != 270)
+            return fail("relro-denial child status", (int64_t)status);
+        say("ZEROOS: session dynamic link RELRO-denial self-test passed.\n");
+    }
+
     /* 9. PCI enumeration is reachable from Ring-3 through the syscall ABI.
      * pci_init() runs before storage_mount_ram() in the storage task, so the
      * /ram wait above already guarantees enumeration has completed. */

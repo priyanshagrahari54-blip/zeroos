@@ -98,6 +98,13 @@ int elf_dynamic_check_needed(const struct zeroos_dyn_info *main_info,
                              const struct zeroos_dyn_info *libraries,
                              uint32_t library_count);
 
+/* First unsatisfied DT_NEEDED name, or 0 when every dependency matches a
+ * preload's DT_SONAME (SPAWN2 filesystem acquisition). */
+int elf_dynamic_missing_needed(const struct zeroos_dyn_info *main_info,
+                               const struct zeroos_dyn_info *libraries,
+                               uint32_t library_count,
+                               char *name_out, uint64_t capacity);
+
 /* Apply the interpreter bootstrap relocations (R_X86_64_RELATIVE and
  * NONE; anything else fails) of `image` at `load_bias`.  Each target must
  * lie fully inside one of `ranges` (the interpreter's mapped PT_LOAD

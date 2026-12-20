@@ -8,6 +8,7 @@
 #include "syscall.h"
 #include "user.h"
 #include "vmm.h"
+#include "storage/vfs.h"
 
 struct exec_workspace {
     struct spinlock lock;
@@ -29,6 +30,12 @@ struct exec_workspace {
     struct zeroos_elf_load_result dynamic_results
         [2U+ZEROOS_SPAWN2_MAX_LIBRARIES];
     struct zeroos_zo_preload_table preload;
+    /* Filesystem acquisition (DYNAMIC_LINKING.md section 4): names the
+     * kernel resolved through the VFS, in library-slot order after the
+     * supplied preloads. */
+    char acquired_names[ZEROOS_SPAWN2_MAX_LIBRARIES][ZEROOS_DYN_NAME_MAX];
+    uint32_t acquired_count;
+    uint8_t interp_from_fs;
 };
 
 static struct exec_workspace exec_workspace;
@@ -405,6 +412,62 @@ static void exec_reloc_store(void *context, uint64_t address, uint64_t value) {
     *(uint64_t *)(uint64_t)physical=value;
 }
 
+/* Read a whole ELF image from the VFS into the staging buffer.  Returns
+ * 0 and the byte count, or a negative errno.  The path must already be
+ * validated (PT_INTERP payload or a checked DT_NEEDED name under /lib). */
+static int exec_read_vfs_image(const struct process *process,
+                               const char *path, uint64_t *size_out) {
+    struct vfs_cred cred;
+    struct vfs_file *file=0;
+    int64_t got;
+    int rc;
+
+    if (!process || !path || !size_out)
+        return -ZEROOS_EINVAL;
+    cred.uid=process->uid;
+    cred.gid=process->gid;
+    rc=vfs_open(&cred,path,VFS_O_RDONLY,0,&file);
+    if (rc!=0 || !file)
+        return rc!=0 ? rc : -ZEROOS_EIO;
+    got=vfs_read(file,exec_workspace.image,ZEROOS_EXEC_MAX_IMAGE);
+    vfs_file_put(file);
+    if (got<=0)
+        return got<0 ? (int)got : -ZEROOS_EIO;
+    if ((uint64_t)got>ZEROOS_EXEC_MAX_IMAGE)
+        return -ZEROOS_E2BIG;
+    *size_out=(uint64_t)got;
+    return 0;
+}
+
+/* DT_NEEDED names become /lib/<name>: reject path syntax outright so a
+ * crafted dynamic section can never escape the search directory. */
+static int exec_needed_name_valid(const char *name) {
+    uint64_t length=0;
+    if (!name || !name[0])
+        return 0;
+    if (name[0]=='.' && (name[1]==0 || (name[1]=='/' && name[2]==0)))
+        return 0; /* "." and ".." */
+    for (; name[length]; ++length) {
+        char c=name[length];
+        if (length>=ZEROOS_DYN_NAME_MAX-1U)
+            return 0;
+        if (c=='/' || c=='\\' || c<0x20 || c==0x7f)
+            return 0;
+        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
+              (c>='0' && c<='9') || c=='.' || c=='_' || c=='-' ||
+              c=='+'))
+            return 0;
+    }
+    return length>0;
+}
+
+static uint64_t exec_str_len(const char *text) {
+    uint64_t length=0;
+    while (text[length])
+        ++length;
+    return length;
+}
+
 int exec_spawn2(struct process *parent, uint64_t user_desc,
                 struct zeroos_exec_spawn_result *result) {
     uint64_t lock_flags;
@@ -422,6 +485,8 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
     struct zeroos_zo_tls tls_info;
     uint64_t tls_page_base=0;
     uint32_t tls_pages_mapped=0;
+    uint32_t total_libs=0;
+    uint64_t interp_load_size=0;
     int copy_result;
     int failure_result=-ZEROOS_ENOMEM;
 
@@ -437,6 +502,8 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
     for (uint32_t i=0; i<sizeof(image_loaded); ++i)
         image_loaded[i]=0;
     exec_workspace.preload.count=0;
+    exec_workspace.acquired_count=0;
+    exec_workspace.interp_from_fs=0;
     tls_info=(struct zeroos_zo_tls){0};
 
     /* Descriptor: versioned by size, strict about the v1 fields. */
@@ -457,11 +524,13 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
         failure_result=copy_result;
         goto fail_locked;
     }
-    if (desc.flags!=0 ||
+    if ((desc.flags&~(uint64_t)ZEROOS_SPAWN2_FLAG_MASK)!=0 ||
         desc.image==0 || desc.image_size==0 ||
         desc.image_size>ZEROOS_EXEC_MAX_IMAGE ||
-        desc.interpreter==0 || desc.interpreter_size==0 ||
-        desc.interpreter_size>ZEROOS_EXEC_MAX_IMAGE ||
+        (desc.interpreter==0)!=(desc.interpreter_size==0) ||
+        (desc.interpreter_size>ZEROOS_EXEC_MAX_IMAGE) ||
+        ((desc.interpreter==0 || desc.interpreter_size==0) &&
+         (desc.flags&ZEROOS_SPAWN2_FLAG_FS_INTERP)==0) ||
         desc.library_count>ZEROOS_SPAWN2_MAX_LIBRARIES ||
         (desc.library_count && !desc.libraries) ||
         (desc.libraries &&
@@ -504,18 +573,34 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
         failure_result=-ZEROOS_EINVAL;
         goto fail_locked;
     }
-    copy_result=exec_copy_from_user(parent,desc.interpreter,
-                                    exec_workspace.image,
-                                    desc.interpreter_size);
-    if (copy_result!=0) {
-        failure_result=copy_result;
-        goto fail_locked;
-    }
-    if (elf_dynamic_parse(exec_workspace.image,desc.interpreter_size,
-                          ZEROOS_DYN_POLICY_INTERPRETER,
-                          &exec_workspace.dyn_interp)!=0) {
-        failure_result=-ZEROOS_EINVAL;
-        goto fail_locked;
+    {
+        uint64_t interp_size=desc.interpreter_size;
+        if (desc.interpreter_size) {
+            copy_result=exec_copy_from_user(parent,desc.interpreter,
+                                            exec_workspace.image,
+                                            desc.interpreter_size);
+            if (copy_result!=0) {
+                failure_result=copy_result;
+                goto fail_locked;
+            }
+        } else {
+            /* FS_INTERP: the interpreter path comes from the main
+             * image's PT_INTERP (already validated by
+             * elf_dynamic_interp_path) and is resolved here. */
+            copy_result=exec_read_vfs_image(parent,interp_path,
+                                            &interp_size);
+            if (copy_result!=0) {
+                failure_result=copy_result;
+                goto fail_locked;
+            }
+            exec_workspace.interp_from_fs=1;
+        }
+        if (elf_dynamic_parse(exec_workspace.image,interp_size,
+                              ZEROOS_DYN_POLICY_INTERPRETER,
+                              &exec_workspace.dyn_interp)!=0) {
+            failure_result=-ZEROOS_EINVAL;
+            goto fail_locked;
+        }
     }
     if (desc.library_count) {
         copy_result=exec_copy_from_user(parent,desc.libraries,libraries,
@@ -546,9 +631,63 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
             goto fail_locked;
         }
     }
+    /* Filesystem acquisition (SPAWN2_FLAG_FS_NEEDED): resolve every
+     * still-unsatisfied DT_NEEDED through /lib with the same fail-closed
+     * validation as supplied images.  Acquired libraries slot in after
+     * the supplied ones and may pull in further dependencies. */
+    if (desc.flags&ZEROOS_SPAWN2_FLAG_FS_NEEDED) {
+        for (;;) {
+            char missing[ZEROOS_DYN_NAME_MAX];
+            char path[ZEROOS_DYN_NAME_MAX+8U];
+            uint64_t missing_size=0;
+            uint32_t total=(uint32_t)desc.library_count+
+                exec_workspace.acquired_count;
+            int have_missing=elf_dynamic_missing_needed(
+                &exec_workspace.dyn_main,exec_workspace.dyn_libs,total,
+                missing,sizeof(missing));
+            if (have_missing<0) {
+                failure_result=-ZEROOS_EINVAL;
+                goto fail_locked;
+            }
+            if (have_missing==0)
+                break;
+            if (total>=ZEROOS_SPAWN2_MAX_LIBRARIES ||
+                !exec_needed_name_valid(missing)) {
+                failure_result=-ZEROOS_ENOENT;
+                goto fail_locked;
+            }
+            path[0]='/';
+            path[1]='l';
+            path[2]='i';
+            path[3]='b';
+            path[4]='/';
+            for (uint64_t n=0; missing[n]; ++n)
+                path[5U+n]=missing[n];
+            path[5U+exec_str_len(missing)]=0;
+            copy_result=exec_read_vfs_image(parent,path,&missing_size);
+            if (copy_result!=0) {
+                failure_result=copy_result;
+                goto fail_locked;
+            }
+            if (elf_dynamic_parse(exec_workspace.image,missing_size,
+                                  ZEROOS_DYN_POLICY_LIBRARY,
+                                  &exec_workspace.dyn_libs[total])!=0) {
+                failure_result=-ZEROOS_EINVAL;
+                goto fail_locked;
+            }
+            for (uint64_t n=0; missing[n]; ++n)
+                exec_workspace.acquired_names
+                    [exec_workspace.acquired_count][n]=missing[n];
+            exec_workspace.acquired_names
+                [exec_workspace.acquired_count]
+                [exec_str_len(missing)]=0;
+            ++exec_workspace.acquired_count;
+        }
+    }
+    total_libs=(uint32_t)desc.library_count+exec_workspace.acquired_count;
     if (elf_dynamic_check_needed(&exec_workspace.dyn_main,
                                  exec_workspace.dyn_libs,
-                                 (uint32_t)desc.library_count)!=0) {
+                                 total_libs)!=0) {
         failure_result=-ZEROOS_EINVAL;
         goto fail_locked;
     }
@@ -582,15 +721,21 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
     }
 
     /* Interpreter in its fixed slot, then bootstrap relocations. */
-    copy_result=exec_copy_from_user(parent,desc.interpreter,
-                                    exec_workspace.image,
-                                    desc.interpreter_size);
+    if (exec_workspace.interp_from_fs) {
+        copy_result=exec_read_vfs_image(parent,interp_path,
+                                        &interp_load_size);
+    } else {
+        interp_load_size=desc.interpreter_size;
+        copy_result=exec_copy_from_user(parent,desc.interpreter,
+                                        exec_workspace.image,
+                                        desc.interpreter_size);
+    }
     if (copy_result!=0) {
         failure_result=copy_result;
         goto fail_locked;
     }
     failure_result=elf_load_image(child,exec_workspace.image,
-                                  desc.interpreter_size,
+                                  interp_load_size,
                                   ZEROOS_USER_INTERP_BASE,
                                   ZEROOS_ELF_LOAD_ALLOW_DYNAMIC,
                                   &exec_workspace.dynamic_results[1]);
@@ -616,7 +761,7 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
         reloc_context.process=child;
         reloc_context.failed=0;
         failure_result=elf_dynamic_bootstrap(
-            exec_workspace.image,desc.interpreter_size,
+            exec_workspace.image,interp_load_size,
             exec_workspace.dynamic_results[1].load_bias,
             exec_workspace.dynamic_results[1].segments,
             exec_workspace.dynamic_results[1].segment_count,
@@ -627,18 +772,36 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
         }
     }
 
-    /* Preloaded libraries, one fixed slot each. */
-    for (uint64_t i=0; i<desc.library_count; ++i) {
+    /* Preloaded libraries, one fixed slot each: supplied images come
+     * back from the parent, acquired ones are re-read from /lib. */
+    for (uint64_t i=0; i<total_libs; ++i) {
         uint64_t slot=ZEROOS_USER_LIB_BASE+i*ZEROOS_USER_SLOT_SIZE;
-        copy_result=exec_copy_from_user(parent,libraries[i].image,
-                                        exec_workspace.image,
-                                        libraries[i].image_size);
+        uint64_t library_size;
+        if (i<desc.library_count) {
+            library_size=libraries[i].image_size;
+            copy_result=exec_copy_from_user(parent,libraries[i].image,
+                                            exec_workspace.image,
+                                            library_size);
+        } else {
+            char path[ZEROOS_DYN_NAME_MAX+8U];
+            const char *name=exec_workspace.acquired_names
+                [i-desc.library_count];
+            path[0]='/';
+            path[1]='l';
+            path[2]='i';
+            path[3]='b';
+            path[4]='/';
+            for (uint64_t n=0; name[n]; ++n)
+                path[5U+n]=name[n];
+            path[5U+exec_str_len(name)]=0;
+            copy_result=exec_read_vfs_image(parent,path,&library_size);
+        }
         if (copy_result!=0) {
             failure_result=copy_result;
             goto fail_locked;
         }
         failure_result=elf_load_image(child,exec_workspace.image,
-                                      libraries[i].image_size,slot,
+                                      library_size,slot,
                                       ZEROOS_ELF_LOAD_ALLOW_DYNAMIC|
                                       ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY,
                                       &exec_workspace.dynamic_results[2U+i]);
@@ -667,14 +830,14 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
      * start offset from TP (<= 0), zero for modules without PT_TLS.
      * Template bytes are copied through the images' mapped physical
      * pages; the memsz-filesz tail of each block is already zero. */
-    tls_info.module_count=1U+desc.library_count;
+    tls_info.module_count=1U+exec_workspace.preload.count;
     {
         uint64_t mod_bias[1U+ZEROOS_SPAWN2_MAX_LIBRARIES];
         uint64_t mod_vaddr[1U+ZEROOS_SPAWN2_MAX_LIBRARIES];
         uint64_t mod_filesz[1U+ZEROOS_SPAWN2_MAX_LIBRARIES];
         uint64_t mod_memsz[1U+ZEROOS_SPAWN2_MAX_LIBRARIES];
         uint64_t mod_align[1U+ZEROOS_SPAWN2_MAX_LIBRARIES];
-        uint32_t mod_count=1U+(uint32_t)desc.library_count;
+        uint32_t mod_count=1U+(uint32_t)exec_workspace.preload.count;
         uint64_t align_max=1;
         uint64_t cursor=0;
 

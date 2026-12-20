@@ -307,21 +307,31 @@ $(BUILD)/zeroos-ld.so: userspace/loader/start.S userspace/loader/loader.c \
 	$(CC) -static-pie $(DYNAMIC_CFLAGS) -Wl,--hash-style=sysv -o $@ \
 		userspace/loader/start.S userspace/loader/loader.c userspace/loader/dynlink.c
 $(BUILD)/libdynstub.so: userspace/loader/dynstub.c | $(BUILD)
-	$(CC) -shared -fPIC -O2 -Wall -Wextra -Werror \
+	$(CC) -shared -nostdlib -fPIC -O2 -Wall -Wextra -Werror \
 		-Wl,-soname,libdynstub.so -Wl,--hash-style=sysv -o $@ $<
 $(BUILD)/dyn_main.elf: userspace/loader/dyn_main_start.S \
 		userspace/loader/dyn_main.c $(BUILD)/libdynstub.so \
 		userspace/include/zeroos/syscall.h | $(BUILD)
 	$(CC) -pie $(DYNAMIC_CFLAGS) \
 		-Wl,--dynamic-linker=/lib/ld-zeroos.so -Wl,--hash-style=sysv \
+		-Wl,--allow-shlib-undefined \
 		-o $@ userspace/loader/dyn_main_start.S userspace/loader/dyn_main.c \
 		-L$(BUILD) -ldynstub
+# Negative RELRO image: writes into PT_GNU_RELRO, must fault (session
+# test 8d expects exit status 270 = 0x100 + page-fault vector).
+$(BUILD)/dyn_relro_bad.elf: userspace/loader/dyn_relro_bad.c | $(BUILD)
+	$(CC) -pie $(DYNAMIC_CFLAGS) \
+		-Wl,--dynamic-linker=/lib/ld-zeroos.so -Wl,--hash-style=sysv \
+		-Wl,-e,dyn_relro_entry -o $@ userspace/loader/dyn_relro_bad.c
+
 $(BUILD)/dynamic_images.h: tools/embed_elf.py $(BUILD)/zeroos-ld.so \
-		$(BUILD)/dyn_main.elf $(BUILD)/libdynstub.so
+		$(BUILD)/dyn_main.elf $(BUILD)/libdynstub.so \
+		$(BUILD)/dyn_relro_bad.elf
 	python3 tools/embed_elf.py --output $@ \
 		--loader $(BUILD)/zeroos-ld.so \
 		--main $(BUILD)/dyn_main.elf \
-		--lib $(BUILD)/libdynstub.so
+		--lib $(BUILD)/libdynstub.so \
+		--relro-bad $(BUILD)/dyn_relro_bad.elf
 
 # Freestanding Ring-3 storage probe (C), embedded into the kernel image.
 PROBE_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector \

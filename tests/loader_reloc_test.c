@@ -28,6 +28,7 @@ struct image {
     uint8_t bytes[IMG_CAP];
     uint64_t size;
     uint32_t phnum;
+    uint64_t tail_off; /* start of the optional zero tail (v2 tests) */
 };
 
 static void put_u16(uint8_t *p, uint16_t v) {
@@ -93,6 +94,7 @@ struct sym_spec {
     uint8_t info;
     uint16_t shndx;
     uint64_t value;
+    uint64_t size;      /* st_size (COPY relocations) */
 };
 
 struct rela_spec {
@@ -118,6 +120,9 @@ struct module_spec {
     uint64_t relaent;                 /* 0 -> 24 */
     uint32_t extra_tag;               /* 0 = none */
     uint64_t extra_value;
+    const uint64_t *relr;             /* DT_RELR entries */
+    uint32_t nrelr;
+    uint64_t tail_bytes;              /* zero tail for reloc targets */
 };
 
 static void dyn_put(struct image *img, uint64_t *at, uint64_t tag,
@@ -135,7 +140,7 @@ static void build_module(struct image *img, const struct module_spec *spec) {
     uint32_t needed_count=0;
     uint64_t sym_name[MAX_SYMS];
     uint64_t strtab_off, symtab_off=0, hash_off=0;
-    uint64_t rela_off=0, jmprel_off=0, dyn_off=0;
+    uint64_t rela_off=0, jmprel_off=0, dyn_off=0, relr_off=0;
     uint64_t dyn_count=0;
     uint64_t cursor=0;
 
@@ -175,6 +180,7 @@ static void build_module(struct image *img, const struct module_spec *spec) {
             symtab[i*24+4]=spec->syms[i].info;
             put_u16(symtab+i*24+6,spec->syms[i].shndx);
             put_u64(symtab+i*24+8,spec->syms[i].value);
+            put_u64(symtab+i*24+16,spec->syms[i].size);
         }
         symtab_off=img_append(img,symtab,(uint64_t)spec->nsyms*24U);
     }
@@ -215,6 +221,30 @@ static void build_module(struct image *img, const struct module_spec *spec) {
         jmprel_off=img_append(img,rela,(uint64_t)spec->njmprelas*24U);
     }
 
+    if (spec->tail_bytes) {
+        /* RELR base addresses carry their meaning in bit0, so the tail
+         * must start8-byte aligned. */
+        while (img->size&7ULL) {
+            uint8_t pad=0;
+            (void)img_append(img,&pad,1);
+        }
+        img->tail_off=img_append(img,0,spec->tail_bytes);
+    } else {
+        img->tail_off=0;
+    }
+    if (spec->nrelr) {
+        uint8_t relr[8U*16];
+        uint32_t i;
+        memset(relr,0,sizeof(relr));
+        /* Entries are tail-relative so the spec can be written before
+         * the image exists; the builder rebases them. */
+        for (i=0; i<spec->nrelr && i<16; ++i)
+            put_u64(relr+i*8,img->tail_off+spec->relr[i]);
+        relr_off=img_append(img,relr,(uint64_t)i*8U);
+    } else {
+        relr_off=0;
+    }
+
     if (!spec->no_dynamic) {
         /* Exact-sized table: init rejects a DT_NULL that never appears
          * inside the segment, so there are no reserved slots. */
@@ -232,6 +262,8 @@ static void build_module(struct image *img, const struct module_spec *spec) {
             dyn_count+=3;
         if (spec->extra_tag)
             dyn_count+=1;
+        if (spec->nrelr)
+            dyn_count+=2;
         if (spec->with_null)
             dyn_count+=1;
 
@@ -262,6 +294,10 @@ static void build_module(struct image *img, const struct module_spec *spec) {
         }
         if (spec->extra_tag)
             dyn_put(img,&cursor,spec->extra_tag,spec->extra_value);
+        if (spec->nrelr) {
+            dyn_put(img,&cursor,36,relr_off);      /* DT_RELR */
+            dyn_put(img,&cursor,35,(uint64_t)spec->nrelr*8U); /* RELRSZ */
+        }
         if (spec->with_null)
             dyn_put(img,&cursor,0,0);
     }
@@ -306,11 +342,11 @@ static int init_module(struct dyn_module *m, struct image *img) {
 /* ---- tests --------------------------------------------------------- */
 
 static const struct sym_spec base_syms[] = {
-    { NULL,       0,          0,      0 },
-    { "target",   (1U<<4)|3,  1,      0x200 },   /* GLOBAL defined */
-    { "wmissing", (2U<<4)|0,  0,      0 },       /* WEAK undefined */
-    { "gone",     (1U<<4)|0,  0,      0 },       /* GLOBAL undefined */
-    { "absval",   (1U<<4)|0,  0xfff1, 0x9999 },  /* SHN_ABS */
+    { NULL,       0,          0,      0 , 0 },
+    { "target",   (1U<<4)|3,  1,      0x200 , 0},   /* GLOBAL defined */
+    { "wmissing", (2U<<4)|0,  0,      0 , 0},       /* WEAK undefined */
+    { "gone",     (1U<<4)|0,  0,      0 , 0},       /* GLOBAL undefined */
+    { "absval",   (1U<<4)|0,  0xfff1, 0x9999 , 0},  /* SHN_ABS */
 };
 
 static void test_hash(void) {
@@ -388,16 +424,16 @@ static void test_init(void) {
 }
 
 static const struct sym_spec dup_undef_syms[] = {
-    { NULL, 0, 0, 0 },
-    { "dup", (1U<<4)|0, 0, 0 },
+    { NULL, 0, 0, 0 , 0 },
+    { "dup", (1U<<4)|0, 0, 0 , 0 },
 };
 static const struct sym_spec dup_a_syms[] = {
-    { NULL, 0, 0, 0 },
-    { "dup", (1U<<4)|3, 1, 0x111 },
+    { NULL, 0, 0, 0 , 0 },
+    { "dup", (1U<<4)|3, 1, 0x111 , 0 },
 };
 static const struct sym_spec dup_b_syms[] = {
-    { NULL, 0, 0, 0 },
-    { "dup", (1U<<4)|3, 1, 0x222 },
+    { NULL, 0, 0, 0 , 0 },
+    { "dup", (1U<<4)|3, 1, 0x222 , 0 },
 };
 
 static void test_lookup(void) {
@@ -611,12 +647,99 @@ static void test_apply(void) {
     CHECK(dyn_apply_relocations(&m,&m,0)==DYN_EXIT_RELOC);
 }
 
+/* v2 relocation coverage: DT_RELR compaction, R_X86_64_COPY, and the
+ * TLSDESC descriptor pair (DYNAMIC_LINKING.md section 8).  Absolute
+ * reloc targets depend on the built tail, so they are patched into the
+ * image after build_module and before init_module. */
+static void test_v2_apply(void) {
+    static struct image img;
+    static struct dyn_module m;
+    static struct module_spec spec;
+    static struct sym_spec v2_syms[2];
+    static const uint64_t relr_spec[2] = { 0, 8 }; /* tail-relative */
+    static struct rela_spec one_rela[1];
+    uint64_t base;
+
+    /* --- DT_RELR: even base + bitmap run covering two slots --- */
+    v2_syms[0]=(struct sym_spec){ NULL, 0, 0, 0, 0 };
+    v2_syms[1]=(struct sym_spec){ "payload", (1U<<4)|3, 1, 0, 0 };
+    memset(&spec,0,sizeof(spec));
+    spec.syms=v2_syms;
+    spec.nsyms=2;
+    spec.with_hash=1;
+    spec.with_null=1;
+    spec.relr=relr_spec;
+    spec.nrelr=2;
+    spec.tail_bytes=64;
+    build_module(&img,&spec);
+    CHECK(init_module(&m,&img)==DYN_EXIT_OK);
+    CHECK(m.relr!=0 && m.relrsz==16);
+    base=(uint64_t)(uintptr_t)img.bytes;
+    put_u64(img.bytes+img.tail_off+0,0x10); /* addends in place */
+    put_u64(img.bytes+img.tail_off+8,0x20);
+    CHECK(dyn_apply_relocations(&m,&m,1)==DYN_EXIT_OK);
+    CHECK(rd64(img.bytes+img.tail_off+0)==base+0x10);
+    CHECK(rd64(img.bytes+img.tail_off+8)==base+0x20);
+
+    /* --- R_X86_64_COPY: st_size bytes copied from the definition --- */
+    memset(&spec,0,sizeof(spec));
+    spec.syms=v2_syms;
+    spec.nsyms=2;
+    spec.with_hash=1;
+    spec.with_null=1;
+    spec.tail_bytes=64;
+    one_rela[0]=(struct rela_spec){ 0, 1, ZEROOS_R_X86_64_COPY, 0 };
+    spec.relas=one_rela;
+    spec.nrelas=1;
+    build_module(&img,&spec);
+    CHECK(init_module(&m,&img)==DYN_EXIT_OK);
+    /* definition:8 bytes at tail+32; patch sym value/size and the
+     * relocation target (both absolute) now that the tail is known.
+     * m.symtab / m.rela are runtime addresses: subtract the base. */
+    {
+        uint64_t img_base=(uint64_t)(uintptr_t)img.bytes;
+        put_u64(img.bytes+(m.symtab-img_base)+24+8,img.tail_off+32);
+        put_u64(img.bytes+(m.symtab-img_base)+24+16,8);
+        put_u64(img.bytes+(m.rela-img_base),img.tail_off);
+    }
+    put_u64(img.bytes+img.tail_off+32,0x0123456789abcdefULL);
+    CHECK(dyn_apply_relocations(&m,&m,1)==DYN_EXIT_OK);
+    CHECK(rd64(img.bytes+img.tail_off)==0x0123456789abcdefULL);
+
+    /* --- TLSDESC: descriptor {resolver, tp-offset} --- */
+    memset(&spec,0,sizeof(spec));
+    spec.syms=v2_syms;
+    spec.nsyms=2;
+    spec.with_hash=1;
+    spec.with_null=1;
+    spec.tail_bytes=64;
+    one_rela[0]=(struct rela_spec){ 0, 0, ZEROOS_R_X86_64_TLSDESC, 0 };
+    spec.relas=one_rela;
+    spec.nrelas=1;
+    build_module(&img,&spec);
+    CHECK(init_module(&m,&img)==DYN_EXIT_OK);
+    {
+        static const int64_t tpoff[1]={-0x40};
+        dyn_tls_init(0x70000000ULL,1,tpoff);
+        m.module_id=1;
+    }
+    {
+        uint64_t img_base=(uint64_t)(uintptr_t)img.bytes;
+        put_u64(img.bytes+(m.rela-img_base),img.tail_off);
+    }
+    CHECK(dyn_apply_relocations(&m,&m,1)==DYN_EXIT_OK);
+    CHECK(rd64(img.bytes+img.tail_off+0)==
+          (uint64_t)(uintptr_t)&dyn_tlsdesc_resolver);
+    CHECK(rd64(img.bytes+img.tail_off+8)==(uint64_t)(int64_t)-0x40);
+}
+
 int main(void) {
     test_hash();
     test_init();
     test_lookup();
     test_needed();
     test_apply();
+    test_v2_apply();
     if (failures)
         fprintf(stderr,"loader_reloc_test: %u/%u checks failed\n",
                 failures,checks);

@@ -517,6 +517,47 @@ static int dyn_range_contains(const struct zeroos_elf_segment_range *ranges,
     return 0;
 }
 
+/* First DT_NEEDED name (of main or of any library) that no library's
+ * DT_SONAME satisfies.  Returns 0 when everything is satisfied, 1 when
+ * *name_out holds the missing name, or a negative error.  Used by the
+ * SPAWN2 filesystem-acquisition path (DYNAMIC_LINKING.md section 4). */
+int elf_dynamic_missing_needed(const struct zeroos_dyn_info *main_info,
+                               const struct zeroos_dyn_info *libraries,
+                               uint32_t library_count,
+                               char *name_out, uint64_t capacity) {
+    if (!main_info || (!libraries && library_count) ||
+        library_count>ZEROOS_DYN_MAX_NEEDED || !name_out || capacity<2)
+        return -ZEROOS_EINVAL;
+    for (uint32_t subject=0; subject<=library_count; ++subject) {
+        const struct zeroos_dyn_info *info=
+            subject==library_count ? main_info : &libraries[subject];
+        for (uint32_t i=0; i<info->needed_count; ++i) {
+            uint32_t matched=0;
+            for (uint32_t j=0; j<library_count; ++j) {
+                if (libraries[j].has_soname &&
+                    dyn_string_equal(info->needed[i],
+                                     libraries[j].soname)) {
+                    matched=1;
+                    break;
+                }
+            }
+            if (!matched) {
+                uint64_t length=0;
+                while (length<capacity-1 &&
+                       info->needed[i][length]) {
+                    name_out[length]=info->needed[i][length];
+                    ++length;
+                }
+                if (length>=capacity-1 || length==0)
+                    return -ZEROOS_EINVAL;
+                name_out[length]=0;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int elf_dynamic_bootstrap(const void *image, uint64_t image_size,
                           uint64_t load_bias,
                           const struct zeroos_elf_segment_range *ranges,
