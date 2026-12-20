@@ -62,6 +62,16 @@ void fb_present_enter(void);
 void fb_present_leave(void);
 uint32_t fb_presents_in_flight(void);
 
+/* Section P (GPU command gating): bracket one DISPLAY_PRESENT command in the
+ * GPU core (one command in flight; -ZEROOS_EIO while hung), advance the hang
+ * watchdog from the monitor loop, and perform the kernel-authorised reset
+ * that recovers the display service from a hung core. */
+int fb_present_command_begin(void);
+void fb_present_command_end(int success);
+void fb_present_command_tick(void);
+int fb_present_command_reset(void);
+int fb_present_command_hung(void);
+
 /* On-screen console mirror: draws serial text into the live framebuffer so a
  * machine without a serial cable can still read the boot/session log. No-op
  * until fb_init has acquired a scanout. */

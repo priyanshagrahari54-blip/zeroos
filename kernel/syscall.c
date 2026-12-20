@@ -871,6 +871,17 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_error(ZEROOS_EINVAL);
             break;
         }
+        /* Section P: the present is a GPU command. The core bounds it to one
+         * command in flight (-EBUSY for a concurrent present) and fails
+         * closed (-EIO) while a previous command is hung; the display
+         * service recovers by re-attaching after a kernel-authorised reset. */
+        {
+            int command_result=fb_present_command_begin();
+            if (command_result!=0) {
+                frame->rax=syscall_result(command_result);
+                break;
+            }
+        }
         /* Section AF: bracket the scanout copy so the shutdown STOP_DISPLAY
          * phase can report presents a power transition interrupted. */
         fb_present_enter();
@@ -895,6 +906,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             }
         }
         fb_present_leave();
+        fb_present_command_end(!failed);
         if (!failed)
             frame->rax=0;
         break;

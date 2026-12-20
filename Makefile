@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 net_icmp netif net_stack net_socket net_socket_bridge firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto random_core random net_nic power_core elf_dynamic verify_core access_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 net_icmp netif net_stack net_socket net_socket_bridge firewall dns_core dhcp_core input_core usb_core audio_core display_core gpu_core driver_core dma resource_core scancode_core mouse_core crypto random_core random net_nic power_core elf_dynamic verify_core access_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test
 
 all: iso
 
@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -50,6 +50,11 @@ final-gap-audit:
 
 network-security-test:
 	python3 tools/test_network_security.py
+
+# Section P graphics security: GPU command/resource core, present-path gating,
+# compositor client isolation and parser fuzz evidence.
+gpu-policy-test:
+	python3 tools/test_gpu_policy.py
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
@@ -184,6 +189,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/audio-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/display_core_test.c kernel/display_core.c -o $(BUILD)/display-core-test
 	$(BUILD)/display-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/gpu_core_test.c kernel/gpu_core.c -o $(BUILD)/gpu-core-test
+	$(BUILD)/gpu-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/driver_core_test.c kernel/driver_core.c -o $(BUILD)/driver-core-test
 	$(BUILD)/driver-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_route_test.c kernel/net_route.c -o $(BUILD)/net-route-test

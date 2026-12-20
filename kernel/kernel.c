@@ -1373,6 +1373,10 @@ static void scheduler_probe_monitor(void *argument) {
         uint64_t now=timer_ticks();
 
         process_thread_probe_monitor_step();
+        /* Section P: advance the GPU command hang watchdog every monitor
+         * turn; a stuck present marks the core hung so the next present
+         * fails closed until the kernel resets it. */
+        fb_present_command_tick();
 
         if (process_debug_validate()!=0)
             kernel_panic("process table invariant check failed");

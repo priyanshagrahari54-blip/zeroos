@@ -17,6 +17,13 @@
 #define ZD_MAX_DAMAGE_RECTS 32
 #define ZD_MAX_SCENE_NODES (ZD_MAX_WINDOWS + 8)
 #define ZD_COMPOSITOR_MAX_LISTENERS 4
+/* Section P: hard bounds on a client-supplied pixel buffer. A source whose
+ * dimensions/stride fall outside these limits is rejected and its node is
+ * skipped, so one bad graphics client can never make the compositor index
+ * outside its own buffer or overwrite another client's surface. */
+#define ZD_MAX_SOURCE_DIM 8192
+#define ZD_MAX_SOURCE_STRIDE 32768
+#define ZD_MAX_SOURCE_BYTES (32ULL * 1024ULL * 1024ULL)
 
 typedef uint32_t zd_node_id;
 
@@ -37,6 +44,7 @@ struct zd_compositor_stats {
     uint64_t cache_hits;
     uint64_t cache_misses;
     uint64_t cache_evictions;
+    uint64_t source_rejected;
 };
 
 struct zd_scene_node {

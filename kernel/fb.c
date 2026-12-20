@@ -1,8 +1,10 @@
 #include "fb.h"
 #include "display_core.h"
+#include "gpu_core.h"
 #include "memory.h"
 #include "vmm.h"
 #include "sync.h"
+#include "timer.h"
 
 #include <zeroos/font8x8.h>
 
@@ -54,6 +56,10 @@ struct mb2_info_tag_framebuffer {
 #define MB2_TAG_MIN_SIZE 8U
 
 static struct zeroos_display_info display_state;
+/* Section P: the single GPU command/resource core. The present path is its
+ * only command producer today, so the core bounds it to one command in
+ * flight and fails closed with -EIO if a present overruns the timeout. */
+static struct zd_gpu_core present_gpu_core;
 static uint64_t fb_kernel_virtual;
 static struct spinlock present_lock;
 static volatile uint32_t present_stopped;
@@ -329,6 +335,7 @@ int fb_init(uint64_t multiboot_info) {
     display_state.flags=0;
     fb_kernel_virtual=0;
     spinlock_init_rank(&present_lock,LOCK_RANK_LEAF);
+    gpu_core_init(&present_gpu_core);
 
     if (!multiboot_info) {
         degrade("no boot info");
@@ -424,6 +431,44 @@ void fb_present_leave(void) {
 
 uint32_t fb_presents_in_flight(void) {
     return __atomic_load_n(&presents_in_flight,__ATOMIC_ACQUIRE);
+}
+
+/* ---- Section P: GPU command gating for the present path ---- */
+
+/* Bracket one present command in the GPU core: at most one in flight, and
+ * fail closed (-ZEROOS_EIO) while the core is hung. Returns 0 when the
+ * present may proceed, or a negative ZEROOS_* errno. */
+int fb_present_command_begin(void) {
+    int rc = gpu_core_begin_command(&present_gpu_core, timer_ticks());
+    if (rc == 0)
+        return 0;
+    if (rc == -16)
+        return -ZEROOS_EBUSY;
+    if (rc == -5)
+        return -ZEROOS_EIO;
+    return -ZEROOS_EINVAL;
+}
+
+void fb_present_command_end(int success) {
+    (void)gpu_core_end_command(&present_gpu_core, timer_ticks(), success);
+}
+
+/* Hang watchdog tick (called from the monitor loop): a present that has
+ * not completed within ZD_GPU_COMMAND_TIMEOUT_TICKS marks the core hung. */
+void fb_present_command_tick(void) {
+    gpu_core_tick(&present_gpu_core, timer_ticks());
+}
+
+/* Authorised GPU reset (kernel-only token): returns the core to READY after
+ * a hang so the display service can recover by re-attaching. */
+int fb_present_command_reset(void) {
+    if (!fb_presentation_stopped())
+        return gpu_core_reset(&present_gpu_core, ZD_GPU_RESET_AUTHORITY);
+    return -ZEROOS_EINVAL;
+}
+
+int fb_present_command_hung(void) {
+    return gpu_core_hung(&present_gpu_core);
 }
 
 int fb_presentation_stopped(void) {

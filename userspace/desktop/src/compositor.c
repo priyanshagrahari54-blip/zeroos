@@ -472,6 +472,22 @@ static void fill_rect(struct zd_bitmap target, struct zd_rect rect,
         *written += (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
 }
 
+/* Section P: validate a client's pixel-source description before any pixel
+ * is read. Returns 1 when width/height/stride describe a bounded, coherent
+ * XRGB8888 buffer, 0 otherwise. A null source is handled by the caller. */
+static int compositor_source_valid(int32_t width, int32_t height,
+                                   int32_t stride_px) {
+    if (width <= 0 || height <= 0)
+        return 0;
+    if (width > ZD_MAX_SOURCE_DIM || height > ZD_MAX_SOURCE_DIM)
+        return 0;
+    if (stride_px < width || stride_px > ZD_MAX_SOURCE_STRIDE)
+        return 0;
+    if ((uint64_t)stride_px * (uint64_t)height * 4ULL > ZD_MAX_SOURCE_BYTES)
+        return 0;
+    return 1;
+}
+
 static void blit_rect(struct zd_bitmap target, struct zd_rect dst_rect,
                       const uint32_t *source, int32_t source_width,
                       int32_t source_height, int32_t source_stride,
@@ -545,6 +561,14 @@ int zd_compositor_present(struct zd_compositor *compositor,
             source = compositor->pixel_source(compositor->pixel_context,
                                               node->id, &source_width,
                                               &source_height, &source_stride);
+        /* Section P: an invalid description from one client skips only that
+         * client's node; every other node still composites normally. */
+        if (source &&
+            !compositor_source_valid(source_width, source_height,
+                                     source_stride)) {
+            ++compositor->stats.source_rejected;
+            continue;
+        }
         for (damage_index = 0; damage_index < compositor->damage_count;
              ++damage_index) {
             struct zd_rect clip = compositor->damage[damage_index].rect;

@@ -11,6 +11,13 @@ static uint32_t framebuffer[FB_WIDTH * FB_HEIGHT];
 static uint32_t app_pixels[256 * 256];
 static zd_window_id window_id;
 static zd_client_id client_id;
+static zd_window_id second_window_id;
+static zd_client_id second_client_id;
+static int32_t hostile_width = 64;
+static int32_t hostile_height = 64;
+static int32_t hostile_stride = 64;
+static uint32_t second_pixels[64 * 64];
+static int hostile_active;
 static int present_listener_calls;
 static uint64_t present_listener_frame;
 
@@ -19,8 +26,20 @@ static const uint32_t *source_pixels(void *context, zd_window_id id,
                                      int32_t *width, int32_t *height,
                                      int32_t *stride_px) {
     (void)context;
+    if (id == second_window_id) {
+        *width = 64;
+        *height = 64;
+        *stride_px = 64;
+        return second_pixels;
+    }
     if (id != window_id)
         return (const uint32_t *)0;
+    if (hostile_active) {
+        *width = hostile_width;
+        *height = hostile_height;
+        *stride_px = hostile_stride;
+        return app_pixels;
+    }
     *width = 64;
     *height = 64;
     *stride_px = 64;
@@ -66,6 +85,8 @@ static void setup(void) {
     info.monitor_id = 1;
     info.resizable = 1;
     ZD_CHECK_OK(zd_wm_create_window(&wm, &info, &window_id));
+    second_window_id = 0;
+    hostile_active = 0;
 
     memset(&policy, 0, sizeof(policy));
     policy.refresh_mhz = 60000;
@@ -339,6 +360,127 @@ static void test_damage_storm_stress(void) {
     ZD_CHECK(compositor.stats.damage_rects_submitted > 100U);
 }
 
+/* Section P: one bad graphics client cannot corrupt another client's
+ * surface. The hostile source describes its buffer with a stride shorter
+ * than its width (and, separately, with absurd dimensions); the compositor
+ * must reject the description, skip only that node, and still composite the
+ * healthy client's pixels exactly. */
+static void check_second_client_intact(void) {
+    uint32_t x, y;
+    for (y = 40; y < 104; ++y)
+        for (x = 240; x < 304; ++x)
+            ZD_CHECK_EQ(framebuffer[y * FB_WIDTH + x], 0xFF00AA55U);
+}
+
+static void test_hostile_source_isolated_from_other_client(void) {
+    struct zd_bitmap target;
+    uint64_t rejected_before;
+
+    struct zd_window_create_info info;
+    uint32_t index;
+
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+
+    /* Second client with its own window and its own pixel buffer. */
+    second_client_id = zd_wm_register_client(&wm);
+    memset(&info, 0, sizeof(info));
+    info.client = second_client_id;
+    info.title = "second client";
+    info.logical_rect.x = 240;
+    info.logical_rect.y = 40;
+    info.logical_rect.w = 64;
+    info.logical_rect.h = 64;
+    info.monitor_id = 1;
+    ZD_CHECK_OK(zd_wm_create_window(&wm, &info, &second_window_id));
+    for (index = 0; index < 64U * 64U; ++index)
+        second_pixels[index] = 0xFF00AA55U;
+    zd_compositor_sync_scene(&compositor);
+    rejected_before = compositor.stats.source_rejected;
+
+    hostile_active = 1;
+    hostile_stride = 8; /* shorter than width: would read out of bounds */
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, second_window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
+    ZD_CHECK(compositor.stats.source_rejected > rejected_before);
+    /* Healthy client's window is fully and correctly composited. */
+    check_second_client_intact();
+    /* Hostile client's region falls back to the compositor background fill;
+     * its bad pixels were never copied. */
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF101820U);
+
+    /* Negative stride is rejected the same way. */
+    hostile_stride = -64;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 20000000ULL) >= 0);
+    check_second_client_intact();
+
+    /* Absurd dimensions are rejected the same way. */
+    hostile_width = 1 << 20;
+    hostile_height = 1 << 20;
+    hostile_stride = 1 << 20;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 40000000ULL) >= 0);
+    check_second_client_intact();
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF101820U);
+
+    /* Zero dimensions are rejected too. */
+    hostile_width = 0;
+    hostile_height = 0;
+    hostile_stride = 0;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 60000000ULL) >= 0);
+    check_second_client_intact();
+
+    /* Back to a valid description: the client renders normally again. */
+    hostile_active = 0;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 80000000ULL) > 0);
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF3366CCU);
+    check_second_client_intact();
+}
+
+/* Section P: compositor recovers after a GPU reset. The kernel resets the
+ * GPU command core (only the kernel owns reset authority), which invalidates
+ * every surface/handle; the compositor's cached resources are dropped, the
+ * scene is marked stale, and the next present re-syncs from the window
+ * manager and composites fresh buffers. */
+static void test_compositor_recovers_after_gpu_reset(void) {
+    struct zd_bitmap target;
+    uint32_t index;
+
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
+    ZD_CHECK(compositor.cache_bytes > 0);
+
+    /* Simulate the post-reset state: stale cache and stale scene. */
+    memset(framebuffer, 0x55, sizeof(framebuffer));
+    for (index = 0; index < 64U * 64U; ++index)
+        app_pixels[index] = 0xFF112233U; /* fresh buffer after reset */
+    compositor.cache_bytes = 0;
+    for (index = 0; index < ZD_MAX_SCENE_NODES; ++index)
+        compositor.cache[index].valid = 0;
+    compositor.scene_valid = 0;
+
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 20000000ULL) > 0);
+    ZD_CHECK(compositor.scene_valid != 0);
+    /* Fresh pixels from the re-attached client reached the target. */
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFF112233U);
+    /* The damaged region was fully rewritten (no stale post-reset bytes). */
+    ZD_CHECK_EQ(framebuffer[41 * FB_WIDTH + 41], 0xFF112233U);
+}
+
 void zd_test_compositor_suite(void) {
     printf(" suite: compositor\n");
     ZD_RUN(test_rectangle_overflow_boundaries);
@@ -349,4 +491,6 @@ void zd_test_compositor_suite(void) {
     ZD_RUN(test_crash_drops_buffers_and_damage);
     ZD_RUN(test_cache_budget_and_eviction);
     ZD_RUN(test_damage_storm_stress);
+    ZD_RUN(test_hostile_source_isolated_from_other_client);
+    ZD_RUN(test_compositor_recovers_after_gpu_reset);
 }
