@@ -42,7 +42,7 @@ repository until a real hardware run is recorded.
 | Input | QEMU_CERTIFIED | source: 4/4; linked: input_; reached from the boot path: input_; host-tested by input-core-test, scancode-core-test, mouse-core-test; boot gate asserts 2 milestone(s) |
 | Display | QEMU_CERTIFIED | source: 2/2; linked: fb_; reached from the boot path: fb_; host-tested by display-core-test; boot gate asserts 2 milestone(s) |
 | Graphics | QEMU_CERTIFIED | source: 3/3; linked: fb_, gpu_core_; reached from the boot path: fb_present_command_; host-tested by gpu-core-test, desktop-tests; boot gate asserts 1 milestone(s) |
-| UI | TESTED | source: 3/3; host-tested by desktop-tests; no boot-gate coverage for: desktop session |
+| UI | TESTED | source: 4/4; host-tested by desktop-tests; no boot-gate coverage for: desktop session |
 | Networking | QEMU_CERTIFIED | source: 6/6; linked: net_, net_socket_bridge_, netif_; reached from the boot path: net_, net_socket_bridge_; host-tested by net-core-test, net-stack-test, netif-test, net-socket-test, net-socket-bridge-test, net-route-test, net-transport-test, net-l2-test, net-arp-test, net-ipv6-test, net-conntrack-test; boot gate asserts 2 milestone(s) |
 | Entropy | QEMU_CERTIFIED | source: 2/2; linked: random_init, zeroos_random_; reached from the boot path: random_init, random_self_test; host-tested by random-core-test; boot gate asserts 1 milestone(s) |
 | Wi-Fi | SPEC_ONLY | no source in the tree |

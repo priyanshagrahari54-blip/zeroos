@@ -711,6 +711,75 @@ int session_main(void) {
         return fail("click release", delivery.result);
     say("ZEROOS: session input routing passed.");
 
+    /* 6b. Display/input UX policy (Section Q), exercised from Ring 3 over
+     * the freestanding ux core: hardware cursor -> software fallback,
+     * key-repeat timing, layout switching, clipboard lifetime on app exit,
+     * crash focus restoration, modal blocking, reduced motion/high contrast
+     * and the 1366x768 panel profile. */
+    {
+        struct zd_ux_policy ux;
+        struct zd_ux_display_profile profile;
+        uint32_t repeat = 0;
+        uint16_t repeat_code = 0;
+
+        zd_ux_init(&ux);
+        if (zd_ux_cursor_resolve(&ux, 1) != ZD_UX_CURSOR_HARDWARE ||
+            zd_ux_cursor_resolve(&ux, 0) != ZD_UX_CURSOR_SOFTWARE ||
+            ux.cursor.fallback_count != 1U)
+            return fail("ux cursor fallback", 0);
+        if (zd_ux_cursor_move(&ux, 10, 10, 1366, 768) != 0 ||
+            zd_ux_cursor_move(&ux, 1366, 0, 1366, 768) != -22 ||
+            ux.cursor.rejected_updates != 1U)
+            return fail("ux cursor bounds", 0);
+        if (zd_ux_accel_apply_delta(&ux, 8) != 12 ||
+            zd_ux_accel_apply_delta(&ux, 3) != 3)
+            return fail("ux pointer acceleration", 0);
+        zd_ux_key_event(&ux, 'k', 1, 1000, &repeat);
+        if (zd_ux_repeat_tick(&ux, 1000 + ZD_UX_REPEAT_DELAY_TICKS - 1,
+                              &repeat_code) != 0 ||
+            zd_ux_repeat_tick(&ux, 1000 + ZD_UX_REPEAT_DELAY_TICKS,
+                              &repeat_code) != 1 ||
+            repeat_code != (uint16_t)'k')
+            return fail("ux key repeat timing", 0);
+        zd_ux_layout_set(&ux, ZD_UX_LAYOUT_UK_QWERTY);
+        if (zd_ux_layout_map(&ux, '2') != (uint16_t)'"')
+            return fail("ux layout map", 0);
+        zd_ux_clipboard_copy(&ux, 0, 6, 42, 0);
+        if (zd_ux_clipboard_owner_exit(&ux, 42) != 1U ||
+            ux.clip.owner != ZD_UX_CLIP_NONE)
+            return fail("ux clipboard lifetime", 0);
+        zd_ux_clipboard_copy(&ux, 0, 4, 0, 1);
+        if (zd_ux_clipboard_owner_exit(&ux, 42) != 0U)
+            return fail("ux shell clipboard persists", 0);
+        if (zd_ux_selection_acquire(&ux, 7) != 0 ||
+            zd_ux_selection_owner_exit(&ux, 7) != 1U)
+            return fail("ux selection ownership", 0);
+        zd_ux_focus_track(&ux, 100, 5);
+        if (zd_ux_focus_on_client_crash(&ux, 5, 200, 6) != 200U ||
+            zd_ux_focus_on_client_crash(&ux, 6, 0, 0) != 0U)
+            return fail("ux focus restoration", 0);
+        if (zd_ux_modal_push(&ux, 50) != 0 ||
+            zd_ux_modal_blocks(&ux, 10) != 1 ||
+            zd_ux_modal_blocks(&ux, 50) != 0 ||
+            zd_ux_modal_pop(&ux, 50) != 0)
+            return fail("ux modal blocking", 0);
+        if (zd_ux_touch_detect(&ux, 0, 10) != -95 ||
+            ux.touch.supported != 0U)
+            return fail("ux touch honesty", 0);
+        zd_ux_set_accessibility(&ux, 1, 0);
+        if (zd_ux_animation_ticks(&ux, 16) != 0U)
+            return fail("ux reduced motion", 0);
+        zd_ux_set_accessibility(&ux, 0, 1);
+        if (zd_ux_background_color(&ux) != 0xFF000000U ||
+            zd_ux_animation_ticks(&ux, 16) != 8U)
+            return fail("ux high contrast", 0);
+        if (zd_ux_display_profile(1366, 768, &profile) != 0 ||
+            profile.scale_percent != 100U ||
+            zd_ux_scaled_dimension(1920, 150) != 1280)
+            return fail("ux scaling profile", 0);
+        say("ZEROOS: session display and input UX policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

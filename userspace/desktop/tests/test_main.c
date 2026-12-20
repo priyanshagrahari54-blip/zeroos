@@ -11,6 +11,7 @@ void zd_test_governor_suite(void);
 void zd_test_window_suite(void);
 void zd_test_compositor_suite(void);
 void zd_test_parser_fuzz_suite(void);
+void zd_test_ux_suite(void);
 void zd_test_search_suite(void);
 void zd_test_settings_suite(void);
 void zd_test_notify_suite(void);
@@ -71,6 +72,7 @@ int main(void) {
     zd_test_window_suite();
     zd_test_compositor_suite();
     zd_test_parser_fuzz_suite();
+    zd_test_ux_suite();
     zd_test_search_suite();
     zd_test_settings_suite();
     zd_test_notify_suite();

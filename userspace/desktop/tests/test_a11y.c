@@ -153,9 +153,68 @@ static void test_snapshot_and_announcements(void) {
                  ZD_EINVAL);
 }
 
+/* Section Q (modal-dialog accessibility): while a modal dialog is set, Tab
+ * traversal and direct focus stay inside the dialog's subtree, so a
+ * keyboard/switch/voice user cannot reach a background control. */
+static void test_modal_focus_confinement(void) {
+    struct zd_a11y a11y;
+    uint32_t background;
+    uint32_t dialog;
+    uint32_t dialog_button;
+    uint32_t dialog_entry;
+    uint32_t focused;
+
+    zd_a11y_init(&a11y);
+    ZD_CHECK_OK(zd_a11y_create(&a11y, ZD_A11Y_ROOT, ZD_ROLE_BUTTON,
+                               "background button", ZD_A11Y_FOCUSABLE, 0,
+                               &background));
+    ZD_CHECK_OK(zd_a11y_create(&a11y, ZD_A11Y_ROOT, ZD_ROLE_DIALOG,
+                               "confirm dialog", 0, 0, &dialog));
+    ZD_CHECK_OK(zd_a11y_create(&a11y, dialog, ZD_ROLE_BUTTON, "ok",
+                               ZD_A11Y_FOCUSABLE, 0, &dialog_button));
+    ZD_CHECK_OK(zd_a11y_create(&a11y, dialog, ZD_ROLE_ENTRY, "name",
+                               ZD_A11Y_FOCUSABLE, 0, &dialog_entry));
+
+    /* Non-dialog/window node cannot be a modal root. */
+    ZD_CHECK_EQ(zd_a11y_set_modal_root(&a11y, background), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_a11y_modal_root(&a11y), 0U);
+    ZD_CHECK_EQ(zd_a11y_set_modal_root(&a11y, dialog), 0);
+    ZD_CHECK_EQ(zd_a11y_modal_root(&a11y), dialog);
+
+    /* Focus outside the modal is refused. */
+    ZD_CHECK_EQ(zd_a11y_focus_node(&a11y, background), -ZD_ESTATE);
+    /* First Tab lands inside the dialog, not on the background button. */
+    focused = zd_a11y_focus_next(&a11y);
+    ZD_CHECK_EQ(focused, dialog_button);
+    focused = zd_a11y_focus_next(&a11y);
+    ZD_CHECK_EQ(focused, dialog_entry);
+    /* Wraps within the dialog only. */
+    focused = zd_a11y_focus_next(&a11y);
+    ZD_CHECK_EQ(focused, dialog_button);
+    focused = zd_a11y_focus_prev(&a11y);
+    ZD_CHECK_EQ(focused, dialog_entry);
+    ZD_CHECK_EQ(zd_a11y_focus_node(&a11y, dialog_entry), 0);
+    ZD_CHECK_EQ(zd_a11y_focused(&a11y), dialog_entry);
+
+    /* Closing the modal returns the whole tree to reachable. */
+    ZD_CHECK_EQ(zd_a11y_set_modal_root(&a11y, 0), 0);
+    ZD_CHECK_EQ(zd_a11y_modal_root(&a11y), 0U);
+    ZD_CHECK_EQ(zd_a11y_focus_node(&a11y, background), 0);
+    ZD_CHECK_EQ(zd_a11y_focused(&a11y), background);
+
+    /* Destroying the modal root also clears the restriction. */
+    ZD_CHECK_EQ(zd_a11y_set_modal_root(&a11y, dialog), 0);
+    ZD_CHECK_EQ(zd_a11y_destroy(&a11y, dialog), 0);
+    ZD_CHECK_EQ(zd_a11y_modal_root(&a11y), 0U);
+    /* An unknown id cannot become modal. */
+    ZD_CHECK_EQ(zd_a11y_set_modal_root(&a11y, 9999), -ZD_ENOENT);
+    ZD_CHECK_EQ(zd_a11y_set_modal_root(0, dialog), -ZD_EINVAL);
+}
+
 void zd_test_a11y_suite(void) {
     printf(" suite: accessibility\n");
     ZD_RUN(test_tree_build_and_destroy);
     ZD_RUN(test_focus_traversal);
     ZD_RUN(test_snapshot_and_announcements);
+    ZD_RUN(test_modal_focus_confinement);
 }

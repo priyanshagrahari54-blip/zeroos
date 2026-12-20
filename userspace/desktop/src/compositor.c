@@ -29,6 +29,8 @@ void zd_compositor_init(struct zd_compositor *compositor, struct zd_wm *wm,
     compositor->wm = wm;
     if (policy)
         compositor->policy = *policy;
+    compositor->background_color = 0xFF101820U;
+    compositor->fallback_window_color = 0xFF2A6FDBU;
     if (compositor->policy.refresh_mhz == 0)
         compositor->policy.refresh_mhz = 60000U;
     if (compositor->policy.max_fps_low_power == 0)
@@ -53,6 +55,23 @@ void zd_compositor_set_policy(struct zd_compositor *compositor,
         frame_interval_from_refresh(compositor->policy.refresh_mhz,
                                     compositor->policy.low_power,
                                     compositor->policy.max_fps_low_power);
+}
+
+/* Section Q (high-contrast behavior): flip the composited palette. High
+ * contrast uses a black background and pure-white fallback fills; the normal
+ * theme restores the dark slate background and accent fill. */
+int zd_compositor_set_contrast(struct zd_compositor *compositor,
+                               uint32_t contrast) {
+    if (!compositor)
+        return -ZD_EINVAL;
+    if (contrast) {
+        compositor->background_color = 0xFF000000U;
+        compositor->fallback_window_color = 0xFFFFFFFFU;
+    } else {
+        compositor->background_color = 0xFF101820U;
+        compositor->fallback_window_color = 0xFF2A6FDBU;
+    }
+    return 0;
 }
 
 uint64_t zd_compositor_frame_interval_ns(const struct zd_compositor *c) {
@@ -545,8 +564,8 @@ int zd_compositor_present(struct zd_compositor *compositor,
      *    desktop damage covers regions no window claimed). */
     for (damage_index = 0; damage_index < compositor->damage_count;
          ++damage_index)
-        fill_rect(target, compositor->damage[damage_index].rect, 0xFF101820U,
-                  &pixels_written);
+        fill_rect(target, compositor->damage[damage_index].rect,
+                  compositor->background_color, &pixels_written);
 
     /* 2. Composite nodes bottom -> top, only inside damage rects. */
     for (node_index = 0; node_index < compositor->node_count; ++node_index) {
@@ -584,7 +603,8 @@ int zd_compositor_present(struct zd_compositor *compositor,
             } else {
                 struct zd_rect clipped =
                     zd_rect_intersection(node->physical, clip);
-                fill_rect(target, clipped, 0xFF2A6FDBU, &pixels_written);
+                fill_rect(target, clipped, compositor->fallback_window_color,
+                          &pixels_written);
             }
         }
     }

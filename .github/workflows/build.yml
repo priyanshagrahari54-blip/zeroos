@@ -161,6 +161,9 @@ jobs:
       - name: Verify Section P graphics security evidence
         run: python3 tools/test_gpu_policy.py
 
+      - name: Verify Section Q display and input UX policy
+        run: python3 tools/test_ux_policy.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

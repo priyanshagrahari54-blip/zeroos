@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test gpu-policy-test ux-policy-test
 
 all: iso
 
@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -55,6 +55,11 @@ network-security-test:
 # compositor client isolation and parser fuzz evidence.
 gpu-policy-test:
 	python3 tools/test_gpu_policy.py
+
+# Section Q display/input UX: cursor, repeat, acceleration, layout, clipboard
+# lifetime/format, selection, crash focus restoration, modal a11y, contrast.
+ux-policy-test:
+	python3 tools/test_ux_policy.py
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
@@ -329,7 +334,8 @@ SESSION_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector
 SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/window.c userspace/desktop/src/compositor.c \
 	userspace/desktop/src/input.c userspace/desktop/src/display.c \
-	userspace/desktop/src/metrics.c userspace/desktop/src/ai_safety.c
+	userspace/desktop/src/metrics.c userspace/desktop/src/ai_safety.c \
+	userspace/desktop/src/ux.c
 SESSION_DESKTOP_OBJS := $(patsubst userspace/desktop/src/%.c,$(BUILD)/session_desktop_%.o,$(SESSION_DESKTOP_SRCS))
 SESSION_DEPS := userspace/session/session.c userspace/session/session_start.S \
 	userspace/include/zeroos/font8x8.h \
@@ -343,6 +349,7 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/window.c -o $(BUILD)/session_desktop_window.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/compositor.c -o $(BUILD)/session_desktop_compositor.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/input.c -o $(BUILD)/session_desktop_input.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/ux.c -o $(BUILD)/session_desktop_ux.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/display.c -o $(BUILD)/session_desktop_display.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/metrics.c -o $(BUILD)/session_desktop_metrics.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/ai_safety.c -o $(BUILD)/session_desktop_ai_safety.o

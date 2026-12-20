@@ -136,6 +136,7 @@ ZEROOS: session compositor frame path passed.
 re:ZEROOS: session (scanout present contract|scanout degraded path) passed\.
 ZEROOS: session input pump passed.
 ZEROOS: session input routing passed.
+ZEROOS: session display and input UX policy passed.
 ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.

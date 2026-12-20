@@ -481,6 +481,40 @@ static void test_compositor_recovers_after_gpu_reset(void) {
     ZD_CHECK_EQ(framebuffer[41 * FB_WIDTH + 41], 0xFF112233U);
 }
 
+/* Section Q (high-contrast behavior): the compositor palette is a single
+ * switch; high contrast composites a black background and pure-white
+ * fallback fills, and clearing it restores the normal theme. */
+static void test_high_contrast_palette(void) {
+    struct zd_bitmap target;
+
+    setup();
+    target.pixels = framebuffer;
+    target.width = FB_WIDTH;
+    target.height = FB_HEIGHT;
+    target.stride_px = FB_WIDTH;
+    ZD_CHECK_EQ(compositor.background_color, 0xFF101820U);
+    ZD_CHECK_EQ(compositor.fallback_window_color, 0xFF2A6FDBU);
+
+    ZD_CHECK_OK(zd_compositor_set_contrast(&compositor, 1));
+    ZD_CHECK_EQ(compositor.background_color, 0xFF000000U);
+    ZD_CHECK_EQ(compositor.fallback_window_color, 0xFFFFFFFFU);
+    hostile_active = 0;
+    /* The composited background uses the high-contrast black: a window with
+     * no pixel source falls back to the high-contrast fill over it. */
+    /* Simulate a window whose pixel source is gone (client crash path): the
+     * compositor must paint the high-contrast fallback fill. */
+    compositor.pixel_source = 0;
+    ZD_CHECK_OK(zd_compositor_damage_full(&compositor, window_id));
+    ZD_CHECK(zd_compositor_present(&compositor, target, 0) > 0);
+    ZD_CHECK_EQ(framebuffer[40 * FB_WIDTH + 40], 0xFFFFFFFFU);
+
+    /* Restoring the normal theme flips the palette back. */
+    ZD_CHECK_EQ(zd_compositor_set_contrast(&compositor, 0), 0);
+    ZD_CHECK_EQ(compositor.fallback_window_color, 0xFF2A6FDBU);
+    ZD_CHECK_EQ(compositor.background_color, 0xFF101820U);
+    ZD_CHECK(zd_compositor_set_contrast(0, 1) == -ZD_EINVAL);
+}
+
 void zd_test_compositor_suite(void) {
     printf(" suite: compositor\n");
     ZD_RUN(test_rectangle_overflow_boundaries);
@@ -493,4 +527,5 @@ void zd_test_compositor_suite(void) {
     ZD_RUN(test_damage_storm_stress);
     ZD_RUN(test_hostile_source_isolated_from_other_client);
     ZD_RUN(test_compositor_recovers_after_gpu_reset);
+    ZD_RUN(test_high_contrast_palette);
 }

@@ -61,5 +61,6 @@
 #include <zeroos/desktop/a11y.h>
 #include <zeroos/desktop/i18n.h>
 #include <zeroos/desktop/watchdog.h>
+#include <zeroos/desktop/ux.h>
 
 #endif

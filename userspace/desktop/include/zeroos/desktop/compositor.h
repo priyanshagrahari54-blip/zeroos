@@ -75,6 +75,11 @@ struct zd_frame_policy {
 struct zd_compositor {
     struct zd_wm *wm;
     struct zd_frame_policy policy;
+    /* Section Q (high-contrast behavior): resolved palette. Defaults are the
+     * normal theme; zd_compositor_set_contrast() swaps to the high-contrast
+     * palette so one setting drives every composited pixel. */
+    uint32_t background_color;
+    uint32_t fallback_window_color;
     struct zd_scene_node nodes[ZD_MAX_SCENE_NODES];
     uint32_t node_count;
     /* Damage entries are attributed to the node that produced them so
@@ -121,6 +126,10 @@ int zd_compositor_add_listener(struct zd_compositor *compositor,
                                void *context);
 void zd_compositor_set_policy(struct zd_compositor *compositor,
                               const struct zd_frame_policy *policy);
+/* Section Q: high-contrast palette. contrast=1 selects black background and
+ * pure white fallback window fills; contrast=0 restores the normal theme. */
+int zd_compositor_set_contrast(struct zd_compositor *compositor,
+                               uint32_t contrast);
 void zd_compositor_set_cache_budget(struct zd_compositor *compositor,
                                     uint64_t bytes);
 /* Retained scene rebuild from the window manager (explicit, not polled). */
