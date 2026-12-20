@@ -89,8 +89,16 @@ assert_log() {
   if [ "$missing" -gt 0 ] || [ "$violated" -gt 0 ]; then
     echo "$label: FAIL - $missing of $total milestones absent, $violated failure marker(s) present" >&2
     local m
-    for m in ${missing_list[@]+"${missing_list[@]}"}; do echo "    missing: $m" >&2; done
-    for m in ${violated_list[@]+"${violated_list[@]}"}; do echo "    failure marker present: $m" >&2; done
+    for m in ${missing_list[@]+"${missing_list[@]}"}; do
+      echo "    missing: $m" >&2
+      # Also surface each absent milestone as an annotation so the failing gate
+      # is visible from the checks API without downloading the job log.
+      echo "::error title=${label} missing milestone::${m}" >&2
+    done
+    for m in ${violated_list[@]+"${violated_list[@]}"}; do
+      echo "    failure marker present: $m" >&2
+      echo "::error title=${label} failure marker present::${m}" >&2
+    done
     echo "    --- last 20 lines of $log ---" >&2
     tail -20 "$log" >&2 || true
     return 1
