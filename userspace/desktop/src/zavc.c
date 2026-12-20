@@ -815,7 +815,7 @@ static void ipred16(uint8_t *dst, int stride, int mode,
     default: { /* plane (ffmpeg pred16x16_plane_compat) */
         int h, v, a, b2, k;
         h = x->top[8] - x->top[6];
-        v = x->left[15] - x->left[13];
+        v = x->left[8] - x->left[6];
         for (k = 2; k <= 8; ++k) {
             h += k * (x->top[7 + k] - (k == 8 ? x->topleft : x->top[7 - k]));
             v += k * (x->left[7 + k] - (k == 8 ? x->topleft : x->left[7 - k]));
@@ -852,7 +852,7 @@ static void ipred_chroma(uint8_t *dst, int stride, int mode,
         break;
     case 3: { /* plane */
         int h = x->top[4] - x->top[2];
-        int v = x->left[7] - x->left[5];
+        int v = x->left[4] - x->left[2];
         int a, b2, k;
         for (k = 2; k <= 4; ++k) {
             h += k * (x->top[3 + k] - (k == 4 ? x->topleft : x->top[3 - k]));
@@ -965,6 +965,20 @@ static int nnz_ctx_c(struct zavc_ctx *c, int comp, int blk /* 0..3 */) {
 }
 
 /* ---------------- intra prediction context ---------------- */
+/* Neighbor MB availability (spec 6.4.1): decoded, same slice, and (when
+ * constrained_intra_pred is set) itself intra. */
+static int mb_navail(struct zavc_ctx *c, int mbx, int mby) {
+    if (mbx < 0 || mby < 0 || mbx >= (int)c->width_mbs || mby >= (int)c->height_mbs)
+        return 0;
+    if (c->slice_map[mbx][mby] != (uint8_t)c->slice_cnt)
+        return 0;
+    if (c->mb_type_map[mbx][mby] == 255)
+        return 0;
+    if (c->constrained_intra && c->mb_type_map[mbx][mby] == 0)
+        return 0;
+    return 1;
+}
+
 static void build_ipred_ctx(struct zavc_ctx *c, struct ipred_ctx *x,
                             int px, int py, int pw, int ph, int comp) {
     /* comp: 0 = luma (16x16), 1/2 = chroma (8x8) */
@@ -972,7 +986,7 @@ static void build_ipred_ctx(struct zavc_ctx *c, struct ipred_ctx *x,
     int stride, fs;
     int i;
     int mx = 0, my = 0; /* px/py are absolute in-plane coordinates */
-    int avail_top, avail_left;
+    int top_edge_ok, left_edge_ok, diag_ok;
     zd_memset(x, 0, sizeof(*x));
     if (comp == 0) {
         frame = c->dpb[c->dpb_cur].y;
@@ -987,22 +1001,63 @@ static void build_ipred_ctx(struct zavc_ctx *c, struct ipred_ctx *x,
     }
     {
         int gx = mx + px, gy = my + py;
-        avail_top = gy > 0 && (c->mb_type_map[c->mb_x][c->mb_y] != 255);
-        avail_left = gx > 0;
+        int x4 = 0, y4 = 0;
+        if (pw == 4) {
+            x4 = (gx - (int)c->mb_x * 16) >> 2;
+            y4 = (gy - (int)c->mb_y * 16) >> 2;
+        }
+        /* Top/left edge availability: within-MB neighbours are always
+         * decoded first; MB-level edges require the neighbor MB (spec
+         * 6.4.1 + ffmpeg fill_decode_caches). */
+        top_edge_ok = (gy > 0) &&
+                      ((pw == 4 && y4 > 0) || mb_navail(c, (int)c->mb_x, (int)c->mb_y - 1));
+        left_edge_ok = (gx > 0) &&
+                       ((pw == 4 && x4 > 0) || mb_navail(c, (int)c->mb_x - 1, (int)c->mb_y));
+        if (pw == 4 && x4 == 0 && y4 == 0)
+            diag_ok = mb_navail(c, (int)c->mb_x - 1, (int)c->mb_y - 1);
+        else if (pw == 4 && y4 == 0)
+            diag_ok = top_edge_ok;
+        else if (pw == 4 && x4 == 0)
+            diag_ok = left_edge_ok;
+        else if (pw != 4)
+            diag_ok = (gx > 0 && gy > 0) &&
+                      mb_navail(c, (int)c->mb_x - 1, (int)c->mb_y - 1);
+        else
+            diag_ok = 1; /* within-MB corner: both blocks decoded */
         /* top row */
-        if (gy > 0) {
+        if (top_edge_ok) {
             for (i = 0; i < pw; ++i) {
                 int xx = gx + i;
                 int lim = comp == 0 ? (int)c->width_mbs * 16 : (int)c->width_mbs * 8;
                 x->top[i] = frame[(gy - 1) * stride + (xx < lim ? xx : lim - 1)];
             }
-            /* topright: unavailable (inside current MB but past its right edge)
-             * -> repeat p(pw-1,-1) per spec 8.3.1.2 */
+            /* topright p[pw..pw+3][gy-1] (used by I4 modes 3/7 only).
+             * Unavailable -> repeat p[pw-1][-1] (spec 8.3.1.2).  The
+             * source block must also precede the current block in the
+             * 8x8-grouped z-scan order (ffmpeg 0xEEEA/0x26EA masks). */
             {
-                int mb_right = (comp == 0 ? (int)(c->mb_x + 1) * 16
-                                          : (int)(c->mb_x + 1) * 8);
-                int mb_top = comp == 0 ? (int)c->mb_y * 16 : (int)c->mb_y * 8;
-                int tr_unavail = (gy - 1) >= mb_top && (gx + pw) >= mb_right;
+                int tr_unavail;
+                if (pw == 4) {
+                    if (x4 == 3) {
+                        /* past MB right edge: row 0 -> upper-right MB;
+                         * rows 1-3 -> right MB, not yet decoded */
+                        tr_unavail = y4 != 0 ||
+                            !mb_navail(c, (int)c->mb_x + 1, (int)c->mb_y - 1);
+                    } else if (y4 == 0) {
+                        tr_unavail = 0; /* top_edge_ok here */
+                    } else {
+                        static const uint8_t zrank[16] = {
+                            0, 1, 4, 5, 2, 3, 6, 7,
+                            8, 9, 12, 13, 10, 11, 14, 15
+                        };
+                        tr_unavail =
+                            zrank[(y4 - 1) * 4 + (x4 + 1)] >= zrank[y4 * 4 + x4];
+                    }
+                } else {
+                    int mb_right = (comp == 0 ? (int)(c->mb_x + 1) * 16
+                                              : (int)(c->mb_x + 1) * 8);
+                    tr_unavail = (gx + pw) >= mb_right;
+                }
                 for (i = 0; i < 4; ++i) {
                     if (tr_unavail) {
                         x->top[pw + i] = x->top[pw - 1];
@@ -1018,20 +1073,19 @@ static void build_ipred_ctx(struct zavc_ctx *c, struct ipred_ctx *x,
             for (i = 0; i < pw + 4; ++i)
                 x->top[i] = 128;
         }
-        if (gx > 0) {
+        if (left_edge_ok) {
             for (i = 0; i < ph; ++i) {
                 int yy = gy + i;
                 x->left[i] = frame[(yy < fs ? yy : fs - 1) * stride + gx - 1];
             }
             x->left_ok = 1;
-            x->topleft = gy > 0 ? frame[(gy - 1) * stride + gx - 1] : 128;
         } else {
             for (i = 0; i < ph; ++i)
                 x->left[i] = 128;
-            x->topleft = 128;
         }
-        (void)avail_top;
-        (void)avail_left;
+        x->topleft = (top_edge_ok && left_edge_ok && diag_ok)
+                         ? frame[(gy - 1) * stride + gx - 1]
+                         : 128;
     }
 }
 
@@ -1047,57 +1101,82 @@ static int median3(int a, int b, int cc) {
 }
 
 /* Predict MV + ref for 4x4/8x8 sub-partition at luma pixel (x,y) within MB. */
+/* MV prediction (ffmpeg h264_mvpred.h pred_motion / fetch_diagonal_mv
+ * verbatim).  Neighbor cell refs: 0 = inter, -1 = intra (LIST_NOT_USED),
+ * -2 = unavailable (PART_NOT_AVAILABLE).  A cell inside the current MB is
+ * available only if it precedes the partition in the 8x8-grouped z-scan
+ * order ("partitions not yet reached in scan order are unavailable"). */
+static const uint8_t zrank4[16] = {
+    0, 1, 4, 5, 2, 3, 6, 7,
+    8, 9, 12, 13, 10, 11, 14, 15
+};
+
+static int mv_cell(struct zavc_ctx *c, int cx, int cy, int rank_first,
+                   int32_t m[2]) {
+    int mbx, mby;
+    m[0] = m[1] = 0;
+    if (cx < 0 || cy < 0)
+        return -2;
+    mbx = cx >> 2;
+    mby = cy >> 2;
+    if (mbx >= (int)c->width_mbs || mby >= (int)c->height_mbs)
+        return -2;
+    if (mbx == (int)c->mb_x && mby == (int)c->mb_y) {
+        int bi = (cy & 3) * 4 + (cx & 3);
+        if (zrank4[bi] >= rank_first)
+            return -2;
+        m[0] = c->mv_x[cx][cy];
+        m[1] = c->mv_y[cx][cy];
+        return 0;
+    }
+    if (c->slice_map[mbx][mby] != (uint8_t)c->slice_cnt)
+        return -2;
+    if (c->mb_type_map[mbx][mby] != 0)
+        return -1;
+    m[0] = c->mv_x[cx][cy];
+    m[1] = c->mv_y[cx][cy];
+    return 0;
+}
+
+/* special: 0 generic, 1 = P_16x8 top (B first), 2 = P_16x8 bottom (A),
+ * 3 = P_8x16 left (A), 4 = P_8x16 right (C = diagonal). */
 static void mv_pred(struct zavc_ctx *c, int x4, int y4, int part_w,
-                    int32_t *mx, int32_t *my, int32_t *ref) {
-    /* 8.4.1.3 with ffmpeg pred_motion neighbour positions:
-     * A = (x4-1, y4), B = (x4, y4-1), C = (x4+part_w, y4-1), D fallback (x4-1,y4-1).
-     * Single-ref streams: refIdx is always 0 (callers override from the
-     * bitstream when num_ref_idx_l0 > 1). */
-    int32_t mva[2] = { 0, 0 }, mvb[2] = { 0, 0 }, mvc[2] = { 0, 0 };
-    int ra = -1, rb = -1, rc = -1;
-    int mbw4 = (int)c->width_mbs * 4;
-    if (x4 > 0 && c->mb_type_map[(x4 - 1) / 4][y4 / 4] != 255) {
-        mva[0] = c->mv_x[x4 - 1][y4];
-        mva[1] = c->mv_y[x4 - 1][y4];
-        ra = c->ref_idx[(x4 - 1) / 4][y4 / 4];
+                    int32_t *mx, int32_t *my, int special) {
+    int rank_first = zrank4[(y4 & 3) * 4 + (x4 & 3)];
+    int32_t ma[2], mvb[2], mvc[2];
+    int ra, rb, rc;
+    ra = mv_cell(c, x4 - 1, y4, rank_first, ma);
+    rb = mv_cell(c, x4, y4 - 1, rank_first, mvb);
+    rc = mv_cell(c, x4 + part_w, y4 - 1, rank_first, mvc);
+    if (rc == -2)
+        rc = mv_cell(c, x4 - 1, y4 - 1, rank_first, mvc); /* C -> D */
+    if (special == 1 && rb == 0) {
+        *mx = mvb[0]; *my = mvb[1];
+        return;
     }
-    if (y4 > 0 && c->mb_type_map[x4 / 4][(y4 - 1) / 4] != 255) {
-        mvb[0] = c->mv_x[x4][y4 - 1];
-        mvb[1] = c->mv_y[x4][y4 - 1];
-        rb = c->ref_idx[x4 / 4][(y4 - 1) / 4];
+    if ((special == 2 || special == 3) && ra == 0) {
+        *mx = ma[0]; *my = ma[1];
+        return;
     }
-    if (y4 > 0 && x4 + part_w < mbw4 &&
-        c->mb_type_map[(x4 + part_w) / 4][(y4 - 1) / 4] != 255) {
-        mvc[0] = c->mv_x[x4 + part_w][y4 - 1];
-        mvc[1] = c->mv_y[x4 + part_w][y4 - 1];
-        rc = c->ref_idx[(x4 + part_w) / 4][(y4 - 1) / 4];
-    } else if (x4 > 0 && y4 > 0 &&
-               c->mb_type_map[(x4 - 1) / 4][(y4 - 1) / 4] != 255) {
-        mvc[0] = c->mv_x[x4 - 1][y4 - 1];
-        mvc[1] = c->mv_y[x4 - 1][y4 - 1];
-        rc = c->ref_idx[(x4 - 1) / 4][(y4 - 1) / 4];
+    if (special == 4 && rc == 0) {
+        *mx = mvc[0]; *my = mvc[1];
+        return;
     }
-    *ref = 0;
     {
-        int ma = (ra == 0), mb = (rb == 0), mc = (rc == 0);
-        int n = ma + mb + mc;
-        if (ra >= 0 && rb >= 0 && rc >= 0 && ra == rb && rb == rc) {
-            *mx = median3(mva[0], mvb[0], mvc[0]);
-            *my = median3(mva[1], mvb[1], mvc[1]);
+        int n = (ra == 0) + (rb == 0) + (rc == 0);
+        if (n > 1) {
+            *mx = median3(ma[0], mvb[0], mvc[0]);
+            *my = median3(ma[1], mvb[1], mvc[1]);
         } else if (n == 1) {
-            int32_t *s = ma ? mva : mb ? mvb : mvc;
+            int32_t *s = ra == 0 ? ma : rb == 0 ? mvb : mvc;
             *mx = s[0];
             *my = s[1];
+        } else if (rb == -2 && rc == -2 && ra != -2) {
+            *mx = ma[0];
+            *my = ma[1];
         } else {
-            int32_t a0 = ma ? mva[0] : 0, b0 = mb ? mvb[0] : 0, c0 = mc ? mvc[0] : 0;
-            int32_t a1 = ma ? mva[1] : 0, b1 = mb ? mvb[1] : 0, c1 = mc ? mvc[1] : 0;
-            if (n == 0) {
-                *mx = 0;
-                *my = 0;
-            } else {
-                *mx = median3(a0, b0, c0);
-                *my = median3(a1, b1, c1);
-            }
+            *mx = median3(ma[0], mvb[0], mvc[0]);
+            *my = median3(ma[1], mvb[1], mvc[1]);
         }
     }
 }
@@ -1494,8 +1573,12 @@ static void mc_luma_blk(struct zavc_ctx *c, uint8_t *dst, int dstride,
         return;
     }
     for (j = 0; j < h; ++j) {
-        int16_t vv[6][16]; /* vv[k][x] = half-h at row (j-2+k), col x */
-        int16_t iv[17];    /* iv[x] = half-v at col x (0..w incl. for x+1) */
+        /* ffmpeg h264qpel_template.c verbatim: h/v half-pel values are
+         * CLIP((sum + 16) >> 5); the diagonal j is ONE rounding over
+         * unrounded row sums: CLIP((vsum + 512) >> 10). */
+        int16_t vv[6][16]; /* clipped half-h at row (j-2+k), col x */
+        int16_t rr[6][16]; /* raw h sums (x32) for the diagonal */
+        int16_t iv[17];    /* clipped half-v at col x (0..w incl.) */
         int k;
         for (k = -2; k <= 3; ++k) {
             int ccy = clampi(iy + j + k, 0, fh - 1);
@@ -1509,9 +1592,9 @@ static void mc_luma_blk(struct zavc_ctx *c, uint8_t *dst, int dstride,
                 int a3 = row[clampi(ix + m + 1, 0, fw - 1)];
                 int a4 = row[clampi(ix + m + 2, 0, fw - 1)];
                 int a5 = row[clampi(ix + m + 3, 0, fw - 1)];
-                int hv = a0 + a5 - 5 * (a1 + a4) + 20 * (a2 + a3) + 16;
-                if (m >= 0 && m < w)
-                    vv[k + 2][m] = (int16_t)(hv >> 5);
+                int hs = a0 + a5 - 5 * (a1 + a4) + 20 * (a2 + a3);
+                rr[k + 2][m] = (int16_t)hs;
+                vv[k + 2][m] = (int16_t)clamp255((hs + 16) >> 5);
             }
         }
         for (x = 0; x <= w; ++x) {
@@ -1523,13 +1606,14 @@ static void mc_luma_blk(struct zavc_ctx *c, uint8_t *dst, int dstride,
             int g3 = ref[clampi(iy + j + 1, 0, fh - 1) * ZAVC_MAX_W + ccx];
             int g4 = ref[clampi(iy + j + 2, 0, fh - 1) * ZAVC_MAX_W + ccx];
             int g5 = ref[clampi(iy + j + 3, 0, fh - 1) * ZAVC_MAX_W + ccx];
-            iv[x] = (int16_t)((g0 + g5 - 5 * (g1 + g4) + 20 * (g2 + g3) +
-                               16) >> 5);
+            iv[x] = (int16_t)clamp255((g0 + g5 - 5 * (g1 + g4) +
+                                       20 * (g2 + g3) + 16) >> 5);
         }
         for (x = 0; x < w; ++x) {
             int b = vv[2][x], by1 = vv[3][x], iv0 = iv[x], iv1 = iv[x + 1];
-            int jv = (vv[0][x] + vv[5][x] - 5 * (vv[1][x] + vv[4][x]) +
-                      20 * (vv[2][x] + vv[3][x]) + 16) >> 5;
+            int jv = clamp255((rr[0][x] + rr[5][x] -
+                               5 * (rr[1][x] + rr[4][x]) +
+                               20 * (rr[2][x] + rr[3][x]) + 512) >> 10);
             int gp = ref[clampi(iy + j, 0, fh - 1) * ZAVC_MAX_W +
                           clampi(ix + x, 0, fw - 1)];
             int gr = ref[clampi(iy + j, 0, fh - 1) * ZAVC_MAX_W +
@@ -1722,6 +1806,12 @@ static void set_mv(struct zavc_ctx *c, int mbx, int mby, int x0, int y0, int w,
         }
 }
 
+static void set_mv_intra(struct zavc_ctx *c, int mbx, int mby) {
+    /* intra MBs: mv field (0,0), ref "not available" for MV prediction */
+    set_mv(c, mbx, mby, 0, 0, 16, 16, 0, 0);
+    c->ref_idx[mbx][mby] = 255;
+}
+
 static void mb_mc(struct zavc_ctx *c, int mbx, int mby, int x0, int y0, int w,
                   int h, int ref, int mx, int my) {
     uint8_t *y = c->dpb[c->dpb_cur].y + mby * 16 * ZAVC_MAX_W + mbx * 16;
@@ -1764,30 +1854,31 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             *skip_run = r;
         }
         if (*skip_run > 0) {
-            int32_t mx, my, ref;
-            int16_t amvx = 0, amvy = 0, bmvx = 0, bmvy = 0;
-            uint8_t aref = 255, bref = 255;
-            int havea = mbx > 0, haveb = mby > 0;
-            int zmv = 0;
-            if (havea) {
-                amvx = c->mv_x[mbx * 4 - 1][mby * 4];
-                amvy = c->mv_y[mbx * 4 - 1][mby * 4];
-                aref = c->ref_idx[mbx - 1][mby];
+            /* ffmpeg pred_pskip_motion verbatim */
+            int32_t mx = 0, my = 0;
+            int32_t ma[2], mvb[2], mvc[2];
+            int ra, rb, rc;
+            ra = mv_cell(c, mbx * 4 - 1, mby * 4, 0, ma);
+            rb = mv_cell(c, mbx * 4, mby * 4 - 1, 0, mvb);
+            if (ra == -2 || rb == -2 ||
+                (ra == 0 && !ma[0] && !ma[1]) ||
+                (rb == 0 && !mvb[0] && !mvb[1])) {
+                mx = my = 0;
+            } else {
+                int n;
+                rc = mv_cell(c, mbx * 4 + 4, mby * 4 - 1, 0, mvc);
+                if (rc == -2)
+                    rc = mv_cell(c, mbx * 4 - 1, mby * 4 - 1, 0, mvc);
+                n = (ra == 0) + (rb == 0) + (rc == 0);
+                if (n == 1) {
+                    int32_t *s = ra == 0 ? ma : rb == 0 ? mvb : mvc;
+                    mx = s[0];
+                    my = s[1];
+                } else {
+                    mx = median3(ma[0], mvb[0], mvc[0]);
+                    my = median3(ma[1], mvb[1], mvc[1]);
+                }
             }
-            if (haveb) {
-                bmvx = c->mv_x[mbx * 4][(mby - 1) * 4 + 3];
-                bmvy = c->mv_y[mbx * 4][(mby - 1) * 4 + 3];
-                bref = c->ref_idx[mbx][mby - 1];
-            }
-            if ((!havea || (aref == 0 && amvx == 0 && amvy == 0)) &&
-                (!haveb || (bref == 0 && bmvx == 0 && bmvy == 0)))
-                zmv = 1;
-            mv_pred(c, mbx * 4, mby * 4, 4, &mx, &my, &ref);
-            if (zmv) {
-                mx = 0;
-                my = 0;
-            }
-            ref = 0;
             mb_mc(c, mbx, mby, 0, 0, 16, 16, 0, (int)mx, (int)my);
             set_mv(c, mbx, mby, 0, 0, 16, 16, (int)mx, (int)my);
             c->ref_idx[mbx][mby] = 0;
@@ -1817,6 +1908,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             for (i = 0; i < 64 && b->pos + 8 <= b->nbits; ++i)
                 v[i / 8 * (ZAVC_MAX_W / 2) + i % 8] = (uint8_t)bget(b, 8);
             c->mb_type_map[mbx][mby] = 1;
+            set_mv_intra(c, mbx, mby);
             c->qp_map[mbx][mby] = (uint8_t)qp;
             return 0;
         }
@@ -1862,6 +1954,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             }
             /* predict + residual (interleaved inside mb_residual) */
             c->mb_type_map[mbx][mby] = 1;
+            set_mv_intra(c, mbx, mby);
             {
                 struct ipred_ctx xu, xv;
                 build_ipred_ctx(c, &xu, mbx * 8, mby * 8, 8, 8, 1);
@@ -1912,6 +2005,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 luma_dc_dequant(dc, qp);
             }
             c->mb_type_map[mbx][mby] = 2;
+            set_mv_intra(c, mbx, mby);
             {
                 struct ipred_ctx xu, xv;
                 build_ipred_ctx(c, &xu, mbx * 8, mby * 8, 8, 8, 1);
@@ -1935,7 +2029,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
         /* P_L0_16x16 */
         int32_t mx, my, ref;
         int32_t mvd0, mvd1;
-        mv_pred(c, mbx * 4, mby * 4, 4, &mx, &my, &ref);
+        mv_pred(c, mbx * 4, mby * 4, 4, &mx, &my, 0);
         if (c->num_ref_idx_l0 > 1) {
             int rv = te_val(b, c->num_ref_idx_l0);
             ref = rv;
@@ -1957,7 +2051,8 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             int32_t mx, my, ref;
             int x4 = mbx * 4 + (part == 1 ? p * 2 : 0);
             int y4 = mby * 4 + (part == 2 ? p * 2 : 0);
-            mv_pred(c, x4, y4, part == 1 ? 2 : 4, &mx, &my, &ref);
+            int sp = part == 2 ? (p == 0 ? 1 : 2) : (p == 0 ? 3 : 4);
+            mv_pred(c, x4, y4, part == 1 ? 2 : 4, &mx, &my, sp);
             if (c->num_ref_idx_l0 > 1) {
                 int rv = te_val(b, c->num_ref_idx_l0);
                 ref = rv;
@@ -2011,7 +2106,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                     ox = q * 4;
                 }
                 mv_pred(c, mbx * 4 + (sx + ox) / 4, mby * 4 + (sy + oy) / 4,
-                        pw / 4, &mx, &my, &r2);
+                        pw / 4, &mx, &my, 0);
                 {
                     int32_t d0 = bse(b), d1 = bse(b);
                     if (b->err)
@@ -2039,6 +2134,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             for (i = 0; i < 64 && b->pos + 8 <= b->nbits; ++i)
                 v[i / 8 * (ZAVC_MAX_W / 2) + i % 8] = (uint8_t)bget(b, 8);
             c->mb_type_map[mbx][mby] = 1;
+            set_mv_intra(c, mbx, mby);
             c->qp_map[mbx][mby] = (uint8_t)qp;
             return 0;
         }
@@ -2083,6 +2179,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                     qp += 52;
             }
             c->mb_type_map[mbx][mby] = 1;
+            set_mv_intra(c, mbx, mby);
             {
                 struct ipred_ctx xu, xv;
                 build_ipred_ctx(c, &xu, mbx * 8, mby * 8, 8, 8, 1);
@@ -2131,6 +2228,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 luma_dc_dequant(dc, qp);
             }
             c->mb_type_map[mbx][mby] = 2;
+            set_mv_intra(c, mbx, mby);
             {
                 struct ipred_ctx xu, xv;
                 build_ipred_ctx(c, &xu, mbx * 8, mby * 8, 8, 8, 1);
