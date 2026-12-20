@@ -1397,6 +1397,103 @@ int session_main(void) {
         say("ZEROOS: privacy policy passed.");
     }
 
+    /* 6i. User data portability and backup policy (Section Y), exercised from
+     * Ring 3 over the freestanding core: versioned backup format, explicit
+     * configuration export, restore onto a clean installation, restore after
+     * corruption, incremental backups bound to an independent parent,
+     * backup integrity verification, encryption key handling, and the rule
+     * that a snapshot is never implied to be a backup unless independently
+     * stored. */
+    {
+        static struct zd_port_store port, clean;
+        char doc[384];
+        struct zd_port_backup bk;
+        struct zd_port_entry te;
+        uint32_t full = 0, inc = 0, snap = 0;
+
+        zd_port_init(&port);
+        if (zd_port_entry_count(&port) != 0U)
+            return fail("port empty init", 0);
+        if (zd_port_put(&port, "/home/u/notes.txt", 120, 0xABCDU, 10,
+                        ZD_PORT_ENTRY_FILE) != 0 ||
+            zd_port_put(&port, "/home/u/app.state", 40, 0x1234U, 11,
+                        ZD_PORT_ENTRY_APPLICATION_STATE) != 0 ||
+            zd_port_entry_count(&port) != 2U)
+            return fail("port user data", 0);
+        if (zd_port_config_set(&port, "locale", "en-IN") != 0 ||
+            zd_port_config_set(&port, "theme", "dark") != 0)
+            return fail("port config set", 0);
+        if (zd_port_config_export(&port, "/mnt/usb/config.txt", doc,
+                                  sizeof(doc)) != 0)
+            return fail("port config export", 0);
+        if (zd_port_backup_create(&port, "full-1", "/mnt/usb/zero.bak",
+                                  ZD_PORT_BACKUP_INDEPENDENT, 1, 1,
+                                  &full) != 0)
+            return fail("port backup create", 0);
+        if (zd_port_backup_status(&port, full, &bk) != 0 ||
+            bk.magic != ZD_PORT_FORMAT_MAGIC ||
+            bk.format_version != ZD_PORT_FORMAT_VERSION ||
+            bk.entry_count != 2U || bk.encrypted != 1U)
+            return fail("port backup format", 0);
+        if (zd_port_backup_verify(&port, full) != 1 ||
+            zd_port_is_real_backup(&port, full) != 1)
+            return fail("port backup integrity", 0);
+        /* Encryption key handling: keys are explicit. */
+        if (zd_port_key_count(&port) != 0U ||
+            zd_port_key_register(&port, "user", "fp-user-1") != 0 ||
+            zd_port_key_has(&port, "user") != 1)
+            return fail("port key handling", 0);
+        /* Restore onto a clean installation. */
+        zd_port_init(&clean);
+        if (zd_port_restore(&port, full, &clean) != 0 ||
+            zd_port_entry_count(&clean) != 2U ||
+            zd_port_get(&clean, "/home/u/notes.txt", &te) != 0 ||
+            te.size != 120U ||
+            zd_port_config_get(&clean, "locale") == 0)
+            return fail("port restore clean", 0);
+        /* Restore after filesystem corruption: the corrupt record is
+         * replaced from the backup while clean records survive. */
+        zd_port_init(&clean);
+        if (zd_port_put(&clean, "/home/u/notes.txt", 0, 0xDEADU, 10,
+                        ZD_PORT_ENTRY_FILE) != 0 ||
+            zd_port_put(&clean, "/home/u/keep.txt", 9, 0x99U, 13,
+                        ZD_PORT_ENTRY_FILE) != 0 ||
+            zd_port_restore_after_corruption(&port, full, &clean, 1U) != 0 ||
+            zd_port_get(&clean, "/home/u/notes.txt", &te) != 0 ||
+            te.size != 120U || te.crc32 != 0xABCDU ||
+            zd_port_get(&clean, "/home/u/keep.txt", &te) != 0 ||
+            te.size != 9U)
+            return fail("port restore after corruption", 0);
+        /* Incremental backup bound to the independent parent. */
+        if (zd_port_put(&port, "/home/u/extra.txt", 8, 0x77U, 12,
+                        ZD_PORT_ENTRY_FILE) != 0 ||
+            zd_port_backup_incremental(&port, "inc-1", "/mnt/usb/zero.inc",
+                                       full, 1, &inc) != 0 ||
+            zd_port_backup_status(&port, inc, &bk) != 0 ||
+            bk.parent_id != full || bk.entry_count != 3U)
+            return fail("port incremental backup", 0);
+        /* Snapshot is never described as a backup, and its restore is
+         * refused; an independent copy cannot claim backup without
+         * independent storage. */
+        if (zd_port_backup_create(&port, "snap", "/local/snap",
+                                  ZD_PORT_BACKUP_SNAPSHOT, 0, 0,
+                                  &snap) != 0 ||
+            zd_port_is_real_backup(&port, snap) != 0 ||
+            zd_port_restore(&port, snap, &clean) != -3 ||
+            zd_port_backup_create(&port, "fake", "/local/snap",
+                                  ZD_PORT_BACKUP_INDEPENDENT, 0, 0,
+                                  &snap) != -3)
+            return fail("port snapshot never a backup", 0);
+        /* Integrity verification is real: mutating data invalidates the
+         * backup manifest check. */
+        if (zd_port_put(&port, "/home/u/notes.txt", 1, 2, 1,
+                        ZD_PORT_ENTRY_FILE) != 0 ||
+            zd_port_backup_verify(&port, full) != 0 ||
+            port.stats.integrity_failures == 0U)
+            return fail("port integrity detects tampering", 0);
+        say("ZEROOS: data portability and backup policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an
