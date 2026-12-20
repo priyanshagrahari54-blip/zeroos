@@ -357,18 +357,18 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Never imply snapshot is a backup unless independently stored. Evidence: `zd_port_backup_create` refuses -3 (counted `snapshot_refusals`) any backup kind without independent storage, `zd_port_is_real_backup` is true only for independent copies, and restore from a snapshot is refused; `test_portability.c::test_port_snapshot_not_backup`; `DATA_PORTABILITY_POLICY.md` §9.
 
 ## Z. OBSERVABILITY / OPERATIONS
-- [ ] Define health states for every long-lived service.
-- [ ] Define startup dependency graph.
-- [ ] Define restart policy.
-- [ ] Define crash-loop backoff.
-- [ ] Define watchdog policy.
-- [ ] Define liveness/readiness diagnostics.
-- [ ] Define resource leak detectors for debug builds.
-- [ ] Define latency histograms where useful.
-- [ ] Define trace sampling.
-- [ ] Define persistent diagnostics size limit.
-- [ ] Define support bundle format.
-- [ ] Define reproducible bug-report capture.
+- [x] Define health states for every long-lived service. Evidence: `userspace/desktop/include/zeroos/desktop/observability.h` `enum zd_ops_health` (unknown/starting/ready/degraded/failed/stopped), `zd_ops_set_health` refuses unknown/invalid states, `zd_ops_health`/`zd_ops_health_name`; `test_observability.c::test_ops_service_health_states`; `OBSERVABILITY_OPERATIONS_POLICY.md` §1.
+- [x] Define startup dependency graph. Evidence: `zd_ops_dep_add` (duplicate -16, self-edge -22, unknown -2) and deterministic `zd_ops_startup_order` placing dependencies first and refusing cycles -22 with no partial plan; `test_observability.c::test_ops_startup_dependency_graph`; `OBSERVABILITY_OPERATIONS_POLICY.md` §2.
+- [x] Define restart policy. Evidence: per-service `enum zd_ops_restart_policy` (NEVER/ON_FAILURE/ALWAYS) with budget; `zd_ops_restart_request` schedules a restart, answers -16 while pending and -3 once the budget gives up; `zd_ops_restart_complete` runs due restarts and counts; `test_observability.c::test_ops_restart_policy`; `OBSERVABILITY_OPERATIONS_POLICY.md` §3.
+- [x] Define crash-loop backoff. Evidence: exponential backoff from `ZD_OPS_BASE_BACKOFF_NS` clamped at `ZD_OPS_MAX_BACKOFF_NS`, budget restored after `ZD_OPS_HEALTH_WINDOW_NS`, give-up marks FAILED and counts `crash_loop_giveups`/`stats.giveups`; `test_observability.c::test_ops_crash_loop_backoff`; `OBSERVABILITY_OPERATIONS_POLICY.md` §4.
+- [x] Define watchdog policy. Evidence: `zd_ops_watchdog_set`/`zd_ops_note_heartbeat`/`zd_ops_watchdog_check` trip on missed heartbeat, mark DEGRADED, count trips/escalations and request restart under the service policy; `test_observability.c::test_ops_watchdog_policy`; `OBSERVABILITY_OPERATIONS_POLICY.md` §5.
+- [x] Define liveness/readiness diagnostics. Evidence: `zd_ops_liveness` rejects unknown/stopped/failed/heartbeat-stale services, `zd_ops_readiness` requires READY plus all required dependencies READY and counts checks/failures; `test_observability.c::test_ops_liveness_readiness`; `OBSERVABILITY_OPERATIONS_POLICY.md` §6.
+- [x] Define resource leak detectors for debug builds. Evidence: `zd_ops_init(debug)` enables per-kind resource counters and peaks; `zd_ops_leak_check` reports leaks in debug builds and returns -3 for release builds; over-release/negative refused -22; `test_observability.c::test_ops_resource_leak_detector`; `OBSERVABILITY_OPERATIONS_POLICY.md` §7.
+- [x] Define latency histograms where useful. Evidence: per-service 8-bucket latency histogram with 1/4/8/16/33/100/500 ms bounds plus overflow, `zd_ops_latency_record` and nearest-rank `zd_ops_latency_percentile`; `test_observability.c::test_ops_latency_histograms`; `OBSERVABILITY_OPERATIONS_POLICY.md` §8.
+- [x] Define trace sampling. Evidence: `zd_ops_trace_set` (0 default, 100 max, >100 -22) and deterministic ordinal-based `zd_ops_trace_decide` counted in `trace_events`/`trace_sampled`/`trace_decisions`; `test_observability.c::test_ops_trace_sampling`; `OBSERVABILITY_OPERATIONS_POLICY.md` §9.
+- [x] Define persistent diagnostics size limit. Evidence: `zd_ops_diag_append` bounded store that trims oldest complete lines when full (`diag_trimmed`), refuses oversized single lines -28 and empty lines -22; `test_observability.c::test_ops_diagnostics_limits`; `OBSERVABILITY_OPERATIONS_POLICY.md` §10.
+- [x] Define support bundle format. Evidence: `zd_ops_support_bundle` emits versioned `ZEROOS-SUPPORT-BUNDLE v1` with diag size, trace rate and per-service state/counters, deterministic and fail-closed on small buffers; `test_observability.c::test_ops_support_bundle_format`; `OBSERVABILITY_OPERATIONS_POLICY.md` §11.
+- [x] Define reproducible bug-report capture. Evidence: `zd_ops_bug_report` emits `ZEROOS-BUG-REPORT v1` with deterministic counters and the bounded diagnostics tail, no wall-clock/address material; identical replay produces identical output; `test_observability.c::test_ops_reproducible_bug_report`; `OBSERVABILITY_OPERATIONS_POLICY.md` §12.
 
 ## AA. TEST INFRASTRUCTURE
 - [ ] Every test has a unique identifier.
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 78 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 79 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions

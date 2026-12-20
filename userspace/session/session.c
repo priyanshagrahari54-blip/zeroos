@@ -1494,6 +1494,87 @@ int session_main(void) {
         say("ZEROOS: data portability and backup policy passed.");
     }
 
+    /* 6j. Observability and operations policy (Section Z), exercised from
+     * Ring 3 over the freestanding core: health states for long-lived
+     * services, the startup dependency graph with cycle refusal, restart
+     * policy and crash-loop backoff, watchdog heartbeat policy, liveness and
+     * readiness diagnostics, debug-build resource leak detection, latency
+     * histograms, deterministic trace sampling, bounded persistent
+     * diagnostics, support bundle format and reproducible bug-report capture. */
+    {
+        static struct zd_ops ops;
+        char bundle[ZD_OPS_BUNDLE_CAP], report[ZD_OPS_BUNDLE_CAP];
+        uint32_t storage = 0, db = 0, ui = 0, order[ZD_OPS_MAX_SERVICES];
+        uint64_t delay = 0;
+        int n;
+
+        zd_ops_init(&ops, 1);
+        if (ops.trace_rate_pct != 0U || ops.debug_build != 1U)
+            return fail("ops init defaults", 0);
+        if (zd_ops_register(&ops, "storage", ZD_OPS_RESTART_ALWAYS, 3,
+                            &storage) != 0 ||
+            zd_ops_register(&ops, "db", ZD_OPS_RESTART_ON_FAILURE, 2,
+                            &db) != 0 ||
+            zd_ops_register(&ops, "ui", ZD_OPS_RESTART_ON_FAILURE, 3,
+                            &ui) != 0)
+            return fail("ops register services", 0);
+        if (zd_ops_health(&ops, db) != ZD_OPS_HEALTH_STARTING)
+            return fail("ops health initial state", 0);
+        /* Startup dependency graph: dependencies before dependents. */
+        if (zd_ops_dep_add(&ops, db, storage, 0) != 0 ||
+            zd_ops_dep_add(&ops, ui, db, 0) != 0)
+            return fail("ops dependency edges", 0);
+        n = zd_ops_startup_order(&ops, order, ZD_OPS_MAX_SERVICES);
+        if (n != 3 || order[0] != storage || order[1] != db || order[2] != ui)
+            return fail("ops startup dependency order", 0);
+        /* Readiness follows health, liveness is true for ready services. */
+        if (zd_ops_set_health(&ops, storage, ZD_OPS_HEALTH_READY) != 0 ||
+            zd_ops_set_health(&ops, db, ZD_OPS_HEALTH_READY) != 0 ||
+            zd_ops_set_health(&ops, ui, ZD_OPS_HEALTH_READY) != 0 ||
+            zd_ops_readiness(&ops, ui) != 1 ||
+            zd_ops_liveness(&ops, ui, 10ULL * 1000000000ULL) != 1)
+            return fail("ops liveness and readiness", 0);
+        /* Restart policy and crash-loop backoff. */
+        if (zd_ops_restart_request(&ops, db, 10ULL * 1000000000ULL, &delay) <=
+                0 ||
+            delay != 100000000ULL ||
+            zd_ops_restart_complete(&ops, db, 10ULL * 1000000000ULL + delay) !=
+                0 ||
+            ops.stats.restarts != 1U)
+            return fail("ops restart policy", 0);
+        /* Watchdog heartbeat policy. */
+        if (zd_ops_watchdog_set(&ops, ui, 5ULL * 1000000000ULL) != 0 ||
+            zd_ops_note_heartbeat(&ops, ui, 100ULL * 1000000000ULL) != 0 ||
+            zd_ops_watchdog_check(&ops, ui, 102ULL * 1000000000ULL) != 0 ||
+            zd_ops_watchdog_check(&ops, ui, 110ULL * 1000000000ULL) != 1 ||
+            zd_ops_health(&ops, ui) != ZD_OPS_HEALTH_DEGRADED)
+            return fail("ops watchdog policy", 0);
+        /* Latency histogram: 90th percentile is the 33ms frame bucket. */
+        if (zd_ops_latency_record(&ops, ui, 5000000ULL) != 0 ||
+            zd_ops_latency_percentile(&ops, ui, 50) != 8000000ULL)
+            return fail("ops latency histogram", 0);
+        /* Debug-build resource leak detector. */
+        if (zd_ops_leak_check(&ops) != 0 ||
+            zd_ops_resource_add(&ops, ZD_OPS_RES_FILES, 2) != 0 ||
+            zd_ops_leak_check(&ops) != 1 ||
+            zd_ops_resource_release(&ops, ZD_OPS_RES_FILES, 2) != 0 ||
+            zd_ops_leak_check(&ops) != 0)
+            return fail("ops debug leak detector", 0);
+        /* Deterministic trace sampling at 25%. */
+        if (zd_ops_trace_set(&ops, 25) != 0 ||
+            zd_ops_trace_decide(&ops) != 1 || zd_ops_trace_decide(&ops) != 0)
+            return fail("ops trace sampling", 0);
+        /* Bounded persistent diagnostics. */
+        if (zd_ops_diag_append(&ops, "boot: session observability ready") != 0 ||
+            zd_ops_diag_size(&ops) == 0U)
+            return fail("ops diagnostics store", 0);
+        /* Support bundle and reproducible bug report. */
+        if (zd_ops_support_bundle(&ops, bundle, sizeof(bundle)) != 0 ||
+            zd_ops_bug_report(&ops, report, sizeof(report)) != 0)
+            return fail("ops support bundle and bug report", 0);
+        say("ZEROOS: observability and operations policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

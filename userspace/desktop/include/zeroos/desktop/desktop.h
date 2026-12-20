@@ -70,5 +70,6 @@
 #include <zeroos/desktop/gaming_policy.h>
 #include <zeroos/desktop/privacy_policy.h>
 #include <zeroos/desktop/portability.h>
+#include <zeroos/desktop/observability.h>
 
 #endif

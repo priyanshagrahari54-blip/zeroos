@@ -144,6 +144,7 @@ ZEROOS: runtime operational policy passed.
 ZEROOS: gaming and performance policy passed.
 ZEROOS: privacy policy passed.
 ZEROOS: data portability and backup policy passed.
+ZEROOS: observability and operations policy passed.
 ZEROOS: session ai safety policy passed.
 ZEROOS: session shell process complete.
 ZEROOS: session shell process reaped cleanly.
