@@ -64,6 +64,15 @@ int wait_queue_prepare(struct wait_queue *queue, uint64_t *flags_out) {
     (void)queue; (void)flags_out;
     return -1;                      /* single-threaded harness: never blocks */
 }
+int wait_queue_prepare_until(struct wait_queue *queue, uint64_t deadline,
+                             uint64_t *flags_out) {
+    (void)queue; (void)deadline; (void)flags_out;
+    return 1;                       /* finite wait: deadline reported expired */
+}
+int wait_queue_finish_timeout(struct wait_queue *queue) {
+    (void)queue;
+    return 1;
+}
 int wait_queue_commit(uint64_t flags) { (void)flags; return -1; }
 uint64_t wait_queue_wake_one(struct wait_queue *queue) { (void)queue; return 0; }
 uint64_t wait_queue_wake_all(struct wait_queue *queue) { (void)queue; return 0; }
