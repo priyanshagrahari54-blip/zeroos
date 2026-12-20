@@ -220,7 +220,13 @@ static int parse_pps(struct zavc_ctx *c, struct zbits *b) {
     c->weighted_bipred = (uint8_t)bget(b, 2);
     c->pic_init_qp = (int8_t)(bse(b) + 26);
     (void)bse(b); /* qs */
-    (void)bse(b); /* chroma qp offset */
+    {
+        int32_t off = bse(b);
+        if (b->err || off < -12 || off > 12)
+            return -ZD_EINVAL;
+        c->chroma_qp_off[0] = (int8_t)off;
+        c->chroma_qp_off[1] = (int8_t)off;
+    }
     c->deblock_ctrl = (uint8_t)bget(b, 1);
     c->constrained_intra = (uint8_t)bget(b, 1);
     c->redundant_pic = (uint8_t)bget(b, 1);
@@ -239,7 +245,12 @@ static int parse_pps(struct zavc_ctx *c, struct zbits *b) {
                 }
             }
         }
-        (void)bse(b); /* second chroma qp offset */
+        {
+            int32_t off2 = bse(b); /* second chroma qp offset */
+            if (b->err || off2 < -12 || off2 > 12)
+                return -ZD_EINVAL;
+            c->chroma_qp_off[1] = (int8_t)off2;
+        }
     }
     if (b->err)
         return -ZD_EINVAL;
@@ -423,7 +434,8 @@ static int32_t cavlc_level(struct zbits *b, int *suffix_len, int first) {
         code += (1 << (prefix - 3)) - 4096;
     if (first)
         code += 2;
-    level = (code & 1) ? ((code + 1) >> 1) : -(code >> 1);
+    /* code -> level: even code positive (0->+1, 1->-1, 2->+2, 3->-2) */
+    level = (code & 1) ? -((code + 1) >> 1) : ((code + 2) >> 1);
     {
         int32_t a = level < 0 ? -level : level;
         if (*suffix_len == 0)
@@ -507,14 +519,15 @@ static int cavlc_block(struct zbits *b, int16_t *block, int nC, int max_coeff,
         }
     }
 
-    /* place coefficients in forward scan order */
+    /* place coefficients in forward scan order: level[0] = highest frequency
+     * (first decoded), level[tc-1] = lowest frequency (last decoded). */
     {
         int pos = (total_coeff - 1) + zero_after_last;
         if (pos >= max_coeff)
             return -1;
-        block[scan[pos]] = (int16_t)level[total_coeff - 1];
-        for (i = total_coeff - 2; i >= 0; --i) {
-            pos = pos - (int)run[i] - 1;
+        block[scan[pos]] = (int16_t)level[0];
+        for (i = 1; i < total_coeff; ++i) {
+            pos = pos - (int)run[i - 1] - 1;
             if (pos < 0 || pos >= max_coeff)
                 return -1;
             block[scan[pos]] = (int16_t)level[i];
@@ -545,11 +558,27 @@ static void dequant4(int16_t *blk, int qp) {
                 (int16_t)(blk[j * 4 + i] * (vtab[q][vclass(i, j)] << shift));
 }
 
+/* chroma QP (spec 8.5.6 / Table 8-15 plateau map) */
+static int chroma_qpc(struct zavc_ctx *c, int qp, int comp) {
+    static const uint8_t plateau[22] = {
+        29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36,
+        36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39
+    };
+    int qpi = qp + c->chroma_qp_off[comp];
+    if (qpi < 0)
+        qpi = 0;
+    if (qpi > 51)
+        qpi = 51;
+    return qpi <= 29 ? qpi : plateau[qpi - 30];
+}
+
 /* luma DC 4x4: inverse Hadamard + dequant (ffmpeg h264_luma_dc_dequant_idct).
  * blk: 16 DC coeffs in; writes 16 scaled DCs (zz4 order unused: natural). */
 static void luma_dc_dequant(int16_t *blk, int qp) {
     int temp[16], i;
-    int qmul = vtab[qp % 6][0] << (qp / 6);
+    /* ffmpeg: qmul = dequant4_coeff[0][qp][0] = V*16<<(qp/6+2) = V<<(qp/6+6);
+     * output = (z*qmul + 128) >> 8. */
+    int qmul = vtab[qp % 6][0] << (qp / 6 + 6);
     for (i = 0; i < 4; ++i) {
         int z0 = blk[4 * i + 0] + blk[4 * i + 1];
         int z1 = blk[4 * i + 0] - blk[4 * i + 1];
@@ -575,15 +604,17 @@ static void luma_dc_dequant(int16_t *blk, int qp) {
 /* chroma DC 2x2: butterfly + dequant (ffmpeg h264_chroma_dc_dequant_idct).
  * layout: blk[0]=c00 blk[1]=c01 blk[2]=c10 blk[3]=c11 (row-major). */
 static void chroma_dc_dequant(int16_t *blk, int qp) {
-    int qmul = vtab[qp % 6][0] << (qp / 6);
+    /* ffmpeg: qmul = dequant4_coeff[4][qp][0] = V*16<<(qp/6+2) = V<<(qp/6+6);
+     * output = (z*qmul) >> 7. */
+    int qmul = vtab[qp % 6][0] << (qp / 6 + 6);
     int a = blk[0], b = blk[1], c = blk[2], d = blk[3];
     int e = a - b;
     a = a + b;
     b = c - d;
     c = c + d;
     blk[0] = (int16_t)(((a + c) * qmul) >> 7);
-    blk[1] = (int16_t)(((e + b) * qmul) >> 7);
-    blk[2] = (int16_t)(((a - c) * qmul) >> 7);
+    blk[1] = (int16_t)(((a - c) * qmul) >> 7);
+    blk[2] = (int16_t)(((e + b) * qmul) >> 7);
     blk[3] = (int16_t)(((e - b) * qmul) >> 7);
 }
 
@@ -610,11 +641,26 @@ static void idct4_add(uint8_t *dst, int stride, int16_t *block) {
         int z1 = block[0 + 4 * i] - block[2 + 4 * i];
         int z2 = (block[1 + 4 * i] >> 1) - block[3 + 4 * i];
         int z3 = block[1 + 4 * i] + (block[3 + 4 * i] >> 1);
-        dst[i + 0 * stride] = clip255(dst[i + 0 * stride] + ((z0 + z3) >> 6));
-        dst[i + 1 * stride] = clip255(dst[i + 1 * stride] + ((z1 + z2) >> 6));
-        dst[i + 2 * stride] = clip255(dst[i + 2 * stride] + ((z1 - z2) >> 6));
-        dst[i + 3 * stride] = clip255(dst[i + 3 * stride] + ((z0 - z3) >> 6));
+        dst[0 + i * stride] = clip255(dst[0 + i * stride] + ((z0 + z3) >> 6));
+        dst[1 + i * stride] = clip255(dst[1 + i * stride] + ((z1 + z2) >> 6));
+        dst[2 + i * stride] = clip255(dst[2 + i * stride] + ((z1 - z2) >> 6));
+        dst[3 + i * stride] = clip255(dst[3 + i * stride] + ((z0 - z3) >> 6));
     }
+}
+/* Intra4x4 mode prediction (8.3.1.2, ffmpeg h264_mvpred.h pred_intra_mode):
+ * min of the two neighbour modes; any neighbour unavailable (not an I_NxN
+ * block in this slice) makes the prediction 2 (DC). */
+static int i4_pred_mode(struct zavc_ctx *c, int bx, int by) {
+    int l = -1, a = -1;
+    if (bx > 0 && c->i4_mode[bx - 1][by] != 255 &&
+        c->slice_map[(bx - 1) / 4][by / 4] == c->slice_cnt)
+        l = c->i4_mode[bx - 1][by];
+    if (by > 0 && c->i4_mode[bx][by - 1] != 255 &&
+        c->slice_map[bx / 4][(by - 1) / 4] == c->slice_cnt)
+        a = c->i4_mode[bx][by - 1];
+    if (l < 0 || a < 0)
+        return 2;
+    return l < a ? l : a;
 }
 /* ---------------- intra prediction (8.4.2, ffmpeg-verbatim) ---------------- */
 struct ipred_ctx {
@@ -761,8 +807,9 @@ static void ipred16(uint8_t *dst, int stride, int mode,
         } else {
             dc = 128;
         }
-        for (i = 0; i < 256; ++i)
-            dst[i] = (uint8_t)dc;
+        for (j = 0; j < 16; ++j)
+            for (i = 0; i < 16; ++i)
+                dst[j * stride + i] = (uint8_t)dc;
         break;
     }
     default: { /* plane (ffmpeg pred16x16_plane_compat) */
@@ -824,28 +871,47 @@ static void ipred_chroma(uint8_t *dst, int stride, int mode,
         }
         break;
     }
-    default: { /* DC */
-        int dc;
+    default: { /* DC: ffmpeg pred8x8_dc / top_dc / left_dc / 128 (4 quadrant DCs) */
         if (x->top_ok && x->left_ok) {
-            int sum = 0;
-            for (i = 0; i < 8; ++i)
-                sum += x->top[i] + x->left[i];
-            dc = (sum + 8) >> 4;
+            int s0 = 0, s1 = 0, s2 = 0;
+            for (i = 0; i < 4; ++i) {
+                s0 += x->top[i] + x->left[i];
+                s1 += x->top[4 + i];
+                s2 += x->left[4 + i];
+            }
+            int d0 = (s0 + 4) >> 3, d1 = (s1 + 2) >> 2, d2 = (s2 + 2) >> 2,
+                d3 = (s1 + s2 + 4) >> 3;
+            for (j = 0; j < 8; ++j)
+                for (i = 0; i < 8; ++i)
+                    dst[j * stride + i] = (uint8_t)(i < 4 ? (j < 4 ? d0 : d2)
+                                                          : (j < 4 ? d1 : d3));
         } else if (x->top_ok) {
-            int sum = 0;
-            for (i = 0; i < 8; ++i)
-                sum += x->top[i];
-            dc = (sum + 4) >> 3;
+            int d0 = 0, d1 = 0;
+            for (i = 0; i < 4; ++i) {
+                d0 += x->top[i];
+                d1 += x->top[4 + i];
+            }
+            d0 = (d0 + 2) >> 2;
+            d1 = (d1 + 2) >> 2;
+            for (j = 0; j < 8; ++j)
+                for (i = 0; i < 8; ++i)
+                    dst[j * stride + i] = (uint8_t)(i < 4 ? d0 : d1);
         } else if (x->left_ok) {
-            int sum = 0;
-            for (i = 0; i < 8; ++i)
-                sum += x->left[i];
-            dc = (sum + 4) >> 3;
+            int d0 = 0, d2 = 0;
+            for (i = 0; i < 4; ++i) {
+                d0 += x->left[i];
+                d2 += x->left[4 + i];
+            }
+            d0 = (d0 + 2) >> 2;
+            d2 = (d2 + 2) >> 2;
+            for (j = 0; j < 8; ++j)
+                for (i = 0; i < 8; ++i)
+                    dst[j * stride + i] = (uint8_t)(j < 4 ? d0 : d2);
         } else {
-            dc = 128;
+            for (j = 0; j < 8; ++j)
+                for (i = 0; i < 8; ++i)
+                    dst[j * stride + i] = 128;
         }
-        for (i = 0; i < 64; ++i)
-            dst[i] = (uint8_t)dc;
         break;
     }
     }
@@ -905,7 +971,7 @@ static void build_ipred_ctx(struct zavc_ctx *c, struct ipred_ctx *x,
     const uint8_t *frame;
     int stride, fs;
     int i;
-    int mx = c->mb_x * 16, my = c->mb_y * 16;
+    int mx = 0, my = 0; /* px/py are absolute in-plane coordinates */
     int avail_top, avail_left;
     zd_memset(x, 0, sizeof(*x));
     if (comp == 0) {
@@ -930,11 +996,22 @@ static void build_ipred_ctx(struct zavc_ctx *c, struct ipred_ctx *x,
                 int lim = comp == 0 ? (int)c->width_mbs * 16 : (int)c->width_mbs * 8;
                 x->top[i] = frame[(gy - 1) * stride + (xx < lim ? xx : lim - 1)];
             }
-            /* topright */
-            for (i = 0; i < 4; ++i) {
-                int xx = gx + pw + i;
-                int lim = comp == 0 ? (int)c->width_mbs * 16 : (int)c->width_mbs * 8;
-                x->top[pw + i] = frame[(gy - 1) * stride + (xx < lim ? xx : lim - 1)];
+            /* topright: unavailable (inside current MB but past its right edge)
+             * -> repeat p(pw-1,-1) per spec 8.3.1.2 */
+            {
+                int mb_right = (comp == 0 ? (int)(c->mb_x + 1) * 16
+                                          : (int)(c->mb_x + 1) * 8);
+                int mb_top = comp == 0 ? (int)c->mb_y * 16 : (int)c->mb_y * 8;
+                int tr_unavail = (gy - 1) >= mb_top && (gx + pw) >= mb_right;
+                for (i = 0; i < 4; ++i) {
+                    if (tr_unavail) {
+                        x->top[pw + i] = x->top[pw - 1];
+                    } else {
+                        int xx = gx + pw + i;
+                        int lim = comp == 0 ? (int)c->width_mbs * 16 : (int)c->width_mbs * 8;
+                        x->top[pw + i] = frame[(gy - 1) * stride + (xx < lim ? xx : lim - 1)];
+                    }
+                }
             }
             x->top_ok = 1;
         } else {
@@ -970,137 +1047,61 @@ static int median3(int a, int b, int cc) {
 }
 
 /* Predict MV + ref for 4x4/8x8 sub-partition at luma pixel (x,y) within MB. */
-static void mv_pred(struct zavc_ctx *c, int x4, int y4, int32_t *mx, int32_t *my,
-                    int32_t *ref) {
-    int mbx = c->mb_x, mby = c->mb_y;
-    int32_t amx = 0, amy = 0, aref = -1;
-    int32_t bmx = 0, bmy = 0, bref = -1;
-    int32_t cmx = 0, cmy = 0, cref = -1;
-    int have_a = 0, have_b = 0, have_c = 0;
-
-    /* A = left block of same partition size (or left MB's right block) */
-    if (x4 > 0) {
-        amx = c->mv_x[mbx][mby];
-        amy = c->mv_y[mbx][mby];
-        aref = c->ref_idx[mbx][mby];
-        have_a = 1;
-    } else if (mbx > 0 && c->mb_type_map[mbx - 1][mby] != 255) {
-        amx = c->mv_x[mbx - 1][mby];
-        amy = c->mv_y[mbx - 1][mby];
-        aref = c->ref_idx[mbx - 1][mby];
-        have_a = 1;
+static void mv_pred(struct zavc_ctx *c, int x4, int y4, int part_w,
+                    int32_t *mx, int32_t *my, int32_t *ref) {
+    /* 8.4.1.3 with ffmpeg pred_motion neighbour positions:
+     * A = (x4-1, y4), B = (x4, y4-1), C = (x4+part_w, y4-1), D fallback (x4-1,y4-1).
+     * Single-ref streams: refIdx is always 0 (callers override from the
+     * bitstream when num_ref_idx_l0 > 1). */
+    int32_t mva[2] = { 0, 0 }, mvb[2] = { 0, 0 }, mvc[2] = { 0, 0 };
+    int ra = -1, rb = -1, rc = -1;
+    int mbw4 = (int)c->width_mbs * 4;
+    if (x4 > 0 && c->mb_type_map[(x4 - 1) / 4][y4 / 4] != 255) {
+        mva[0] = c->mv_x[x4 - 1][y4];
+        mva[1] = c->mv_y[x4 - 1][y4];
+        ra = c->ref_idx[(x4 - 1) / 4][y4 / 4];
     }
-    /* B = above */
-    if (y4 > 0) {
-        bmx = c->mv_x[mbx][mby];
-        bmy = c->mv_y[mbx][mby];
-        bref = c->ref_idx[mbx][mby];
-        have_b = 1;
-    } else if (mby > 0 && c->mb_type_map[mbx][mby - 1] != 255) {
-        bmx = c->mv_x[mbx][mby - 1];
-        bmy = c->mv_y[mbx][mby - 1];
-        bref = c->ref_idx[mbx][mby - 1];
-        have_b = 1;
+    if (y4 > 0 && c->mb_type_map[x4 / 4][(y4 - 1) / 4] != 255) {
+        mvb[0] = c->mv_x[x4][y4 - 1];
+        mvb[1] = c->mv_y[x4][y4 - 1];
+        rb = c->ref_idx[x4 / 4][(y4 - 1) / 4];
     }
-    /* C = above-right (or above-left fallback) */
-    if (y4 > 0 && x4 < 3) {
-        cmx = c->mv_x[mbx][mby];
-        cmy = c->mv_y[mbx][mby];
-        cref = c->ref_idx[mbx][mby];
-        have_c = 1;
-    } else if (y4 > 0 && x4 == 3) {
-        if (mbx + 1 < c->width_mbs && c->mb_type_map[mbx + 1][mby - 1] != 255) {
-            cmx = c->mv_x[mbx + 1][mby - 1];
-            cmy = c->mv_y[mbx + 1][mby - 1];
-            cref = c->ref_idx[mbx + 1][mby - 1];
-            have_c = 1;
-        }
-    } else if (y4 == 0 && x4 < 3) {
-        if (mby > 0 && c->mb_type_map[mbx][mby - 1] != 255) {
-            /* B serves; C = above-right of MB */
-            if (mbx + 1 < c->width_mbs &&
-                c->mb_type_map[mbx + 1][mby - 1] != 255) {
-                cmx = c->mv_x[mbx + 1][mby - 1];
-                cmy = c->mv_y[mbx + 1][mby - 1];
-                cref = c->ref_idx[mbx + 1][mby - 1];
-                have_c = 1;
-            }
-        }
-    } else if (y4 == 0 && x4 == 3) {
-        if (mby > 0 && mbx + 1 < c->width_mbs &&
-            c->mb_type_map[mbx + 1][mby - 1] != 255) {
-            cmx = c->mv_x[mbx + 1][mby - 1];
-            cmy = c->mv_y[mbx + 1][mby - 1];
-            cref = c->ref_idx[mbx + 1][mby - 1];
-            have_c = 1;
-        }
+    if (y4 > 0 && x4 + part_w < mbw4 &&
+        c->mb_type_map[(x4 + part_w) / 4][(y4 - 1) / 4] != 255) {
+        mvc[0] = c->mv_x[x4 + part_w][y4 - 1];
+        mvc[1] = c->mv_y[x4 + part_w][y4 - 1];
+        rc = c->ref_idx[(x4 + part_w) / 4][(y4 - 1) / 4];
+    } else if (x4 > 0 && y4 > 0 &&
+               c->mb_type_map[(x4 - 1) / 4][(y4 - 1) / 4] != 255) {
+        mvc[0] = c->mv_x[x4 - 1][y4 - 1];
+        mvc[1] = c->mv_y[x4 - 1][y4 - 1];
+        rc = c->ref_idx[(x4 - 1) / 4][(y4 - 1) / 4];
     }
-    if (!have_c && have_a) { /* C fallback to D (above-left) */
-        if (x4 > 0 && y4 > 0) {
-            cmx = amx;
-            cmy = amy;
-            cref = aref;
-            have_c = 1;
-        } else if (x4 == 0 && y4 == 0 && mbx > 0 && mby > 0 &&
-                   c->mb_type_map[mbx - 1][mby - 1] != 255) {
-            cmx = c->mv_x[mbx - 1][mby - 1];
-            cmy = c->mv_y[mbx - 1][mby - 1];
-            cref = c->ref_idx[mbx - 1][mby - 1];
-            have_c = 1;
-        }
-    }
-    if (!have_a) {
-        amx = cmx = 0;
-        amy = cmy = 0;
-        aref = cref = -1;
-    }
-    if (!have_b) {
-        bmx = cmx;
-        bmy = cmy;
-        bref = cref;
-    }
-    if (!have_c) {
-        cmx = amx;
-        cmy = amy;
-        cref = aref;
-    }
-    /* ref: if exactly one of A,B,C has ref 0/other -> that one; else median */
+    *ref = 0;
     {
-        int32_t r;
-        if (aref < 0 && bref < 0)
-            r = 0;
-        else if (aref < 0) {
-            r = (bref == cref || cref < 0) ? bref : 0;
-        } else if (bref < 0) {
-            r = (aref == cref || cref < 0) ? aref : 0;
-        } else if (cref < 0) {
-            r = (aref == bref) ? aref : 0;
-        } else if (aref == bref && bref == cref) {
-            r = aref;
+        int ma = (ra == 0), mb = (rb == 0), mc = (rc == 0);
+        int n = ma + mb + mc;
+        if (ra >= 0 && rb >= 0 && rc >= 0 && ra == rb && rb == rc) {
+            *mx = median3(mva[0], mvb[0], mvc[0]);
+            *my = median3(mva[1], mvb[1], mvc[1]);
+        } else if (n == 1) {
+            int32_t *s = ma ? mva : mb ? mvb : mvc;
+            *mx = s[0];
+            *my = s[1];
         } else {
-            r = 0;
-        }
-        if (r < 0)
-            r = 0;
-        *ref = r;
-        if (aref == r && bref == r && cref == r) {
-            *mx = median3(amx, bmx, cmx);
-            *my = median3(amy, bmy, cmy);
-        } else if (aref == r && bref != r) {
-            *mx = amx;
-            *my = amy;
-        } else if (bref == r && aref != r) {
-            *mx = bmx;
-            *my = bmy;
-        } else if (cref == r && aref != r && bref != r) {
-            *mx = cmx;
-            *my = cmy;
-        } else {
-            *mx = median3(amx, bmx, cmx);
-            *my = median3(amy, bmy, cmy);
+            int32_t a0 = ma ? mva[0] : 0, b0 = mb ? mvb[0] : 0, c0 = mc ? mvc[0] : 0;
+            int32_t a1 = ma ? mva[1] : 0, b1 = mb ? mvb[1] : 0, c1 = mc ? mvc[1] : 0;
+            if (n == 0) {
+                *mx = 0;
+                *my = 0;
+            } else {
+                *mx = median3(a0, b0, c0);
+                *my = median3(a1, b1, c1);
+            }
         }
     }
 }
+
 
 /* ---------------- deblocking filter (8.7, ffmpeg-template filters) ---- */
 static const uint8_t alpha_tab[52] = {
@@ -1249,7 +1250,7 @@ static void deblock_frame(struct zavc_ctx *c) {
     uint8_t *u = c->dpb[c->dpb_cur].u;
     uint8_t *v = c->dpb[c->dpb_cur].v;
 
-    if (c->disable_deblock)
+    if (c->disable_deblock == 1)
         return;
 
     for (mby = 0; mby < mbh; ++mby) {
@@ -1266,6 +1267,9 @@ static void deblock_frame(struct zavc_ctx *c) {
                 int intra;
 
                 if (is_mb_edge && mbx == 0)
+                    continue;
+                if (is_mb_edge && c->disable_deblock == 2 &&
+                    c->slice_map[mbx][mby] != c->slice_map[mbx - 1][mby])
                     continue;
                 /* bs */
                 intra = is_intra;
@@ -1355,6 +1359,9 @@ static void deblock_frame(struct zavc_ctx *c) {
                 int qp_u, qp_d, alpha, beta, tc, idxa;
                 if (is_mb_edge && mby == 0)
                     continue;
+                if (is_mb_edge && c->disable_deblock == 2 &&
+                    c->slice_map[mbx][mby] != c->slice_map[mbx][mby - 1])
+                    continue;
                 intra = is_intra;
                 if (is_mb_edge && mby > 0)
                     intra = intra || c->mb_type_map[mbx][mby - 1] >= 1;
@@ -1430,15 +1437,16 @@ static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+/* ff_h264_golomb_to_intra4x4_cbp / ff_h264_golomb_to_inter_cbp (h264data.c) */
 static const uint8_t cbp_intra48[48] = {
     47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46,
-    16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 28, 32, 33, 34, 35, 36,
-    37, 38, 40, 41, 42, 44, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12
+    16, 3, 5, 10, 12, 19, 21, 26, 28, 35, 37, 42, 44, 1, 2, 4,
+    8, 17, 18, 20, 24, 6, 9, 22, 25, 32, 33, 34, 36, 40, 38, 41
 };
 static const uint8_t cbp_inter48[48] = {
     0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13,
-    17, 18, 19, 20, 21, 22, 24, 25, 26, 28, 33, 34, 35, 36, 37, 38,
-    40, 41, 42, 44, 6, 9, 14, 23, 27, 29, 30, 31, 39, 43, 45, 46
+    14, 6, 9, 31, 35, 37, 42, 44, 33, 34, 36, 40, 39, 43, 45, 46,
+    17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41
 };
 
 /* me(v): mapped exp-golomb for coded_block_pattern */
@@ -1604,68 +1612,92 @@ static int dec_blk(struct zavc_ctx *c, struct zbits *b, int16_t *blk,
 
 /* residual for one MB: cbp bit i (0..3) luma 8x8, bit 4/5 chroma U/V */
 static int mb_residual(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
-                       int qp, int cbp, int intra16, int16_t dc[16]) {
+                       int qp, int cbp, int intra16, int16_t dc[16],
+                       const int32_t *i4modes) {
     int16_t blk[64];
     uint8_t *y = c->dpb[c->dpb_cur].y + mby * 16 * ZAVC_MAX_W + mbx * 16;
     uint8_t *u = c->dpb[c->dpb_cur].u + mby * 8 * (ZAVC_MAX_W / 2) + mbx * 8;
     uint8_t *v = c->dpb[c->dpb_cur].v + mby * 8 * (ZAVC_MAX_W / 2) + mbx * 8;
     int i, j, tc;
 
-    for (i = 0; i < 4; ++i) {
-        if (!(cbp & (1 << i)))
-            continue;
-        for (j = 0; j < 4; ++j) {
-            int blkid = (i / 2) * 8 + (i % 2) * 2 + (j / 2) * 4 + (j % 2);
-            int bx = mbx * 4 + (blkid % 4), by = mby * 4 + (blkid / 4);
-            int nc = nnz_ctx(c, bx, by, blkid);
-            int px = (blkid % 4) * 4, py = (blkid / 4) * 4;
-            static const uint8_t zscan[16] = { 0, 1, 4, 8, 5, 2, 3, 6,
-                                               9, 12, 13, 10, 7, 11, 14, 15 };
+    {
+        /* decode order = 8x8-grouped scan (spec 7.3.5): raster index per step */
+        static const uint8_t ord[16] = { 0, 1, 4, 5, 2, 3, 6, 7,
+                                         8, 9, 12, 13, 10, 11, 14, 15 };
+        static const uint8_t zscan[16] = { 0, 1, 4, 8, 5, 2, 3, 6,
+                                           9, 12, 13, 10, 7, 11, 14, 15 };
+        int k;
+        for (k = 0; k < 16; ++k) {
+            int bi = ord[k]; /* raster idx: x4 = bi&3, y4 = bi>>2 */
+            int x4 = bi & 3, y4 = bi >> 2;
+            int px = x4 * 4, py = y4 * 4;
+            int nc = nnz_ctx(c, mbx * 4 + x4, mby * 4 + y4, bi);
+            int nonzero;
+            int cbpbit = (cbp >> (x4 / 2 + (y4 / 2) * 2)) & 1;
+            /* Intra4x4: predict from already-reconstructed neighbours
+             * BEFORE adding this block's residual (8.4.2 dependency). */
+            if (i4modes) {
+                struct ipred_ctx x;
+                build_ipred_ctx(c, &x, mbx * 16 + px, mby * 16 + py, 4, 4, 0);
+                ipred4(y + py * ZAVC_MAX_W + px, ZAVC_MAX_W, (int)i4modes[bi],
+                       &x);
+            }
             zd_memset(blk, 0, sizeof(blk));
+            if (cbpbit) {
+                if (intra16)
+                    tc = dec_blk(c, b, blk, zscan + 1, 15, nc);
+                else
+                    tc = dec_blk(c, b, blk, zz4, 16, nc);
+                if (tc < 0)
+                    return tc;
+                c->nnz[mbx][mby][bi] = (uint8_t)tc;
+                dequant4(blk, qp);
+            } else {
+                tc = 0;
+                c->nnz[mbx][mby][bi] = 0;
+            }
             if (intra16)
-                tc = dec_blk(c, b, blk, zscan + 1, 15, nc);
-            else
-                tc = dec_blk(c, b, blk, zz4, 16, nc);
-            if (tc < 0)
-                return tc;
-            c->nnz[mbx][mby][blkid] = (uint8_t)tc;
-            dequant4(blk, qp);
-            if (intra16)
-                blk[0] = dc ? dc[blkid] : 0;
-            idct4_add(y + py * ZAVC_MAX_W + px, ZAVC_MAX_W, blk);
+                blk[0] = dc ? dc[bi] : 0;
+            nonzero = tc > 0 || blk[0] != 0;
+            if (nonzero) /* ffmpeg skips idct on zero blocks (rounding!) */
+                idct4_add(y + py * ZAVC_MAX_W + px, ZAVC_MAX_W, blk);
         }
     }
     /* chroma DC + AC */
     {
         int cop = cbp >> 4; /* 0 none, 1 DC, 2 DC+AC */
         if (cop) {
-            int16_t dcb[4];
+            int16_t dcb[2][4];
+            static const uint8_t zscan[16] = {
+                0, 1, 4, 8, 5, 2, 3, 6,
+                9, 12, 13, 10, 7, 11, 14, 15
+            };
+            /* spec residual order: U-DC, V-DC, then U-AC[0..3], V-AC[0..3] */
+            {
+                /* chroma DC 2x2 scan: (0,0),(1,0),(0,1),(1,1) */
+                static const uint8_t dcscan[4] = { 0, 2, 1, 3 };
+                for (i = 0; i < 2; ++i) {
+                    zd_memset(dcb[i], 0, sizeof(dcb[i]));
+                    tc = dec_blk(c, b, dcb[i], dcscan, 4, -1);
+                    if (tc < 0)
+                        return tc;
+                    chroma_dc_dequant(dcb[i], chroma_qpc(c, qp, i));
+                }
+            }
             for (i = 0; i < 2; ++i) {
-                zd_memset(dcb, 0, sizeof(dcb));
-                tc = dec_blk(c, b, dcb, zz4, 4, -1);
-                if (tc < 0)
-                    return tc;
-                chroma_dc_dequant(dcb, qp);
                 for (j = 0; j < 4; ++j) {
                     int px = (j % 2) * 4, py = (j / 2) * 4;
-                    blk[0] = dcb[j];
                     zd_memset(blk + 1, 0, 15 * 2);
                     if (cop == 2) {
                         int blkid = i * 4 + j;
                         int nc = nnz_ctx_c(c, i, j);
-                        static const uint8_t zscan[16] = {
-                            0, 1, 4, 8, 5, 2, 3, 6,
-                            9, 12, 13, 10, 7, 11, 14, 15
-                        };
                         tc = dec_blk(c, b, blk, zscan + 1, 15, nc);
                         if (tc < 0)
                             return tc;
                         c->nnz[mbx][mby][16 + blkid] = (uint8_t)tc;
-                        dequant4(blk, qp);
-                        blk[0] = dcb[j];
-                    } else {
-                        blk[0] = dcb[j];
+                        dequant4(blk, chroma_qpc(c, qp, i));
                     }
+                    blk[0] = dcb[i][j];
                     if (i == 0)
                         idct4_add(u + py * (ZAVC_MAX_W / 2) + px,
                                   ZAVC_MAX_W / 2, blk);
@@ -1713,8 +1745,14 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
     uint8_t *y = c->dpb[c->dpb_cur].y + mby * 16 * ZAVC_MAX_W + mbx * 16;
     uint8_t *u = c->dpb[c->dpb_cur].u + mby * 8 * (ZAVC_MAX_W / 2) + mbx * 8;
     uint8_t *v = c->dpb[c->dpb_cur].v + mby * 8 * (ZAVC_MAX_W / 2) + mbx * 8;
+    zd_memset(c->nnz[mbx][mby], 0, 24); /* not-coded blocks read as tc=0 */
+    c->slice_map[mbx][mby] = (uint8_t)c->slice_cnt;
+    for (i = 0; i < 16; ++i) /* invalidate i4 modes unless this MB is I_NxN */
+        c->i4_mode[mbx * 4 + (i % 4)][mby * 4 + i / 4] = 255;
     int16_t dc[16];
 
+    c->mb_x = (uint32_t)mbx;
+    c->mb_y = (uint32_t)mby;
     zd_memset(c->nnz[mbx][mby], 0, 24);
     c->mb_type_map[mbx][mby] = 0;
 
@@ -1744,7 +1782,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             if ((!havea || (aref == 0 && amvx == 0 && amvy == 0)) &&
                 (!haveb || (bref == 0 && bmvx == 0 && bmvy == 0)))
                 zmv = 1;
-            mv_pred(c, mbx * 4, mby * 4, &mx, &my, &ref);
+            mv_pred(c, mbx * 4, mby * 4, 4, &mx, &my, &ref);
             if (zmv) {
                 mx = 0;
                 my = 0;
@@ -1786,17 +1824,21 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             /* I_NxN: residual 4x4 */
             int32_t modes[16];
             for (i = 0; i < 16; ++i) {
+                /* bitstream order = 8x8-grouped scan (same as residual) */
+                static const uint8_t ord[16] = {
+                    0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15
+                };
+                int blk = ord[i];
+                int bx = mbx * 4 + (blk & 3), by = mby * 4 + (blk >> 2);
+                int pred = i4_pred_mode(c, bx, by);
                 int prev = bget(b, 1);
                 if (prev) {
-                    int32_t ma = 2, mbm = 2;
-                    if (i % 4 != 0 && mbx > 0)
-                        ma = c->i4_mode[mbx * 4 + (i % 4) - 1][mby * 4 + i / 4];
-                    if (i >= 4 && mby > 0)
-                        mbm = c->i4_mode[mbx * 4 + i % 4][mby * 4 + (i / 4) - 1];
-                    modes[i] = ma < mbm ? ma : mbm;
+                    modes[blk] = pred;
                 } else {
-                    modes[i] = bget(b, 3);
+                    int rem = bget(b, 3);
+                    modes[blk] = rem < pred ? rem : rem + 1;
                 }
+                c->i4_mode[bx][by] = (uint8_t)modes[blk];
             }
             {
                 int icm2 = (int)bue(b);
@@ -1818,16 +1860,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 if (qp < 0)
                     qp += 52;
             }
-            /* predict + residual */
-            for (i = 0; i < 16; ++i) {
-                int bx = mbx * 4 + (i % 4), by = mby * 4 + i / 4;
-                struct ipred_ctx x;
-                int px = (i % 4) * 4, py = (i / 4) * 4;
-                build_ipred_ctx(c, &x, mbx * 16 + px, mby * 16 + py, 4, 4, 0);
-                ipred4(y + py * ZAVC_MAX_W + px, ZAVC_MAX_W, (int)modes[i],
-                       &x);
-                c->i4_mode[bx][by] = (uint8_t)modes[i];
-            }
+            /* predict + residual (interleaved inside mb_residual) */
             c->mb_type_map[mbx][mby] = 1;
             {
                 struct ipred_ctx xu, xv;
@@ -1837,7 +1870,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 ipred_chroma(v, ZAVC_MAX_W / 2, icm, &xv);
             }
             {
-                int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL);
+                int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL, modes);
                 if (r < 0)
                     return r;
             }
@@ -1887,7 +1920,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 ipred_chroma(v, ZAVC_MAX_W / 2, icm, &xv);
             }
             {
-                int r = mb_residual(c, b, mbx, mby, qp, cbp, 1, dc);
+                int r = mb_residual(c, b, mbx, mby, qp, cbp, 1, dc, NULL);
                 if (r < 0)
                     return r;
             }
@@ -1902,7 +1935,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
         /* P_L0_16x16 */
         int32_t mx, my, ref;
         int32_t mvd0, mvd1;
-        mv_pred(c, mbx * 4, mby * 4, &mx, &my, &ref);
+        mv_pred(c, mbx * 4, mby * 4, 4, &mx, &my, &ref);
         if (c->num_ref_idx_l0 > 1) {
             int rv = te_val(b, c->num_ref_idx_l0);
             ref = rv;
@@ -1924,7 +1957,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             int32_t mx, my, ref;
             int x4 = mbx * 4 + (part == 1 ? p * 2 : 0);
             int y4 = mby * 4 + (part == 2 ? p * 2 : 0);
-            mv_pred(c, x4, y4, &mx, &my, &ref);
+            mv_pred(c, x4, y4, part == 1 ? 2 : 4, &mx, &my, &ref);
             if (c->num_ref_idx_l0 > 1) {
                 int rv = te_val(b, c->num_ref_idx_l0);
                 ref = rv;
@@ -1978,7 +2011,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                     ox = q * 4;
                 }
                 mv_pred(c, mbx * 4 + (sx + ox) / 4, mby * 4 + (sy + oy) / 4,
-                        &mx, &my, &r2);
+                        pw / 4, &mx, &my, &r2);
                 {
                     int32_t d0 = bse(b), d1 = bse(b);
                     if (b->err)
@@ -1995,7 +2028,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
         }
     } else if (mb_type >= 5 && mb_type <= 30) {
         /* intra in P slice: 5=I_NxN 6..30=I_16x16 31=I_PCM */
-        if (mb_type == 31) {
+        if (mb_type == 30) { /* I_PCM in P slice (mb_type = I-type + 5) */
             int pos = b->pos;
             int pad = (8 - (pos & 7)) & 7;
             b->pos += pad;
@@ -2013,17 +2046,21 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             /* reuse I_NxN path */
             int32_t modes[16];
             for (i = 0; i < 16; ++i) {
+                /* bitstream order = 8x8-grouped scan (same as residual) */
+                static const uint8_t ord[16] = {
+                    0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15
+                };
+                int blk = ord[i];
+                int bx = mbx * 4 + (blk & 3), by = mby * 4 + (blk >> 2);
+                int pred = i4_pred_mode(c, bx, by);
                 int prev = bget(b, 1);
                 if (prev) {
-                    int32_t ma = 2, mbm = 2;
-                    if (i % 4 != 0 && mbx > 0)
-                        ma = c->i4_mode[mbx * 4 + (i % 4) - 1][mby * 4 + i / 4];
-                    if (i >= 4 && mby > 0)
-                        mbm = c->i4_mode[mbx * 4 + i % 4][mby * 4 + (i / 4) - 1];
-                    modes[i] = ma < mbm ? ma : mbm;
+                    modes[blk] = pred;
                 } else {
-                    modes[i] = bget(b, 3);
+                    int rem = bget(b, 3);
+                    modes[blk] = rem < pred ? rem : rem + 1;
                 }
+                c->i4_mode[bx][by] = (uint8_t)modes[blk];
             }
             {
                 int icm2 = (int)bue(b);
@@ -2045,15 +2082,6 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 if (qp < 0)
                     qp += 52;
             }
-            for (i = 0; i < 16; ++i) {
-                int bx = mbx * 4 + (i % 4), by = mby * 4 + i / 4;
-                struct ipred_ctx x;
-                int px = (i % 4) * 4, py = (i / 4) * 4;
-                build_ipred_ctx(c, &x, mbx * 16 + px, mby * 16 + py, 4, 4, 0);
-                ipred4(y + py * ZAVC_MAX_W + px, ZAVC_MAX_W, (int)modes[i],
-                       &x);
-                c->i4_mode[bx][by] = (uint8_t)modes[i];
-            }
             c->mb_type_map[mbx][mby] = 1;
             {
                 struct ipred_ctx xu, xv;
@@ -2063,7 +2091,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 ipred_chroma(v, ZAVC_MAX_W / 2, icm, &xv);
             }
             {
-                int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL);
+                int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL, modes);
                 if (r < 0)
                     return r;
             }
@@ -2111,7 +2139,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 ipred_chroma(v, ZAVC_MAX_W / 2, icm, &xv);
             }
             {
-                int r = mb_residual(c, b, mbx, mby, qp, cbp, 1, dc);
+                int r = mb_residual(c, b, mbx, mby, qp, cbp, 1, dc, NULL);
                 if (r < 0)
                     return r;
             }
@@ -2138,7 +2166,7 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
                 qp -= 52;
         }
         {
-            int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL);
+            int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL, NULL);
             if (r < 0)
                 return r;
         }
@@ -2159,6 +2187,7 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
     (void)nal_type;
 
     bz_init(&b, rbsp, len);
+    ++c->slice_cnt;
     first_mb = bue(&b);
     slice_type = bue(&b);
     pps_id = bue(&b);
@@ -2243,10 +2272,10 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
     }
     if (c->deblock_ctrl) {
         int dis = (int)bue(&b);
-        if (b.err || dis < 0 || dis > 1)
+        if (b.err || dis < 0 || dis > 2)
             return -ZD_EINVAL;
         c->disable_deblock = (uint8_t)dis;
-        if (!dis) {
+        if (dis != 1) {
             (void)bse(&b);
             (void)bse(&b);
         }

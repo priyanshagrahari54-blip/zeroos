@@ -58,6 +58,7 @@ struct zavc_ctx {
     uint8_t num_ref_idx_l0, num_ref_idx_l1;
     uint8_t weighted_pred, weighted_bipred;
     int8_t pic_init_qp;
+    int8_t chroma_qp_off[2];
     uint8_t deblock_ctrl;
     uint8_t constrained_intra;
     uint8_t transform_8x8;
@@ -90,6 +91,8 @@ struct zavc_ctx {
     uint8_t mb_type_map[ZAVC_MAX_W / 16][ZAVC_MAX_H / 16]; /* 0=inter 1=intra
                                                             2=I16 255=none */
     uint8_t nnz[ZAVC_MAX_W / 16][ZAVC_MAX_H / 16][24]; /* 16 luma + 8 chroma */
+    uint8_t slice_map[ZAVC_MAX_W / 16][ZAVC_MAX_H / 16];
+    uint32_t slice_cnt;
     uint8_t qp_map[ZAVC_MAX_W / 16][ZAVC_MAX_H / 16];
     uint8_t i4_mode[ZAVC_MAX_W / 4][ZAVC_MAX_H / 4];
     uint8_t qp_y;
