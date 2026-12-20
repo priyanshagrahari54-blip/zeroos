@@ -2062,6 +2062,91 @@ int session_main(void) {
         say("ZEROOS: time, calendar and locale policy passed.");
     }
 
+    /* 6r. Boot chain and firmware edge-case policy (Section B), exercised
+     * from Ring 3 over the freestanding core: BIOS and UEFI boot paths,
+     * Secure Boot behaviour, unsigned-image failure, unusual memory maps,
+     * low-memory configurations, >4 GiB memory, large physical addresses,
+     * missing framebuffer, non-primary framebuffer formats, missing/malformed
+     * ACPI, APIC/x2APIC capability differences, one-CPU systems, partial AP
+     * startup failure, watchdog behaviour, boot timeout/recovery, panic
+     * preservation across reboot and kernel-image overlap checks. */
+    {
+        static struct zd_bp boot;
+
+        zd_bp_init(&boot);
+        if (zd_bp_set_boot_capabilities(&boot, 1, 0) != 0 ||
+            zd_bp_select_boot_path(&boot) != 0 ||
+            zd_bp_boot_path(&boot) != ZD_BP_PATH_BIOS ||
+            zd_bp_set_boot_capabilities(&boot, 1, 1) != 0 ||
+            zd_bp_select_boot_path(&boot) != 0 ||
+            zd_bp_boot_path(&boot) != ZD_BP_PATH_UEFI)
+            return fail("bp bios and uefi boot paths", 0);
+        if (zd_bp_secure_boot_configure(&boot, 1, 1) != 0 ||
+            zd_bp_check_image(&boot, 1, 1) != 0 ||
+            zd_bp_check_image(&boot, 0, 0) != -3 ||
+            zd_bp_unsigned_refusals(&boot) != 1U)
+            return fail("bp secure boot and unsigned image failure", 0);
+        if (zd_bp_memory_map_add(&boot, 0x100000, 0x3F00000,
+                                 ZD_BP_MEM_USABLE) != 0 ||
+            zd_bp_memory_map_add(&boot, 0xA0000, 0x60000,
+                                 ZD_BP_MEM_RESERVED) != 0 ||
+            zd_bp_memory_map_add(&boot, ZD_BP_ABOVE_4G, 0x100000000ULL,
+                                 ZD_BP_MEM_USABLE) != 0 ||
+            zd_bp_memory_plan(&boot, 64ULL * 1024ULL * 1024ULL) != 0 ||
+            zd_bp_above_4g(&boot) < 0x100000000ULL ||
+            zd_bp_is_low_memory(&boot) != 0)
+            return fail("bp memory map, above 4g and large addresses", 0);
+        boot.map_count = 0;
+        if (zd_bp_memory_map_add(&boot, 0x100000, 4ULL * 1024ULL * 1024ULL,
+                                 ZD_BP_MEM_USABLE) != 0 ||
+            zd_bp_memory_plan(&boot, 2ULL * 1024ULL * 1024ULL) != -3 ||
+            zd_bp_is_low_memory(&boot) != 1)
+            return fail("bp low memory configuration", 0);
+        if (zd_bp_framebuffer_probe(&boot, 0, 0) != 0 ||
+            zd_bp_in_text_fallback(&boot) != 1 ||
+            zd_bp_framebuffer_probe(&boot, 1, 3) != 0 ||
+            zd_bp_framebuffer_format(&boot) != 3U ||
+            zd_bp_framebuffer_probe(&boot, 1, 9) != 0 ||
+            zd_bp_in_text_fallback(&boot) != 1)
+            return fail("bp framebuffer missing and alternate formats", 0);
+        if (zd_bp_acpi_probe(&boot, 0, 0, 0) != -2 ||
+            zd_bp_legacy_acpi_probe(&boot) != 1 ||
+            zd_bp_acpi_probe(&boot, 1, 0, 10) != -2 ||
+            zd_bp_acpi_probe(&boot, 1, 1, 10) != 0 ||
+            zd_bp_apic_configure(&boot, 1) != 0 ||
+            zd_bp_x2apic_enabled(&boot) != 1 ||
+            zd_bp_apic_configure(&boot, 0) != 0 ||
+            zd_bp_x2apic_enabled(&boot) != 0)
+            return fail("bp acpi and apic capability differences", 0);
+        if (zd_bp_cpu_topology(&boot, 1) != 0 ||
+            zd_bp_online_cpus(&boot) != 1U ||
+            zd_bp_cpu_topology(&boot, 4) != 0 ||
+            zd_bp_ap_report(&boot, 1, 1) != 0 ||
+            zd_bp_ap_report(&boot, 2, 0) != 0 ||
+            zd_bp_ap_report(&boot, 3, 1) != 0 ||
+            zd_bp_online_cpus(&boot) != 3U ||
+            zd_bp_ap_failures(&boot) != 1U)
+            return fail("bp single cpu and partial ap startup", 0);
+        if (zd_bp_watchdog_configure(&boot, 5000) != 0 ||
+            zd_bp_watchdog_kick(&boot) != 1U ||
+            zd_bp_boot_timeout_check(&boot, 10) != 0 ||
+            zd_bp_boot_timeout_check(&boot, ZD_BP_BOOT_TIMEOUT_DEFAULT_MS) !=
+                -3 ||
+            zd_bp_boot_recovery_triggered(&boot) != 1)
+            return fail("bp watchdog and boot timeout recovery", 0);
+        if (zd_bp_panic_preserve(&boot, "ZCR-PANIC", 9) != 0 ||
+            zd_bp_panic_available(&boot) != 1 ||
+            zd_bp_panic_record(&boot)[0] != 'Z')
+            return fail("bp panic preserved across reboot", 0);
+        if (zd_bp_kernel_range(&boot, 0x100000, 0x800000) != 0 ||
+            zd_bp_module_add(&boot, 0x900000, 0x200000) != 0 ||
+            zd_bp_check_overlaps(&boot) != 0 ||
+            zd_bp_kernel_range(&boot, 0x880000, 0x100000) != 0 ||
+            zd_bp_check_overlaps(&boot) != -3)
+            return fail("bp kernel image overlap check", 0);
+        say("ZEROOS: boot chain and firmware edge-case policy passed.");
+    }
+
     /* 7. ZERO AI safety policy, exercised from Ring 3 over the real freestanding
      * core: the agent cannot widen its own authority, an immutable capability
      * stays out of reach, untrusted file content is never admitted as an

@@ -78,5 +78,6 @@
 #include <zeroos/desktop/installer.h>
 #include <zeroos/desktop/crashreport.h>
 #include <zeroos/desktop/timepolicy.h>
+#include <zeroos/desktop/bootpolicy.h>
 
 #endif

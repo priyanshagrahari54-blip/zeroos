@@ -19,24 +19,24 @@ Rule: This file covers cross-cutting details that are easy to omit from subsyste
 - [x] Verify release symbols correspond exactly to release binary. `tools/release_symbols.py` (run by `make release-symbols`, a prerequisite of `make repro-check`) requires every `zeroos.map` symbol to exist in `zeroos.elf` at the same address and every ELF global symbol to appear in the map, reporting linker-elided locals separately.
 
 ## B. BOOT CHAIN / FIRMWARE EDGE CASES
-- [ ] Test BIOS/legacy boot path if supported.
-- [ ] Test UEFI path if supported.
-- [ ] Define Secure Boot behavior.
-- [ ] Define unsigned-image failure behavior.
-- [ ] Test unusual memory maps.
-- [ ] Test low-memory configurations.
-- [ ] Test >4 GiB memory.
-- [ ] Test large physical-address configurations.
-- [ ] Test missing framebuffer.
-- [ ] Test framebuffer formats other than the primary target.
-- [ ] Test missing ACPI tables and malformed ACPI.
-- [ ] Test APIC/x2APIC capability differences.
-- [ ] Test systems with one CPU.
-- [ ] Test systems where AP startup partially fails.
-- [ ] Define watchdog behavior.
-- [ ] Define boot timeout/recovery behavior.
-- [ ] Preserve panic information across reboot when safe.
-- [ ] Verify kernel image cannot overlap boot modules or firmware regions.
+- [x] Test BIOS/legacy boot path if supported. `zd_bp_set_boot_capabilities` + `zd_bp_select_boot_path` choose `ZD_BP_PATH_BIOS` for a BIOS-only platform (`userspace/desktop/src/bootpolicy.c`; `test_bootpolicy.c::test_bp_bios_boot_path`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §1).
+- [x] Test UEFI path if supported. Native UEFI is preferred where offered, including UEFI-only firmware (`test_bootpolicy.c::test_bp_uefi_boot_path`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §2).
+- [x] Define Secure Boot behavior. `zd_bp_secure_boot_configure` records Secure Boot and require-signed policy; `zd_bp_check_image` gates the boot path (`test_bootpolicy.c::test_bp_secure_boot_behavior`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §3).
+- [x] Define unsigned-image failure behavior. An unsigned or untrusted-signer image is refused -3 and counted in `unsigned_refusals`, never silently booted (`test_bootpolicy.c::test_bp_unsigned_image_failure`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §4).
+- [x] Test unusual memory maps. `zd_bp_memory_map_add`/`validate` handle fragmentary maps with holes and mixed types, refusing zero-length/overflow/unknown-type entries (`test_bootpolicy.c::test_bp_unusual_memory_map`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §5).
+- [x] Test low-memory configurations. `zd_bp_memory_plan` flags `low_memory` below 16 MiB, refuses the full desktop boot -3 while recording usable bytes for the recovery fallback (`test_bootpolicy.c::test_bp_low_memory_configuration`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §6).
+- [x] Test >4 GiB memory. `zd_bp_memory_plan` sums usable bytes above the 4 GiB boundary into `usable_above_4g`/`zd_bp_above_4g` (`test_bootpolicy.c::test_bp_memory_above_4g`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §7).
+- [x] Test large physical-address configurations. Validation and above-4 GiB accounting use 64-bit addresses; 46-bit regions validate without truncation (`test_bootpolicy.c::test_bp_large_physical_addresses`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §8).
+- [x] Test missing framebuffer. `zd_bp_framebuffer_probe` falls back to text mode without failing the boot (`test_bootpolicy.c::test_bp_missing_framebuffer`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §9).
+- [x] Test framebuffer formats other than the primary target. Supported non-primary formats draw normally; unsupported formats fall back to text mode (`test_bootpolicy.c::test_bp_framebuffer_formats`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §10).
+- [x] Test missing ACPI tables and malformed ACPI. `zd_bp_acpi_probe` marks missing/bad-checksum/zero-table ACPI invalid -2 and records legacy probing, never panicking (`test_bootpolicy.c::test_bp_missing_malformed_acpi`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §11).
+- [x] Test APIC/x2APIC capability differences. `zd_bp_apic_configure` enables x2APIC only where advertised, else xAPIC (`test_bootpolicy.c::test_bp_apic_x2apic_differences`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §12).
+- [x] Test systems with one CPU. `zd_bp_cpu_topology(1)` is valid with one online CPU and no AP startup (`test_bootpolicy.c::test_bp_single_cpu_system`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §13).
+- [x] Test systems where AP startup partially fails. `zd_bp_ap_report` counts failed APs and the boot continues with online CPUs (`test_bootpolicy.c::test_bp_partial_ap_startup_failure`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §14).
+- [x] Define watchdog behavior. `zd_bp_watchdog_configure` arms a non-zero timeout and `zd_bp_watchdog_kick` counts kicks while armed (`test_bootpolicy.c::test_bp_watchdog_behavior`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §15).
+- [x] Define boot timeout/recovery behavior. `zd_bp_boot_timeout_check` triggers deterministic recovery at the timeout and `zd_bp_boot_recovery_triggered` reports it (`test_bootpolicy.c::test_bp_boot_timeout_recovery`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §16).
+- [x] Preserve panic information across reboot when safe. `zd_bp_panic_preserve` stores a bounded panic record valid across reboot, exposed by `zd_bp_panic_available`/`zd_bp_panic_record` (`test_bootpolicy.c::test_bp_panic_preserved_across_reboot`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §17).
+- [x] Verify kernel image cannot overlap boot modules or firmware regions. `zd_bp_kernel_range`/`zd_bp_module_add`/`zd_bp_check_overlaps` refuse -3 and count any overlap with reserved/firmware regions or modules (`test_bootpolicy.c::test_bp_kernel_no_overlap`; `docs/ZEROOS_MASTER/BOOT_CHAIN_FIRMWARE_POLICY.md` §18).
 
 ## C. CPU / ISA / RAS
 - [ ] Define minimum x86-64 ISA baseline.
@@ -501,7 +501,7 @@ The audit is generated by `tools/final_gap_audit.py` (fail-closed) and pinned by
 | Background loops without sleep/event wait | PASS | 86 spin-loop constructs, 45 halt/park loops, 13 without a wait call (bounded/boot loops allow-listed) |
 | Busy-polling paths justified | PASS | 32 hardware poll loops, all bounded or allow-listed |
 | Debug-only behaviour required by release | PASS | 121 flag guard(s) over 9 flag(s); 8 defined in Makefile/CI (2 Makefile knobs, including ZEROOS_LOCK_DIAGNOSTICS); 1 operator self-test knob(s) (ZEROOS_TEST_RESET_REPS) |
-| Doc claims unsupported by tests | PASS | 86 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
+| Doc claims unsupported by tests | PASS | 87 doc files, 316 `make` claims, 0 path claims, 0 orphan tools |
 | Evidence matrix re-run | PASS | `make check` + `python3 tools/completion_matrix.py --build-dir build --strict ...` in CI |
 
 ### Justified exceptions
