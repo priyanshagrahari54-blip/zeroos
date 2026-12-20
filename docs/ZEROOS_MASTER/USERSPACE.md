@@ -176,11 +176,43 @@ appropriate timeout/interruption/peer-close error only when no space is
 available. A request larger than pipe capacity therefore completes as a
 partial write and must be retried by the caller. A read returns any available
 bytes up to the requested capacity and may split a write across multiple reads.
-`PEEK` copies without consuming and therefore does not wake blocked writers.
-After the peer closes, buffered bytes remain readable and the empty pipe
-returns `EPIPE`. Pipe endpoints use the same generation-tagged handles, rights,
+When a read leaves bytes buffered, it hands readiness to one more queued reader;
+this lets one write satisfy multiple readers without waking every waiter. A
+writer that leaves ring capacity available similarly hands readiness to another
+queued writer after a larger read frees multiple slots. `PEEK` copies without
+consuming and therefore does not wake blocked writers, but it also passes the
+reader wakeup on while bytes remain. After the peer closes,
+buffered bytes remain readable and the empty pipe returns `EPIPE`. Pipe endpoints
+use the same generation-tagged handles, rights,
 wait-queue publication, cancellation, and rollback rules as message IPC, while
 the message channel retains its discrete record semantics.
+
+The certification init ELF exercises the pipe syscall ABI from its Ring-3
+instruction stream: an invalid write source, invalid read destination, and
+invalid read-length output pointer must each return `-ZEROOS_EFAULT` before
+any bytes are lost; two four-byte `PEEK` calls must report and expose the same
+prefix; consuming four bytes followed by the remainder must preserve exact
+ordering; and an empty finite-timeout read must return
+`-ZEROOS_ETIMEDOUT`. Only then does init emit
+`ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed.` The serial marker
+is required by the boot certification and CI log gates, but a source marker or
+host-only run is not guest evidence by itself.
+
+`make stage2-userspace-cert` also runs `ipc-pipe-test`, a hosted integration
+test that compiles the production `kernel/ipc.c` byte-stream implementation.
+It checks ring wrap, exact partial counts, repeated PEEK, full/empty nonblocking
+errors, finite timeout, buffered drain and `EPIPE` after peer close, reduced-
+right cross-process capability grants, capability-table exhaustion/recovery,
+and concurrent producer/consumer ordering. Its scheduler and process-pin
+services are host stubs; blocking wakeup, cancellation, and process teardown
+remain separate guest gates.
+
+The QEMU init self-test additionally closes a peer while an empty-pipe reader
+and a full-pipe writer are blocked; both operations must wake with `EPIPE`.
+A separate guest stream probe transfers four ring capacities through a blocked
+producer and concurrent consumer, validating every byte in order. Dedicated
+serial markers for both probes are required in the ordinary boot milestones and
+in CI's four-vCPU, NX-disabled, and failed-IPI recovery boots.
 
 `EVENT_CREATE` returns a signal handle and a wait handle. `EVENT_SIGNAL` sets a
 single pending bit on the peer and wakes one waiter; repeated signals while the

@@ -334,30 +334,45 @@ int thread_create_user(struct process *process, uint64_t user_entry,
     return thread_create_common(process,0,0,1,user_entry,user_stack,tid_out);
 }
 
+int thread_publish_exit_state(struct thread *thread, uint64_t exit_status) {
+    uint64_t flags;
+
+    if (!thread_pointer_valid(thread))
+        return -1;
+    flags=spin_lock_irqsave(&thread_lock);
+    if (thread_lookup_locked(thread->tid)!=thread ||
+        thread->state==THREAD_ZOMBIE || thread->state==THREAD_UNUSED ||
+        thread->scheduler_task_id==0) {
+        spin_unlock_irqrestore(&thread_lock,flags);
+        return -1;
+    }
+    thread->exit_status=exit_status;
+    thread->state=THREAD_ZOMBIE;
+    thread->scheduler_task_id=0;
+    spin_unlock_irqrestore(&thread_lock,flags);
+    return 0;
+}
+
 int thread_exit(uint64_t exit_status) {
     struct thread *thread=thread_current();
-    uint64_t flags;
 
     if (!thread || thread->state==THREAD_ZOMBIE ||
         thread->state==THREAD_UNUSED)
         return -1;
 
-    if (process_thread_exited(thread,exit_status)!=0)
-        return -1;
-
     /*
      * Lifetime boundary: the task->thread link is valid only while the
-     * thread is live. Clear it before the thread becomes reapable so a
-     * reaped-and-reused thread slot can never be reached through a stale
-     * task link. The link is not ownership: PID/TID and task association
-     * never pin a thread object alive.
+     * thread is live. Clear it before the process layer publishes the thread
+     * as reapable, so a concurrent parent cannot recycle this slot while the
+     * exiting task still carries the pointer. The process layer then updates
+     * thread and process exit state under process_lock -> thread_lock and
+     * wakes child waiters only after the full reapability boundary.
      */
     task_detach_thread();
-
-    flags=spin_lock_irqsave(&thread_lock);
-    thread->state=THREAD_ZOMBIE;
-    thread->scheduler_task_id=0;
-    spin_unlock_irqrestore(&thread_lock,flags);
+    if (process_thread_exited(thread,exit_status)!=0) {
+        serial_write_public("ZEROOS PANIC: process thread exit publication failed.\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     task_exit();
     return 0;

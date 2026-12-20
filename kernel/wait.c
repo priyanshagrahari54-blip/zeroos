@@ -31,9 +31,12 @@ void wait_queue_init(struct wait_queue *queue) {
     queue->tail=0;
 }
 
-int wait_queue_prepare(struct wait_queue *queue, uint64_t *flags_out) {
+static int wait_queue_prepare_common(struct wait_queue *queue,
+                                     uint64_t deadline, int timed,
+                                     uint64_t *flags_out) {
     struct task *task;
     uint64_t flags;
+    int prepare_result;
 
     if (!queue || !flags_out)
         return -1;
@@ -42,10 +45,16 @@ int wait_queue_prepare(struct wait_queue *queue, uint64_t *flags_out) {
         return -1;
 
     flags=spin_lock_irqsave(&queue->lock);
-    if (task->state!=TASK_RUNNING || task->wait_queue ||
-        task->sleep_armed || task_prepare_block()!=0) {
+    if (task->state!=TASK_RUNNING || task->wait_queue || task->sleep_armed ||
+        task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE) {
         spin_unlock_irqrestore(&queue->lock,flags);
         return -1;
+    }
+    prepare_result=timed ? task_prepare_block_until(deadline) :
+                           task_prepare_block();
+    if (prepare_result!=0) {
+        spin_unlock_irqrestore(&queue->lock,flags);
+        return prepare_result;
     }
 
     /* Leave interrupts disabled for the caller. This closes the lost-wakeup
@@ -54,6 +63,60 @@ int wait_queue_prepare(struct wait_queue *queue, uint64_t *flags_out) {
     spin_unlock(&queue->lock);
     *flags_out=flags;
     return 0;
+}
+
+int wait_queue_prepare(struct wait_queue *queue, uint64_t *flags_out) {
+    return wait_queue_prepare_common(queue,0,0,flags_out);
+}
+
+int wait_queue_prepare_until(struct wait_queue *queue, uint64_t deadline,
+                             uint64_t *flags_out) {
+    return wait_queue_prepare_common(queue,deadline,1,flags_out);
+}
+
+static int wait_queue_remove_task_locked(struct wait_queue *queue,
+                                         struct task *task) {
+    struct task *previous=0;
+    struct task **cursor=&queue->head;
+
+    if (!task->wait_queue)
+        return task->wait_next ? -1 : 0;
+    if (task->wait_queue!=queue)
+        return -1;
+    while (*cursor && *cursor!=task) {
+        previous=*cursor;
+        cursor=&(*cursor)->wait_next;
+    }
+    if (!*cursor)
+        return -1;
+    *cursor=task->wait_next;
+    if (queue->tail==task)
+        queue->tail=previous;
+    task->wait_next=0;
+    task->wait_queue=0;
+    return 1;
+}
+
+int wait_queue_finish_timeout(struct wait_queue *queue) {
+    struct task *task;
+    uint64_t flags;
+    int remove_result;
+    int timeout_result;
+
+    if (!queue)
+        return -1;
+    task=task_current();
+    if (!task)
+        return -1;
+    flags=spin_lock_irqsave(&queue->lock);
+    remove_result=wait_queue_remove_task_locked(queue,task);
+    if (remove_result<0) {
+        spin_unlock_irqrestore(&queue->lock,flags);
+        return -1;
+    }
+    timeout_result=task_wait_timeout_finish();
+    spin_unlock_irqrestore(&queue->lock,flags);
+    return timeout_result;
 }
 
 int wait_queue_commit(uint64_t flags) {
@@ -70,15 +133,22 @@ int wait_queue_block(struct wait_queue *queue) {
 uint64_t wait_queue_wake_one(struct wait_queue *queue) {
     struct task *task;
     uint64_t flags;
+    uint64_t woke=0;
 
     if (!queue) return 0;
 
     flags=spin_lock_irqsave(&queue->lock);
-    task=wait_queue_pop_locked(queue);
-    if (task && task_wake(task)!=0)
-        task=0;
+    while ((task=wait_queue_pop_locked(queue))!=0) {
+        /* A deadline may have made a timed waiter runnable just before it
+         * reacquires this queue to unlink itself. Skip that stale entry so a
+         * one-shot condition transition still wakes a live waiter behind it. */
+        if (task_wake(task)==0) {
+            woke=1;
+            break;
+        }
+    }
     spin_unlock_irqrestore(&queue->lock,flags);
-    return task ? 1 : 0;
+    return woke;
 }
 
 uint64_t wait_queue_wake_all(struct wait_queue *queue) {

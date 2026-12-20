@@ -85,11 +85,18 @@ int process_child_reap_claim(struct process *parent, process_id_t pid,
 /* Release an unsuccessful reaper claim and wake parent waiters to retry. */
 int process_reap_cancel(struct process *process);
 /* Recheck child state while publishing the current task on the parent's wait
- * queue. Returns 1 when a matching zombie is already present, 0 after a
- * waiter is prepared, or a negative ZEROOS_E* value when no child/queue
- * transition is possible. The returned flags are committed by the caller. */
+ * queue. Returns 1 when a fully reapable matching child is already present,
+ * 0 after a waiter is prepared, or a negative ZEROOS_E* value when no
+ * matching child/deadline/queue transition is possible. The returned flags
+ * are committed by the caller. */
 int process_child_wait_prepare(struct process *parent, process_id_t pid,
                                uint64_t *flags_out);
+/* Timed counterpart using an absolute scheduler-tick deadline. Returns 1 if
+ * a fully reapable child is already present, 0 after waiter publication,
+ * -ETIMEDOUT for an expired deadline, or another negative ZEROOS_E*. */
+int process_child_wait_prepare_until(struct process *parent, process_id_t pid,
+                                     uint64_t deadline,
+                                     uint64_t *flags_out);
 
 int process_thread_reserve(struct process *process);
 int process_thread_unreserve(struct process *process);

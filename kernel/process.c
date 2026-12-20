@@ -62,6 +62,36 @@ static struct process *process_lookup_locked(process_id_t pid) {
     return &processes[slot];
 }
 
+/* Caller holds process_lock. A child is waitable only after its process-level
+ * exit, thread-zombie publication, and descendant cleanup have all completed.
+ * Thread exit takes process_lock before thread_lock; thread reap unlinks a
+ * thread under process_lock before resetting it, so this list/state snapshot
+ * is stable under the process lock. */
+static int process_child_reapable_locked(const struct process *child) {
+    const struct thread *thread;
+    uint64_t visited=0;
+
+    if (!process_pointer_valid(child) ||
+        child->state!=PROCESS_ZOMBIE || child->reap_claimed ||
+        child->lifetime_refs!=0 || child->first_child ||
+        child->live_thread_count!=0 || child->creating_threads!=0 ||
+        child->reaping_threads!=0)
+        return 0;
+
+    thread=child->first_thread;
+    while (thread && visited<ZEROOS_PROCESS_THREAD_WALK_LIMIT) {
+        if (!thread_pointer_valid(thread) || thread->process!=child)
+            return -1;
+        if (thread->state!=THREAD_ZOMBIE || thread->scheduler_task_id!=0)
+            return 0;
+        thread=thread->next_in_process;
+        ++visited;
+    }
+    if (thread || visited!=child->thread_count)
+        return -1;
+    return 1;
+}
+
 /* Validate the complete child/sibling chain while process_lock is held.
  * Every node is provenance-checked before any field dereference. The walk is
  * bounded by the fixed process table and the stored child_count must agree
@@ -99,13 +129,17 @@ static int process_child_link_locked(struct process *parent,
                     match_link=cursor;
                 }
             } else if ((pid==0 || child->pid==pid) &&
-                       (!zombie_only || child->state==PROCESS_ZOMBIE) &&
-                       (!reapable_only ||
-                        (child->state==PROCESS_ZOMBIE &&
-                         !child->reap_claimed &&
-                         child->lifetime_refs==0))) {
-                match=child;
-                match_link=cursor;
+                       (!zombie_only || child->state==PROCESS_ZOMBIE)) {
+                int selectable=1;
+                if (reapable_only) {
+                    selectable=process_child_reapable_locked(child);
+                    if (selectable<0)
+                        return -1;
+                }
+                if (selectable) {
+                    match=child;
+                    match_link=cursor;
+                }
             }
         }
 
@@ -470,8 +504,12 @@ int process_child_reap_claim(struct process *parent, process_id_t pid,
             spin_unlock_irqrestore(&process_lock,flags);
             return -ZEROOS_ECHILD;
         }
-        if (child->state!=PROCESS_ZOMBIE ||
-            child->reap_claimed || child->lifetime_refs!=0) {
+        int reapable=process_child_reapable_locked(child);
+        if (reapable<0) {
+            spin_unlock_irqrestore(&process_lock,flags);
+            return -ZEROOS_EINVAL;
+        }
+        if (!reapable) {
             spin_unlock_irqrestore(&process_lock,flags);
             return 0;
         }
@@ -507,12 +545,15 @@ int process_reap_cancel(struct process *process) {
     return 0;
 }
 
-int process_child_wait_prepare(struct process *parent, process_id_t pid,
-                               uint64_t *flags_out) {
+static int process_child_wait_prepare_common(struct process *parent,
+                                             process_id_t pid, int timed,
+                                             uint64_t deadline,
+                                             uint64_t *flags_out) {
     struct process *child=0;
     uint64_t process_flags;
     uint64_t wait_flags;
     int found;
+    int prepare_result;
 
     if (!process_pointer_valid(parent) || !flags_out)
         return -ZEROOS_EINVAL;
@@ -553,27 +594,48 @@ int process_child_wait_prepare(struct process *parent, process_id_t pid,
             spin_unlock_irqrestore(&process_lock,process_flags);
             return -ZEROOS_ECHILD;
         }
-        if (child->state==PROCESS_ZOMBIE &&
-            !child->reap_claimed && child->lifetime_refs==0) {
+        int reapable=process_child_reapable_locked(child);
+        if (reapable<0) {
+            spin_unlock_irqrestore(&process_lock,process_flags);
+            return -ZEROOS_EINVAL;
+        }
+        if (reapable) {
             spin_unlock_irqrestore(&process_lock,process_flags);
             return 1;
         }
     }
 
-    if (wait_queue_prepare(&parent->child_waiters,&wait_flags)!=0) {
+    prepare_result=timed ?
+        wait_queue_prepare_until(&parent->child_waiters,deadline,&wait_flags) :
+        wait_queue_prepare(&parent->child_waiters,&wait_flags);
+    if (prepare_result>0) {
+        spin_unlock_irqrestore(&process_lock,process_flags);
+        return -ZEROOS_ETIMEDOUT;
+    }
+    if (prepare_result<0) {
         spin_unlock_irqrestore(&process_lock,process_flags);
         return -ZEROOS_EBUSY;
     }
-    /* wait_queue_prepare intentionally leaves interrupts disabled. Release
-     * the process lock without restoring them so the condition check and the
-     * eventual task_block remain one atomic publication boundary. */
+    /* Wait preparation intentionally leaves interrupts disabled. Release the
+     * process lock without restoring them so the condition check and eventual
+     * task_block remain one atomic publication boundary. */
     spin_unlock(&process_lock);
     /* wait_flags were sampled after process_lock already disabled IRQs, so
-     * they always carry IF=0. The commit must restore the caller's original
-     * interrupt state, otherwise the woken task resumes with IRQs disabled. */
+     * they carry IF=0. Commit with the caller's original process_flags. */
     (void)wait_flags;
     *flags_out=process_flags;
     return 0;
+}
+
+int process_child_wait_prepare(struct process *parent, process_id_t pid,
+                               uint64_t *flags_out) {
+    return process_child_wait_prepare_common(parent,pid,0,0,flags_out);
+}
+
+int process_child_wait_prepare_until(struct process *parent, process_id_t pid,
+                                     uint64_t deadline,
+                                     uint64_t *flags_out) {
+    return process_child_wait_prepare_common(parent,pid,1,deadline,flags_out);
 }
 
 int process_thread_reserve(struct process *process) {
@@ -690,7 +752,12 @@ int process_thread_exited(struct thread *thread, uint64_t exit_status) {
         return -1;
     }
 
-    thread->exit_status=exit_status;
+    /* Publish the thread-zombie boundary under the established
+     * process_lock -> thread_lock order before any parent can claim/reap it. */
+    if (thread_publish_exit_state(thread,exit_status)!=0) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -1;
+    }
     if (process->live_thread_count)
         --process->live_thread_count;
     if (process->live_thread_count==0 &&

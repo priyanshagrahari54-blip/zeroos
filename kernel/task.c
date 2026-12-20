@@ -520,8 +520,10 @@ static void task_validate_table_at(const char *where,
         }
 
         if (task->state==TASK_UNUSED) {
-            if (task->run_next || task->runqueue_cpu!=0)
-                task_context_panic("ZEROOS PANIC: unused task remains queued.\n",
+            if (task->run_next || task->runqueue_cpu!=0 || task->wait_queue ||
+                task->wait_next || task->sleep_next || task->sleep_armed ||
+                task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE)
+                task_context_panic("ZEROOS PANIC: unused task retains queue state.\n",
                                    task);
             continue;
         }
@@ -568,14 +570,21 @@ static void task_validate_table_at(const char *where,
         if (task->state==TASK_ZOMBIE) {
             if (task->interrupt_frame || task->wait_queue ||
                 task->wait_next || task->sleep_next || task->sleep_armed ||
+                task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE ||
                 task->run_next)
                 task_context_panic("ZEROOS PANIC: zombie task retains queue/context state.\n",
                                    task);
             continue;
         }
 
-        if (task->wait_queue && task->sleep_armed)
-            task_context_panic("ZEROOS PANIC: task is in wait and sleep queues.\n",
+        if (task->wait_timeout_state>TASK_WAIT_TIMEOUT_EXPIRED ||
+            (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED &&
+             (!task->wait_queue || !task->sleep_armed)) ||
+            (task->wait_timeout_state==TASK_WAIT_TIMEOUT_EXPIRED &&
+             task->sleep_armed) ||
+            (task->wait_queue && task->sleep_armed &&
+             task->wait_timeout_state!=TASK_WAIT_TIMEOUT_ARMED))
+            task_context_panic("ZEROOS PANIC: timed wait queue/deadline ownership invalid.\n",
                                task);
 
         if (task->wait_queue && task->wait_next==task)
@@ -655,8 +664,9 @@ static void task_validate_table_at(const char *where,
             if (task->runqueue_cpu!=cpu)
                 task_context_panic("ZEROOS PANIC: runqueue owner CPU mismatch.\n",
                                    task);
-            if (task->wait_queue)
-                task_context_panic("ZEROOS PANIC: runnable task remains on wait queue.\n",
+            if (task->wait_queue &&
+                task->wait_timeout_state!=TASK_WAIT_TIMEOUT_EXPIRED)
+                task_context_panic("ZEROOS PANIC: runnable task remains on wait queue without an expired timeout.\n",
                                    task);
             if (task->sleep_armed)
                 task_context_panic("ZEROOS PANIC: runnable task remains sleep-armed.\n",
@@ -831,6 +841,8 @@ static void sleep_queue_wake_expired_locked(uint64_t now) {
         task->sleep_next=0;
         task->wake_tick=0;
         task->sleep_armed=0;
+        if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED)
+            task->wait_timeout_state=TASK_WAIT_TIMEOUT_EXPIRED;
         if (task->state==TASK_BLOCKED) {
             int owner;
             task->state=TASK_RUNNABLE;
@@ -887,6 +899,7 @@ static void reap_zombies_locked(void) {
         task->sleep_next=0;
         task->wake_tick=0;
         task->sleep_armed=0;
+        task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
         continue;
 
     defer_zombie_reclaim:
@@ -1323,6 +1336,7 @@ int task_system_init(void) {
         tasks[i].sleep_next=0;
         tasks[i].wake_tick=0;
         tasks[i].sleep_armed=0;
+        tasks[i].wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
         if (fpu_state_reset(&tasks[i].fpu)!=0)
             return -1;
     }
@@ -1459,6 +1473,7 @@ static int task_create_owned_internal(task_entry_t entry, void *argument,
     task->sleep_next=0;
     task->wake_tick=0;
     task->sleep_armed=0;
+    task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
     task_prepare_stack(task);
 
     if (publish) {
@@ -1642,7 +1657,8 @@ int task_prepare_block(void) {
 
     spin_lock(&task_lock);
     if (task->state!=TASK_RUNNING || task->preempt_count!=0 ||
-        task->scheduler_transition) {
+        task->scheduler_transition || task->sleep_armed ||
+        task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE) {
         spin_unlock(&task_lock);
         task_irq_restore(flags);
         return -1;
@@ -1658,6 +1674,86 @@ int task_prepare_block(void) {
      * inspect a deliberately non-RUNNING current task before task_block()
      * transfers ownership. */
     return 0;
+}
+
+int task_prepare_block_until(uint64_t deadline) {
+    struct task *task;
+    uint64_t flags=task_irq_save();
+
+    task=current_task;
+    if (!task || task==&tasks[0] || task_is_idle(task)) {
+        task_irq_restore(flags);
+        return -1;
+    }
+
+    spin_lock(&task_lock);
+    if (task->state!=TASK_RUNNING || task->preempt_count!=0 ||
+        task->scheduler_transition || task->sleep_armed ||
+        task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE || task->wait_queue) {
+        spin_unlock(&task_lock);
+        task_irq_restore(flags);
+        return -1;
+    }
+
+    /* Match task_sleep_until()'s signed half-range deadline ordering. A
+     * deadline at or behind now is an immediate timeout, not a queued wait. */
+    uint64_t delta=deadline-timer_ticks();
+    if (delta==0 || delta>0x7fffffffffffffffULL) {
+        spin_unlock(&task_lock);
+        task_irq_restore(flags);
+        return 1;
+    }
+
+    task->scheduler_transition=1;
+    task->state=TASK_BLOCKED;
+    task->need_resched=0;
+    task->wake_tick=deadline;
+    task->sleep_armed=1;
+    task->wait_timeout_state=TASK_WAIT_TIMEOUT_ARMED;
+    sleep_queue_insert_locked(task);
+    spin_unlock(&task_lock);
+
+    /* The caller publishes the wait-queue link before releasing its
+     * condition lock and committing the context switch. The timer queue is
+     * already armed, so either the event or deadline can safely win. */
+    return 0;
+}
+
+int task_wait_timeout_finish(void) {
+    struct task *task=current_task;
+    uint64_t flags;
+    int expired;
+
+    if (!task || task==&tasks[0] || task_is_idle(task))
+        return -1;
+    flags=spin_lock_irqsave(&task_lock);
+    if (task->state!=TASK_RUNNING || task->scheduler_transition) {
+        spin_unlock_irqrestore(&task_lock,flags);
+        return -1;
+    }
+
+    expired=task->wait_timeout_state==TASK_WAIT_TIMEOUT_EXPIRED;
+    if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED) {
+        /* A failed block commit can return with the task still current. Do
+         * not strand its timer node when the caller abandons the wait. */
+        if (!task->sleep_armed) {
+            spin_unlock_irqrestore(&task_lock,flags);
+            return -1;
+        }
+        sleep_queue_remove_locked(task);
+    } else if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_EXPIRED) {
+        if (task->sleep_armed) {
+            spin_unlock_irqrestore(&task_lock,flags);
+            return -1;
+        }
+    } else if (task->wait_timeout_state!=TASK_WAIT_TIMEOUT_NONE ||
+               task->sleep_armed) {
+        spin_unlock_irqrestore(&task_lock,flags);
+        return -1;
+    }
+    task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
+    spin_unlock_irqrestore(&task_lock,flags);
+    return expired;
 }
 
 static int task_block_locked(uint64_t flags) {
@@ -1770,6 +1866,8 @@ int task_wake(struct task *task) {
     }
     if (task->sleep_armed)
         sleep_queue_remove_locked(task);
+    if (task->wait_timeout_state==TASK_WAIT_TIMEOUT_ARMED)
+        task->wait_timeout_state=TASK_WAIT_TIMEOUT_NONE;
     task->state=TASK_RUNNABLE;
     task->need_resched=1;
     {

@@ -30,6 +30,12 @@ enum task_state {
     TASK_ZOMBIE
 };
 
+enum task_wait_timeout_state {
+    TASK_WAIT_TIMEOUT_NONE=0,
+    TASK_WAIT_TIMEOUT_ARMED,
+    TASK_WAIT_TIMEOUT_EXPIRED
+};
+
 struct wait_queue;
 #ifdef ZEROOS_TEST_SCHEDULER_RACE_STRESS
 struct atomic_u64;
@@ -112,6 +118,9 @@ struct task {
     struct task *sleep_next;
     uint64_t wake_tick;
     uint8_t sleep_armed;
+    /* Timed wait-queue membership shares the sleep deadline; EXPIRED remains
+     * visible until the resumed waiter removes its queue node. */
+    uint8_t wait_timeout_state;
 };
 
 int task_system_init(void);
@@ -131,6 +140,12 @@ void task_yield(void);
 /* Prepare the split wait-queue transition; success leaves local IRQs disabled
  * until task_block_irqsave() commits or cancels the transition. */
 int task_prepare_block(void);
+/* Timed wait preparation: 0 = prepared, 1 = deadline already elapsed,
+ * -1 = invalid/unblockable task. Success leaves local IRQs disabled. */
+int task_prepare_block_until(uint64_t deadline);
+/* Finish a timed wait after it has resumed; returns 1 if the timer expired,
+ * 0 if another event woke it, and -1 on an invalid transition. */
+int task_wait_timeout_finish(void);
 int task_block(void);
 /* Block while interrupts are already disabled; restores the supplied flags when resumed. */
 int task_block_irqsave(uint64_t flags);

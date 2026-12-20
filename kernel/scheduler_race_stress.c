@@ -656,6 +656,72 @@ static int scheduler_race_timer_wrap_test(uint32_t remote_cpu) {
     return 0;
 }
 
+static int scheduler_race_probe_transition_irq(struct task *expected_task,
+                                               enum task_state expected_state) {
+    struct interrupt_frame frame={0};
+    struct cpu_local *local;
+    uint64_t runtime_before;
+    uint64_t switches_before;
+    uint64_t saved_stack_before;
+    struct task *run_next_before;
+    uint64_t runqueue_cpu_before;
+    uint64_t flags;
+    uint64_t resumed;
+    uint8_t need_resched_before;
+
+    if (!expected_task ||
+        (expected_state!=TASK_BLOCKED && expected_state!=TASK_RUNNABLE) ||
+        task_current()!=expected_task || expected_task->state!=expected_state ||
+        !expected_task->scheduler_transition || expected_task->preempt_count ||
+        expected_task->interrupt_frame)
+        return -1;
+
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if (flags&(1ULL<<9))
+        return -1;
+
+    local=cpu_local_for_id(cpu_current_id());
+    if (!local)
+        return -1;
+
+    runtime_before=expected_task->runtime_ticks;
+    switches_before=expected_task->context_switches;
+    saved_stack_before=expected_task->saved_stack;
+    run_next_before=expected_task->run_next;
+    runqueue_cpu_before=expected_task->runqueue_cpu;
+    need_resched_before=expected_task->need_resched;
+
+    task_scheduler_tick();
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags&(1ULL<<9)) || task_current()!=expected_task ||
+        expected_task->state!=expected_state ||
+        !expected_task->scheduler_transition || expected_task->preempt_count ||
+        expected_task->interrupt_frame || expected_task->runtime_ticks!=runtime_before ||
+        expected_task->context_switches!=switches_before ||
+        expected_task->saved_stack!=saved_stack_before ||
+        expected_task->run_next!=run_next_before ||
+        expected_task->runqueue_cpu!=runqueue_cpu_before ||
+        expected_task->need_resched!=need_resched_before ||
+        local->scheduler_current!=expected_task)
+        return -1;
+
+    resumed=task_reschedule_from_interrupt(&frame);
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    if ((flags&(1ULL<<9)) || resumed!=(uint64_t)&frame ||
+        task_current()!=expected_task || expected_task->state!=expected_state ||
+        !expected_task->scheduler_transition || expected_task->preempt_count ||
+        expected_task->interrupt_frame || expected_task->runtime_ticks!=runtime_before ||
+        expected_task->context_switches!=switches_before ||
+        expected_task->saved_stack!=saved_stack_before ||
+        expected_task->run_next!=run_next_before ||
+        expected_task->runqueue_cpu!=runqueue_cpu_before ||
+        expected_task->need_resched!=need_resched_before ||
+        local->scheduler_current!=expected_task)
+        return -1;
+
+    return 0;
+}
+
 static void scheduler_race_wait_worker(void *argument) {
     struct scheduler_race_wait_state *state=
         (struct scheduler_race_wait_state *)argument;
@@ -668,6 +734,7 @@ static void scheduler_race_wait_worker(void *argument) {
         uint64_t flags=0;
         uint64_t spin_limit=ZEROOS_RACE_CHILD_SPIN_LIMIT;
         struct task *current=task_current();
+        int blocked_transition_irq_probe_passed=0;
 
         while (atomic_u64_load(&state->start_sequence)<iteration) {
             scheduler_race_record_cpu(&state->cpu_mask);
@@ -685,27 +752,13 @@ static void scheduler_race_wait_worker(void *argument) {
         if (rflags&(1ULL<<9))
             atomic_u64_fetch_add(&state->failures,1);
 
-        /* Exercise both interrupt-side scheduler entry points while this task
-         * is intentionally BLOCKED-but-still-current. A real pending timer or
-         * reschedule IPI must defer to the owner until the split block commits. */
+        /* Probe the pre-wake BLOCKED state. The second probe below checks the
+         * remote-woken RUNNABLE state before this owner commits/cancels. */
         if (iteration==1) {
-            struct interrupt_frame probe_frame={0};
-            uint64_t runtime_before=current->runtime_ticks;
-            uint64_t switches_before=current->context_switches;
-            uint8_t resched_before=current->need_resched;
-
-            task_scheduler_tick();
-            uint64_t resumed=task_reschedule_from_interrupt(&probe_frame);
-            if ((rflags&(1ULL<<9)) || resumed!=(uint64_t)&probe_frame ||
-                task_current()!=current || current->state!=TASK_BLOCKED ||
-                !current->scheduler_transition || current->interrupt_frame ||
-                current->runtime_ticks!=runtime_before ||
-                current->context_switches!=switches_before ||
-                current->need_resched!=resched_before) {
+            blocked_transition_irq_probe_passed=
+                scheduler_race_probe_transition_irq(current,TASK_BLOCKED)==0;
+            if (!blocked_transition_irq_probe_passed)
                 atomic_u64_fetch_add(&state->failures,1);
-            } else {
-                serial_write_public("ZEROOS: H4 scheduler transition IRQ deferral verified attempts=1 tick_skips=1 reschedule_skips=1 failures=0.\n");
-            }
         }
 
         scheduler_race_record_cpu(&state->cpu_mask);
@@ -717,6 +770,29 @@ static void scheduler_race_wait_worker(void *argument) {
                 return;
             }
             cpu_relax();
+        }
+
+        if (iteration==1) {
+            int runnable_transition_irq_probe_passed=
+                scheduler_race_probe_transition_irq(current,TASK_RUNNABLE)==0;
+            uint64_t probe_failures=
+                (blocked_transition_irq_probe_passed ? 0ULL : 1ULL)+
+                (runnable_transition_irq_probe_passed ? 0ULL : 1ULL);
+
+            if (!runnable_transition_irq_probe_passed)
+                atomic_u64_fetch_add(&state->failures,1);
+
+            serial_write_public("ZEROOS: H4 scheduler transition IRQ deferral verified blocked_probes=1 blocked_tick_skips=");
+            scheduler_race_write_u64(blocked_transition_irq_probe_passed);
+            serial_write_public(" blocked_reschedule_skips=");
+            scheduler_race_write_u64(blocked_transition_irq_probe_passed);
+            serial_write_public(" runnable_probes=1 runnable_tick_skips=");
+            scheduler_race_write_u64(runnable_transition_irq_probe_passed);
+            serial_write_public(" runnable_reschedule_skips=");
+            scheduler_race_write_u64(runnable_transition_irq_probe_passed);
+            serial_write_public(" failures=");
+            scheduler_race_write_u64(probe_failures);
+            serial_write_public(".\n");
         }
 
         if (wait_queue_commit(flags)!=0 ||

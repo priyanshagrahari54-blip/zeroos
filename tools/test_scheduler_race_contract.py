@@ -19,7 +19,7 @@ def _valid_log(smp: int = 2) -> str:
     return f"""ZEROOS: scheduler certification passed.
 ZEROOS: per-CPU scheduler ownership verified.
 ZEROOS: H4 scheduler race stress started vcpus={smp} attempts_per_class=10000 schedule=early-wake,timeout,deadline-edge,timer-wrap,concurrent-wake.
-ZEROOS: H4 scheduler transition IRQ deferral verified attempts=1 tick_skips=1 reschedule_skips=1 failures=0.
+ZEROOS: H4 scheduler transition IRQ deferral verified blocked_probes=1 blocked_tick_skips=1 blocked_reschedule_skips=1 runnable_probes=1 runnable_tick_skips=1 runnable_reschedule_skips=1 failures=0.
 ZEROOS: H4 remote wait prepare/commit race complete attempts=10000 woken=10000 committed=10000 duplicate_rejects=10000 terminal=10000 failures=0.
 ZEROOS: H4 timed sleep timeout/wake/cancel complete attempts=10000 early_wakes=3334 forced_timeouts=3333 edge_attempts=3333 edge_wakes=2000 edge_timeouts=1333 wake_wins=5334 timeout_wins=4666 terminal=10000 duplicate_rejects=10000 failures=0.
 ZEROOS: H4 timed-sleep timer wrap complete start_tick=18446744073709550615 deadline_tick=999 observed_tick=1000 delay_ticks=2000 wrapped=1 expired=1 task_reaped=1 failures=0.
@@ -81,7 +81,9 @@ class SchedulerRaceLogTests(unittest.TestCase):
     def test_rejects_missing_transition_interrupt_probe(self) -> None:
         text = _valid_log().replace(
             "ZEROOS: H4 scheduler transition IRQ deferral verified "
-            "attempts=1 tick_skips=1 reschedule_skips=1 failures=0.\n",
+            "blocked_probes=1 blocked_tick_skips=1 "
+            "blocked_reschedule_skips=1 runnable_probes=1 "
+            "runnable_tick_skips=1 runnable_reschedule_skips=1 failures=0.\n",
             "",
         )
         with self.assertRaises(RaceLogError):
@@ -89,7 +91,17 @@ class SchedulerRaceLogTests(unittest.TestCase):
 
     def test_rejects_failed_transition_interrupt_probe(self) -> None:
         text = _valid_log().replace(
-            "reschedule_skips=1 failures=0.", "reschedule_skips=0 failures=1."
+            "runnable_reschedule_skips=1 failures=0.",
+            "runnable_reschedule_skips=0 failures=1.",
+        )
+        with self.assertRaises(RaceLogError):
+            validate_h4_log(text, 2)
+
+    def test_rejects_missing_runnable_transition_probe(self) -> None:
+        text = _valid_log().replace(
+            "runnable_probes=1 runnable_tick_skips=1 "
+            "runnable_reschedule_skips=1 ",
+            "",
         )
         with self.assertRaises(RaceLogError):
             validate_h4_log(text, 2)
@@ -131,7 +143,9 @@ class SchedulerRaceSourceContractTests(unittest.TestCase):
         self.assertIn("if (transitioning || task==&tasks[0])", tick)
         self.assertIn("if (transition_owner)\n            return (uint64_t)frame;", reschedule)
         self.assertIn("task_scheduler_tick();", race)
-        self.assertIn("task_reschedule_from_interrupt(&probe_frame)", race)
+        self.assertIn("task_reschedule_from_interrupt(&frame)", race)
+        self.assertIn("scheduler_race_probe_transition_irq(current,TASK_BLOCKED)", race)
+        self.assertIn("scheduler_race_probe_transition_irq(current,TASK_RUNNABLE)", race)
         self.assertIn("H4 scheduler transition IRQ deferral verified", race)
 
     def test_certification_only_guard_and_production_isolation(self) -> None:

@@ -42,8 +42,6 @@ static tlb_ipi_sender_t ipi_sender;
 static uint64_t online_mask;
 static uint64_t sequence;
 static uint64_t completed_shootdowns;
-static uint8_t request_busy;
-static uint8_t request_poisoned;
 static uint8_t initialized;
 
 static int canonical_address(uint64_t address) {
@@ -83,58 +81,23 @@ static uint32_t bit_count(uint64_t value) {
     return count;
 }
 
-/* Reserve the single shared mailbox under tlb_lock, but never wait for
- * remote acknowledgements while holding this lock. A CPU that arrives while
- * a request is in flight either waits with interrupts restored or returns
- * immediately if it entered with interrupts already disabled. */
-static int request_slot_lock(uint64_t *flags_out) {
-    if (!flags_out)
-        return -1;
-    for (uint64_t spins=0; spins<1000000ULL; ++spins) {
-        uint64_t flags=spin_lock_irqsave(&tlb_lock);
-        if (request_poisoned) {
-            spin_unlock_irqrestore(&tlb_lock,flags);
-            return -1;
-        }
-        if (!request_busy) {
-            *flags_out=flags; /* tlb_lock remains held for the caller. */
-            return 0;
-        }
-        spin_unlock_irqrestore(&tlb_lock,flags);
-        /* Never spin with IF=0 while another CPU may need to deliver the
-         * outstanding TLB IPI to finish the request. */
-        if (!(flags&(1ULL<<9)))
-            return -1;
-        relax_local();
-    }
-    return -1;
-}
-
-/* Caller holds tlb_lock with interrupts disabled. Returns 0 for no remote
- * targets, 1 when a request was published, and -1 on a fail-closed error.
- * This function only publishes/sends; acknowledgement waiting is separate. */
-static int request_remote_start_locked(uint64_t target_mask,
-                                       uint8_t operation,
-                                       uint64_t virtual_address
+static int request_remote_locked(uint64_t target_mask, uint8_t operation,
+                                 uint64_t virtual_address
 #ifdef ZEROOS_BOOT_CERTIFICATION
-                                       , uint64_t expected_value,
-                                       uint64_t retained_physical,
-                                       uint32_t minimum_references
+                                 , uint64_t expected_value,
+                                 uint64_t retained_physical,
+                                 uint32_t minimum_references
 #endif
-                                       , uint64_t *sequence_out) {
-    uint64_t next_sequence;
-    if (sequence_out)
-        *sequence_out=0;
+                                 ) {
     if (!target_mask)
         return 0;
-    if (!sequence_out || !ipi_sender || request_busy || request_poisoned)
+    if (!ipi_sender)
         return -1;
 
-    next_sequence=sequence+1ULL;
+    uint64_t next_sequence=sequence+1ULL;
     if (next_sequence==0)
         return -1;
     sequence=next_sequence;
-    request_busy=1;
     request.sequence=next_sequence;
     request.virtual_address=virtual_address;
 #ifdef ZEROOS_BOOT_CERTIFICATION
@@ -148,52 +111,31 @@ static int request_remote_start_locked(uint64_t target_mask,
     __atomic_store_n(&request.target_mask,target_mask,__ATOMIC_RELEASE);
 
     if (ipi_sender(target_mask,ZEROOS_TLB_SHOOTDOWN_VECTOR)!=0) {
-        /* The sender may have dispatched to a subset before reporting an
-         * error. Keep the mailbox immutable and poison it rather than reuse
-         * it while a late IPI could still be in flight. */
-        request_poisoned=1;
+        __atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);
         return -1;
     }
-    *sequence_out=next_sequence;
-    return 1;
-}
 
-/* Called only after tlb_lock has been released. On timeout the mailbox is
- * permanently poisoned: clearing/reusing it could let a late IPI execute a
- * different request and falsely acknowledge a shootdown. */
-static int request_remote_wait(uint64_t expected_sequence,
-                               uint64_t target_mask) {
     for (uint64_t spins=0; spins<1000000ULL; ++spins) {
         uint64_t acknowledged=__atomic_load_n(&request.acknowledged_mask,
                                                __ATOMIC_ACQUIRE);
         if ((acknowledged&target_mask)==target_mask) {
-            uint64_t flags=spin_lock_irqsave(&tlb_lock);
-            int result=0;
-            if (!request_busy || request.sequence!=expected_sequence) {
-                result=-1;
-            } else {
 #ifdef ZEROOS_BOOT_CERTIFICATION
-                uint32_t failures=__atomic_load_n(&request.failure_flags,
-                                                   __ATOMIC_ACQUIRE);
-                if (failures)
-                    result=-1;
+            uint32_t failures=__atomic_load_n(&request.failure_flags,
+                                               __ATOMIC_ACQUIRE);
 #endif
-                __atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);
-                request_busy=0;
-                ++completed_shootdowns;
-            }
-            spin_unlock_irqrestore(&tlb_lock,flags);
-            return result;
+            __atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);
+            ++completed_shootdowns;
+#ifdef ZEROOS_BOOT_CERTIFICATION
+            return failures ? -1 : 0;
+#else
+            return 0;
+#endif
         }
         relax_local();
     }
 
-    {
-        uint64_t flags=spin_lock_irqsave(&tlb_lock);
-        if (request_busy && request.sequence==expected_sequence)
-            request_poisoned=1;
-        spin_unlock_irqrestore(&tlb_lock,flags);
-    }
+    /* A missing acknowledgement is a hard failure, never a silent success. */
+    __atomic_store_n(&request.target_mask,0,__ATOMIC_RELEASE);
     return -1;
 }
 
@@ -206,8 +148,6 @@ int tlb_init(void) {
     online_mask=1ULL;
     sequence=0;
     completed_shootdowns=0;
-    request_busy=0;
-    request_poisoned=0;
 #ifdef ZEROOS_BOOT_CERTIFICATION
     retention_check_virtual_address=0;
     retention_check_physical_address=0;
@@ -231,10 +171,6 @@ int tlb_register_cpu(uint32_t cpu_id) {
     if (!initialized || cpu_id>=ZEROOS_TLB_MAX_CPUS)
         return -1;
     uint64_t flags=spin_lock_irqsave(&tlb_lock);
-    if (request_busy || request_poisoned) {
-        spin_unlock_irqrestore(&tlb_lock,flags);
-        return -1;
-    }
     if ((online_mask&(1ULL<<cpu_id))!=0) {
         spin_unlock_irqrestore(&tlb_lock,flags);
         return 0;
@@ -252,8 +188,7 @@ int tlb_unregister_cpu(uint32_t cpu_id) {
     if (!initialized || cpu_id==0 || cpu_id>=ZEROOS_TLB_MAX_CPUS)
         return -1;
     uint64_t flags=spin_lock_irqsave(&tlb_lock);
-    if (request_busy || request_poisoned ||
-        !(online_mask&(1ULL<<cpu_id)) || cpu_current_id()==cpu_id) {
+    if (!(online_mask&(1ULL<<cpu_id)) || cpu_current_id()==cpu_id) {
         spin_unlock_irqrestore(&tlb_lock,flags);
         return -1;
     }
@@ -267,8 +202,7 @@ int tlb_unregister_current_cpu(uint32_t cpu_id) {
         cpu_current_id()!=cpu_id)
         return -1;
     uint64_t flags=spin_lock_irqsave(&tlb_lock);
-    if (request_busy || request_poisoned ||
-        !(online_mask&(1ULL<<cpu_id)) ||
+    if (!(online_mask&(1ULL<<cpu_id)) ||
         (__atomic_load_n(&request.target_mask,__ATOMIC_ACQUIRE) &
          (1ULL<<cpu_id))) {
         spin_unlock_irqrestore(&tlb_lock,flags);
@@ -283,10 +217,6 @@ int tlb_install_ipi_sender(tlb_ipi_sender_t sender) {
     if (!initialized || (!sender && bit_count(online_mask)>1U))
         return -1;
     uint64_t flags=spin_lock_irqsave(&tlb_lock);
-    if (request_busy || request_poisoned) {
-        spin_unlock_irqrestore(&tlb_lock,flags);
-        return -1;
-    }
     ipi_sender=sender;
     spin_unlock_irqrestore(&tlb_lock,flags);
     return 0;
@@ -335,28 +265,21 @@ int tlb_handle_ipi(uint32_t cpu_id) {
 }
 
 int tlb_invalidate_page(uint64_t virtual_address) {
-    uint64_t flags, targets, issued_sequence=0;
-    uint32_t cpu_id;
+    if (!initialized || !canonical_address(virtual_address) ||
+        (virtual_address&0xfffULL)!=0)
+        return -1;
+
+    uint64_t flags=spin_lock_irqsave(&tlb_lock);
+    uint32_t cpu_id=cpu_current_id();
+    if (cpu_id>=ZEROOS_TLB_MAX_CPUS) {
+        spin_unlock_irqrestore(&tlb_lock,flags);
+        return -1;
+    }
+    uint64_t targets=online_mask&~(1ULL<<cpu_id);
 #ifdef ZEROOS_BOOT_CERTIFICATION
     uint64_t retained_physical=0;
     uint32_t minimum_references=0;
     uint8_t check_retained=0;
-#endif
-    int started, result;
-
-    if (!initialized || !canonical_address(virtual_address) ||
-        (virtual_address&0xfffULL)!=0)
-        return -1;
-    if (request_slot_lock(&flags)!=0)
-        return -1;
-    cpu_id=cpu_current_id();
-    if (cpu_id>=ZEROOS_TLB_MAX_CPUS ||
-        !(online_mask&(1ULL<<cpu_id))) {
-        spin_unlock_irqrestore(&tlb_lock,flags);
-        return -1;
-    }
-    targets=online_mask&~(1ULL<<cpu_id);
-#ifdef ZEROOS_BOOT_CERTIFICATION
     if (retention_check_armed &&
         retention_check_virtual_address==virtual_address) {
         retained_physical=retention_check_physical_address;
@@ -366,55 +289,48 @@ int tlb_invalidate_page(uint64_t virtual_address) {
     }
 #endif
     invalidate_local(virtual_address);
+    int result;
 #ifdef ZEROOS_BOOT_CERTIFICATION
     if (minimum_references!=0 && targets==0)
-        started=-1;
+        result=-1;
     else
 #endif
-        started=request_remote_start_locked(targets,
-                    TLB_REQUEST_INVALIDATE_PAGE,virtual_address
+        result=request_remote_locked(targets,TLB_REQUEST_INVALIDATE_PAGE,
+                                     virtual_address
 #ifdef ZEROOS_BOOT_CERTIFICATION
-                    ,0,retained_physical,minimum_references
+                                     ,0,retained_physical,
+                                     minimum_references
 #endif
-                    ,&issued_sequence);
-    spin_unlock_irqrestore(&tlb_lock,flags);
-
-    result=(started==1) ? request_remote_wait(issued_sequence,targets)
-                        : started;
+                                     );
 #ifdef ZEROOS_BOOT_CERTIFICATION
     if (check_retained) {
-        flags=spin_lock_irqsave(&tlb_lock);
         retention_check_completed=1;
         retention_check_failed=(uint8_t)(result!=0);
-        spin_unlock_irqrestore(&tlb_lock,flags);
     }
 #endif
+    spin_unlock_irqrestore(&tlb_lock,flags);
     return result;
 }
 
 int tlb_flush_all(void) {
-    uint64_t flags, targets, issued_sequence=0;
-    uint32_t cpu_id;
-    int started;
-
-    if (!initialized || request_slot_lock(&flags)!=0)
+    if (!initialized)
         return -1;
-    cpu_id=cpu_current_id();
-    if (cpu_id>=ZEROOS_TLB_MAX_CPUS ||
-        !(online_mask&(1ULL<<cpu_id))) {
+
+    uint64_t flags=spin_lock_irqsave(&tlb_lock);
+    uint32_t cpu_id=cpu_current_id();
+    if (cpu_id>=ZEROOS_TLB_MAX_CPUS) {
         spin_unlock_irqrestore(&tlb_lock,flags);
         return -1;
     }
-    targets=online_mask&~(1ULL<<cpu_id);
+    uint64_t targets=online_mask&~(1ULL<<cpu_id);
     flush_local();
-    started=request_remote_start_locked(targets,TLB_REQUEST_FLUSH_ALL,0
+    int result=request_remote_locked(targets,TLB_REQUEST_FLUSH_ALL,0
 #ifdef ZEROOS_BOOT_CERTIFICATION
-                                         ,0,0,0
+                                     ,0,0,0
 #endif
-                                         ,&issued_sequence);
+                                     );
     spin_unlock_irqrestore(&tlb_lock,flags);
-    return (started==1) ? request_remote_wait(issued_sequence,targets)
-                        : started;
+    return result;
 }
 
 uint32_t tlb_online_count(void) {
@@ -444,33 +360,27 @@ int tlb_debug_validate(void) {
 #ifdef ZEROOS_BOOT_CERTIFICATION
 int tlb_self_test_probe_page(uint64_t virtual_address,
                              uint64_t expected_value) {
-    uint64_t flags, targets, issued_sequence=0;
-    uint32_t cpu_id;
-    int started;
-
     if (!initialized || !canonical_address(virtual_address) ||
         (virtual_address&0xfffULL)!=0)
         return -1;
-    if (request_slot_lock(&flags)!=0)
-        return -1;
-    cpu_id=cpu_current_id();
+
+    uint64_t flags=spin_lock_irqsave(&tlb_lock);
+    uint32_t cpu_id=cpu_current_id();
     if (cpu_id>=ZEROOS_TLB_MAX_CPUS ||
         !(online_mask&(1ULL<<cpu_id))) {
         spin_unlock_irqrestore(&tlb_lock,flags);
         return -1;
     }
-    targets=online_mask&~(1ULL<<cpu_id);
+    uint64_t targets=online_mask&~(1ULL<<cpu_id);
     if (!targets ||
         *(volatile uint64_t *)(uintptr_t)virtual_address!=expected_value) {
         spin_unlock_irqrestore(&tlb_lock,flags);
         return -1;
     }
-    started=request_remote_start_locked(targets,TLB_REQUEST_PROBE_READ,
-                                         virtual_address,expected_value,0,0,
-                                         &issued_sequence);
+    int result=request_remote_locked(targets,TLB_REQUEST_PROBE_READ,
+                                     virtual_address,expected_value,0,0);
     spin_unlock_irqrestore(&tlb_lock,flags);
-    return (started==1) ? request_remote_wait(issued_sequence,targets)
-                        : started;
+    return result;
 }
 
 int tlb_self_test_expect_retained(uint64_t virtual_address,
@@ -484,8 +394,7 @@ int tlb_self_test_expect_retained(uint64_t virtual_address,
         return -1;
 
     uint64_t flags=spin_lock_irqsave(&tlb_lock);
-    if (request_busy || request_poisoned ||
-        bit_count(online_mask)<2U || retention_check_armed ||
+    if (bit_count(online_mask)<2U || retention_check_armed ||
         retention_check_completed) {
         spin_unlock_irqrestore(&tlb_lock,flags);
         return -1;

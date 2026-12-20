@@ -60,12 +60,58 @@ static struct atomic_u64 ipc_pipe_probe_release;
 static struct process *ipc_pipe_probe_process;
 static zeroos_ipc_handle_t ipc_pipe_probe_writer;
 static zeroos_ipc_handle_t ipc_pipe_probe_reader;
+static struct atomic_u64 ipc_pipe_multi_reader_release;
+static struct atomic_u64 ipc_pipe_multi_writer_release;
+struct ipc_pipe_reader_probe {
+    struct process *process;
+    zeroos_ipc_handle_t reader;
+    struct atomic_u64 state;
+    uint8_t byte;
+    uint64_t length;
+    int result;
+};
+struct ipc_pipe_writer_probe {
+    struct process *process;
+    zeroos_ipc_handle_t writer;
+    struct atomic_u64 state;
+    uint8_t byte;
+    int result;
+};
+
+struct ipc_pipe_close_probe {
+    struct process *process;
+    zeroos_ipc_handle_t writer;
+    zeroos_ipc_handle_t reader;
+    struct atomic_u64 state;
+    struct atomic_u64 release;
+    uint64_t length;
+    uint8_t blocked_reader;
+    uint8_t byte;
+    int result;
+};
+
+struct ipc_pipe_stream_probe {
+    struct process *process;
+    zeroos_ipc_handle_t writer;
+    zeroos_ipc_handle_t reader;
+    struct atomic_u64 state;
+    struct atomic_u64 release;
+    uint32_t bytes_written;
+    int result;
+};
+
+#define USERSPACE_IPC_PIPE_STREAM_BYTES (ZEROOS_IPC_PIPE_CAPACITY*4U)
+#define USERSPACE_IPC_PIPE_CLOSE_TIMEOUT_TICKS 200ULL
+#define USERSPACE_IPC_PIPE_STREAM_TIMEOUT_TICKS 500ULL
+
 static void userspace_write_decimal(uint64_t value);
 
 static const char init_message[]=
     "ZEROOS: userspace init syscall path passed.\n";
 static const char init_isr_abi_message[]=
     "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall.\n";
+static const char init_pipe_syscall_message[]=
+    "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed.\n";
 
 #define INIT_ELF_DATA_OFFSET 0x1000ULL
 #define INIT_ELF_ENTRY_OFFSET 0x100ULL
@@ -89,6 +135,7 @@ static const char init_isr_abi_message[]=
  * display-info record in the same data page. */
 #define INIT_ELF_INPUT_EVENT_OFFSET 0x3870ULL
 #define INIT_ELF_ISR_ABI_OFFSET 0x3a00ULL
+#define INIT_ELF_PIPE_SYSCALL_MESSAGE_OFFSET 0x3b00ULL
 #define INIT_ELF_DATA_FILE_END (INIT_ELF_STATUS_OFFSET+sizeof(uint64_t))
 #define INIT_ELF_DATA_MEMORY_SIZE ((INIT_ELF_DATA_FILE_END-INIT_ELF_DATA_OFFSET+\
                                     VMM_PAGE_SIZE-1ULL)&~(VMM_PAGE_SIZE-1ULL))
@@ -274,7 +321,7 @@ static uint64_t build_child_elf(void) {
 
 static uint64_t build_init_code(uint8_t *code) {
     uint64_t offset=0;
-    uint64_t failure_jumps[32];
+    uint64_t failure_jumps[64];
     uint32_t failure_jump_count=0;
 
     code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_WRITE); offset+=4;
@@ -666,6 +713,25 @@ static uint64_t build_init_code(uint8_t *code) {
     code[offset++]=0x0f; code[offset++]=0x88;
     put_u32(&code[offset],0); offset+=4;
 
+    /* Invalid source memory must fail before creating any pipe bytes. */
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_WRITE); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+16ULL)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],1); offset+=8;
+    code[offset++]=0xba; put_u32(&code[offset],1); offset+=4;
+    code[offset++]=0x41; code[offset++]=0xba;
+    put_u32(&code[offset],ZEROOS_IPC_FLAG_NONBLOCK); offset+=4;
+    code[offset++]=0x4d; code[offset++]=0x31; code[offset++]=0xc9;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x3d;
+    put_u32(&code[offset],(uint32_t)(0ULL-ZEROOS_EFAULT)); offset+=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+
     code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_WRITE); offset+=4;
     code[offset++]=0x48; code[offset++]=0xbf;
     put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
@@ -685,15 +751,16 @@ static uint64_t build_init_code(uint8_t *code) {
     code[offset++]=0x0f; code[offset++]=0x85;
     put_u32(&code[offset],0); offset+=4;
 
+    /* Invalid destination and length pointers must fail without consuming
+     * the bytes that the following PEEK/consume checks expect to find. */
     code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_READ); offset+=4;
     code[offset++]=0x48; code[offset++]=0xbf;
     put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
             (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+24ULL)); offset+=8;
     code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
     code[offset++]=0x48; code[offset++]=0xbe;
-    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
-            (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
-    code[offset++]=0xba; put_u32(&code[offset],ZEROOS_IPC_MAX_MESSAGE); offset+=4;
+    put_u64(&code[offset],1); offset+=8;
+    code[offset++]=0xba; put_u32(&code[offset],1); offset+=4;
     code[offset++]=0x41; code[offset++]=0xba;
     put_u32(&code[offset],ZEROOS_IPC_FLAG_NONBLOCK); offset+=4;
     code[offset++]=0x49; code[offset++]=0xb8;
@@ -702,7 +769,186 @@ static uint64_t build_init_code(uint8_t *code) {
     code[offset++]=0x4d; code[offset++]=0x31; code[offset++]=0xc9;
     code[offset++]=0xcd; code[offset++]=0x80;
     code[offset++]=0x48; code[offset++]=0x3d;
-    put_u32(&code[offset],(uint32_t)(sizeof(init_message)-1U)); offset+=4;
+    put_u32(&code[offset],(uint32_t)(0ULL-ZEROOS_EFAULT)); offset+=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_READ); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+24ULL)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0xba; put_u32(&code[offset],1); offset+=4;
+    code[offset++]=0x41; code[offset++]=0xba;
+    put_u32(&code[offset],ZEROOS_IPC_FLAG_NONBLOCK); offset+=4;
+    code[offset++]=0x49; code[offset++]=0xb8;
+    put_u64(&code[offset],1); offset+=8;
+    code[offset++]=0x4d; code[offset++]=0x31; code[offset++]=0xc9;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x3d;
+    put_u32(&code[offset],(uint32_t)(0ULL-ZEROOS_EFAULT)); offset+=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+
+    /* PEEK two partial four-byte prefixes from Ring 3 and verify both the
+     * count and bytes remain unchanged before consuming the stream. */
+    for (uint32_t peek=0; peek<2; ++peek) {
+        code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_READ); offset+=4;
+        code[offset++]=0x48; code[offset++]=0xbf;
+        put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+                (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+24ULL)); offset+=8;
+        code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
+        code[offset++]=0x48; code[offset++]=0xbe;
+        put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+                (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+        code[offset++]=0xba; put_u32(&code[offset],4); offset+=4;
+        code[offset++]=0x41; code[offset++]=0xba;
+        put_u32(&code[offset],ZEROOS_IPC_FLAG_PEEK); offset+=4;
+        code[offset++]=0x49; code[offset++]=0xb8;
+        put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+                (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+        code[offset++]=0x4d; code[offset++]=0x31; code[offset++]=0xc9;
+        code[offset++]=0xcd; code[offset++]=0x80;
+        code[offset++]=0x48; code[offset++]=0x83;
+        code[offset++]=0xf8; code[offset++]=4;
+        failure_jumps[failure_jump_count++]=offset;
+        code[offset++]=0x0f; code[offset++]=0x85;
+        put_u32(&code[offset],0); offset+=4;
+        code[offset++]=0x48; code[offset++]=0xbe;
+        put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+                (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+        code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x06;
+        code[offset++]=0x48; code[offset++]=0x83;
+        code[offset++]=0xf8; code[offset++]=4;
+        failure_jumps[failure_jump_count++]=offset;
+        code[offset++]=0x0f; code[offset++]=0x85;
+        put_u32(&code[offset],0); offset+=4;
+        for (uint32_t i=0; i<4; ++i) {
+            code[offset++]=0x48; code[offset++]=0xbe;
+            put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+                    (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)+i);
+            offset+=8;
+            code[offset++]=0x8a; code[offset++]=0x06;
+            code[offset++]=0x3c; code[offset++]=(uint8_t)init_message[i];
+            failure_jumps[failure_jump_count++]=offset;
+            code[offset++]=0x0f; code[offset++]=0x85;
+            put_u32(&code[offset],0); offset+=4;
+        }
+    }
+
+    /* Consume only four bytes, then read the remainder separately. */
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_READ); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+24ULL)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0xba; put_u32(&code[offset],4); offset+=4;
+    code[offset++]=0x41; code[offset++]=0xba;
+    put_u32(&code[offset],ZEROOS_IPC_FLAG_NONBLOCK); offset+=4;
+    code[offset++]=0x49; code[offset++]=0xb8;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x4d; code[offset++]=0x31; code[offset++]=0xc9;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x83;
+    code[offset++]=0xf8; code[offset++]=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x06;
+    code[offset++]=0x48; code[offset++]=0x83;
+    code[offset++]=0xf8; code[offset++]=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+    for (uint32_t i=0; i<4; ++i) {
+        code[offset++]=0x48; code[offset++]=0xbe;
+        put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+                (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)+i);
+        offset+=8;
+        code[offset++]=0x8a; code[offset++]=0x06;
+        code[offset++]=0x3c; code[offset++]=(uint8_t)init_message[i];
+        failure_jumps[failure_jump_count++]=offset;
+        code[offset++]=0x0f; code[offset++]=0x85;
+        put_u32(&code[offset],0); offset+=4;
+    }
+
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_READ); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+24ULL)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)+4ULL); offset+=8;
+    code[offset++]=0xba;
+    put_u32(&code[offset],(uint32_t)(sizeof(init_message)-1U-4U)); offset+=4;
+    code[offset++]=0x41; code[offset++]=0xba;
+    put_u32(&code[offset],ZEROOS_IPC_FLAG_NONBLOCK); offset+=4;
+    code[offset++]=0x49; code[offset++]=0xb8;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x4d; code[offset++]=0x31; code[offset++]=0xc9;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x3d;
+    put_u32(&code[offset],(uint32_t)(sizeof(init_message)-1U-4U)); offset+=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x06;
+    code[offset++]=0x48; code[offset++]=0x3d;
+    put_u32(&code[offset],(uint32_t)(sizeof(init_message)-1U-4U)); offset+=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)+4ULL); offset+=8;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+4ULL); offset+=8;
+    code[offset++]=0x48; code[offset++]=0xb9;
+    put_u64(&code[offset],sizeof(init_message)-1U-4U); offset+=8;
+    code[offset++]=0xf3; code[offset++]=0xa6; /* repe cmpsb */
+    code[offset++]=0x48; code[offset++]=0x85; code[offset++]=0xc9;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
+    put_u32(&code[offset],0); offset+=4;
+
+    /* Empty PEEK with a finite timeout must return ETIMEDOUT and leave the
+     * pipe endpoint valid for the following close calls. */
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_PIPE_READ); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EVENT_OFFSET-INIT_ELF_DATA_OFFSET+24ULL)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x3f;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_BUFFER_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0xba; put_u32(&code[offset],4); offset+=4;
+    code[offset++]=0x41; code[offset++]=0xba;
+    put_u32(&code[offset],ZEROOS_IPC_FLAG_PEEK); offset+=4;
+    code[offset++]=0x49; code[offset++]=0xb8;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_LENGTH_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x49; code[offset++]=0xb9;
+    put_u64(&code[offset],2); offset+=8;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x3d;
+    put_u32(&code[offset],(uint32_t)(0ULL-ZEROOS_ETIMEDOUT)); offset+=4;
     failure_jumps[failure_jump_count++]=offset;
     code[offset++]=0x0f; code[offset++]=0x85;
     put_u32(&code[offset],0); offset+=4;
@@ -727,6 +973,23 @@ static uint64_t build_init_code(uint8_t *code) {
     code[offset++]=0x48; code[offset++]=0x85; code[offset++]=0xc0;
     failure_jumps[failure_jump_count++]=offset;
     code[offset++]=0x0f; code[offset++]=0x88;
+    put_u32(&code[offset],0); offset+=4;
+
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_WRITE); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],1); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_PIPE_SYSCALL_MESSAGE_OFFSET-INIT_ELF_DATA_OFFSET));
+    offset+=8;
+    code[offset++]=0xba;
+    put_u32(&code[offset],(uint32_t)(sizeof(init_pipe_syscall_message)-1U));
+    offset+=4;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x3d;
+    put_u32(&code[offset],(uint32_t)(sizeof(init_pipe_syscall_message)-1U));
+    offset+=4;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85;
     put_u32(&code[offset],0); offset+=4;
 
     code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_SHM_CREATE); offset+=4;
@@ -821,7 +1084,7 @@ static uint64_t build_init_code(uint8_t *code) {
      * returned by the failing syscall. Any nonzero status fails the init lifecycle gate.
      * userspace_report_reap_failure() prints it for CI triage. */
     {
-        uint64_t stubs[32];
+        uint64_t stubs[64];
         uint64_t common_exit;
         for (uint32_t i=0; i<failure_jump_count; ++i) {
             stubs[i]=offset;
@@ -901,6 +1164,9 @@ static uint64_t build_init_elf(void) {
     for (uint64_t i=0; i<sizeof(init_isr_abi_message)-1U; ++i)
         init_elf_image[INIT_ELF_ISR_ABI_OFFSET+i]=
             (uint8_t)init_isr_abi_message[i];
+    for (uint64_t i=0; i<sizeof(init_pipe_syscall_message)-1U; ++i)
+        init_elf_image[INIT_ELF_PIPE_SYSCALL_MESSAGE_OFFSET+i]=
+            (uint8_t)init_pipe_syscall_message[i];
     /* Preload the present-probe payload in the scanout's native format so
      * the Ring-3 positive probe pushes real bytes through the syscall. */
     if (fb_present_active())
@@ -1335,6 +1601,78 @@ static uint64_t build_service_elf(zeroos_ipc_handle_t handle,
     return SERVICE_ELF_DATA_OFFSET+SERVICE_ACK_OFFSET+message_length;
 }
 
+static int userspace_ipc_pipe_wraparound_self_test(
+        struct process *process, zeroos_ipc_handle_t writer,
+        zeroos_ipc_handle_t reader,
+        const uint8_t pattern[ZEROOS_SYSCALL_MAX_TRANSFER],
+        uint8_t read_buffer[ZEROOS_SYSCALL_MAX_TRANSFER],
+        uint64_t *length_out) {
+    const uint64_t advance=ZEROOS_IPC_PIPE_CAPACITY-5ULL;
+    uint64_t offset=0;
+
+    /* The preceding three-byte test leaves both empty ring indices at 3.
+     * Moving them to capacity-2 makes the next max-sized transfer wrap at
+     * both the writer and reader boundaries. */
+    if (!process || !pattern || !read_buffer || !length_out ||
+        ZEROOS_IPC_PIPE_CAPACITY<=ZEROOS_SYSCALL_MAX_TRANSFER+5ULL)
+        return -1;
+
+    while (offset<advance) {
+        uint64_t amount=advance-offset;
+        if (amount>ZEROOS_SYSCALL_MAX_TRANSFER)
+            amount=ZEROOS_SYSCALL_MAX_TRANSFER;
+        if (ipc_pipe_write_timeout(process,writer,pattern,amount,
+                                   ZEROOS_IPC_FLAG_NONBLOCK,0)!=(int)amount)
+            return -1;
+        offset+=amount;
+    }
+
+    offset=0;
+    while (offset<advance) {
+        uint64_t amount=advance-offset;
+        if (amount>ZEROOS_SYSCALL_MAX_TRANSFER)
+            amount=ZEROOS_SYSCALL_MAX_TRANSFER;
+        if (ipc_pipe_read_timeout(process,reader,read_buffer,amount,
+                                  ZEROOS_IPC_FLAG_NONBLOCK,length_out,0)!=
+                                  (int)amount || *length_out!=amount)
+            return -1;
+        for (uint64_t i=0; i<amount; ++i)
+            if (read_buffer[i]!=pattern[(offset+i)%
+                                        ZEROOS_SYSCALL_MAX_TRANSFER])
+                return -1;
+        offset+=amount;
+    }
+
+    if (ipc_pipe_write_timeout(process,writer,pattern,
+                               ZEROOS_SYSCALL_MAX_TRANSFER,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=
+                               ZEROOS_SYSCALL_MAX_TRANSFER)
+        return -1;
+    for (uint32_t peek=0; peek<2; ++peek) {
+        if (ipc_pipe_read_timeout(process,reader,read_buffer,
+                                  ZEROOS_SYSCALL_MAX_TRANSFER,
+                                  ZEROOS_IPC_FLAG_PEEK,length_out,0)!=
+                                  ZEROOS_SYSCALL_MAX_TRANSFER ||
+            *length_out!=ZEROOS_SYSCALL_MAX_TRANSFER)
+            return -1;
+        for (uint32_t i=0; i<ZEROOS_SYSCALL_MAX_TRANSFER; ++i)
+            if (read_buffer[i]!=pattern[i])
+                return -1;
+    }
+
+    /* A consuming read after two PEEKs must still return the same bytes. */
+    if (ipc_pipe_read_timeout(process,reader,read_buffer,
+                              ZEROOS_SYSCALL_MAX_TRANSFER,
+                              ZEROOS_IPC_FLAG_NONBLOCK,length_out,0)!=
+                              ZEROOS_SYSCALL_MAX_TRANSFER ||
+        *length_out!=ZEROOS_SYSCALL_MAX_TRANSFER)
+        return -1;
+    for (uint32_t i=0; i<ZEROOS_SYSCALL_MAX_TRANSFER; ++i)
+        if (read_buffer[i]!=pattern[i])
+            return -1;
+    return 0;
+}
+
 static int userspace_ipc_self_test(struct process *process) {
     zeroos_ipc_handle_t local=0;
     zeroos_ipc_handle_t peer=0;
@@ -1397,6 +1735,9 @@ static int userspace_ipc_self_test(struct process *process) {
                                   ZEROOS_IPC_FLAG_PEEK,&pipe_length,0)!=2 ||
             pipe_length!=2 || pipe_read[0]!='a' || pipe_read[1]!='b' ||
             ipc_pipe_read_timeout(process,pipe_peer,pipe_read,2,
+                                  ZEROOS_IPC_FLAG_PEEK,&pipe_length,0)!=2 ||
+            pipe_length!=2 || pipe_read[0]!='a' || pipe_read[1]!='b' ||
+            ipc_pipe_read_timeout(process,pipe_peer,pipe_read,2,
                                   ZEROOS_IPC_FLAG_NONBLOCK,&pipe_length,0)!=2 ||
             pipe_length!=2 ||
             ipc_pipe_read_timeout(process,pipe_peer,pipe_read,2,
@@ -1409,6 +1750,13 @@ static int userspace_ipc_self_test(struct process *process) {
             ipc_pipe_read_timeout(process,pipe_peer,pipe_read,
                                   ZEROOS_SYSCALL_MAX_TRANSFER+1ULL,0,
                                   &pipe_length,0)!=-ZEROOS_EOVERFLOW) {
+            (void)ipc_close(process,pipe_local);
+            (void)ipc_close(process,pipe_peer);
+            return -1;
+        }
+        if (userspace_ipc_pipe_wraparound_self_test(
+                process,pipe_local,pipe_peer,pipe_data,pipe_read,
+                &pipe_length)!=0) {
             (void)ipc_close(process,pipe_local);
             (void)ipc_close(process,pipe_peer);
             return -1;
@@ -1473,6 +1821,7 @@ static int userspace_ipc_self_test(struct process *process) {
             ipc_debug_validate()!=0)
             return -1;
         serial_write_public("ZEROOS: IPC pipe partial-write byte ordering passed.\n");
+        serial_write_public("ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed.\n");
     }
     {
         zeroos_ipc_handle_t signal_handle=0;
@@ -1543,12 +1892,42 @@ cancel_claim:
     return -1;
 }
 
+static int userspace_reap_zombie_process_threads(
+        struct process *process, struct thread **threads,
+        uint32_t thread_count, uint64_t *status_out) {
+    uint64_t status=0;
+
+    if (!process || process->state!=PROCESS_ZOMBIE || !threads ||
+        thread_count==0 || thread_count>ZEROOS_PROCESS_DEFAULT_MAX_THREADS)
+        return -1;
+    for (uint32_t i=0; i<thread_count; ++i)
+        if (!threads[i] || threads[i]->process!=process ||
+            threads[i]->state!=THREAD_ZOMBIE)
+            return -1;
+    if (process_reap_claim(process)!=0)
+        return -1;
+    for (uint32_t i=0; i<thread_count; ++i)
+        if (thread_reap(threads[i],0)!=0)
+            goto cancel_claim;
+    if (vmm_activate_kernel()!=0 || process_reap(process,&status)!=0)
+        goto cancel_claim;
+    if (status_out)
+        *status_out=status;
+    return 0;
+
+cancel_claim:
+    (void)process_reap_cancel(process);
+    return -1;
+}
+
 static int userspace_child_wait_wakeup_self_test(void) {
     process_id_t parent_pid=0;
     process_id_t child_pid=0;
+    process_id_t timeout_child_pid=0;
     thread_id_t tid=0;
     struct process *parent=0;
     struct process *child=0;
+    struct process *timeout_child=0;
     struct thread *thread=0;
     uint64_t wait_flags=0;
     uint64_t status=~0ULL;
@@ -1574,22 +1953,42 @@ static int userspace_child_wait_wakeup_self_test(void) {
     result=process_child_wait_prepare(parent,child_pid,&wait_flags);
     if (result<0 || (result==0 && wait_queue_commit(wait_flags)!=0))
         goto fail;
-    /* process_thread_exited publishes the process zombie immediately before
-     * thread_exit finishes publishing the thread zombie. The parent wake may
-     * therefore win the SMP race; wait for the reapability boundary rather
-     * than treating that valid ordering as a failed self-test. */
-    uint64_t exit_deadline=timer_ticks()+100U;
-    while (thread->state!=THREAD_ZOMBIE &&
-           (long long)(exit_deadline-timer_ticks())>0)
-        (void)task_sleep_ticks(1);
+    /* The child exit notification is published only after both the process
+     * and final thread reach their zombie/reapable states. */
     if (child->state!=PROCESS_ZOMBIE || thread->state!=THREAD_ZOMBIE ||
         userspace_reap_zombie_process(child,thread,&status)!=0 || status!=0 ||
-        process_abort_new(parent)!=0 ||
-        process_lookup(parent_pid)!=0 || process_lookup(child_pid)!=0)
+        process_lookup(child_pid)!=0)
         goto fail;
-    parent=0;
+    parent=process_lookup(parent_pid);
     child=0;
     thread=0;
+    if (!parent || process_create(parent,&timeout_child_pid)!=0)
+        goto fail;
+    timeout_child=process_lookup(timeout_child_pid);
+    if (!timeout_child || timeout_child->state!=PROCESS_NEW)
+        goto fail;
+    {
+        uint64_t deadline=timer_ticks()+10ULL;
+        int prepare_result=process_child_wait_prepare_until(
+            parent,timeout_child_pid,deadline,&wait_flags);
+        if (prepare_result!=0)
+            goto fail;
+        int commit_result=wait_queue_commit(wait_flags);
+        int finish_result=wait_queue_finish_timeout(&parent->child_waiters);
+        if (commit_result!=0 || finish_result!=1 ||
+            wait_queue_count(&parent->child_waiters)!=0 ||
+            process_lookup(timeout_child_pid)!=timeout_child ||
+            timeout_child->state!=PROCESS_NEW)
+            goto fail;
+    }
+    if (process_abort_new(timeout_child)!=0)
+        goto fail;
+    timeout_child=0;
+    if (process_abort_new(parent)!=0 ||
+        process_lookup(parent_pid)!=0 ||
+        process_lookup(timeout_child_pid)!=0)
+        goto fail;
+    parent=0;
     return 0;
 
 fail:
@@ -1602,6 +2001,8 @@ fail:
     } else if (child && child->state==PROCESS_NEW) {
         (void)process_abort_new(child);
     }
+    if (timeout_child && timeout_child->state==PROCESS_NEW)
+        (void)process_abort_new(timeout_child);
     if (parent && parent->state==PROCESS_NEW)
         (void)process_abort_new(parent);
     return -1;
@@ -1744,6 +2145,23 @@ static int userspace_wait_probe_exit(const struct thread *thread,
             __atomic_load_n(&thread->state,__ATOMIC_ACQUIRE)==THREAD_ZOMBIE &&
             __atomic_load_n(&process->state,__ATOMIC_ACQUIRE)==PROCESS_ZOMBIE)
             return 0;
+        scheduler_yield();
+    }
+    return -1;
+}
+
+static int userspace_wait_pipe_probe_exit(const struct thread *thread,
+                                          const struct process *process,
+                                          uint64_t timeout_ticks) {
+    uint64_t start=timer_ticks();
+    if (!thread || !process)
+        return -1;
+    for (uint64_t spin=0; spin<10000000ULL; ++spin) {
+        if (__atomic_load_n(&thread->state,__ATOMIC_ACQUIRE)==THREAD_ZOMBIE &&
+            __atomic_load_n(&process->state,__ATOMIC_ACQUIRE)==PROCESS_ZOMBIE)
+            return 0;
+        if (timer_ticks()-start>timeout_ticks)
+            return -1;
         scheduler_yield();
     }
     return -1;
@@ -2143,6 +2561,723 @@ fail:
     ipc_pipe_probe_process=0;
     ipc_pipe_probe_writer=0;
     ipc_pipe_probe_reader=0;
+    return result;
+}
+
+static void ipc_pipe_reader_probe_entry(void *argument) {
+    struct ipc_pipe_reader_probe *probe=(struct ipc_pipe_reader_probe *)argument;
+    if (!probe)
+        return;
+
+    atomic_u64_store(&probe->state,1);
+    probe->result=ipc_pipe_read_timeout(probe->process,probe->reader,
+                                        &probe->byte,1,0,&probe->length,
+                                        ZEROOS_IPC_TIMEOUT_FOREVER);
+    atomic_u64_store(&probe->state,
+                     probe->result==1 && probe->length==1 ? 2 : 3);
+    while (!atomic_u64_load(&ipc_pipe_multi_reader_release))
+        scheduler_yield();
+}
+
+static int userspace_ipc_pipe_multi_reader_self_test(void) {
+    process_id_t pid=0;
+    thread_id_t tids[2]={0,0};
+    struct process *process=0;
+    struct thread *threads[2]={0,0};
+    struct ipc_pipe_reader_probe probes[2]={0};
+    uint8_t thread_created[2]={0,0};
+    zeroos_ipc_handle_t writer=0;
+    zeroos_ipc_handle_t reader=0;
+    const uint8_t bytes[2]={'A','B'};
+    uint64_t status=~0ULL;
+    uint8_t blocked=0;
+    uint8_t finished=0;
+    int write_result=-999;
+    int result=-1;
+
+    atomic_u64_init(&ipc_pipe_multi_reader_release,0);
+    if (process_create(0,&pid)!=0)
+        return -1;
+    process=process_lookup(pid);
+    if (!process || process_set_limits(process,2,1,4)!=0 ||
+        ipc_create_pipe(process,&writer,&reader)!=0)
+        goto cleanup;
+
+    for (uint32_t i=0; i<2; ++i) {
+        probes[i].process=process;
+        probes[i].reader=reader;
+        atomic_u64_init(&probes[i].state,0);
+        if (thread_create_kernel(process,ipc_pipe_reader_probe_entry,
+                                 &probes[i],&tids[i])!=0)
+            goto cleanup;
+        thread_created[i]=1;
+        threads[i]=thread_lookup(tids[i]);
+        if (!threads[i])
+            goto cleanup;
+    }
+
+    /* Prove both consumers actually published on the empty-pipe wait queue
+     * before one two-byte write performs only its initial wake-one. */
+    for (uint64_t spin=0; spin<100000ULL; ++spin) {
+        uint8_t both_blocked=1;
+        for (uint32_t i=0; i<2; ++i) {
+            uint64_t state=atomic_u64_load(&probes[i].state);
+            struct task *task=threads[i]->scheduler_task_id ?
+                              task_lookup(threads[i]->scheduler_task_id) : 0;
+            if (state!=1 || !task || task->state!=TASK_BLOCKED)
+                both_blocked=0;
+        }
+        if (both_blocked) {
+            blocked=1;
+            break;
+        }
+        scheduler_yield();
+    }
+    if (!blocked)
+        goto cleanup;
+
+    write_result=ipc_pipe_write_timeout(process,writer,bytes,sizeof(bytes),
+                                        ZEROOS_IPC_FLAG_NONBLOCK,0);
+    if (write_result!=(int)sizeof(bytes))
+        goto cleanup;
+
+    for (uint64_t spin=0; spin<100000ULL; ++spin) {
+        if (atomic_u64_load(&probes[0].state)>=2 &&
+            atomic_u64_load(&probes[1].state)>=2) {
+            finished=1;
+            break;
+        }
+        scheduler_yield();
+    }
+    if (finished &&
+        atomic_u64_load(&probes[0].state)==2 &&
+        atomic_u64_load(&probes[1].state)==2 &&
+        probes[0].result==1 && probes[1].result==1 &&
+        probes[0].length==1 && probes[1].length==1 &&
+        ((probes[0].byte=='A' && probes[1].byte=='B') ||
+         (probes[0].byte=='B' && probes[1].byte=='A')))
+        result=0;
+
+cleanup:
+    /* Closing the writer is the bounded failure cleanup: it wakes any reader
+     * still blocked after the assertion, which then drains residual bytes or
+     * observes EPIPE. Keep workers alive until both capabilities are closed. */
+    if (process && writer && process->state!=PROCESS_ZOMBIE) {
+        if (ipc_close(process,writer)==0)
+            writer=0;
+        else
+            result=-1;
+    }
+    if (process && writer)
+        result=-1;
+
+    if (process && (thread_created[0] || thread_created[1])) {
+        for (uint64_t spin=0; spin<100000ULL; ++spin) {
+            uint8_t all_finished=1;
+            for (uint32_t i=0; i<2; ++i) {
+                if (thread_created[i] &&
+                    atomic_u64_load(&probes[i].state)<2)
+                    all_finished=0;
+            }
+            if (all_finished)
+                break;
+            scheduler_yield();
+        }
+        for (uint32_t i=0; i<2; ++i)
+            if (thread_created[i] && atomic_u64_load(&probes[i].state)<2)
+                result=-1;
+    }
+
+    if (process && reader && process->state!=PROCESS_ZOMBIE) {
+        if (ipc_close(process,reader)==0)
+            reader=0;
+        else
+            result=-1;
+    }
+    if (process && reader)
+        result=-1;
+    atomic_u64_store(&ipc_pipe_multi_reader_release,1);
+
+    if (process && (thread_created[0] || thread_created[1])) {
+        struct thread *wait_thread=thread_created[0] ? threads[0] : threads[1];
+        if (!wait_thread)
+            wait_thread=thread_lookup(thread_created[0] ? tids[0] : tids[1]);
+        if (!wait_thread || userspace_wait_probe_exit(wait_thread,process)!=0 ||
+            process->state!=PROCESS_ZOMBIE) {
+            result=-1;
+        } else {
+            uint32_t created_count=0;
+            uint8_t all_zombie=1;
+            for (uint32_t i=0; i<2; ++i) {
+                if (!thread_created[i])
+                    continue;
+                if (!threads[i])
+                    threads[i]=thread_lookup(tids[i]);
+                if (!threads[i] || threads[i]->state!=THREAD_ZOMBIE)
+                    all_zombie=0;
+                else
+                    ++created_count;
+            }
+            /* A probe assertion may already have failed; still reap every
+             * worker that reached the zombie boundary before returning the
+             * original failure to the boot gate. */
+            if (!all_zombie ||
+                userspace_reap_zombie_process_threads(process,threads,
+                                                       created_count,&status)!=0 ||
+                status!=0) {
+                result=-1;
+            } else {
+                process=0;
+                if (process_lookup(pid)!=0)
+                    result=-1;
+            }
+        }
+    } else if (process && process->state==PROCESS_NEW) {
+        if (process_abort_new(process)==0)
+            process=0;
+        else
+            result=-1;
+    }
+
+    if (process || ipc_debug_validate()!=0)
+        result=-1;
+    return result;
+}
+
+static void ipc_pipe_writer_probe_entry(void *argument) {
+    struct ipc_pipe_writer_probe *probe=(struct ipc_pipe_writer_probe *)argument;
+    if (!probe)
+        return;
+
+    atomic_u64_store(&probe->state,1);
+    probe->result=ipc_pipe_write_timeout(probe->process,probe->writer,
+                                         &probe->byte,1,0,
+                                         ZEROOS_IPC_TIMEOUT_FOREVER);
+    atomic_u64_store(&probe->state,probe->result==1 ? 2 : 3);
+    while (!atomic_u64_load(&ipc_pipe_multi_writer_release))
+        scheduler_yield();
+}
+
+static int userspace_ipc_pipe_multi_writer_self_test(void) {
+    process_id_t pid=0;
+    thread_id_t tids[2]={0,0};
+    struct process *process=0;
+    struct thread *threads[2]={0,0};
+    struct ipc_pipe_writer_probe probes[2]={0};
+    uint8_t thread_created[2]={0,0};
+    zeroos_ipc_handle_t writer=0;
+    zeroos_ipc_handle_t reader=0;
+    uint8_t fill[128];
+    uint8_t freed[2]={0,0};
+    uint8_t drain[ZEROOS_SYSCALL_MAX_TRANSFER];
+    uint8_t tail[2]={0,0};
+    uint64_t length=0;
+    uint64_t status=~0ULL;
+    uint64_t offset=0;
+    uint8_t blocked=0;
+    uint8_t finished=0;
+    int read_result=-999;
+    int result=-1;
+
+    atomic_u64_init(&ipc_pipe_multi_writer_release,0);
+    if (process_create(0,&pid)!=0)
+        return -1;
+    process=process_lookup(pid);
+    if (!process || process_set_limits(process,2,1,4)!=0 ||
+        ipc_create_pipe(process,&writer,&reader)!=0)
+        goto cleanup;
+
+    for (uint32_t i=0; i<sizeof(fill); ++i)
+        fill[i]='F';
+    while (offset<ZEROOS_IPC_PIPE_CAPACITY) {
+        uint64_t amount=ZEROOS_IPC_PIPE_CAPACITY-offset;
+        if (amount>sizeof(fill))
+            amount=sizeof(fill);
+        if (ipc_pipe_write_timeout(process,writer,fill,amount,
+                                   ZEROOS_IPC_FLAG_NONBLOCK,0)!=(int)amount)
+            goto cleanup;
+        offset+=amount;
+    }
+
+    for (uint32_t i=0; i<2; ++i) {
+        probes[i].process=process;
+        probes[i].writer=writer;
+        probes[i].byte=(uint8_t)('A'+i);
+        atomic_u64_init(&probes[i].state,0);
+        if (thread_create_kernel(process,ipc_pipe_writer_probe_entry,
+                                 &probes[i],&tids[i])!=0)
+            goto cleanup;
+        thread_created[i]=1;
+        threads[i]=thread_lookup(tids[i]);
+        if (!threads[i])
+            goto cleanup;
+    }
+
+    /* Both producers must queue on the full ring before one two-byte read
+     * creates enough space for them to make progress in succession. */
+    for (uint64_t spin=0; spin<100000ULL; ++spin) {
+        uint8_t both_blocked=1;
+        for (uint32_t i=0; i<2; ++i) {
+            uint64_t state=atomic_u64_load(&probes[i].state);
+            struct task *task=threads[i]->scheduler_task_id ?
+                              task_lookup(threads[i]->scheduler_task_id) : 0;
+            if (state!=1 || !task || task->state!=TASK_BLOCKED)
+                both_blocked=0;
+        }
+        if (both_blocked) {
+            blocked=1;
+            break;
+        }
+        scheduler_yield();
+    }
+    if (!blocked)
+        goto cleanup;
+
+    read_result=ipc_pipe_read_timeout(process,reader,freed,sizeof(freed),
+                                      ZEROOS_IPC_FLAG_NONBLOCK,&length,0);
+    if (read_result!=(int)sizeof(freed) || length!=sizeof(freed) ||
+        freed[0]!='F' || freed[1]!='F')
+        goto cleanup;
+
+    for (uint64_t spin=0; spin<100000ULL; ++spin) {
+        if (atomic_u64_load(&probes[0].state)>=2 &&
+            atomic_u64_load(&probes[1].state)>=2) {
+            finished=1;
+            break;
+        }
+        scheduler_yield();
+    }
+    if (!finished || atomic_u64_load(&probes[0].state)!=2 ||
+        atomic_u64_load(&probes[1].state)!=2 || probes[0].result!=1 ||
+        probes[1].result!=1)
+        goto cleanup;
+
+    offset=0;
+    while (offset<ZEROOS_IPC_PIPE_CAPACITY) {
+        uint64_t amount=ZEROOS_IPC_PIPE_CAPACITY-offset;
+        if (amount>sizeof(drain))
+            amount=sizeof(drain);
+        read_result=ipc_pipe_read_timeout(process,reader,drain,amount,
+                                          ZEROOS_IPC_FLAG_NONBLOCK,&length,0);
+        if (read_result!=(int)amount || length!=amount)
+            goto cleanup;
+        for (uint64_t i=0; i<amount; ++i) {
+            uint64_t position=offset+i;
+            if (position<ZEROOS_IPC_PIPE_CAPACITY-2ULL) {
+                if (drain[i]!='F')
+                    goto cleanup;
+            } else {
+                tail[position-(ZEROOS_IPC_PIPE_CAPACITY-2ULL)]=drain[i];
+            }
+        }
+        offset+=amount;
+    }
+    if (!((tail[0]=='A' && tail[1]=='B') ||
+          (tail[0]=='B' && tail[1]=='A')))
+        goto cleanup;
+    result=0;
+
+cleanup:
+    /* Closing the reader is the bounded failure cleanup: all blocked writers
+     * must wake with EPIPE before their worker threads are released. */
+    if (process && reader && process->state!=PROCESS_ZOMBIE) {
+        if (ipc_close(process,reader)==0)
+            reader=0;
+        else
+            result=-1;
+    }
+    if (process && reader)
+        result=-1;
+
+    if (process && (thread_created[0] || thread_created[1])) {
+        for (uint64_t spin=0; spin<100000ULL; ++spin) {
+            uint8_t all_finished=1;
+            for (uint32_t i=0; i<2; ++i) {
+                if (thread_created[i] &&
+                    atomic_u64_load(&probes[i].state)<2)
+                    all_finished=0;
+            }
+            if (all_finished)
+                break;
+            scheduler_yield();
+        }
+        for (uint32_t i=0; i<2; ++i)
+            if (thread_created[i] && atomic_u64_load(&probes[i].state)<2)
+                result=-1;
+    }
+
+    if (process && writer && process->state!=PROCESS_ZOMBIE) {
+        if (ipc_close(process,writer)==0)
+            writer=0;
+        else
+            result=-1;
+    }
+    if (process && writer)
+        result=-1;
+    atomic_u64_store(&ipc_pipe_multi_writer_release,1);
+
+    if (process && (thread_created[0] || thread_created[1])) {
+        struct thread *wait_thread=thread_created[0] ? threads[0] : threads[1];
+        if (!wait_thread)
+            wait_thread=thread_lookup(thread_created[0] ? tids[0] : tids[1]);
+        if (!wait_thread || userspace_wait_probe_exit(wait_thread,process)!=0 ||
+            process->state!=PROCESS_ZOMBIE) {
+            result=-1;
+        } else {
+            uint32_t created_count=0;
+            uint8_t all_zombie=1;
+            for (uint32_t i=0; i<2; ++i) {
+                if (!thread_created[i])
+                    continue;
+                if (!threads[i])
+                    threads[i]=thread_lookup(tids[i]);
+                if (!threads[i] || threads[i]->state!=THREAD_ZOMBIE)
+                    all_zombie=0;
+                else
+                    ++created_count;
+            }
+            /* A probe assertion may already have failed; still reap every
+             * worker that reached the zombie boundary before returning the
+             * original failure to the boot gate. */
+            if (!all_zombie ||
+                userspace_reap_zombie_process_threads(process,threads,
+                                                       created_count,&status)!=0 ||
+                status!=0) {
+                result=-1;
+            } else {
+                process=0;
+                if (process_lookup(pid)!=0)
+                    result=-1;
+            }
+        }
+    } else if (process && process->state==PROCESS_NEW) {
+        if (process_abort_new(process)==0)
+            process=0;
+        else
+            result=-1;
+    }
+
+    if (process || ipc_debug_validate()!=0)
+        result=-1;
+    return result;
+}
+
+static void ipc_pipe_close_probe_entry(void *argument) {
+    struct ipc_pipe_close_probe *probe=(struct ipc_pipe_close_probe *)argument;
+    if (!probe)
+        return;
+
+    atomic_u64_store(&probe->state,1);
+    if (probe->blocked_reader)
+        probe->result=ipc_pipe_read_timeout(probe->process,probe->reader,
+                                            &probe->byte,1,0,&probe->length,
+                                            USERSPACE_IPC_PIPE_CLOSE_TIMEOUT_TICKS);
+    else
+        probe->result=ipc_pipe_write_timeout(probe->process,probe->writer,
+                                             &probe->byte,1,0,
+                                             USERSPACE_IPC_PIPE_CLOSE_TIMEOUT_TICKS);
+    atomic_u64_store(&probe->state,
+                     probe->result==-ZEROOS_EPIPE ? 2 : 3);
+    while (!atomic_u64_load(&probe->release))
+        scheduler_yield();
+}
+
+static int userspace_ipc_pipe_close_one_self_test(uint8_t blocked_reader) {
+    process_id_t pid=0;
+    thread_id_t tid=0;
+    struct process *process=0;
+    struct thread *thread=0;
+    struct ipc_pipe_close_probe probe={0};
+    uint8_t fill[128];
+    uint64_t status=~0ULL;
+    uint8_t thread_created=0;
+    uint8_t blocked_seen=0;
+    int result=-1;
+
+    atomic_u64_init(&probe.state,0);
+    atomic_u64_init(&probe.release,0);
+    probe.blocked_reader=blocked_reader;
+    probe.byte='C';
+    if (process_create(0,&pid)!=0)
+        return -1;
+    process=process_lookup(pid);
+    probe.process=process;
+    if (!process || process_set_limits(process,1,1,4)!=0 ||
+        ipc_create_pipe(process,&probe.writer,&probe.reader)!=0)
+        goto cleanup;
+
+    if (!blocked_reader) {
+        for (uint32_t i=0; i<sizeof(fill); ++i)
+            fill[i]='F';
+        uint32_t filled=0;
+        while (filled<ZEROOS_IPC_PIPE_CAPACITY) {
+            uint32_t amount=ZEROOS_IPC_PIPE_CAPACITY-filled;
+            if (amount>sizeof(fill))
+                amount=sizeof(fill);
+            if (ipc_pipe_write_timeout(process,probe.writer,fill,amount,
+                                       ZEROOS_IPC_FLAG_NONBLOCK,0)!=
+                                       (int)amount)
+                goto cleanup;
+            filled+=amount;
+        }
+    }
+
+    if (thread_create_kernel(process,ipc_pipe_close_probe_entry,&probe,
+                             &tid)!=0)
+        goto cleanup;
+    thread_created=1;
+    thread=thread_lookup(tid);
+    if (!thread)
+        goto cleanup;
+    for (uint64_t spin=0; spin<100000ULL; ++spin) {
+        struct task *task=thread->scheduler_task_id ?
+                          task_lookup(thread->scheduler_task_id) : 0;
+        if (atomic_u64_load(&probe.state)==1 && task &&
+            task->state==TASK_BLOCKED) {
+            blocked_seen=1;
+            break;
+        }
+        if (atomic_u64_load(&probe.state)>=2)
+            break;
+        scheduler_yield();
+    }
+    if (!blocked_seen)
+        goto cleanup;
+
+    if (blocked_reader) {
+        if (ipc_close(process,probe.writer)!=0)
+            goto cleanup;
+        probe.writer=0;
+    } else {
+        if (ipc_close(process,probe.reader)!=0)
+            goto cleanup;
+        probe.reader=0;
+    }
+    for (uint64_t spin=0; spin<100000ULL &&
+         atomic_u64_load(&probe.state)<2; ++spin)
+        scheduler_yield();
+    if (atomic_u64_load(&probe.state)!=2 ||
+        probe.result!=-ZEROOS_EPIPE || probe.length!=0)
+        goto cleanup;
+    result=0;
+
+cleanup:
+    /* Close the peer first so a still-blocked operation observes EPIPE. The
+     * worker's finite deadline is a second bounded escape if wakeup regresses. */
+    if (process && blocked_reader && probe.writer) {
+        if (ipc_close(process,probe.writer)==0)
+            probe.writer=0;
+        else
+            result=-1;
+    }
+    if (process && !blocked_reader && probe.reader) {
+        if (ipc_close(process,probe.reader)==0)
+            probe.reader=0;
+        else
+            result=-1;
+    }
+    if (process && probe.writer) {
+        if (ipc_close(process,probe.writer)==0)
+            probe.writer=0;
+        else
+            result=-1;
+    }
+    if (process && probe.reader) {
+        if (ipc_close(process,probe.reader)==0)
+            probe.reader=0;
+        else
+            result=-1;
+    }
+    atomic_u64_store(&probe.release,1);
+
+    if (thread_created && process) {
+        if (!thread)
+            thread=thread_lookup(tid);
+        if (!thread || userspace_wait_pipe_probe_exit(
+                thread,process,USERSPACE_IPC_PIPE_CLOSE_TIMEOUT_TICKS+100ULL)!=0 ||
+            thread->state!=THREAD_ZOMBIE ||
+            process->state!=PROCESS_ZOMBIE ||
+            userspace_reap_zombie_process(process,thread,&status)!=0 ||
+            status!=0 || process_lookup(pid)!=0) {
+            result=-1;
+        } else {
+            process=0;
+            thread=0;
+        }
+    } else if (process && process->state==PROCESS_NEW) {
+        if (process_abort_new(process)==0)
+            process=0;
+        else
+            result=-1;
+    }
+    if (process || ipc_debug_validate()!=0)
+        result=-1;
+    return result;
+}
+
+static int userspace_ipc_pipe_close_wakeup_self_test(void) {
+    if (userspace_ipc_pipe_close_one_self_test(1)!=0 ||
+        userspace_ipc_pipe_close_one_self_test(0)!=0)
+        return -1;
+    return 0;
+}
+
+static uint8_t userspace_ipc_pipe_stream_byte(uint32_t offset) {
+    return (uint8_t)((offset*37U+(offset>>3)+0x5bU)&0xffU);
+}
+
+static void ipc_pipe_stream_writer_entry(void *argument) {
+    struct ipc_pipe_stream_probe *probe=(struct ipc_pipe_stream_probe *)argument;
+    uint8_t buffer[64];
+    uint32_t offset=0;
+    int result=0;
+    if (!probe)
+        return;
+
+    atomic_u64_store(&probe->state,1);
+    while (offset<USERSPACE_IPC_PIPE_STREAM_BYTES) {
+        uint32_t amount=USERSPACE_IPC_PIPE_STREAM_BYTES-offset;
+        if (amount>sizeof(buffer))
+            amount=sizeof(buffer);
+        for (uint32_t i=0; i<amount; ++i)
+            buffer[i]=userspace_ipc_pipe_stream_byte(offset+i);
+        int written=ipc_pipe_write_timeout(probe->process,probe->writer,
+                                           buffer,amount,0,
+                                           USERSPACE_IPC_PIPE_STREAM_TIMEOUT_TICKS);
+        if (written<=0 || (uint32_t)written>amount) {
+            result=written<0 ? written : -1;
+            break;
+        }
+        offset+=(uint32_t)written;
+    }
+    probe->bytes_written=offset;
+    probe->result=(offset==USERSPACE_IPC_PIPE_STREAM_BYTES) ? 0 :
+                  (result ? result : -1);
+    atomic_u64_store(&probe->state,probe->result==0 ? 2 : 3);
+    while (!atomic_u64_load(&probe->release))
+        scheduler_yield();
+}
+
+static int userspace_ipc_pipe_stream_integrity_self_test(void) {
+    process_id_t pid=0;
+    thread_id_t tid=0;
+    struct process *process=0;
+    struct thread *thread=0;
+    struct ipc_pipe_stream_probe probe={0};
+    uint8_t buffer[128];
+    uint64_t length=0;
+    uint64_t status=~0ULL;
+    uint8_t thread_created=0;
+    uint8_t blocked_seen=0;
+    uint32_t consumed=0;
+    int result=-1;
+
+    atomic_u64_init(&probe.state,0);
+    atomic_u64_init(&probe.release,0);
+    if (process_create(0,&pid)!=0)
+        return -1;
+    process=process_lookup(pid);
+    probe.process=process;
+    if (!process || process_set_limits(process,1,1,4)!=0 ||
+        ipc_create_pipe(process,&probe.writer,&probe.reader)!=0)
+        goto cleanup;
+    if (thread_create_kernel(process,ipc_pipe_stream_writer_entry,&probe,
+                             &tid)!=0)
+        goto cleanup;
+    thread_created=1;
+    thread=thread_lookup(tid);
+    if (!thread)
+        goto cleanup;
+
+    /* The stream is four times the ring capacity. Require the producer to
+     * block on the full ring before the monitor consumes, then verify every
+     * byte while producer and consumer make progress concurrently. */
+    for (uint64_t spin=0; spin<100000ULL; ++spin) {
+        struct task *task=thread->scheduler_task_id ?
+                          task_lookup(thread->scheduler_task_id) : 0;
+        if (atomic_u64_load(&probe.state)==1 && task &&
+            task->state==TASK_BLOCKED) {
+            blocked_seen=1;
+            break;
+        }
+        if (atomic_u64_load(&probe.state)>=2)
+            break;
+        scheduler_yield();
+    }
+    if (!blocked_seen)
+        goto cleanup;
+
+    for (uint64_t spin=0; spin<1000000ULL &&
+         consumed<USERSPACE_IPC_PIPE_STREAM_BYTES; ++spin) {
+        int read_result=ipc_pipe_read_timeout(process,probe.reader,buffer,
+                                              sizeof(buffer),
+                                              ZEROOS_IPC_FLAG_NONBLOCK,
+                                              &length,0);
+        if (read_result>0) {
+            if ((uint64_t)read_result!=length ||
+                (uint32_t)read_result>sizeof(buffer) ||
+                (uint32_t)read_result>
+                    USERSPACE_IPC_PIPE_STREAM_BYTES-consumed)
+                goto cleanup;
+            for (uint32_t i=0; i<(uint32_t)read_result; ++i)
+                if (buffer[i]!=userspace_ipc_pipe_stream_byte(consumed+i))
+                    goto cleanup;
+            consumed+=(uint32_t)read_result;
+            continue;
+        }
+        if (read_result!=-ZEROOS_EAGAIN ||
+            atomic_u64_load(&probe.state)>=2)
+            goto cleanup;
+        scheduler_yield();
+    }
+    if (consumed!=USERSPACE_IPC_PIPE_STREAM_BYTES)
+        goto cleanup;
+    for (uint64_t spin=0; spin<100000ULL &&
+         atomic_u64_load(&probe.state)<2; ++spin)
+        scheduler_yield();
+    if (atomic_u64_load(&probe.state)!=2 || probe.result!=0 ||
+        probe.bytes_written!=USERSPACE_IPC_PIPE_STREAM_BYTES)
+        goto cleanup;
+    result=0;
+
+cleanup:
+    /* Reader close wakes a producer that failed mid-stream; finite write
+     * deadlines prevent a stuck waiter from outliving this stack frame. */
+    if (process && probe.reader) {
+        if (ipc_close(process,probe.reader)==0)
+            probe.reader=0;
+        else
+            result=-1;
+    }
+    if (process && probe.writer) {
+        if (ipc_close(process,probe.writer)==0)
+            probe.writer=0;
+        else
+            result=-1;
+    }
+    atomic_u64_store(&probe.release,1);
+    if (thread_created && process) {
+        if (!thread)
+            thread=thread_lookup(tid);
+        if (!thread || userspace_wait_pipe_probe_exit(
+                thread,process,USERSPACE_IPC_PIPE_STREAM_TIMEOUT_TICKS+100ULL)!=0 ||
+            thread->state!=THREAD_ZOMBIE ||
+            process->state!=PROCESS_ZOMBIE ||
+            userspace_reap_zombie_process(process,thread,&status)!=0 ||
+            status!=0 || process_lookup(pid)!=0) {
+            result=-1;
+        } else {
+            process=0;
+            thread=0;
+        }
+    } else if (process && process->state==PROCESS_NEW) {
+        if (process_abort_new(process)==0)
+            process=0;
+        else
+            result=-1;
+    }
+    if (process || ipc_debug_validate()!=0)
+        result=-1;
     return result;
 }
 
@@ -2717,6 +3852,26 @@ int userspace_start_init(void) {
         goto fail;
     }
     serial_write_public("ZEROOS: IPC pipe blocked-writer wakeup passed.\n");
+    if (userspace_ipc_pipe_multi_reader_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: concurrent IPC pipe readers failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: IPC pipe concurrent-reader wakeup passed.\n");
+    if (userspace_ipc_pipe_multi_writer_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: concurrent IPC pipe writers failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: IPC pipe concurrent-writer wakeup passed.\n");
+    if (userspace_ipc_pipe_close_wakeup_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: pipe peer-close EPIPE probe failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE.\n");
+    if (userspace_ipc_pipe_stream_integrity_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: concurrent pipe stream integrity probe failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: IPC pipe concurrent producer/consumer integrity passed.\n");
     if (userspace_ipc_generation_stress(init_process)!=0) {
         serial_write_public("ZEROOS PANIC: IPC capability generation stress failed.\n");
         goto fail;
@@ -2727,6 +3882,7 @@ int userspace_start_init(void) {
         goto fail;
     }
     serial_write_public("ZEROOS: blocking child wait/wakeup path passed.\n");
+    serial_write_public("ZEROOS: timed child wait timeout semantics passed.\n");
     serial_write_public("ZEROOS: event and pipe IPC foundations self-test passed.\n");
     if (userspace_event_blocking_self_test()!=0) {
         serial_write_public("ZEROOS PANIC: blocking event wait/wake self-test failed.\n");

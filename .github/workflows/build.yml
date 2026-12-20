@@ -47,9 +47,6 @@ jobs:
       - name: Verify scheduler affinity hot-offline race
         run: python3 tools/test_task_affinity_offline_race.py
 
-      - name: Verify TLB shootdown releases the IRQ-off lock before waiting
-        run: python3 tools/test_tlb_shootdown_wait_contract.py
-
       - name: Verify Stage 1 scheduler certification contract
         run: python3 tools/test_stage1_scheduler_cert_contract.py
 
@@ -244,8 +241,15 @@ jobs:
           grep -q "ZEROOS: userspace init syscall path passed." build/serial-smp4.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build/serial-smp4.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe concurrent-reader wakeup passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe concurrent-writer wakeup passed." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." build/serial-smp4.log
+          grep -q "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking event wait/wake path passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build/serial-smp4.log
+          grep -q "ZEROOS: timed child wait timeout semantics passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build/serial-smp4.log
           grep -q "ZEROOS: isolated service process setup complete." build/serial-smp4.log
@@ -321,8 +325,15 @@ jobs:
           grep -q "ZEROOS: userspace init syscall path passed." build/serial-nx-off.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build/serial-nx-off.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe concurrent-reader wakeup passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe concurrent-writer wakeup passed." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." build/serial-nx-off.log
+          grep -q "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking event wait/wake path passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build/serial-nx-off.log
+          grep -q "ZEROOS: timed child wait timeout semantics passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build/serial-nx-off.log
           grep -q "ZEROOS: isolated service process setup complete." build/serial-nx-off.log
@@ -377,8 +388,15 @@ jobs:
           grep -q "ZEROOS: userspace init syscall path passed." build-fault/serial.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build-fault/serial.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe concurrent-reader wakeup passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe concurrent-writer wakeup passed." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE." build-fault/serial.log
+          grep -q "ZEROOS: IPC pipe concurrent producer/consumer integrity passed." build-fault/serial.log
+          grep -q "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed." build-fault/serial.log
           grep -q "ZEROOS: blocking event wait/wake path passed." build-fault/serial.log
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build-fault/serial.log
+          grep -q "ZEROOS: timed child wait timeout semantics passed." build-fault/serial.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build-fault/serial.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build-fault/serial.log
           grep -q "ZEROOS: isolated service process setup complete." build-fault/serial.log

@@ -77,10 +77,17 @@ ZEROOS: userspace init process published.
 ZEROOS: capability IPC queue/backpressure self-test passed.
 ZEROOS: capability IPC negative/timeout semantics passed.
 ZEROOS: IPC pipe blocked-writer wakeup passed.
+ZEROOS: IPC pipe concurrent-reader wakeup passed.
+ZEROOS: IPC pipe concurrent-writer wakeup passed.
+ZEROOS: IPC pipe peer-close wakes blocked readers and writers with EPIPE.
+ZEROOS: IPC pipe concurrent producer/consumer integrity passed.
+ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed.
 ZEROOS: IPC capability generation/revocation stress passed.
 ZEROOS: blocking child wait/wakeup path passed.
+ZEROOS: timed child wait timeout semantics passed.
 ZEROOS: event and pipe IPC foundations self-test passed.
 ZEROOS: IPC pipe partial-write byte ordering passed.
+ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed.
 ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall.
 ZEROOS: Ring-3 privilege-transition DF/ABI/IRET probe passed.
 ZEROOS: blocking event wait/wake path passed.

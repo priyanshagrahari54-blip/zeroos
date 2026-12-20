@@ -80,9 +80,12 @@ def validate_h4_log(text: str, expected_vcpus: int) -> dict[str, Any]:
     )
     transition_irq = _fields(transition_line)
     _require_fields("scheduler-transition IRQ deferral", transition_irq, {
-        "attempts": 1,
-        "tick_skips": 1,
-        "reschedule_skips": 1,
+        "blocked_probes": 1,
+        "blocked_tick_skips": 1,
+        "blocked_reschedule_skips": 1,
+        "runnable_probes": 1,
+        "runnable_tick_skips": 1,
+        "runnable_reschedule_skips": 1,
         "failures": 0,
     })
 

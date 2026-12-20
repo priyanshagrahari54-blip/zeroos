@@ -78,28 +78,6 @@ static void syscall_write(struct interrupt_frame *frame) {
     frame->rax=length;
 }
 
-static int syscall_child_final_thread_transition_pending(
-    const struct process *child) {
-    const struct thread *thread;
-    uint64_t visited=0;
-
-    if (!child || child->live_thread_count || child->creating_threads ||
-        child->first_child || !child->first_thread)
-        return 0;
-    thread=child->first_thread;
-    while (thread && visited<ZEROOS_PROCESS_DEFAULT_MAX_THREADS) {
-        if (!thread_pointer_valid(thread))
-            return 0;
-        if (thread->state!=THREAD_ZOMBIE)
-            return 1;
-        thread=thread->next_in_process;
-        ++visited;
-    }
-    /* A cycle, invalid tail, or accounting mismatch is corruption, not a
-     * reason to sleep forever waiting for a thread transition. */
-    return 0;
-}
-
 static int syscall_reap_claimed_child(struct process *parent,
                                        struct process *child,
                                        uint64_t *status_out) {
@@ -485,17 +463,22 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         uint64_t deadline=0;
         int result=-ZEROOS_EINTR;
 
-        if ((frame->rdx&~ZEROOS_WAIT_VALID_FLAGS)!=0 ||
-            (status_address &&
-             !process_address_space_is_user_range(process,status_address,
-                                                  sizeof(uint64_t),1))) {
+        if ((frame->rdx&~ZEROOS_WAIT_VALID_FLAGS)!=0) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        if (status_address &&
+            !process_address_space_is_user_range(process,status_address,
+                                                 sizeof(uint64_t),1)) {
             frame->rax=syscall_error(ZEROOS_EFAULT);
             break;
         }
         if (timeout) {
+            if (timeout>0x7fffffffffffffffULL) {
+                frame->rax=syscall_error(ZEROOS_EINVAL);
+                break;
+            }
             deadline=timer_ticks()+timeout;
-            if (deadline<timer_ticks())
-                deadline=~0ULL;
         }
         for (;;) {
             struct process *child=0;
@@ -509,27 +492,6 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 process_id_t child_pid=child->pid;
                 uint64_t status=0;
                 result=syscall_reap_claimed_child(process,child,&status);
-                if (result==-ZEROOS_EBUSY &&
-                    !(frame->rdx&ZEROOS_WAIT_FLAG_NONBLOCK) &&
-                    syscall_child_final_thread_transition_pending(child)) {
-                    /* The final thread publishes process exit before its
-                     * thread object reaches the reapable state. Release the
-                     * exclusive claim before sleeping; cancellation wakes
-                     * any sibling waiter that was waiting behind this reaper. */
-                    if (process_reap_cancel(child)!=0) {
-                        result=-ZEROOS_EBUSY;
-                        break;
-                    }
-                    if (timeout && (long long)(deadline-timer_ticks())<=0) {
-                        result=-ZEROOS_ETIMEDOUT;
-                        break;
-                    }
-                    if (task_sleep_ticks(1)!=0) {
-                        result=-ZEROOS_EINTR;
-                        break;
-                    }
-                    continue;
-                }
                 if (result!=0) {
                     (void)process_reap_cancel(child);
                     if (result==-ZEROOS_EBUSY &&
@@ -552,29 +514,35 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 result=-ZEROOS_EAGAIN;
                 break;
             }
-            if (!timeout) {
+            {
                 uint64_t wait_flags=0;
-                int wait_result=process_child_wait_prepare(process,frame->rdi,
-                                                           &wait_flags);
+                int wait_result=timeout ?
+                    process_child_wait_prepare_until(process,frame->rdi,
+                                                      deadline,&wait_flags) :
+                    process_child_wait_prepare(process,frame->rdi,
+                                               &wait_flags);
                 if (wait_result<0) {
                     result=wait_result;
                     break;
                 }
                 if (wait_result>0)
                     continue;
-                if (wait_queue_commit(wait_flags)!=0) {
+                int commit_result=wait_queue_commit(wait_flags);
+                if (timeout) {
+                    int finish_result=wait_queue_finish_timeout(
+                        &process->child_waiters);
+                    if (finish_result<0 || commit_result!=0) {
+                        result=-ZEROOS_EINTR;
+                        break;
+                    }
+                    if (finish_result>0) {
+                        result=-ZEROOS_ETIMEDOUT;
+                        break;
+                    }
+                } else if (commit_result!=0) {
                     result=-ZEROOS_EINTR;
                     break;
                 }
-                continue;
-            }
-            if ((long long)(deadline-timer_ticks())<=0) {
-                result=-ZEROOS_ETIMEDOUT;
-                break;
-            }
-            if (task_sleep_ticks(1)!=0) {
-                result=-ZEROOS_EINTR;
-                break;
             }
         }
         if (result!=0)

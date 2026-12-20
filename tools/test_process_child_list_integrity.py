@@ -44,10 +44,23 @@ class ProcessChildListIntegrityTests(unittest.TestCase):
         self.assertNotIn("while (child)", body)
 
     def test_wait_prepare_uses_validated_chain(self):
-        body = function_body(
+        wrappers = function_body(
             PROCESS,
             "int process_child_wait_prepare(",
             "int process_thread_reserve(",
+        )
+        self.assertIn(
+            "process_child_wait_prepare_common(parent,pid,0,0,flags_out)",
+            wrappers,
+        )
+        self.assertIn(
+            "process_child_wait_prepare_common(parent,pid,1,deadline,flags_out)",
+            wrappers,
+        )
+        body = function_body(
+            PROCESS,
+            "static int process_child_wait_prepare_common(",
+            "int process_child_wait_prepare(",
         )
         self.assertIn("process_child_link_locked(parent,pid,0,0,0,&child,0)", body)
         self.assertNotIn("while (child)", body)

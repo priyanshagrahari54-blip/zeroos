@@ -369,9 +369,9 @@ int input_wait(struct zeroos_input_event *event, uint64_t timeout_flags,
     if (!event || (timeout_flags & ~ZEROOS_WAIT_FLAG_NONBLOCK))
         return -ZEROOS_EINVAL;
     if (timeout_ticks) {
-        deadline = timer_ticks() + timeout_ticks;
-        if (deadline < timer_ticks())
-            deadline = ~0ULL;
+        if (timeout_ticks>0x7fffffffffffffffULL)
+            return -ZEROOS_EINVAL;
+        deadline=timer_ticks()+timeout_ticks;
     }
 
     for (;;) {
@@ -392,15 +392,29 @@ int input_wait(struct zeroos_input_event *event, uint64_t timeout_flags,
             return -ZEROOS_EAGAIN;
         }
         if (timeout_ticks) {
-            int sleep_result;
-            if ((long long)(deadline - timer_ticks()) <= 0) {
-                spin_unlock_irqrestore(&input_lock, irq_flags);
+            int prepare_result;
+            if ((long long)(deadline-timer_ticks())<=0) {
+                spin_unlock_irqrestore(&input_lock,irq_flags);
                 return -ZEROOS_ETIMEDOUT;
             }
-            spin_unlock_irqrestore(&input_lock, irq_flags);
-            sleep_result = task_sleep_ticks(1);
-            if (sleep_result != 0)
+            prepare_result=wait_queue_prepare_until(&input_waiters,deadline,
+                                                    &block_flags);
+            if (prepare_result>0) {
+                spin_unlock_irqrestore(&input_lock,irq_flags);
+                return -ZEROOS_ETIMEDOUT;
+            }
+            if (prepare_result<0) {
+                spin_unlock_irqrestore(&input_lock,irq_flags);
+                return -ZEROOS_EBUSY;
+            }
+            spin_unlock(&input_lock);
+            (void)block_flags;
+            int wait_result=wait_queue_commit(irq_flags);
+            int finish_result=wait_queue_finish_timeout(&input_waiters);
+            if (finish_result<0 || wait_result!=0)
                 return -ZEROOS_EINTR;
+            if (finish_result>0)
+                return -ZEROOS_ETIMEDOUT;
             continue;
         }
         /* Same lost-wakeup discipline as ipc.c: publish the waiter while
