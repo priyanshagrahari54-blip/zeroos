@@ -1460,68 +1460,96 @@ static int te_val(struct zbits *b, int range) {
     return (int)bue(b);
 }
 
-/* generic luma qpel MC for w x h at (x0,y0); ref stride ZAVC_MAX_W */
+/* Generic luma qpel MC for w x h at (x0,y0); ref stride ZAVC_MAX_W.
+ * 8.4.2.2.2 composition (ffmpeg h264qpel_template.c): taps {1,-5,20,20,-5,1};
+ * b = half-h at (x,y), i = half-v at (x,y), j = center (2D).  Quarters =
+ * pairwise (A+B+1)>>1: mc10=(G,b) mc20=b mc30=(G(x+1),b) mc01=(G,i)
+ * mc11=(b,i) mc21=(b,j) mc31=(b,i(x+1)) mc02=i mc12=(i,j) mc22=j
+ * mc32=(i(x+1),j) mc03=(G(y+1),i) mc13=(b(y+1),i) mc23=(b(y+1),j)
+ * mc33=(b(y+1),i(x+1)).  Row-buffered: 6-tap runs per output row, not per
+ * pixel. */
 static void mc_luma_blk(struct zavc_ctx *c, uint8_t *dst, int dstride,
                         const uint8_t *ref, int x0, int y0, int w, int h,
                         int mx, int my) {
     int fw = c->width_mbs * 16, fh = c->height_mbs * 16;
-    int fx = mx & 3, fy = my & 3, ix = mx >> 2, iy = my >> 2;
-    int x, y;
+    int fx = mx & 3, fy = my & 3, ix = (mx >> 2) + x0, iy = (my >> 2) + y0;
+    int j, x;
 
-    for (y = 0; y < h; ++y) {
-        for (x = 0; x < w; ++x) {
-            int G[6][6], iv[6], vv[6], s, r, a, b, j, px = 0;
-            for (r = -3; r <= 2; ++r)
-                for (s = -2; s <= 3; ++s) {
-                    int ccx = clampi(ix + x0 + x + s, 0, fw - 1);
-                    int ccy = clampi(iy + y0 + y + r, 0, fh - 1);
-                    G[r + 3][s + 2] = ref[ccy * ZAVC_MAX_W + ccx];
-                }
-            for (s = 0; s < 6; ++s) {
-                iv[s] = (G[0][s] + G[5][s] - 5 * (G[1][s] + G[4][s]) +
-                         20 * (G[2][s] + G[3][s]) + 16) >> 5;
-                vv[s] = (G[s][0] + G[s][5] - 5 * (G[s][1] + G[s][4]) +
-                         20 * (G[s][2] + G[s][3]) + 16) >> 5;
+    if (fx == 0 && fy == 0) { /* integer copy */
+        for (j = 0; j < h; ++j) {
+            int ccy = clampi(iy + j, 0, fh - 1);
+            for (x = 0; x < w; ++x) {
+                int ccx = clampi(ix + x, 0, fw - 1);
+                dst[j * dstride + x] = ref[ccy * ZAVC_MAX_W + ccx];
             }
-            /* v-then-h center: vv is per-row half-h already (h-then-v by
-             * symmetry of the separable kernel) */
-            b = (vv[0] + vv[5] - 5 * (vv[1] + vv[4]) + 20 * (vv[2] + vv[3]) +
-                 512) >> 10;
-            j = b;
-            a = G[3][2]; /* G(y, x) */
-            if (fx == 0 && fy == 0)
-                px = a;
-            else if (fx == 0 && fy == 1)
-                px = (a + iv[2] + 1) >> 1;
-            else if (fx == 0 && fy == 2)
-                px = iv[2];
-            else if (fx == 0 && fy == 3)
-                px = (G[4][2] + iv[2] + 1) >> 1;
-            else if (fx == 1 && fy == 0)
-                px = (a + vv[3] + 1) >> 1;
-            else if (fx == 1 && fy == 1)
-                px = (vv[3] + iv[2] + 1) >> 1;
-            else if (fx == 1 && fy == 2)
-                px = (iv[2] + j + 1) >> 1;
-            else if (fx == 1 && fy == 3)
-                px = (vv[4] + iv[2] + 1) >> 1;
-            else if (fx == 2 && fy == 0)
-                px = vv[3];
-            else if (fx == 2 && fy == 1)
-                px = (vv[3] + j + 1) >> 1;
-            else if (fx == 2 && fy == 2)
-                px = j;
-            else if (fx == 2 && fy == 3)
-                px = (vv[4] + j + 1) >> 1;
-            else if (fx == 3 && fy == 0)
-                px = (G[3][3] + vv[3] + 1) >> 1;
-            else if (fx == 3 && fy == 1)
-                px = (vv[3] + iv[3] + 1) >> 1;
-            else if (fx == 3 && fy == 2)
-                px = (iv[3] + j + 1) >> 1;
-            else if (fx == 3 && fy == 3)
-                px = (vv[4] + iv[3] + 1) >> 1;
-            dst[y * dstride + x] = (uint8_t)clamp255(px);
+        }
+        return;
+    }
+    for (j = 0; j < h; ++j) {
+        int16_t vv[6][16]; /* vv[k][x] = half-h at row (j-2+k), col x */
+        int16_t iv[17];    /* iv[x] = half-v at col x (0..w incl. for x+1) */
+        int k;
+        for (k = -2; k <= 3; ++k) {
+            int ccy = clampi(iy + j + k, 0, fh - 1);
+            const uint8_t *row = ref + (int64_t)ccy * ZAVC_MAX_W;
+            int m;
+            for (m = 0; m < w; ++m) {
+                int ccx = clampi(ix + m, 0, fw - 1);
+                int a0 = row[clampi(ix + m - 2, 0, fw - 1)];
+                int a1 = row[clampi(ix + m - 1, 0, fw - 1)];
+                int a2 = row[ccx];
+                int a3 = row[clampi(ix + m + 1, 0, fw - 1)];
+                int a4 = row[clampi(ix + m + 2, 0, fw - 1)];
+                int a5 = row[clampi(ix + m + 3, 0, fw - 1)];
+                int hv = a0 + a5 - 5 * (a1 + a4) + 20 * (a2 + a3) + 16;
+                if (m >= 0 && m < w)
+                    vv[k + 2][m] = (int16_t)(hv >> 5);
+            }
+        }
+        for (x = 0; x <= w; ++x) {
+            int ccy0 = clampi(iy + j - 2, 0, fh - 1);
+            int ccx = clampi(ix + x, 0, fw - 1);
+            int g0 = ref[ccy0 * ZAVC_MAX_W + ccx];
+            int g1 = ref[clampi(iy + j - 1, 0, fh - 1) * ZAVC_MAX_W + ccx];
+            int g2 = ref[clampi(iy + j + 0, 0, fh - 1) * ZAVC_MAX_W + ccx];
+            int g3 = ref[clampi(iy + j + 1, 0, fh - 1) * ZAVC_MAX_W + ccx];
+            int g4 = ref[clampi(iy + j + 2, 0, fh - 1) * ZAVC_MAX_W + ccx];
+            int g5 = ref[clampi(iy + j + 3, 0, fh - 1) * ZAVC_MAX_W + ccx];
+            iv[x] = (int16_t)((g0 + g5 - 5 * (g1 + g4) + 20 * (g2 + g3) +
+                               16) >> 5);
+        }
+        for (x = 0; x < w; ++x) {
+            int b = vv[2][x], by1 = vv[3][x], iv0 = iv[x], iv1 = iv[x + 1];
+            int jv = (vv[0][x] + vv[5][x] - 5 * (vv[1][x] + vv[4][x]) +
+                      20 * (vv[2][x] + vv[3][x]) + 16) >> 5;
+            int gp = ref[clampi(iy + j, 0, fh - 1) * ZAVC_MAX_W +
+                          clampi(ix + x, 0, fw - 1)];
+            int gr = ref[clampi(iy + j, 0, fh - 1) * ZAVC_MAX_W +
+                          clampi(ix + x + 1, 0, fw - 1)];
+            int gd = ref[clampi(iy + j + 1, 0, fh - 1) * ZAVC_MAX_W +
+                          clampi(ix + x, 0, fw - 1)];
+            int px;
+            if (fy == 0) {
+                px = fx == 1 ? (gp + b + 1) >> 1
+                             : fx == 2 ? b
+                                       : fx == 3 ? (gr + b + 1) >> 1 : gp;
+            } else if (fy == 1) {
+                px = fx == 0 ? (gp + iv0 + 1) >> 1
+                             : fx == 1 ? (b + iv0 + 1) >> 1
+                             : fx == 2 ? (b + jv + 1) >> 1
+                                       : (b + iv1 + 1) >> 1;
+            } else if (fy == 2) {
+                px = fx == 0 ? iv0
+                             : fx == 1 ? (iv0 + jv + 1) >> 1
+                             : fx == 2 ? jv
+                                       : (iv1 + jv + 1) >> 1;
+            } else {
+                px = fx == 0 ? (gd + iv0 + 1) >> 1
+                             : fx == 1 ? (by1 + iv0 + 1) >> 1
+                             : fx == 2 ? (by1 + jv + 1) >> 1
+                                       : (by1 + iv1 + 1) >> 1;
+            }
+            dst[j * dstride + x] = (uint8_t)clamp255(px);
         }
     }
 }
@@ -1535,7 +1563,7 @@ static void mc_chroma_blk(struct zavc_ctx *c, uint8_t *du, uint8_t *dv,
     for (y = 0; y < h; ++y) {
         for (x = 0; x < w; ++x) {
             int sx = x0 + x, sy = y0 + y;
-            int x8 = (mx >> 1) + sx, y8 = (my >> 1) + sy;
+            int x8 = (mx >> 3) + sx, y8 = (my >> 3) + sy;
             int fx = ((mx & 1) << 2) | ((mx + 8) & 0 ? 0 : 0), fy = 0;
             (void)fx;
             (void)fy;
@@ -1667,9 +1695,9 @@ static void mb_mc(struct zavc_ctx *c, int mbx, int mby, int x0, int y0, int w,
     uint8_t *y = c->dpb[c->dpb_cur].y + mby * 16 * ZAVC_MAX_W + mbx * 16;
     uint8_t *u = c->dpb[c->dpb_cur].u + mby * 8 * (ZAVC_MAX_W / 2) + mbx * 8;
     uint8_t *v = c->dpb[c->dpb_cur].v + mby * 8 * (ZAVC_MAX_W / 2) + mbx * 8;
-    int r = ref;
+    int r = (ref >= 0 && ref < ZAVC_DPB) ? c->ref_list[ref] : 0;
     if (r < 0 || r >= ZAVC_DPB || !c->dpb_used[r])
-        r = 0;
+        r = c->ref_list[0];
     mc_luma_blk(c, y + y0 * ZAVC_MAX_W + x0, ZAVC_MAX_W, c->dpb[r].y,
                 mbx * 16 + x0, mby * 16 + y0, w, h, mx, my);
     mc_chroma_blk(c, u + (y0 / 2) * (ZAVC_MAX_W / 2) + x0 / 2,
@@ -1829,13 +1857,12 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             if (icm < 0)
                 return -ZD_EINVAL;
             (void)icm;
-            if (cbp) {
+            {
+                /* I16 always codes mb_qp_delta (spec 7.3.5) */
                 int d = (int)bse(b);
                 if (b->err)
                     return -ZD_EINVAL;
                 qp = qp + d; while (qp < 0) qp += 52; while (qp > 51) qp -= 52;
-                if (qp < 0)
-                    qp += 52;
             }
             {
                 struct ipred_ctx x;
@@ -2055,13 +2082,12 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             if (icm < 0)
                 return -ZD_EINVAL;
             (void)icm;
-            if (cbp) {
+            {
+                /* I16 always codes mb_qp_delta (spec 7.3.5) */
                 int d = (int)bse(b);
                 if (b->err)
                     return -ZD_EINVAL;
                 qp = qp + d; while (qp < 0) qp += 52; while (qp > 51) qp -= 52;
-                if (qp < 0)
-                    qp += 52;
             }
             {
                 struct ipred_ctx x;
@@ -2094,6 +2120,28 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
         }
     } else {
         return -ZD_EINVAL;
+    }
+    /* inter MBs (P_L0_* / P_8x8): coded_block_pattern + residual */
+    if (!slice_is_i && mb_type <= 4) {
+        int cbpv = me_cavlc(c, b, 0, 0);
+        if (cbpv < 0)
+            return -ZD_EINVAL;
+        cbp = cbpv;
+        if (cbp > 0) {
+            int d = (int)bse(b);
+            if (b->err)
+                return -ZD_EINVAL;
+            qp = qp + d;
+            while (qp < 0)
+                qp += 52;
+            while (qp > 51)
+                qp -= 52;
+        }
+        {
+            int r = mb_residual(c, b, mbx, mby, qp, cbp, 0, NULL);
+            if (r < 0)
+                return r;
+        }
     }
     c->qp_y = (uint8_t)qp;
     c->qp_map[mbx][mby] = (uint8_t)qp;
@@ -2254,6 +2302,25 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
             return -ZD_ESTATE;
     }
 
+    /* build ref list: short-term refs sorted by poc descending (8.2.4) */
+    {
+        int n = 0, i, j;
+        for (i = 0; i < ZAVC_DPB; ++i)
+            c->ref_list[i] = 0;
+        for (i = 0; i < ZAVC_DPB && n < ZAVC_DPB; ++i) {
+            if (c->dpb_used[i] && c->dpb_is_ref[i] && i != c->dpb_cur) {
+                int pos = n++;
+                for (j = pos; j > 0; --j) {
+                    if (c->dpb_poc[c->ref_list[j - 1]] < c->dpb_poc[i]) {
+                        c->ref_list[j] = c->ref_list[j - 1];
+                        pos = j - 1;
+                    }
+                }
+                c->ref_list[pos] = (uint8_t)i;
+            }
+        }
+    }
+
     /* MB loop */
     {
         int mbx = c->mbs_decoded % mbw, mby = c->mbs_decoded / mbw;
@@ -2319,15 +2386,15 @@ int zavc_frame(struct zavc_ctx *c, struct zavc_frame *out) {
     return 0;
 }
 
-int zavc_init(struct zavc_ctx *c) {
+int zavc_init(struct zavc_ctx *c, struct zavc_frames *frames) {
     int i;
-    if (!c)
+    if (!c || !frames)
         return -ZD_EINVAL;
     zd_memset(c, 0, sizeof(*c));
     for (i = 0; i < ZAVC_DPB; ++i) {
-        c->dpb[i].y = c->pixels[i];
-        c->dpb[i].u = c->pixels[i] + ZAVC_MAX_W * ZAVC_MAX_H;
-        c->dpb[i].v = c->pixels[i] + ZAVC_MAX_W * ZAVC_MAX_H +
+        c->dpb[i].y = frames->p[i];
+        c->dpb[i].u = frames->p[i] + ZAVC_MAX_W * ZAVC_MAX_H;
+        c->dpb[i].v = frames->p[i] + ZAVC_MAX_W * ZAVC_MAX_H +
                       (ZAVC_MAX_W / 2) * (ZAVC_MAX_H / 2);
     }
     c->dpb_cur = -1;

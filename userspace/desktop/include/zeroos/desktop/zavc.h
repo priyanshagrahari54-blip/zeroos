@@ -13,8 +13,17 @@
 
 #include <zeroos/desktop/common.h>
 
-#define ZAVC_MAX_W   1920
-#define ZAVC_MAX_H   1088
+/* Frame buffer dimensions: default 4K (2160p).  Override at compile time
+ * (e.g. -DZAVC_MAX_W=1920 -DZAVC_MAX_H=1088) for a small-footprint 1080p
+ * build.  Budget at 4K: ctx maps ~3.4MB + frames block ~37.6MB (3 DPB slots
+ * x 12.5MB).  Multi-tab: only playing tabs hold ctx+frames; idle tabs hold
+ * neither, so 3-4 concurrent decoders is the design budget. */
+#ifndef ZAVC_MAX_W
+#define ZAVC_MAX_W   3840
+#endif
+#ifndef ZAVC_MAX_H
+#define ZAVC_MAX_H   2176
+#endif
 #define ZAVC_DPB     3   /* decoded picture buffer frames */
 
 struct zavc_frame {
@@ -94,15 +103,20 @@ struct zavc_ctx {
     uint32_t mbs_decoded;
     uint8_t dpb_ready;
     uint8_t no_output;
+    uint8_t ref_list[ZAVC_DPB];  /* ref_idx -> dpb slot (0 = most recent) */
     int dpb_cur;                 /* frame being decoded (-1 none) */
     int dpb_ref0;                /* default P reference */
 
-    /* frame storage: Y + 4:2:0 chroma per DPB slot */
-    uint8_t pixels[ZAVC_DPB][ZAVC_MAX_W * ZAVC_MAX_H * 3 / 2];
 };
 
 /* Lifecycle.  0 / -ZD_EINVAL. */
-int zavc_init(struct zavc_ctx *c);
+/* Frame storage owned by the caller (fixed pool at the media-service level):
+ * Y + 4:2:0 chroma per DPB slot. */
+struct zavc_frames {
+    uint8_t p[ZAVC_DPB][ZAVC_MAX_W * ZAVC_MAX_H * 3 / 2];
+};
+
+int zavc_init(struct zavc_ctx *c, struct zavc_frames *frames);
 
 /* Decode one NAL unit (with or without 00 00 01 start code / EBSP
  * emulation bytes - both accepted).  Returns:

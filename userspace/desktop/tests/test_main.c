@@ -131,7 +131,7 @@ int main(void) {
     zd_test_zjs_suite();
     zd_test_zjs_jit_suite();
     zd_test_zdemux_suite();
-    /* zd_test_zavc_suite(); WIP: zavc decode tests in progress */
+    zd_test_zavc_suite();
     zd_test_zwasm_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
