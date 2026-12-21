@@ -26,6 +26,11 @@ required_patterns=(
   "zd_study_init"
   "zd_capsule_post"
   "zd_cc_select_section"
+  "zavc_decode_nal"
+  "zaac_decode"
+  "zvpx_init"
+  "zvpx_decode"
+  "zvpx_to_rgba"
 )
 
 for pattern in "${required_patterns[@]}"; do

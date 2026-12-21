@@ -16,17 +16,17 @@ static uint32_t mk_adts(uint8_t *o, uint32_t body, int profile_code, int sr_idx,
     return fl;
 }
 
-/* one raw SCE: ID_SCE(0) + ele 0 + ics (max_sfb=0, long window) + END */
+/* one raw SCE: ID_SCE(0) + tag + global_gain + ics (max_sfb=0, long
+ * window) + no pulse/tns/gain + ID_END. 32 bits, byte-aligned. */
 static uint32_t mk_sce_empty(uint8_t *o) {
-    /* bits: 000 (SCE) 0000 (ele) 0 (reserved) 00 (ONLY_LONG) 0 (shape)
-     * 000000 (max_sfb=0) 0 (no predictor) 0 (no pulse) 0 (no tns)
-     * 111 (ID_END) */
-    /* byte layout */
-    o[0] = 0x00; /* 000 0000 0 : SCE id + ele[3:1] */
-    o[1] = 0x00; /* ele[0] 0 00 0 0000 0 */
-    o[2] = 0x07; /* ... 0 0 111 xxx : no section data (max_sfb=0),
-                  * no pulse, no tns, ID_END */
-    return 3;
+    /* bits: 000 (SCE) 0000 (tag) 00000000 (global_gain) 0 (reserved)
+     * 00 (ONLY_LONG) 0 (shape) 000000 (max_sfb=0) 0 (no predictor)
+     * 0 (no pulse) 0 (no tns) 0 (no gain control) 111 (ID_END) */
+    o[0] = 0x00; /* SCE + tag + gain[7:2] */
+    o[1] = 0x00; /* gain[1:0] + reserved/win/shape/max_sfb[5:2] */
+    o[2] = 0x00; /* max_sfb[1:0] + pred + pulse + tns + gain + end[1] */
+    o[3] = 0x07; /* end[2:3]=11 in low bits: bits 29..31 = 111 */
+    return 4;
 }
 
 void zd_test_zaac_suite(void);

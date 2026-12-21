@@ -113,7 +113,7 @@ static uint32_t make_idr_i16(uint8_t *buf) {
 
 /* IDR slice with I_PCM macroblock */
 static uint32_t make_idr_ipcm(uint8_t *buf) {
-    zd_memset(buf, 0, 3000);
+    zd_memset(buf, 0, 2040); /* buf = idr_nal + 1, idr_nal[2048] */
     uint32_t p = 0;
     int i;
     bits_ue(buf, &p, 0);
@@ -159,7 +159,7 @@ static uint32_t make_p_skip(uint8_t *buf, uint32_t fn, uint32_t poc) {
 
 /* IDR with I_PCM carrying the identity ramp Y[r][c] = 16*r + c; U=V=128 */
 static uint32_t make_idr_ipcm_ramp(uint8_t *buf) {
-    zd_memset(buf, 0, 3000);
+    zd_memset(buf, 0, 2040); /* buf = idr_nal + 1, idr_nal[2048] */
     uint32_t p = 0;
     int i;
     bits_ue(buf, &p, 0);
