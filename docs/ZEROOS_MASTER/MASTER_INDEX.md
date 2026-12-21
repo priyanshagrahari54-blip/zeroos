@@ -1,3 +1,13 @@
+## 2026-12-21 — El Torito boot-image extent validation merged; post-merge gates pending
+
+- Main includes squash merge `e9f52c9bc517fc5582932b43b5c898967d7dbe2b` (PR #102), based on `2a6b3cc84573605b0c3ea88c284513fb11e16a5e`. The fix makes ISO creation reject El Torito load counts outside 1..65535 and any requested load extent larger than the supplied boot image. ISO verification rejects zero load counts, catalog locations outside the declared volume, and boot-image extents outside either the declared volume or actual ISO bytes; it checks the complete 512-byte virtual-sector extent.
+- Exact PR-head `b70840cea4fee9f5cc8256b58d8da99402031fe0`: Build run [50316439934](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50316439934) SUCCESS; Stage 1 Scheduler run [50316440038](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50316440038) SUCCESS. Build job steps confirm source/extent regression, native build, clean reproducible release gate, kernel/ISO verification, QEMU boot test, scheduler panic-diagnostics certification, q35 AHCI+NVMe two-boot persistence, production ISO build and production boot smoke all passed. The PR-event GitHub Release publication step was skipped by policy.
+- The post-merge main push run lookup returned no workflow runs at this check. Therefore post-merge main QEMU, storage, production ISO and release publication are PENDING; do not transfer PR-head evidence to the merge commit. No new stable release digest is asserted.
+- Open release blockers remain: fresh post-merge main Build and Stage 1/QEMU/persistence/production ISO validation; branch protection and required checks; 600-second four-vCPU scheduler soak; physical Lenovo G560/device matrix; physical interrupted-write/power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop input/display certification; Stage 2 IPC lifecycle semantics; remaining audit findings D-05, D-34 and D-41. These are not closed by this ISO validation.
+- Scope remains unchanged. This is a boot-artifact integrity fix, not evidence that every product stage is complete. No completion percentage increase.
+
+---
+
 ## 2026-12-18 — extended PS/2 scancode index bounds fix (candidate)
 
 - Current main remains `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`; latest main Build #2247 (run 49205272746) and Stage 1 #668 (run 49205272659) passed on 2026-12-14. Build job steps confirm native build, reproducible release gate, kernel verification, QEMU boot test, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, production boot smoke, diagnostic retention and release publication all succeeded. No newer main push run was returned by the repository API at this review.
