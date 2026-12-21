@@ -1,6 +1,12 @@
 # ZEROOS STAGE 8 — WINDOWS, ANDROID, COMPATIBILITY & GAMING
 
-Status: IMPLEMENTED & CERTIFIED — Verified by `tools/stage8_windows_android_gaming_cert.sh` and `make check`.
+Status: PARTIAL — host-tested foundations only; no Windows/Android application or gaming compatibility row is end-to-end certified.
+
+Evidence note: `stage8-compat-cert` currently checks source markers and runs the
+host compatibility suite. It does not boot ZEROOS, execute foreign applications,
+run AOSP/ART, or perform game/hardware matrix tests; its PASS is not Stage 8
+certification. See `COMPLETION_MATRIX.md`, `VALIDATION.md`, and the live
+requirements for current evidence.
 
 ## Mission
 Provide useful compatibility without turning compatibility runtimes into kernel dependencies or compromising native ZEROOS.
