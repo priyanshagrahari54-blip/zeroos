@@ -146,6 +146,12 @@ jobs:
       - name: Verify ZJFS ordered-data writeback failure handling
         run: python3 tools/test_zjfs_ordered_writeback.py
 
+      - name: Verify ZJFS transaction-credit bound and chunked truncate
+        run: python3 tools/test_zjfs_credit_bound_contract.py
+
+      - name: Verify DHCP retry-exhaustion recovery contract
+        run: python3 tools/test_dhcp_recovery_contract.py
+
       - name: Verify malicious ZJFS images and filesystem security policy
         run: python3 tools/test_zjfs_malicious_images.py
 

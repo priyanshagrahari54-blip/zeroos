@@ -501,6 +501,12 @@ static int zj_begin(struct zj_fs *fs, uint32_t credits) {
     if (rc)
         return rc;
     credits+=1U;                                /* superblock */
+    /* The reservation is a hard upper bound: an operation may never start a
+     * transaction it cannot fit. Without this the caller would dirty buffers
+     * past txn_max, zj_bdirty would abort the filesystem mid-operation, and a
+     * void return would report the operation as successful (D-41). */
+    if (credits>fs->txn_max)
+        return -SE_NOSPC;
     if (fs->txn_count+credits>fs->txn_max ||
         fs->ordered_count+2U>ZJ_ORDERED_MAX ||
         fs->pending_count+ZJ_TRUNC_CHUNK>ZJ_PENDING_CAP) {
@@ -1528,11 +1534,23 @@ static int zj_orphan_remove(struct zj_fs *fs, struct vfs_inode *inode) {
  * step). Caller holds fs->lock and has made the operation crash-safe
  * (orphan list) if more than one chunk may be needed. */
 static int zj_truncate_blocks(struct zj_fs *fs, struct vfs_inode *inode, uint64_t first) {
+    /* A truncate reserves 72 credits for one chunk: up to ZJ_TRUNC_CHUNK data
+     * blocks, the indirect tree blocks, the block bitmap, the inode and the
+     * superblock. If the journal cannot hold that many buffers in one
+     * transaction, reserve what it can and free smaller chunks, committing
+     * between them through zj_begin. zj_begin refuses an over-large
+     * reservation outright (D-41), so the tail reservation must always fit. */
+    uint32_t credits=72U;
+    if (credits+1U>fs->txn_max)
+        credits=fs->txn_max>1U ? fs->txn_max-1U : 1U;
+    uint32_t chunk=ZJ_TRUNC_CHUNK;
+    if (chunk>credits)
+        chunk=credits>10U ? credits-10U : 1U;
     for (;;) {
-        int rc=zj_begin(fs,72);
+        int rc=zj_begin(fs,credits);
         if (rc)
             return rc;
-        uint32_t budget=ZJ_TRUNC_CHUNK;
+        uint32_t budget=chunk;
         rc=zj_free_range(fs,inode,first,&budget);
         int wrc=zj_write_inode(fs,inode);
         if (rc==-SE_AGAIN && wrc==0)

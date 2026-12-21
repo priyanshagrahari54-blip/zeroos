@@ -105,6 +105,20 @@ Every modifying operation:
 3. modifies buffered metadata blocks, which join the single running
    transaction.
 
+The reservation is a hard bound: an operation whose credits (+1 for the
+superblock) exceed the transaction limit is refused with `ENOSPC` before it
+touches any metadata, rather than overflowing the transaction mid-operation
+and aborting a filesystem that would otherwise report success (audit D-41).
+A legal 16-block journal has a 13-block limit (`journal − 3`), so very small
+journals refuse operations that need more than they can hold; the filesystem
+stays usable and fsck clean.
+
+Truncate reserves 72 credits for one chunk (up to `ZJ_TRUNC_CHUNK` data
+blocks, the indirect tree blocks, the block bitmap, the inode and the
+superblock). When the journal's limit is smaller than that, truncate derives
+its reservation from the limit and shrinks the chunk to fit, committing
+between chunks through `zj_begin`.
+
 The running transaction commits when:
 - it would exceed its reserved size. The limit is
   `min(journal − 3, 192, buffer cache / 2)` blocks, which is 128 with the
@@ -148,8 +162,10 @@ read-only and serves the **replayed view from memory**. fsck without
 `journal transaction N pending … checking the replayed view read-only`.
 
 **Truncate and delete of large files** proceed in chunks of 1024 blocks,
-each chunk in its own transaction. `ZJ_IF_TRUNC` and the orphan list make
-this resumable after a crash.
+each chunk in its own transaction. When the journal is too small for a
+1024-block chunk the chunk shrinks to the journal's credit limit, so the
+operation still commits in bounded transactions. `ZJ_IF_TRUNC` and the
+orphan list make this resumable after a crash.
 
 **Orphans:** an inode whose link count drops to 0 while it is open, or
 that is mid-truncate, goes on the superblock's orphan list within the same
@@ -161,6 +177,7 @@ truncate, before the filesystem becomes available.
 | Condition | Behavior |
 |---|---|
 | ENOSPC or no free inode | Detected before modification, and the operation fails cleanly. Writes return a short count once some bytes are in. Certified: fill to ENOSPC, then create, mkdir and rename all fail with no fsck damage. |
+| Transaction credits exceed the journal's limit | Detected in `zj_begin` before any metadata is modified; the operation fails with ENOSPC, the filesystem is not aborted and remains mounted and fsck clean. A small journal therefore refuses large operations instead of aborting. |
 | Device I/O error or checksum mismatch after modification began | **Abort**: the running transaction is discarded, the fs becomes read-only (EROFS for modifications), and ERROR is set in the superblock on a best-effort basis. On-disk state is the last committed transaction. |
 | Journal write fails (e.g. power cut) | Abort. The next mount replays up to the last complete commit. |
 | Superblock invalid | Mount tries the backup superblock (last block) and logs `using backup`. If neither is valid, the mount fails with EUCLEAN and no auto-format happens. |

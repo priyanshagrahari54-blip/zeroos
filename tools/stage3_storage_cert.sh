@@ -25,7 +25,8 @@ require_marker "stage3-storage-cert" \
   "ZEROOS: storage metadata exhaustion:" \
   "ZEROOS: storage fragmentation workload:" \
   "ZEROOS: storage sparse file:" \
-  "ZEROOS: storage device health:"
+  "ZEROOS: storage device health:" \
+  "ZEROOS: storage transaction credits:"
 
 require_symbols "stage3-storage-cert" "$kernel_elf" \
   block_device_alloc block_add_partition block_complete \

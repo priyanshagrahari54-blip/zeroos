@@ -134,6 +134,7 @@ ZEROOS: storage device health: degraded served I/O.*
 ZEROOS: storage GPT validation/recovery self-test passed.
 ZEROOS: ZJFS ordered-data writeback failure abort self-test passed.
 ZEROOS: ZJFS ordered-data flush barrier failure abort self-test passed.
+ZEROOS: storage transaction credits: small journal fails closed, chunked truncate commits.
 ZEROOS: storage VFS/ZJFS/page-cache self-test passed.
 ZEROOS: storage malicious-image metadata self-test passed.
 ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed.

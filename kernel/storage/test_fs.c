@@ -996,6 +996,66 @@ static int tf_ordered_flush_failure(struct block_device *device,
     return 0;
 }
 
+/* D-41: the transaction-credit reservation is a hard bound. A journal too
+ * small for an operation must refuse it cleanly (ENOSPC, filesystem still
+ * usable, fsck clean) instead of aborting mid-operation and reporting success;
+ * and a truncate larger than one transaction fits must commit in chunks. */
+static int tf_credit_bounds(struct block_device *device, uint8_t *a) {
+    struct zj_format_options options;
+    struct zj_metrics before, after;
+    struct vfs_superblock *sb;
+    struct vfs_statfs st;
+    struct vfs_file *f;
+    struct vfs_stat st1;
+    int rc;
+
+    /* journal=16 -> txn_max=13: a create reserves 15 credits and cannot fit. */
+    memset(&options,0,sizeof(options));
+    options.label="credit-small";
+    options.journal_blocks=16;
+    TF_CHECK(zjfs_format(device,&options)==0,"credit-small format");
+    TF_CHECK(vfs_mount(device,"/k",0)==0,"credit-small mount");
+    TF_CHECK(vfs_open(&tf_root,"/k/small",VFS_O_CREAT|VFS_O_TRUNC|VFS_O_WRONLY,
+                      0644,&f)==-SE_NOSPC,"small journal refuses an over-size create");
+    TF_CHECK(vfs_statfs("/k",&st)==0,"filesystem still answers after credit refusal");
+    TF_CHECK(vfs_stat(&tf_root,"/k/small",&st1)==-SE_NOENT,
+             "refused create left no directory entry");
+    TF_CHECK(vfs_unmount("/k",0)==0,"credit-small unmount");
+    TF_CHECK(tf_fsck_clean(device,"credit refusal")==0,"fsck clean after credit refusal");
+
+    /* journal=64 -> txn_max=61: a 100-block truncate must chunk and succeed. */
+    memset(&options,0,sizeof(options));
+    options.label="credit-mid";
+    options.journal_blocks=64;
+    TF_CHECK(zjfs_format(device,&options)==0,"credit-mid format");
+    TF_CHECK(vfs_mount(device,"/k",0)==0,"credit-mid mount");
+    TF_CHECK(vfs_open(&tf_root,"/k/big",VFS_O_CREAT|VFS_O_TRUNC|VFS_O_RDWR,
+                      0644,&f)==0,"credit-mid create");
+    tf_fill(a,4096U,0x77U);
+    for (uint32_t i=0; i<100U; ++i)
+        TF_CHECK(vfs_pwrite(f,a,4096,(uint64_t)i*4096U)==4096,"credit-mid fill block");
+    TF_CHECK(vfs_fsync(f,0)==0,"credit-mid fsync");
+    TF_CHECK(vfs_fstat(f,&st1)==0 && st1.size==100U*4096U,"credit-mid size 100 blocks");
+    sb=f->inode->sb;
+    zjfs_metrics_snapshot(sb,&before);
+    rc=vfs_ftruncate(f,0);
+    zjfs_metrics_snapshot(sb,&after);
+    TF_CHECK(rc==0,"100-block truncate commits in chunks");
+    TF_CHECK(after.aborts==before.aborts,"chunked truncate did not abort the filesystem");
+    TF_CHECK(after.commits>before.commits,"chunked truncate committed between chunks");
+    TF_CHECK(vfs_fstat(f,&st1)==0 && st1.size==0U,"credit-mid truncated size 0");
+    vfs_file_put(f);
+    TF_CHECK(vfs_unmount("/k",0)==0,"credit-mid unmount");
+    TF_CHECK(tf_fsck_clean(device,"chunked truncate")==0,"fsck clean after chunked truncate");
+    TF_CHECK(vfs_mount(device,"/k",0)==0,"credit-mid remount");
+    TF_CHECK(vfs_stat(&tf_root,"/k/big",&st1)==0 && st1.size==0U,
+             "credit-mid zero size durable");
+    TF_CHECK(vfs_unlink(&tf_root,"/k/big")==0,"credit-mid cleanup");
+    TF_CHECK(vfs_unmount("/k",0)==0,"credit-mid final unmount");
+    klog("ZEROOS: storage transaction credits: small journal fails closed, chunked truncate commits.");
+    return 0;
+}
+
 int storage_selftest_fs(void) {
     struct block_device *device=ramdisk_create("ramfs0",24U*1024U*1024U,BLOCK_MEDIA_SSD,8);
     uint8_t *a=(uint8_t *)page_alloc_contiguous(16);
@@ -1029,6 +1089,7 @@ int storage_selftest_fs(void) {
     TF_RUN(tf_metadata_exhaustion(device,a),"metadata-exhaustion");
     TF_RUN(tf_ordered_writeback_failure(device,a),"ordered-writeback-failure");
     TF_RUN(tf_ordered_flush_failure(device,a),"ordered-flush-failure");
+    TF_RUN(tf_credit_bounds(device,a),"credit-bounds");
     page_free_contiguous(a,16);
     page_free_contiguous(b,16);
     page_free_contiguous(big,1280);

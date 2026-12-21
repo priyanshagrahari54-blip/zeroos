@@ -177,6 +177,21 @@ used as a parsing oracle:
   (or broadcast/multicast) and carry a non-zero unicast source MAC
   (`net_stack_input`), so a foreign unicast frame is a policy drop.
 
+### 4.9a DHCP retry and lease-loss recovery
+
+- Retry exhaustion is not terminal (audit D-34). When discovery or a lease
+  request exhausts its retry budget the client latches `DHCP_FAILED` and
+  schedules a backoff deadline; the next tick at or after the deadline
+  restarts discovery from scratch through `dhcp_client_start()`. A host that
+  boots before its DHCP server, or loses its link and regains it, therefore
+  recovers without a reboot.
+- A lease that expires also reports `DHCP_ACTION_EXPIRED` with a backoff
+  deadline, so the driver drops the address and the next discovery cycle
+  begins after the backoff. Renewing and rebinding keep retrying every
+  interval while the lease is still valid instead of going silent.
+- The driver loop runs one `dhcp_client_tick()` per iteration, so the failed
+  state is driven by the same tick path as every other state.
+
 ### 4.10 Network namespace policy
 
 - ZEROOS has one global network identity per boot: one `struct netif`, one
@@ -238,4 +253,5 @@ driver path that injects payloads into the socket table without passing
 | ICMPv4/ICMPv6 strict validation and malformed-input sweep | `tests/net_icmp_test.c` (`net-icmp-test` in `hardware-core-test`), `tests/net_stack_test.c` ICMP checks (`stats.icmp_validated`), guard `tools/test_network_security.py` |
 | Firewall cannot be bypassed by loopback or inbound paths | `tests/net_socket_bridge_test.c` Section N block, `net_socket_bridge_firewall()` |
 | DHCP xid from CSPRNG, ARP flush on address change, PMTU refusal | `kernel/net_nic.c` (`net_dhcp_transaction_id`, `net_apply_lease`, `DHCP_ACTION_EXPIRED`), `kernel/net_socket_bridge.c` (`-ZEROOS_EMSGSIZE`) |
+| DHCP retry exhaustion re-discovers after backoff | `kernel/dhcp_core.c` (`dhcp_client_tick`), `tests/dhcp_client_test.c` (D-34 blocks), guard `tools/test_dhcp_recovery_contract.py` |
 | Matrix row | `Networking | QEMU_CERTIFIED` in `docs/ZEROOS_MASTER/COMPLETION_MATRIX.md` |
