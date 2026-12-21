@@ -22,6 +22,7 @@
 #define EXT_SIGNATURE_ALGORITHMS 13
 #define EXT_SUPPORTED_VERSIONS 43
 #define EXT_KEY_SHARE 51
+#define EXT_QUIC_TRANSPORT_PARAMETERS 57
 
 /* RFC 8446 section 4.1.3: the fixed HelloRetryRequest random. */
 static const uint8_t HRR_RANDOM[32] = {
@@ -128,6 +129,8 @@ int ztls13_client_hello(struct ztls13_conn *c, uint8_t *out, uint32_t cap) {
         return -ZD_ESTATE;
     if (cap < ZTLS13_CH_MAX)
         return -ZD_EOVERFLOW;
+    if (c->quic && c->qtp_local_len == 0)
+        return -ZD_ESTATE; /* quic mode needs local transport parameters */
 
     /* record header (legacy version 0x0301 for the first record) */
     out[0] = ZTLS13_CT_HANDSHAKE;
@@ -180,6 +183,11 @@ int ztls13_client_hello(struct ztls13_conn *c, uint8_t *out, uint32_t cap) {
     put16(p, GROUP_X25519); p += 2;
     put16(p, 32); p += 2;
     zd_memcpy(p, c->x_pub, 32); p += 32;
+    if (c->quic) {
+        put16(p, EXT_QUIC_TRANSPORT_PARAMETERS); p += 2;
+        put16(p, c->qtp_local_len); p += 2;
+        zd_memcpy(p, c->qtp_local, c->qtp_local_len); p += c->qtp_local_len;
+    }
 
     put16(ext_len_at, (uint32_t)(p - exts));
     body_len = (uint32_t)(p - body);
@@ -524,6 +532,32 @@ static int dispatch(struct ztls13_conn *c, uint32_t total, uint8_t *out, uint32_
             return -ZD_EINVAL;
         if (n < 2 || get16(b) != n - 2)
             return -ZD_EINVAL;
+        {
+            /* walk the extensions: only quic_transport_parameters is known */
+            uint32_t off = 2, seen = 0;
+            while (off < n) {
+                uint32_t et, el;
+                if (n - off < 4)
+                    return -ZD_EINVAL;
+                et = get16(b + off);
+                el = get16(b + off + 2);
+                off += 4;
+                if (el > n - off)
+                    return -ZD_EINVAL;
+                if (et == EXT_QUIC_TRANSPORT_PARAMETERS) {
+                    if (seen || !c->quic)
+                        return -ZD_EINVAL;
+                    if (el == 0 || el > ZTLS13_QTP_MAX)
+                        return -ZD_EOVERFLOW;
+                    zd_memcpy(c->qtp_peer, b + off, el);
+                    c->qtp_peer_len = el;
+                    seen = 1;
+                }
+                off += el;
+            }
+            if (c->quic && !seen)
+                return -ZD_EINVAL; /* RFC 9001 8.2: transport parameters are mandatory */
+        }
         add_transcript(c, c->hsbuf, total);
         c->state = ZTLS13_WAIT_CERT;
         break;
@@ -745,6 +779,26 @@ int ztls13_read(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
     c->app_s_seq++;
     *inner_type = inner;
     return (int)pt_len;
+}
+
+int ztls13_set_quic_tp(struct ztls13_conn *c, const uint8_t *tp, uint32_t len) {
+    if (!c || !tp || len == 0 || len > ZTLS13_QTP_MAX)
+        return -ZD_EINVAL;
+    if (!c->quic || c->state != ZTLS13_INIT)
+        return -ZD_ESTATE;
+    zd_memcpy(c->qtp_local, tp, len);
+    c->qtp_local_len = len;
+    return 0;
+}
+
+int ztls13_peer_quic_tp(const struct ztls13_conn *c, const uint8_t **tp, uint32_t *len) {
+    if (!c || !tp || !len)
+        return -ZD_EINVAL;
+    if (c->qtp_peer_len == 0)
+        return -ZD_ESTATE;
+    *tp = c->qtp_peer;
+    *len = c->qtp_peer_len;
+    return 0;
 }
 
 int ztls13_state(const struct ztls13_conn *c) { return c ? c->state : ZTLS13_FAILED; }

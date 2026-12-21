@@ -40,7 +40,10 @@ def seal(key, iv, seq, inner_type, plain):
     aad = bytes([0x17, 3, 3]) + struct.pack(">H", len(inner) + 16)
     return rec(0x17, AESGCM(key).encrypt(nonce_for(iv, seq), inner, aad))
 
-def build_client_hello(random, x_pub, host):
+QTP_CLIENT = bytes.fromhex("04040010 0000".replace(" ",""))  # initial_max_data = 1 MiB
+QTP_SERVER = bytes.fromhex("04040020 0000".replace(" ",""))  # initial_max_data = 2 MiB
+
+def build_client_hello(random, x_pub, host, qtp=None):
     sni_list = bytes([0]) + struct.pack(">H", len(host)) + host   # one host_name entry
     sni_data = struct.pack(">H", len(sni_list)) + sni_list
     exts = b""
@@ -49,13 +52,15 @@ def build_client_hello(random, x_pub, host):
     exts += bytes.fromhex("000d00060004" + "08040403")
     exts += bytes.fromhex("002b000302" + "0304")
     exts += struct.pack(">HHHH", 0x33, 38, 36, 0x1d) + struct.pack(">H", 32) + x_pub
+    if qtp is not None:
+        exts += struct.pack(">HH", 0x39, len(qtp)) + qtp  # quic_transport_parameters
     body = bytes([3, 3]) + random + bytes([0]) + bytes.fromhex("00021301") + bytes([1, 0])
     body += struct.pack(">H", len(exts)) + exts
     return hs(1, body)
 
-def flight(host, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key, root_der_unused=None):
+def flight(host, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key, root_der_unused=None, qtp_client=None, qtp_server=None):
     """Builds every server record for one ClientHello (SNI = host)."""
-    ch = build_client_hello(client_random, cx_pub, host)
+    ch = build_client_hello(client_random, cx_pub, host, qtp_client)
     leaf_der = leaf.public_bytes(serialization.Encoding.DER)
     # ServerHello
     sh_body = bytes([3, 3]) + server_random + bytes([0]) + bytes.fromhex("1301") + bytes([0])
@@ -76,7 +81,11 @@ def flight(host, client_random, cx_pub, sx_pub, shared, server_random, leaf, lea
     c_key, c_iv = expand_label(c_hs, b"key", b"", 16), expand_label(c_hs, b"iv", b"", 12)
 
     # EncryptedExtensions (empty), Certificate (leaf only)
-    ee = hs(8, b"\x00\x00")
+    if qtp_server is None:
+        ee = hs(8, b"\x00\x00")
+    else:
+        ext = struct.pack(">HH", 0x39, len(qtp_server)) + qtp_server
+        ee = hs(8, struct.pack(">H", len(ext)) + ext)
     cert_entry = len(leaf_der).to_bytes(3, "big") + leaf_der + b"\x00\x00"
     cert_msg = hs(11, b"\x00" + len(cert_entry).to_bytes(3, "big") + cert_entry)
     rec1 = seal(s_key, s_iv, 0, 22, ee + cert_msg)
@@ -166,6 +175,7 @@ def main():
                .sign(root_key, hashes.SHA256()))
     ec_flight = flight(HOST, client_random, cx_pub, sx_pub, shared, server_random, ec_leaf, ec_key)
     f = flight(HOST, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key)
+    q = flight(HOST, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key, qtp_client=QTP_CLIENT, qtp_server=QTP_SERVER)
     other = flight(OTHER_HOST, client_random, cx_pub, sx_pub, shared, server_random, leaf, leaf_key)
     ch, sh_rec, ccs_rec = f["ch"], f["sh_rec"], f["ccs_rec"]
     rec1, rec2, client_fin_rec = f["rec1"], f["rec2"], f["client_fin_rec"]
@@ -199,6 +209,14 @@ def main():
     out.append("#define ZT13_SERVER_APP_LEN 17\n")
     out.append("#define ZT13_CLIENT_APP_PT \"GET / HTTP/1.1\\r\\n\"\n")
     out.append("#define ZT13_CLIENT_APP_LEN 16\n")
+    out.append(carr("ZT13_QTP_CLIENT", QTP_CLIENT))
+    out.append(carr("ZT13_QTP_SERVER", QTP_SERVER))
+    out.append(carr("ZT13_QUIC_CH", q["ch"]))
+    out.append(carr("ZT13_QUIC_PT_SH", q["pt_sh"]))
+    out.append(carr("ZT13_QUIC_PT_EE_CERT", q["pt_ee_cert"]))
+    out.append(carr("ZT13_QUIC_PT_CV", q["pt_cv"]))
+    out.append(carr("ZT13_QUIC_PT_SFIN", q["pt_sfin"]))
+    out.append(carr("ZT13_QUIC_PT_CFIN", q["pt_cfin"]))
     out.append(carr("ZT13_PT_SH", f["pt_sh"]))
     out.append(carr("ZT13_PT_EE_CERT", f["pt_ee_cert"]))
     out.append(carr("ZT13_PT_CV", f["pt_cv"]))

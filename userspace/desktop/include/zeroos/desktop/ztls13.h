@@ -43,6 +43,7 @@
 #define ZTLS13_HOST_MAX 255u
 #define ZTLS13_CH_MAX 512u     /* minimum cap for ztls13_client_hello */
 #define ZTLS13_FIN_MAX 64u     /* minimum cap for ztls13_handshake_record */
+#define ZTLS13_QTP_MAX 256u    /* QUIC transport parameters, each direction */
 
 #define ZTLS13_CT_ALERT 21
 #define ZTLS13_CT_HANDSHAKE 22
@@ -84,6 +85,10 @@ struct ztls13_conn {
     uint64_t app_c_seq, app_s_seq;
     uint8_t app_c_traffic[32], app_s_traffic[32]; /* exported, see ztls13_app_secrets */
     int quic;                                      /* set by ztls13_enable_quic */
+    uint8_t qtp_local[ZTLS13_QTP_MAX];
+    uint32_t qtp_local_len;
+    uint8_t qtp_peer[ZTLS13_QTP_MAX];
+    uint32_t qtp_peer_len;
 
     uint8_t hsbuf[ZTLS13_HS_MAX];
     uint32_t hs_len;
@@ -136,6 +141,16 @@ int ztls13_read(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
  * ztls13_write and ztls13_read return -ZD_ESTATE.  Packet protection is the
  * caller's job, using the secrets exported below. */
 int ztls13_enable_quic(struct ztls13_conn *c);
+
+/* Local QUIC transport parameters (encoded body of the extension, 1..256
+ * bytes).  Sent in ClientHello as quic_transport_parameters (0x0039).  Must be
+ * called in quic mode, in state INIT; ztls13_client_hello then requires it. */
+int ztls13_set_quic_tp(struct ztls13_conn *c, const uint8_t *tp, uint32_t len);
+
+/* Peer transport parameters from EncryptedExtensions.  Quic mode requires
+ * them; outside quic mode their presence is rejected during the handshake.
+ * Returns -ZD_ESTATE until EncryptedExtensions has been processed. */
+int ztls13_peer_quic_tp(const struct ztls13_conn *c, const uint8_t **tp, uint32_t *len);
 
 /* Processes plaintext handshake messages (CRYPTO stream data, back to back,
  * not record framed).  Returns 36 (the plaintext client Finished message) once
