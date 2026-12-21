@@ -32,18 +32,26 @@ static uint32_t bget(struct zbits *b, uint32_t n) {
 }
 
 static int bmore(struct zbits *b) {
-    /* more_rbsp_data: at least one bit remains before trailing stop bit */
+    /* more_rbsp_data: at least one bit remains before trailing stop bit.
+     * The RBSP trailing pattern is a single 1-bit followed by 0..7 zero
+     * alignment bits, so the stop bit is the lowest set bit of the last
+     * non-zero byte (ffmpeg: `pos < last_bit_pos`). */
     if (b->err || b->pos >= b->nbits)
         return 0;
     {
-        /* find last 1 bit in remaining stream */
-        uint32_t p = b->nbits;
-        while (p > b->pos) {
-            --p;
-            if ((b->buf[p >> 3] >> (7 - (p & 7))) & 1)
-                return p > b->pos;
+        uint32_t last = b->nbits / 8;
+        uint32_t off = 0;
+        uint8_t v;
+        while (last > 0 && b->buf[last - 1] == 0)
+            --last;
+        if (last == 0)
+            return 0;
+        v = b->buf[last - 1];
+        while (!(v & 1)) {
+            v = (uint8_t)(v >> 1);
+            ++off;
         }
-        return 0;
+        return b->pos < (last - 1) * 8 + 7 - off;
     }
 }
 
@@ -647,20 +655,36 @@ static void idct4_add(uint8_t *dst, int stride, int16_t *block) {
         dst[3 + i * stride] = clip255(dst[3 + i * stride] + ((z0 - z3) >> 6));
     }
 }
-/* Intra4x4 mode prediction (8.3.1.2, ffmpeg h264_mvpred.h pred_intra_mode):
- * min of the two neighbour modes; any neighbour unavailable (not an I_NxN
- * block in this slice) makes the prediction 2 (DC). */
+/* Intra4x4 mode prediction (8.3.1.2, ffmpeg h264_mvpred.h pred_intra_mode +
+ * fill_decode_caches mode-cache semantics): an I_NxN neighbour contributes
+ * its real mode; any other existing macroblock (I16, I_PCM, inter) contributes
+ * 2 (DC); an unavailable neighbour (off frame, other slice, or inter under
+ * constrained_intra_pred) contributes -1. Prediction is min(left, top); a
+ * negative min predicts 2 (DC). */
+static int i4_nbr(struct zavc_ctx *c, int nx, int ny, int cmbx, int cmby) {
+    int nmbx, nmby;
+    if (nx < 0 || ny < 0)
+        return -1;
+    nmbx = nx / 4;
+    nmby = ny / 4;
+    if (nmbx != cmbx || nmby != cmby) {
+        if (c->slice_map[nmbx][nmby] != (uint8_t)c->slice_cnt)
+            return -1;
+        if (c->mb_type_map[nmbx][nmby] == 255)
+            return -1;
+        if (c->constrained_intra && c->mb_type_map[nmbx][nmby] == 0)
+            return -1;
+    }
+    if (c->i4_mode[nx][ny] != 255)
+        return (int)c->i4_mode[nx][ny];
+    return 2;
+}
 static int i4_pred_mode(struct zavc_ctx *c, int bx, int by) {
-    int l = -1, a = -1;
-    if (bx > 0 && c->i4_mode[bx - 1][by] != 255 &&
-        c->slice_map[(bx - 1) / 4][by / 4] == c->slice_cnt)
-        l = c->i4_mode[bx - 1][by];
-    if (by > 0 && c->i4_mode[bx][by - 1] != 255 &&
-        c->slice_map[bx / 4][(by - 1) / 4] == c->slice_cnt)
-        a = c->i4_mode[bx][by - 1];
-    if (l < 0 || a < 0)
-        return 2;
-    return l < a ? l : a;
+    int cmbx = bx / 4, cmby = by / 4;
+    int l = i4_nbr(c, bx - 1, by, cmbx, cmby);
+    int a = i4_nbr(c, bx, by - 1, cmbx, cmby);
+    int m = l < a ? l : a;
+    return m < 0 ? 2 : m;
 }
 /* ---------------- intra prediction (8.4.2, ffmpeg-verbatim) ---------------- */
 struct ipred_ctx {
@@ -927,11 +951,13 @@ static int nnz_ctx(struct zavc_ctx *c, int bx, int by, int blk /* raster4x4 */) 
     int mbx = c->mb_x, mby = c->mb_y;
     if (x4 > 0)
         nA = c->nnz[mbx][mby][blk - 1];
-    else if (mbx > 0)
+    else if (mbx > 0 && c->slice_map[mbx - 1][mby] == (uint8_t)c->slice_cnt &&
+             c->mb_type_map[mbx - 1][mby] != 255)
         nA = c->nnz[mbx - 1][mby][(y4 << 2) | 3];
     if (y4 > 0)
         nB = c->nnz[mbx][mby][blk - 4];
-    else if (mby > 0)
+    else if (mby > 0 && c->slice_map[mbx][mby - 1] == (uint8_t)c->slice_cnt &&
+             c->mb_type_map[mbx][mby - 1] != 255)
         nB = c->nnz[mbx][mby - 1][12 + x4];
     if (nA >= 0 && nB >= 0)
         nC = (nA + nB + 1) >> 1;
@@ -953,11 +979,13 @@ static int nnz_ctx_c(struct zavc_ctx *c, int comp, int blk /* 0..3 */) {
     int x4 = blk & 1, y4 = blk >> 1;
     if (x4 > 0)
         nA = c->nnz[c->mb_x][c->mb_y][base + blk - 1];
-    else if (c->mb_x > 0)
+    else if (c->mb_x > 0 && c->slice_map[c->mb_x - 1][c->mb_y] == (uint8_t)c->slice_cnt &&
+             c->mb_type_map[c->mb_x - 1][c->mb_y] != 255)
         nA = c->nnz[c->mb_x - 1][c->mb_y][base + (y4 << 1) + 1];
     if (y4 > 0)
         nB = c->nnz[c->mb_x][c->mb_y][base + blk - 2];
-    else if (c->mb_y > 0)
+    else if (c->mb_y > 0 && c->slice_map[c->mb_x][c->mb_y - 1] == (uint8_t)c->slice_cnt &&
+             c->mb_type_map[c->mb_x][c->mb_y - 1] != 255)
         nB = c->nnz[c->mb_x][c->mb_y - 1][base + 2 + x4];
     if (nA >= 0 && nB >= 0)
         return (nA + nB + 1) >> 1;
@@ -1847,13 +1875,18 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
     c->mb_type_map[mbx][mby] = 0;
 
     if (!slice_is_i) {
-        if (*skip_run == 0) {
+        /* ffmpeg decode_mb_cavlc state machine verbatim: the run ue(v) is
+         * read only when the counter == -1 (slice start or right after a
+         * DECODED mb), and the test is a post-decrement.  Reading the run
+         * whenever the counter hits 0 (as before) consumes one extra ue
+         * after every run expires and desyncs the mb_type field. */
+        if (*skip_run == -1) {
             int r = (int)bue(b);
             if (r < 0)
                 return -ZD_EINVAL;
             *skip_run = r;
         }
-        if (*skip_run > 0) {
+        if ((*skip_run)-- != 0) {
             /* ffmpeg pred_pskip_motion verbatim */
             int32_t mx = 0, my = 0;
             int32_t ma[2], mvb[2], mvc[2];
@@ -1882,7 +1915,6 @@ static int decode_mb(struct zavc_ctx *c, struct zbits *b, int mbx, int mby,
             mb_mc(c, mbx, mby, 0, 0, 16, 16, 0, (int)mx, (int)my);
             set_mv(c, mbx, mby, 0, 0, 16, 16, (int)mx, (int)my);
             c->ref_idx[mbx][mby] = 0;
-            (*skip_run)--;
             c->qp_map[mbx][mby] = (uint8_t)qp;
             return 0;
         }
@@ -2281,7 +2313,7 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
     int32_t first_mb, slice_type, pps_id, frame_num, idr_pic_id = 0;
     int is_i, mmco5 = 0;
     int mbw = c->width_mbs, mbh = c->height_mbs;
-    int skip_run = 0;
+    int skip_run = -1; /* ffmpeg mb_skip_run sentinel: run ue(v) is read at -1 only */
     (void)nal_type;
 
     bz_init(&b, rbsp, len);
@@ -2451,7 +2483,8 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
     /* MB loop */
     {
         int mbx = c->mbs_decoded % mbw, mby = c->mbs_decoded / mbw;
-        while (c->mbs_decoded < (uint32_t)(mbw * mbh)) {
+        while (c->mbs_decoded < (uint32_t)(mbw * mbh) &&
+               (skip_run > 0 || bmore(&b))) {
             int r = decode_mb(c, &b, mbx, mby, is_i, &skip_run);
             if (r < 0)
                 return r;
@@ -2465,7 +2498,8 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
 
     deblock_frame(c);
     c->dpb_ready = 1;
-    return 0;
+    /* API contract: 1 = frame completed (all MBs of the picture decoded) */
+    return c->mbs_decoded >= (uint32_t)(mbw * mbh) ? 1 : 0;
 }
 
 int zavc_decode_nal(struct zavc_ctx *c, const uint8_t *nal, uint32_t len) {

@@ -246,7 +246,7 @@ static void suite(void) {
         uint32_t m = make_idr_i16(idr_nal + 1);
         struct zavc_frame f = { 0 };
         idr_nal[0] = 0x65;
-        ZD_CHECK(zavc_decode_nal(c, idr_nal, m + 1) == 0);
+        ZD_CHECK(zavc_decode_nal(c, idr_nal, m + 1) == 1);
         ZD_CHECK(zavc_frame(c, &f) == 0);
         ZD_CHECK(f.w == 16 && f.h == 16);
         ZD_CHECK(f.y && f.y[0] == 128 && f.y[15] == 128);
@@ -258,7 +258,7 @@ static void suite(void) {
         uint32_t m = make_p_skip(p_nal + 1, 1, 2);
         struct zavc_frame f = { 0 };
         p_nal[0] = 0x41;
-        ZD_CHECK(zavc_decode_nal(c, p_nal, m + 1) == 0);
+        ZD_CHECK(zavc_decode_nal(c, p_nal, m + 1) == 1);
         ZD_CHECK(zavc_frame(c, &f) == 0);
         ZD_CHECK(f.y && f.y[0] == 128);
     }
@@ -276,7 +276,7 @@ static void suite(void) {
             ZD_CHECK(zavc_decode_nal(c, pps_nal, m + 1) == 0);
             m = make_idr_ipcm(idr_nal + 1);
             idr_nal[0] = 0x65;
-            ZD_CHECK(zavc_decode_nal(c, idr_nal, m + 1) == 0);
+            ZD_CHECK(zavc_decode_nal(c, idr_nal, m + 1) == 1);
             {
                 struct zavc_frame f = { 0 };
                 ZD_CHECK(zavc_frame(c, &f) == 0);
@@ -309,10 +309,10 @@ static void suite(void) {
                 ZD_CHECK(zavc_decode_nal(c, pps_nal, m + 1) == 0);
                 m = make_idr_ipcm_ramp(idr_nal + 1);
                 idr_nal[0] = 0x65;
-                ZD_CHECK(zavc_decode_nal(c, idr_nal, m + 1) == 0);
+                ZD_CHECK(zavc_decode_nal(c, idr_nal, m + 1) == 1);
                 m = make_p_16x16(p_nal + 1, 1, 2, mvx[t], mvy[t]);
                 p_nal[0] = 0x41;
-                ZD_CHECK(zavc_decode_nal(c, p_nal, m + 1) == 0);
+                ZD_CHECK(zavc_decode_nal(c, p_nal, m + 1) == 1);
                 ZD_CHECK(zavc_frame(c, &f) == 0);
                 for (gy = 3; f.y && gy <= 11 && ok; ++gy)
                     for (gx = 3; gx <= 11; ++gx) {
