@@ -45,6 +45,7 @@ struct zaac_ctx {
     uint8_t win_shape[ZAAC_MAX_CH];
     uint8_t num_windows[ZAAC_MAX_CH];
 
+
     /* output PCM (interleaved int16), owned by ctx for the frame API */
     int16_t pcm[ZAAC_FRAME * ZAAC_MAX_CH];
     uint32_t pcm_samples; /* per channel, valid after zaac_decode */
