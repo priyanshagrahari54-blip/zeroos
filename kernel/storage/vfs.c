@@ -664,6 +664,26 @@ int vfs_open(const struct vfs_cred *cred, const char *path, uint32_t flags,
 
 /* -------------------------------------------------------------- data I/O */
 
+#define VFS_READAHEAD_PAGES 2U
+
+static void vfs_readahead(struct vfs_inode *inode, uint64_t current,
+                          uint64_t file_size) {
+    uint64_t pages=file_size/4096U+(file_size%4096U!=0);
+    for (uint64_t ahead=1; ahead<=VFS_READAHEAD_PAGES; ++ahead) {
+        if (current>~0ULL-ahead)
+            break;
+        uint64_t index=current+ahead;
+        if (index>=pages)
+            break;
+        uint64_t block=0;
+        int is_new=0;
+        if (inode->sb->ops->map_page(inode,index,0,&block,&is_new)!=0 || !block)
+            continue;                   /* holes and metadata errors are not fatal */
+        (void)is_new;
+        (void)pc_prefetch(&inode->mapping,index,block);
+    }
+}
+
 static int64_t vfs_do_read(struct vfs_file *file, uint8_t *buffer, uint64_t length,
                            uint64_t offset) {
     struct vfs_inode *inode=file->inode;
@@ -680,6 +700,8 @@ static int64_t vfs_do_read(struct vfs_file *file, uint8_t *buffer, uint64_t leng
     if (length>size-offset)
         length=size-offset;
     uint64_t done=0;
+    uint64_t previous_index=~0ULL;
+    uint32_t sequential_pages=0;
     int rc=0;
     while (done<length) {
         uint64_t position=offset+done;
@@ -700,6 +722,13 @@ static int64_t vfs_do_read(struct vfs_file *file, uint8_t *buffer, uint64_t leng
         }
         memcpy(buffer+done,pc_data(page)+in_page,chunk);
         pc_put(page);
+        if (previous_index!=~0ULL && index==previous_index+1U)
+            ++sequential_pages;
+        else
+            sequential_pages=0;
+        previous_index=index;
+        if (sequential_pages)
+            vfs_readahead(inode,index,size);
         done+=chunk;
     }
     /* relatime: persist atime only when it is older than mtime/ctime. */

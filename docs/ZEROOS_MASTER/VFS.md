@@ -147,8 +147,13 @@ General rules:
   bytes: *coherence is exact in both directions*. Pinned pages are never
   evicted.
 - **Dirtying:**
-  - Stores through the mapping are marked dirty at `msync`, `munmap` or
-    process exit. There is no hardware dirty-bit scan (**PARTIAL**).
+  - `msync` and `munmap` scan the x86 leaf-PTE dirty bits and transfer pages
+    written through the mapping into the page cache's dirty state. PTE dirty
+    bits remain sticky until unmap, avoiding a lost-dirty race with concurrent
+    stores during a sync; a page written once may therefore be marked dirty
+    again by later `msync` calls. Process exit conservatively marks every
+    writable mapped page dirty because the address space is already destroyed
+    before deferred mapping cleanup runs.
   - `msync` also performs `fsync(data)` and returns its error.
   - Data written through a mapping and never msynced reaches the disk at
     munmap/exit writeback, not at an earlier periodic flush.

@@ -150,7 +150,25 @@ static int tf_large(uint8_t *big, uint8_t *b) {
     uint64_t before=tf_free_blocks("/t");
     tf_fill(big,size,7);
     TF_CHECK(tf_write_file("/t/big",big,size,1)==0,"5 MiB write+fsync");
-    TF_CHECK(tf_verify_file("/t/big",big,size,b)==0,"5 MiB verify");
+    struct vfs_file *ra_file;
+    TF_CHECK(vfs_open(&tf_root,"/t/big",VFS_O_RDONLY,0,&ra_file)==0,
+             "open big for readahead");
+    TF_CHECK(pc_invalidate(&ra_file->inode->mapping,0)==0,
+             "drop cached pages before sequential read");
+    struct pc_stats ra_before, ra_after;
+    pc_stats_snapshot(&ra_before);
+    vfs_file_put(ra_file);
+    TF_CHECK(tf_verify_file("/t/big",big,size,b)==0,"5 MiB sequential verify");
+    pc_stats_snapshot(&ra_after);
+    klog("ZEROOS: storage page-cache readahead: submitted=%llu completed=%llu consumed=%llu errors=%llu.",
+         ra_after.readahead_submitted-ra_before.readahead_submitted,
+         ra_after.readahead_completed-ra_before.readahead_completed,
+         ra_after.readahead_hits-ra_before.readahead_hits,
+         ra_after.readahead_errors-ra_before.readahead_errors);
+    TF_CHECK(ra_after.readahead_submitted>ra_before.readahead_submitted,
+             "sequential read submits background readahead");
+    TF_CHECK(ra_after.readahead_hits>ra_before.readahead_hits,
+             "sequential read consumes readahead pages");
     uint64_t used=before-tf_free_blocks("/t");
     TF_CHECK(used>=1280U && used<=1290U,"block accounting incl. indirect blocks");
     struct vfs_file *f;

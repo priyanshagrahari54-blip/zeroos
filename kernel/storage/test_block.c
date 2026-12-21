@@ -55,11 +55,12 @@ static int tb_basic(struct block_device *disk, uint8_t *a, uint8_t *b) {
     return 0;
 }
 
-/* Sequential 4 KiB writes queued behind a stalled head are back-merged.
- * (Pool of a depth-1 device is 8 requests: 1 in flight + 7 queued.) */
+/* Adjacent 4 KiB writes queued behind an in-flight head are merged in both
+ * submission directions. (Depth one leaves seven queued pool requests.) */
 static int tb_merge(struct block_device *disk, uint8_t *a, uint8_t *b) {
     struct block_request *r[8];
     struct block_stats before, after;
+    struct ramdisk_info info;
     block_stats_snapshot(disk,&before,0,0);
     tb_fill(a,7*4096,7);
     ramdisk_pause(disk,1);
@@ -70,16 +71,36 @@ static int tb_merge(struct block_device *disk, uint8_t *a, uint8_t *b) {
                       BLOCK_PRIO_NORMAL);
     ramdisk_pause(disk,0);
     for (uint32_t i=0; i<8; ++i)
-        TB_CHECK(r[i] && tb_finish(r[i])==0,"merged write completes");
+        TB_CHECK(r[i] && tb_finish(r[i])==0,"back-merged write completes");
     block_stats_snapshot(disk,&after,0,0);
     TB_CHECK(after.merges-before.merges==6,"6 back-merges");
-    struct ramdisk_info info;
     ramdisk_info(disk,&info);
-    TB_CHECK(info.trace_count==2 && info.trace[1]==2048,"one merged dispatch");
+    TB_CHECK(info.trace_count==2 && info.trace[1]==2048,"one back-merged dispatch");
     memset(b,0,7*4096);
     TB_CHECK(block_rw(disk,BLOCK_OP_READ,2048,b,7*4096,BLOCK_PRIO_NORMAL)==0,
-             "merged read-back");
-    TB_CHECK(memcmp(a,b,7*4096)==0,"merged data intact");
+             "back-merged read-back");
+    TB_CHECK(memcmp(a,b,7*4096)==0,"back-merged data intact");
+
+    block_stats_snapshot(disk,&before,0,0);
+    ramdisk_pause(disk,1);
+    ramdisk_trace_reset(disk);
+    r[0]=tb_async(disk,BLOCK_OP_WRITE,4096,b,4096,BLOCK_PRIO_NORMAL);
+    for (uint32_t i=0; i<7; ++i) {
+        uint32_t part=6U-i;
+        r[i+1U]=tb_async(disk,BLOCK_OP_WRITE,2048U+part*8U,
+                         a+(uint64_t)part*4096U,4096,BLOCK_PRIO_NORMAL);
+    }
+    ramdisk_pause(disk,0);
+    for (uint32_t i=0; i<8; ++i)
+        TB_CHECK(r[i] && tb_finish(r[i])==0,"front-merged write completes");
+    block_stats_snapshot(disk,&after,0,0);
+    TB_CHECK(after.merges-before.merges==6,"6 front-merges");
+    ramdisk_info(disk,&info);
+    TB_CHECK(info.trace_count==2 && info.trace[1]==2048,"one front-merged dispatch");
+    memset(b,0,7*4096);
+    TB_CHECK(block_rw(disk,BLOCK_OP_READ,2048,b,7*4096,BLOCK_PRIO_NORMAL)==0,
+             "front-merged read-back");
+    TB_CHECK(memcmp(a,b,7*4096)==0,"front-merged data intact");
     return 0;
 }
 
@@ -102,6 +123,33 @@ static int tb_cscan(struct block_device *hdd, uint8_t *buffer) {
     TB_CHECK(info.trace_count==6,"elevator dispatch count");
     for (uint32_t i=0; i<6; ++i)
         TB_CHECK(info.trace[i]==expected[i],"C-SCAN order");
+    return 0;
+}
+
+/* Front merge must reinsert the widened range into the HDD's LBA-sorted
+ * queue rather than leaving it at the candidate's old sort position. */
+static int tb_hdd_front_merge(struct block_device *hdd, uint8_t *a, uint8_t *b) {
+    struct block_request *r[3];
+    struct block_stats before, after;
+    struct ramdisk_info info;
+    tb_fill(a,8192,41);
+    block_stats_snapshot(hdd,&before,0,0);
+    ramdisk_pause(hdd,1);
+    ramdisk_trace_reset(hdd);
+    r[0]=tb_async(hdd,BLOCK_OP_WRITE,400,b,4096,BLOCK_PRIO_NORMAL);
+    r[1]=tb_async(hdd,BLOCK_OP_WRITE,208,a+4096,4096,BLOCK_PRIO_NORMAL);
+    r[2]=tb_async(hdd,BLOCK_OP_WRITE,200,a,4096,BLOCK_PRIO_NORMAL);
+    ramdisk_pause(hdd,0);
+    for (uint32_t i=0; i<3; ++i)
+        TB_CHECK(r[i] && tb_finish(r[i])==0,"HDD front-merge write completes");
+    block_stats_snapshot(hdd,&after,0,0);
+    TB_CHECK(after.merges-before.merges==1,"HDD front merge accounted");
+    ramdisk_info(hdd,&info);
+    TB_CHECK(info.trace_count==2 && info.trace[1]==200,"HDD front merge LBA order");
+    memset(b,0,8192);
+    TB_CHECK(block_rw(hdd,BLOCK_OP_READ,200,b,8192,BLOCK_PRIO_NORMAL)==0,
+             "HDD front-merge readback");
+    TB_CHECK(memcmp(a,b,8192)==0,"HDD front-merge data intact");
     return 0;
 }
 
@@ -148,28 +196,33 @@ static int tb_priority(struct block_device *disk, uint8_t *buffer) {
 
 /* A flush is a barrier: W1 completes before FLUSH, W2 waits for FLUSH. */
 static int tb_barrier(struct block_device *disk, uint8_t *buffer) {
-    struct block_request *r[3];
+    struct block_request *r[4];
     struct block_fault fault;
     struct ramdisk_info info;
     uint32_t saved_depth=disk->queue_depth;
     uint32_t saved_timeout=disk->timeout_ticks;
-    disk->queue_depth=4;
+    disk->queue_depth=1;
     disk->timeout_ticks=100000;
 
-    /* A pending barrier holds later work until all earlier I/O completes. */
+    /* Adjacent same-priority writes on opposite sides of a pending FLUSH
+     * must remain distinct: the later write cannot be merged ahead of it. */
     ramdisk_pause(disk,1);
     ramdisk_trace_reset(disk);
-    r[0]=tb_async(disk,BLOCK_OP_WRITE,100,buffer,512,BLOCK_PRIO_NORMAL);
-    r[1]=tb_async(disk,BLOCK_OP_FLUSH,0,0,0,BLOCK_PRIO_NORMAL);
-    r[2]=tb_async(disk,BLOCK_OP_WRITE,200,buffer,512,BLOCK_PRIO_FOREGROUND);
+    r[0]=tb_async(disk,BLOCK_OP_WRITE,50,buffer,512,BLOCK_PRIO_NORMAL);
+    r[1]=tb_async(disk,BLOCK_OP_WRITE,100,buffer,512,BLOCK_PRIO_NORMAL);
+    r[2]=tb_async(disk,BLOCK_OP_FLUSH,0,0,0,BLOCK_PRIO_NORMAL);
+    r[3]=tb_async(disk,BLOCK_OP_WRITE,101,buffer,512,BLOCK_PRIO_NORMAL);
     ramdisk_info(disk,&info);
-    TB_CHECK(info.trace_count==1,"barrier holds later write");
+    TB_CHECK(info.trace_count==1,"pending barrier holds later work");
     ramdisk_pause(disk,0);
-    for (uint32_t i=0; i<3; ++i)
-        TB_CHECK(r[i] && tb_finish(r[i])==0,"barrier requests complete");
+    for (uint32_t i=0; i<4; ++i)
+        TB_CHECK(r[i] && tb_finish(r[i])==0,"pending-barrier requests complete");
     ramdisk_info(disk,&info);
-    TB_CHECK(info.trace_count==3 && info.trace[0]==100 && info.trace[1]==~0ULL &&
-             info.trace[2]==200,"W1, FLUSH, W2 order");
+    TB_CHECK(info.trace_count==4 && info.trace[0]==50 && info.trace[1]==100 &&
+             info.trace[2]==~0ULL && info.trace[3]==101,
+             "pre-FLUSH write, FLUSH, post-FLUSH write order");
+
+    disk->queue_depth=4;
 
     /* Once dispatched, FLUSH is removed from flush_waiting but must remain
      * the active sequence barrier until block_complete() retires it. A
@@ -521,7 +574,7 @@ static int tb_faults(struct block_device *disk, uint8_t *a, uint8_t *b) {
     TB_CHECK(after.retries==before.retries+1,"one retry");
 
     /* Persistent error on one sector fails only that range; a neighbouring
-     * merged request still succeeds (unmerge on error). */
+     * front-merged request still succeeds after the combined I/O is split. */
     fault.remaining=0;
     fault.lba_start=5000;
     fault.lba_end=5001;
@@ -530,13 +583,13 @@ static int tb_faults(struct block_device *disk, uint8_t *a, uint8_t *b) {
              "persistent EIO reported");
     ramdisk_pause(disk,1);
     struct block_request *h=tb_async(disk,BLOCK_OP_READ,0,b,512,BLOCK_PRIO_NORMAL);
-    struct block_request *x=tb_async(disk,BLOCK_OP_READ,4992,b+512,4096,BLOCK_PRIO_NORMAL);
-    struct block_request *y=tb_async(disk,BLOCK_OP_READ,5000,b+8192,512,BLOCK_PRIO_NORMAL);
+    struct block_request *x=tb_async(disk,BLOCK_OP_READ,5000,b+512,512,BLOCK_PRIO_NORMAL);
+    struct block_request *y=tb_async(disk,BLOCK_OP_READ,4992,b+8192,4096,BLOCK_PRIO_NORMAL);
     ramdisk_pause(disk,0);
-    TB_CHECK(h && x && y,"unmerge setup");
-    TB_CHECK(tb_finish(h)==0,"unmerge head");
-    TB_CHECK(tb_finish(x)==0,"healthy neighbour survives unmerge");
-    TB_CHECK(tb_finish(y)==-SE_IO,"bad sector isolated");
+    TB_CHECK(h && x && y,"front-unmerge setup");
+    TB_CHECK(tb_finish(h)==0,"front-unmerge head");
+    TB_CHECK(tb_finish(x)==-SE_IO,"bad sector isolated after front unmerge");
+    TB_CHECK(tb_finish(y)==0,"healthy neighbor survives front unmerge");
     block_fault_clear(disk);
 
     /* Write error: data not written, error surfaced. */
@@ -684,6 +737,7 @@ int storage_selftest_block(void) {
     TB_RUN(tb_basic(disk,a,b),"basic-rw");
     TB_RUN(tb_merge(disk,a,b),"merge");
     TB_RUN(tb_cscan(hdd,b),"hdd-cscan");
+    TB_RUN(tb_hdd_front_merge(hdd,a,b),"hdd-front-merge");
     TB_RUN(tb_priority(disk,b),"priority-aging");
     TB_RUN(tb_barrier(disk,b),"flush-barrier");
     TB_RUN(tb_duplicate_completion(disk,b),"duplicate-completion");

@@ -50,6 +50,10 @@ require_marker "stage2-userspace-cert" "$repo_root/kernel/exec.c" -- \
   "source>~0ULL-length" \
   "exec_spawn2" "ZEROOS_AUXV_ZO_PRELOAD_TABLE" \
   "elf_dynamic_bootstrap"
+require_marker "stage2-userspace-cert" "$repo_root/kernel/interrupts.c" -- \
+  "try_grow_user_stack" "process_address_space_map_page"
+require_marker "stage2-userspace-cert" "$repo_root/kernel/user.h" -- \
+  "ZEROOS_USER_STACK_FLOOR" "zeroos_user_stack_fault_eligible"
 require_marker "stage2-userspace-cert" \
   "$repo_root/userspace/loader/loader.c" "$repo_root/userspace/loader/dynlink.c" -- \
   "loader_main" "dyn_jump" "dyn_apply_relocations" "dyn_lookup"

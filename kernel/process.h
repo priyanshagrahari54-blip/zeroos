@@ -124,6 +124,8 @@ int process_address_space_map_page(struct process *process,
 int process_address_space_protect_page(struct process *process,
                                        uint64_t virtual_address,
                                        uint64_t flags);
+int process_address_space_page_dirty(struct process *process,
+                                     uint64_t virtual_address);
 int process_address_space_unmap_page(struct process *process,
                                      uint64_t virtual_address);
 /* Atomically preflight and unmap a set of expected physical pages while the

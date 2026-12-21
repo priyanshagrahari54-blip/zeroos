@@ -976,6 +976,20 @@ int process_address_space_protect_page(struct process *process,
     return 0;
 }
 
+int process_address_space_page_dirty(struct process *process,
+                                     uint64_t virtual_address) {
+    uint64_t irq_flags=spin_lock_irqsave(&process_lock);
+    if (!process_pointer_valid(process) ||
+        process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE) {
+        spin_unlock_irqrestore(&process_lock,irq_flags);
+        return -1;
+    }
+    int dirty=vmm_space_page_dirty(&process->address_space,virtual_address);
+    spin_unlock_irqrestore(&process_lock,irq_flags);
+    return dirty;
+}
+
 int process_address_space_unmap_page(struct process *process,
                                      uint64_t virtual_address) {
     uint64_t irq_flags=spin_lock_irqsave(&process_lock);

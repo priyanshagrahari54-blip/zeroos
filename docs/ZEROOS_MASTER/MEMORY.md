@@ -41,7 +41,11 @@ Page faults are classified as:
 - stack growth,
 - invalid access.
 
-Invalid faults terminate the offending process where safe; kernel faults produce diagnostic panic/recovery behavior according to context.
+Current implementation resolves only bounded downward growth within the
+fixed 16-page Ring-3 stack reservation; general lazy allocation, COW and
+fault-driven file mappings remain future work. Invalid user faults terminate
+the offending thread where safe; kernel faults produce diagnostic panic or
+recovery behavior according to context.
 
 ## 4. Memory Classes
 ### Active
@@ -172,7 +176,8 @@ Current Stage 1 certification covers:
 - repeated QEMU scheduler/process boots.
 
 The following remain later production gates:
-- page-fault demand allocation;
+- general page-fault demand allocation beyond the fixed stack reservation;
+- copy-on-write and fault-driven mapped-file resolution;
 - concurrent mapping;
 - memory pressure and reclaim;
 - cache eviction;

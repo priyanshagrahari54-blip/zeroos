@@ -10,6 +10,10 @@
 #include "tlb.h"
 #include "sync.h"
 #include "syscall.h"
+#include "memory.h"
+#include "process.h"
+#include "user.h"
+#include "vmm.h"
 
 struct idt_entry {
     uint16_t offset_low; uint16_t selector; uint8_t ist; uint8_t type_attr;
@@ -119,6 +123,37 @@ static int user_exception_containable(uint64_t vector) {
     return vector<32 && vector!=2 && vector!=8 && vector!=15 && vector!=18;
 }
 
+/* Grow the one ABI-reserved user stack lazily. A fault is eligible only for
+ * a non-present user data access near the saved user RSP (compiler-generated
+ * locals can lie above the post-prologue RSP), within the fixed 16-page
+ * reservation. Everything else follows ordinary fault
+ * containment; the fault handler never grants mappings outside this window. */
+static int try_grow_user_stack(const struct interrupt_frame *frame) {
+    uint64_t fault=read_cr2();
+    uint64_t page=fault&~(VMM_PAGE_SIZE-1ULL);
+    struct thread *thread=thread_current();
+    if (!zeroos_user_stack_fault_eligible(fault,frame->rsp,
+                                          frame->error_code) || !thread ||
+        !thread_pointer_valid(thread) || !thread_is_user(thread) ||
+        !thread->process)
+        return 0;
+
+    void *physical=page_alloc_zero();
+    if (!physical)
+        return 0;
+    int mapped=process_address_space_map_page(
+        thread->process,page,(uint64_t)physical,
+        VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE);
+    page_free(physical);
+    if (mapped==0)
+        return 1;
+    /* Two threads can fault the same process stack page concurrently. Treat
+     * the loser as recovered only if the winner installed a writable user
+     * mapping; allocation/quota failures still terminate the faulting thread. */
+    return process_address_space_is_user_range(thread->process,page,
+                                                VMM_PAGE_SIZE,1);
+}
+
 static void contain_user_exception(struct interrupt_frame *frame) {
     struct thread *thread=thread_current();
 
@@ -181,6 +216,11 @@ uint64_t interrupt_dispatch(struct interrupt_frame *frame) {
     cpu_irq_enter();
 
     if (frame->vector < 32) {
+        if (frame->vector==14 && (frame->cs&3ULL)==3ULL &&
+            try_grow_user_stack(frame)) {
+            cpu_irq_exit();
+            return (uint64_t)frame;
+        }
         if ((frame->cs & 3ULL)==3ULL &&
             user_exception_containable(frame->vector))
             contain_user_exception(frame);

@@ -35,8 +35,8 @@ enter the dynamic path.
 
 | Region | Base | Size | Notes |
 | --- | --- | --- | --- |
-| main image | `ZEROOS_USER_BASE` (`0x7f0000000000`) | < `0x1ff000` | ET_DYN, bias = base − min vaddr |
-| user stack | `ZEROOS_USER_STACK_PAGE` (`+0x1ff000`) | 16 pages | grows down from `ZEROOS_USER_STACK_TOP` |
+| main image | `ZEROOS_USER_BASE` (`0x7f0000000000`) | < `0x1f0000` | ET_DYN, bias = base − min vaddr; kept below stack reservation |
+| user stack | `ZEROOS_USER_STACK_FLOOR` (`+0x1f0000`) | 64 KiB | top page committed initially; bounded downward demand growth |
 | interpreter | `ZEROOS_USER_INTERP_BASE` (`+0x200000`) | 2 MiB slot | ET_DYN only |
 | library *n* | `ZEROOS_USER_LIB_BASE + n*0x200000` | 2 MiB slot each | `n < ZEROOS_SPAWN2_MAX_LIBRARIES` (4) |
 | file mmap window | `ZEROOS_USER_BASE + 0x40000000` | existing | no overlap with the slots above |
@@ -180,8 +180,9 @@ Every dynamic-section pointer must land inside one of the image's own
    slot check (re-reading acquired images from the VFS); run the
    cross-module `DT_NEEDED` check against the completed list;
 5. capture `PT_TLS` templates for every module and place them below
-   `ZEROOS_USER_BASE` (section 7); map 16 stack pages, build the
-   initial stack (section 7);
+   `ZEROOS_USER_BASE` (section 7); map the top stack page and build the
+   initial stack (section 7). Lower stack pages are fault-grown within the
+   fixed 64 KiB reservation;
 6. `thread_create_user(child, interpreter_entry, stack_pointer)` with
    the child's thread pointer (`fs_base`) preset to the TLS block.
 

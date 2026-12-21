@@ -3841,6 +3841,9 @@ int userspace_service_step(void) {
 
 int userspace_debug_validate(void) {
     if (!userspace_initialized ||
+        ZEROOS_USER_STACK_FLOOR<=ZEROOS_USER_BASE ||
+        ZEROOS_USER_STACK_FLOOR>=ZEROOS_USER_STACK_PAGE ||
+        (ZEROOS_USER_STACK_FLOOR&(VMM_PAGE_SIZE-1ULL))!=0 ||
         ZEROOS_USER_STACK_PAGE>=ZEROOS_USER_STACK_TOP ||
         ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE ||
         (ZEROOS_USER_STACK_TOP&0xfULL)!=0)

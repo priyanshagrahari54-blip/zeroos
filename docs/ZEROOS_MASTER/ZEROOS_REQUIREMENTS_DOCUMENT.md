@@ -116,12 +116,18 @@ inactive heavy runtimes not resident.
 - Artifact type: **legacy BIOS GRUB/El Torito live ISO — not an installer, not physical certification.**
 - Evidence: `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md`, `VALIDATION.md`, `MASTER_INDEX.md` (2026-12-09).
 
-### 2.2 Evidence-weighted stage estimates (unchanged for CI/docs work)
+### 2.2 Evidence-weighted stage estimates (snapshot: 2026-12-18)
+
+Estimates are engineering judgments, not CI metrics. Stage 2 and overall
+reflect the 2026-12-18 evidence update; the other stage values are carried
+from the preceding evidence snapshot and are not recomputed by documentation
+changes. Stage 0 is not separately scored.
 
 | Stage | Focus | Est. |
 |---|---|---:|
+| 0 | Reproducible engineering | Not separately scored |
 | 1 | Boot/kernel/scheduler/SMP | 92% |
-| 2 | Processes/userspace/IPC | 84% |
+| 2 | Processes/userspace/IPC | 90% |
 | 3 | Storage/filesystem | 48% |
 | 4 | Drivers/network/power | 43% |
 | 5 | Desktop/UI | 44% |
@@ -130,7 +136,7 @@ inactive heavy runtimes not resident.
 | 8 | Windows/Android/gaming | 13% |
 | 9 | ZERO AI/ecosystem/performance | 16% |
 | 10 | Hardware/release certification | 10% |
-| **Overall** | | **~43%** |
+| **Overall** | | **~44%** |
 
 ### 2.3 Code scale (this checkout)
 
@@ -214,7 +220,7 @@ These are mandatory for every feature regardless of stage. Sources: `RULES.md` R
 | FR-MEM-03 | Four-level x86-64 paging; map/unmap with explicit permissions; W^X enforced (reject writable+executable leaf maps); NX bit only when CPUID proves support | P0 | QEMU_CERTIFIED |
 | FR-MEM-04 | Huge-page (2 MiB) mapping with safe split to 4 KiB preserving permissions; CR3 reload across size transitions; empty PT/PD/PDPT reclamation | P0 | QEMU_CERTIFIED |
 | FR-MEM-05 | Per-process address spaces; reject destruction of active root; user-range validation walks the space's own tables; mapped-page ceiling quota + teardown cross-check | P0 | QEMU_CERTIFIED |
-| FR-MEM-06 | Page-fault classification: lazy alloc / COW / mapped file / stack growth / invalid; invalid user fault terminates process, kernel fault panics with diagnostics | P1 | PARTIAL — COW/demand paging/stack growth are planned (`MEMORY.md`, TECHSPEC §4) |
+| FR-MEM-06 | Page-fault classification: lazy alloc / COW / mapped file / stack growth / invalid; invalid user fault terminates process, kernel fault panics with diagnostics | P1 | PARTIAL — bounded user-stack demand growth implemented; general demand paging, COW and mapped-file fault resolution remain open |
 | FR-MEM-07 | SMP TLB shootdown request/ack with failing-AP removal from target mask | P0 | QEMU_CERTIFIED (SMP4 gate) |
 | FR-MEM-08 | Mature path: reclaim, MGLRU-class policy (benchmark-gated), ASLR, PCID, guard pages around critical stacks, bounded swap/pressure policy | P2 | SPEC-ONLY / PARTIAL |
 | FR-MEM-09 | Allocator evolution: bootstrap bitmap → scalable → per-CPU caches → slab/object → reclaim | P2 | PARTIAL — bitmap+refcount done; per-CPU/slab pending |

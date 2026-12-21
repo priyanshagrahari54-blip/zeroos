@@ -344,6 +344,10 @@ int exec_spawn(struct process *parent, uint64_t user_image,
     if (failure_result!=0)
         goto fail_locked;
     image_loaded=1;
+    if (load_result.highest_address>ZEROOS_USER_STACK_FLOOR) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail_locked;
+    }
 
     stack_page=page_alloc_zero();
     if (!stack_page) {
@@ -489,7 +493,6 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
     uint64_t stack_pointer=0;
     char interp_path[ZEROOS_DYN_NAME_MAX];
     uint8_t image_loaded[2U+ZEROOS_SPAWN2_MAX_LIBRARIES];
-    uint32_t stack_pages_mapped=0;
     uint8_t stack_top_mapped=0;
     struct zeroos_zo_tls tls_info;
     uint64_t tls_page_base=0;
@@ -723,7 +726,7 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
         goto fail_locked;
     image_loaded[0]=1;
     if (exec_slot_check(&exec_workspace.dynamic_results[0],ZEROOS_USER_BASE,
-                        ZEROOS_USER_STACK_PAGE-ZEROOS_USER_BASE)!=0 ||
+                        ZEROOS_USER_STACK_FLOOR-ZEROOS_USER_BASE)!=0 ||
         exec_workspace.dynamic_results[0].program_header_address==0) {
         failure_result=-ZEROOS_EINVAL;
         goto fail_locked;
@@ -945,28 +948,8 @@ int exec_spawn2(struct process *parent, uint64_t user_desc,
     }
     child->tls_tp=tls_info.tp;
 
-    /* 15 growth pages below the top stack page: the loader and the main
-     * image share one stack and the loader's frames sit below the argc
-     * slot the thread starts on.  The top page is mapped last, already
-     * holding the built stack image. */
-    for (uint64_t i=1; i<ZEROOS_USER_STACK_PAGES; ++i) {
-        void *stack_page=page_alloc_zero();
-        if (!stack_page) {
-            failure_result=-ZEROOS_ENOMEM;
-            goto fail_locked;
-        }
-        if (process_address_space_map_page(
-                child,ZEROOS_USER_STACK_PAGE-i*VMM_PAGE_SIZE,
-                (uint64_t)stack_page,
-                VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0) {
-            page_free(stack_page);
-            failure_result=-ZEROOS_ENOMEM;
-            goto fail_locked;
-        }
-        page_free(stack_page); /* the mapping holds the frame */
-        stack_pages_mapped=(uint32_t)i;
-    }
-
+    /* Map only the top page containing argc/argv/envp/auxv; ordinary stack
+     * growth below it is committed on demand by the page-fault handler. */
     failure_result=exec_build_stack(&exec_workspace.dynamic_results[0],
                                     &exec_workspace.dynamic_results[1],
                                     &exec_workspace.preload,
@@ -1010,9 +993,6 @@ fail_locked:
             child,tls_page_base+(uint64_t)i*VMM_PAGE_SIZE);
     if (stack_top_mapped && child)
         (void)process_address_space_unmap_page(child,ZEROOS_USER_STACK_PAGE);
-    for (uint32_t i=1; i<=stack_pages_mapped; ++i)
-        (void)process_address_space_unmap_page(
-            child,ZEROOS_USER_STACK_PAGE-(uint64_t)i*VMM_PAGE_SIZE);
     for (uint32_t i=2U+ZEROOS_SPAWN2_MAX_LIBRARIES; i>0; --i) {
         if (image_loaded[i-1U] && child)
             (void)elf_unload_image(child,

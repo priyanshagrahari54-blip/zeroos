@@ -1,0 +1,60 @@
+# ZEROOS stage status, remaining scope, roles and effort
+
+**Snapshot:** 2026-12-18 (UTC). This is a planning summary, not a release
+claim. Stage names follow the canonical ten-stage execution plan. Percentages
+are evidence-weighted estimates from the latest implementation-status record;
+they are not CI metrics, LOC ratios, or proof that a stage's exit gate is
+closed. Stage 2's latest update is 90% (the older requirements table said
+84%); the other numeric stages retain the last documented estimates. Stage 0
+has no separately maintained percentage. Overall is approximately 44% per the
+2026-12-18 status entry.
+
+The active branch has candidate work in dynamic linking, read-ahead, mmap dirty
+tracking and bounded user-stack growth. Relevant host/build checks pass, but
+these local candidate changes do not yet have exact-head QEMU evidence, so this
+snapshot does not award them extra completion percentage. QEMU evidence does
+not equal physical-hardware certification.
+
+| Stage | Focus | Progress estimate | Already in place (representative) | Main remaining work / exit blockers | Functional owner roles | Rough remaining effort* |
+|---|---|---:|---|---|---|---:|
+| 0 | Reproducible engineering | Not separately scored | Build system, CI workflows, host and boot gates, evidence/docs structure | Make clean parallel/reproducible release validation routine; keep toolchain and artifact provenance current; enforce required checks; SBOM/signing and complete release evidence | Build/release engineer, CI/QA, security reviewer | 2–4 person-weeks |
+| 1 | Boot, kernel, scheduler and SMP | 92% | QEMU boot foundation, paging/allocator, interrupt and scheduler/process lifecycle, SMP/TLB foundations | Run/retain 600-second four-vCPU soak; exact-head boot the new stack-growth path; close remaining race/fault/resource tests; physical G560/kernel-device checks are outside QEMU | Kernel/VM engineer, scheduler/SMP engineer, QA | 3–6 person-weeks plus soak/hardware access |
+| 2 | Processes, userspace, IPC and runtime | 90% | Ring-3/syscall/ELF/process foundation, IPC/pipe/event coverage, resource limits; dynamic-linker v2 work and tests are in the candidate tree | Exact-head QEMU for loader/TLS/RELRO and lazy stack; fault-inject spawn/exec rollback; complete remaining lifecycle, runtime and security-boundary evidence | Kernel process/runtime engineer, ABI/loader engineer, QA/security reviewer | 4–8 person-weeks |
+| 3 | Storage and integrity | 48% | Block/GPT, VFS/ZJFS, page cache, fsync/recovery foundations; branch adds read-ahead and PTE-based mmap dirty tracking | Exact-head storage boot/persistence regression; physical interrupted-write/power-loss recovery; remaining filesystem integrity features and bounded-error/recovery cases | Storage/block engineer, filesystem engineer, reliability QA | 6–12 person-weeks plus physical recovery testing |
+| 4 | Drivers, network and power | 43% | PCI/ACPI foundation, PS/2 input, framebuffer path, host-tested network/protocol foundations | Operational NIC/Wi-Fi, USB/HID, audio and GPU/display drivers; packet-path/service integration; ACPI S5, thermal/power and a named physical device matrix | Driver/platform engineer, network engineer, hardware QA | 16–32 person-weeks plus device access |
+| 5 | Desktop and first-party apps | 44% | Host-tested compositor/window/input/settings/accessibility cores and an embedded session wired to kernel display/input APIs | Finish dependable live display/input/session and shell chrome; integrate usable first-party apps; physical desktop usability and degraded/recovery states | Desktop/compositor engineer, userspace/app engineer, accessibility QA | 12–24 person-weeks plus physical UI testing |
+| 6 | Security, updates and recovery | 22% | Crypto primitives, sandbox/firewall/update/recovery policy cores with host tests | Enforce permissions end-to-end; secret/key and storage-encryption design; signed packages/updates, anti-rollback, transactional recovery and independently bootable recovery path; security/fault review | Security engineer, kernel isolation engineer, update/recovery engineer, security QA | 12–24 person-weeks |
+| 7 | GPU, media, browser and native apps | 15% | Policy/lifecycle and desktop app foundations; some host-tested media/browser contracts | Actual GPU backend/driver and video decode; real browser-engine integration; validated playback/performance and native app framework; no unsupported acceleration claims | GPU/graphics engineer, browser/media engineer, app engineer, performance QA | 25–50 person-weeks |
+| 8 | Windows, Android, VM and gaming | 13% | PE validation and compatibility bookkeeping foundations; Android baseline/contract | Implement a tested Win32/Win64 slice; isolated AOSP 14 runtime; packaging/permissions; measured compatibility matrix and runtime/gaming integration | Compatibility/runtime engineers, virtualization engineer, QA/lab | 40–80+ person-weeks |
+| 9 | ZERO AI, ecosystem and performance | 16% | Permission-broker/automation and lifecycle/performance policy cores with host tests | Real local/remote model adapters and inference; permissioned action execution/audit; operational ecosystem services; benchmarks and regression baselines | AI/runtime engineer, service/platform engineer, performance/security QA | 20–40 person-weeks |
+| 10 | Hardware, soak and release certification | 10% | Some CI/release/QEMU evidence and bootable-image workflow from prior snapshots | Exact-head repeated QEMU and full release gates; 600s soak; G560/device matrix; storage power-loss, S5, installer/recovery, signed/SBOM artifacts and physical desktop validation. The current sandbox lacks `qemu-system-x86_64` and GRUB ISO tooling, so local boot/ISO proof is unavailable here. | Release engineer, hardware validation lab, reliability/security QA, subsystem owners | 8–16 person-weeks plus external lab/calendar time |
+
+\* **Effort convention:** broad remaining engineering effort in person-weeks for
+an experienced small team, assuming existing source and tests remain usable.
+These are planning ranges, not commitments or dates; parallel work can reduce
+calendar time but not total effort. Hardware procurement/access, external
+vendor work, new requirements and failure-driven redesign can increase them,
+especially in Stages 4, 7, 8 and 10. Stage 10 validation overlaps feature work
+in other stages and must not be added as if it were wholly independent.
+
+## Recommended order
+
+1. Get exact-head Build/Stage 1/Stage 2/Stage 3 results for the active PR; in
+   particular, QEMU-test dynamic linking, mmap dirty tracking and stack growth.
+2. Complete the four-vCPU long soak and process/storage fault-injection matrix.
+3. Schedule the physical G560 and device/power/recovery matrix; QEMU cannot
+   close this gate.
+4. Prioritize operational hardware/network/storage recovery and usable desktop
+   integration before expanding browser, AI or compatibility claims.
+5. Close packaging, installer/recovery and release provenance only against a
+   boot-tested exact commit; preserve unsupported/partial labels meanwhile.
+
+## Source of estimates and confidence
+
+The 2026-12-18 implementation-status entry raises Stage 2 from 84% to 90% and
+overall from approximately 43% to 44% after pipe/event semantics evidence. The
+remaining numeric estimates (Stage 1 92%, Stage 3 48%, Stage 4 43%, Stage 5
+44%, Stage 6 22%, Stage 7 15%, Stage 8 13%, Stage 9 16%, Stage 10 10%) are
+carried from the prior evidence snapshot in `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md`.
+Stage 0 was not separately scored there. Re-estimate only after meaningful
+implementation and corresponding evidence, not for documentation or CI volume.
