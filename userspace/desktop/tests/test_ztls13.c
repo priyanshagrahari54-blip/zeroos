@@ -222,6 +222,66 @@ static void test_negative_states(void) {
 
 /* Same ClientHello, but the leaf is a P-256 key: CertificateVerify uses
  * ecdsa_secp256r1_sha256 and zx509 walks an ECDSA leaf under an RSA root. */
+static void test_quic_handshake(void) {
+    static uint8_t cfin[64];
+    uint8_t cs[32], ss[32], zero[32];
+    int r;
+    zd_memset(zero, 0, sizeof(zero));
+    /* QUIC must be enabled before the ClientHello, and record APIs refuse */
+    ZD_CHECK_OK(ztls13_client_init(&g_conn, ZT13_HOST, ZT13_ROOT_DER, ZT13_ROOT_LEN, ZT13_NOW, ZT13_ENTROPY));
+    ZD_CHECK_ERR(ztls13_handshake_bytes(&g_conn, ZT13_PT_SH, sizeof(ZT13_PT_SH), cfin, sizeof(cfin)), ZD_ESTATE);
+    ZD_CHECK_OK(ztls13_enable_quic(&g_conn));
+    ZD_CHECK_ERR(ztls13_enable_quic(&g_conn), ZD_ESTATE);
+    ZD_CHECK(ztls13_client_hello(&g_conn, g_buf, sizeof(g_buf)) > 0);
+    ZD_CHECK_ERR(ztls13_handshake_record(&g_conn, ZT13_SH_REC, sizeof(ZT13_SH_REC), cfin, sizeof(cfin)), ZD_ESTATE);
+    ZD_CHECK_ERR(ztls13_app_secrets(&g_conn, cs, ss), ZD_ESTATE);
+    ZD_CHECK_ERR(ztls13_hs_secrets(&g_conn, cs, ss), ZD_ESTATE);
+    /* ServerHello split across two CRYPTO deliveries: nothing is processed early */
+    r = ztls13_handshake_bytes(&g_conn, ZT13_PT_SH, 10, cfin, sizeof(cfin));
+    ZD_CHECK(r == 0 && ztls13_state(&g_conn) == ZTLS13_WAIT_SH);
+    ZD_CHECK_OK(ztls13_handshake_bytes(&g_conn, ZT13_PT_SH + 10, sizeof(ZT13_PT_SH) - 10, cfin, sizeof(cfin)));
+    ZD_CHECK(ztls13_state(&g_conn) == ZTLS13_WAIT_EE);
+    /* handshake traffic secrets are exported and non-trivial */
+    ZD_CHECK_OK(ztls13_hs_secrets(&g_conn, cs, ss));
+    ZD_CHECK(zd_memcmp(cs, zero, 32) != 0 && zd_memcmp(ss, zero, 32) != 0 && zd_memcmp(cs, ss, 32) != 0);
+    ZD_CHECK_ERR(ztls13_app_secrets(&g_conn, cs, ss), ZD_ESTATE);
+    /* EncryptedExtensions + Certificate in one delivery */
+    ZD_CHECK_OK(ztls13_handshake_bytes(&g_conn, ZT13_PT_EE_CERT, sizeof(ZT13_PT_EE_CERT), cfin, sizeof(cfin)));
+    ZD_CHECK(ztls13_state(&g_conn) == ZTLS13_WAIT_CV);
+    /* CertificateVerify + server Finished: the client Finished comes back in plaintext */
+    r = ztls13_handshake_bytes(&g_conn, ZT13_PT_CV, sizeof(ZT13_PT_CV), cfin, sizeof(cfin));
+    ZD_CHECK(r == 0 && ztls13_state(&g_conn) == ZTLS13_WAIT_FIN);
+    r = ztls13_handshake_bytes(&g_conn, ZT13_PT_SFIN, sizeof(ZT13_PT_SFIN), cfin, sizeof(cfin));
+    ZD_CHECK(r == (int)sizeof(ZT13_PT_CFIN));
+    ZD_CHECK(zd_memcmp(cfin, ZT13_PT_CFIN, sizeof(ZT13_PT_CFIN)) == 0);
+    ZD_CHECK(ztls13_state(&g_conn) == ZTLS13_CONNECTED);
+    ZD_CHECK_OK(ztls13_app_secrets(&g_conn, cs, ss));
+    ZD_CHECK(zd_memcmp(cs, zero, 32) != 0 && zd_memcmp(cs, ss, 32) != 0);
+    ZD_CHECK_ERR(ztls13_hs_secrets(&g_conn, cs, ss), ZD_ESTATE);
+    /* post-handshake: no more handshake bytes, no record API in QUIC mode */
+    ZD_CHECK_ERR(ztls13_handshake_bytes(&g_conn, ZT13_PT_SFIN, sizeof(ZT13_PT_SFIN), cfin, sizeof(cfin)), ZD_ESTATE);
+    ZD_CHECK_ERR(ztls13_write(&g_conn, (const uint8_t *)"x", 1, g_buf, sizeof(g_buf)), ZD_ESTATE);
+}
+
+static void test_quic_negative(void) {
+    static uint8_t bad[sizeof(ZT13_PT_CV)], cfin[64];
+    uint32_t i;
+    int r;
+    ZD_CHECK_OK(ztls13_client_init(&g_conn2, ZT13_HOST, ZT13_ROOT_DER, ZT13_ROOT_LEN, ZT13_NOW, ZT13_ENTROPY));
+    ZD_CHECK_OK(ztls13_enable_quic(&g_conn2));
+    ZD_CHECK(ztls13_client_hello(&g_conn2, g_buf, sizeof(g_buf)) > 0);
+    ZD_CHECK_OK(ztls13_handshake_bytes(&g_conn2, ZT13_PT_SH, sizeof(ZT13_PT_SH), cfin, sizeof(cfin)));
+    ZD_CHECK_OK(ztls13_handshake_bytes(&g_conn2, ZT13_PT_EE_CERT, sizeof(ZT13_PT_EE_CERT), cfin, sizeof(cfin)));
+    /* corrupted CertificateVerify signature must fail the connection */
+    for (i = 0; i < sizeof(bad); ++i)
+        bad[i] = ZT13_PT_CV[i];
+    bad[sizeof(bad) - 1] ^= 1;
+    r = ztls13_handshake_bytes(&g_conn2, bad, sizeof(bad), cfin, sizeof(cfin));
+    ZD_CHECK(r < 0);
+    ZD_CHECK(ztls13_state(&g_conn2) == ZTLS13_FAILED);
+    ZD_CHECK_ERR(ztls13_app_secrets(&g_conn2, g_pt, g_pt), ZD_ESTATE);
+}
+
 static void test_ec_leaf_handshake(void) {
     static uint8_t fin[64];
     struct ztls13_conn *c = &g_conn2;
@@ -251,4 +311,6 @@ void zd_test_ztls13_suite(void) {
     ZD_RUN(test_negative_server_hello);
     ZD_RUN(test_negative_states);
     ZD_RUN(test_ec_leaf_handshake);
+    ZD_RUN(test_quic_handshake);
+    ZD_RUN(test_quic_negative);
 }

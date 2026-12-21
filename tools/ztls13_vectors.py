@@ -117,6 +117,7 @@ def flight(host, client_random, cx_pub, sx_pub, shared, server_random, leaf, lea
     client_app_rec = seal(cap_key, cap_iv, 0, 23, client_app_plain)
 
     return dict(ch=ch, sh_rec=sh_rec, ccs_rec=ccs_rec, rec1=rec1, rec2=rec2, client_fin_rec=client_fin_rec,
+                pt_ee_cert=ee + cert_msg, pt_cv=cv, pt_sfin=s_fin, pt_cfin=client_fin, pt_sh=sh,
                 server_app_rec=server_app_rec, client_app_rec=client_app_rec, rec2_badsig=rec2_badsig,
                 rec2_badfin=rec2_badfin, server_app_plain=server_app_plain, client_app_plain=client_app_plain)
 
@@ -198,6 +199,11 @@ def main():
     out.append("#define ZT13_SERVER_APP_LEN 17\n")
     out.append("#define ZT13_CLIENT_APP_PT \"GET / HTTP/1.1\\r\\n\"\n")
     out.append("#define ZT13_CLIENT_APP_LEN 16\n")
+    out.append(carr("ZT13_PT_SH", f["pt_sh"]))
+    out.append(carr("ZT13_PT_EE_CERT", f["pt_ee_cert"]))
+    out.append(carr("ZT13_PT_CV", f["pt_cv"]))
+    out.append(carr("ZT13_PT_SFIN", f["pt_sfin"]))
+    out.append(carr("ZT13_PT_CFIN", f["pt_cfin"]))
     out.append(carr("ZT13_OTHER_CH", other["ch"]))
     out.append(carr("ZT13_OTHER_REC1", other["rec1"]))
     out.append(carr("ZT13_OTHER_REC2", other["rec2"]))

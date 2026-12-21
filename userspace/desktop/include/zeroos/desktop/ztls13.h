@@ -82,6 +82,8 @@ struct ztls13_conn {
     struct zaes_key app_c_key, app_s_key;
     uint8_t app_c_iv[12], app_s_iv[12];
     uint64_t app_c_seq, app_s_seq;
+    uint8_t app_c_traffic[32], app_s_traffic[32]; /* exported, see ztls13_app_secrets */
+    int quic;                                      /* set by ztls13_enable_quic */
 
     uint8_t hsbuf[ZTLS13_HS_MAX];
     uint32_t hs_len;
@@ -127,6 +129,28 @@ int ztls13_write(struct ztls13_conn *c, const uint8_t *pt, uint32_t len,
  * or pt capacity below the record's plaintext size (-ZD_EOVERFLOW). */
 int ztls13_read(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
                 uint8_t *pt, uint32_t cap, uint8_t *inner_type);
+
+/* QUIC mode (RFC 9001): call once, after ztls13_client_init and before
+ * ztls13_client_hello.  Handshake bytes then come from CRYPTO frames through
+ * ztls13_handshake_bytes instead of TLS records; ztls13_handshake_record,
+ * ztls13_write and ztls13_read return -ZD_ESTATE.  Packet protection is the
+ * caller's job, using the secrets exported below. */
+int ztls13_enable_quic(struct ztls13_conn *c);
+
+/* Processes plaintext handshake messages (CRYPTO stream data, back to back,
+ * not record framed).  Returns 36 (the plaintext client Finished message) once
+ * the server Finished is accepted, otherwise 0, or a negative ZD_E* code.
+ * Any error moves the connection to ZTLS13_FAILED.  cap >= ZTLS13_FIN_MAX.
+ * Requires quic mode. */
+int ztls13_handshake_bytes(struct ztls13_conn *c, const uint8_t *data, uint32_t len,
+                           uint8_t *out, uint32_t cap);
+
+/* Handshake traffic secrets, available from ServerHello until server Finished
+ * is accepted (states WAIT_EE..WAIT_FIN).  Returns -ZD_ESTATE otherwise. */
+int ztls13_hs_secrets(const struct ztls13_conn *c, uint8_t client[32], uint8_t server[32]);
+
+/* Application traffic secrets, available in state CONNECTED only. */
+int ztls13_app_secrets(const struct ztls13_conn *c, uint8_t client[32], uint8_t server[32]);
 
 int ztls13_state(const struct ztls13_conn *c);
 

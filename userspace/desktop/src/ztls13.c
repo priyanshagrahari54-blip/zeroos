@@ -91,6 +91,8 @@ static int fail(struct ztls13_conn *c, int err) {
     wipe(c->hs_secret, sizeof(c->hs_secret));
     wipe(c->c_hs_traffic, sizeof(c->c_hs_traffic));
     wipe(c->s_hs_traffic, sizeof(c->s_hs_traffic));
+    wipe(c->app_c_traffic, sizeof(c->app_c_traffic));
+    wipe(c->app_s_traffic, sizeof(c->app_s_traffic));
     return err;
 }
 
@@ -334,6 +336,8 @@ static int derive_app_keys(struct ztls13_conn *c, const uint8_t sf_th[32]) {
     if (derive_secret(c_ap, master, "c ap traffic", sf_th) != 0 ||
         derive_secret(s_ap, master, "s ap traffic", sf_th) != 0)
         return -ZD_EINVAL;
+    zd_memcpy(c->app_c_traffic, c_ap, 32);
+    zd_memcpy(c->app_s_traffic, s_ap, 32);
     if (expand_label(c->app_c_iv, 12, c_ap, "iv", NULL, 0) != 0 ||
         expand_label(c->app_s_iv, 12, s_ap, "iv", NULL, 0) != 0)
         return -ZD_EINVAL;
@@ -445,7 +449,7 @@ static int handle_server_finished(struct ztls13_conn *c, const uint8_t *b, uint3
     uint8_t key[32], expect[32], th[32], sf_th[32], cfin[4 + 32], inner[4 + 32 + 1];
     uint32_t i, diff = 0, rec_len;
     uint8_t aad[5];
-    (void)cap;
+    (void)cap; /* callers guarantee cap >= ZTLS13_FIN_MAX */
     if (n != 32)
         return -ZD_EINVAL;
     if (expand_label(key, 32, c->s_hs_traffic, "finished", NULL, 0) != 0)
@@ -468,23 +472,29 @@ static int handle_server_finished(struct ztls13_conn *c, const uint8_t *b, uint3
     zhmac_sha256(key, 32, sf_th, 32, cfin + 4);
     cfin[0] = HS_FINISHED;
     put24(cfin + 1, 32);
-    zd_memcpy(inner, cfin, 36);
-    inner[36] = ZTLS13_CT_HANDSHAKE;
-    rec_len = 5 + 37 + 16;
-    aad[0] = ZTLS13_CT_APPDATA;
-    aad[1] = 3;
-    aad[2] = 3;
-    put16(aad + 3, 37 + 16);
-    {
-        uint8_t nonce[12];
-        zd_memcpy(nonce, c->hs_c_iv, 12);
-        for (i = 0; i < 8; ++i)
-            nonce[11 - i] ^= (uint8_t)(c->hs_c_seq >> (8 * i));
-        if (zgcm_seal(&c->hs_c_key, nonce, 12, aad, 5, inner, 37, out + 5, out + 5 + 37) != 0)
-            return -ZD_EINVAL;
+    if (c->quic) {
+        /* QUIC: the Finished message travels as plaintext CRYPTO data */
+        zd_memcpy(out, cfin, 36);
+        rec_len = 36;
+    } else {
+        zd_memcpy(inner, cfin, 36);
+        inner[36] = ZTLS13_CT_HANDSHAKE;
+        rec_len = 5 + 37 + 16;
+        aad[0] = ZTLS13_CT_APPDATA;
+        aad[1] = 3;
+        aad[2] = 3;
+        put16(aad + 3, 37 + 16);
+        {
+            uint8_t nonce[12];
+            zd_memcpy(nonce, c->hs_c_iv, 12);
+            for (i = 0; i < 8; ++i)
+                nonce[11 - i] ^= (uint8_t)(c->hs_c_seq >> (8 * i));
+            if (zgcm_seal(&c->hs_c_key, nonce, 12, aad, 5, inner, 37, out + 5, out + 5 + 37) != 0)
+                return -ZD_EINVAL;
+        }
+        zd_memcpy(out, aad, 5);
+        c->hs_c_seq++;
     }
-    zd_memcpy(out, aad, 5);
-    c->hs_c_seq++;
     c->state = ZTLS13_CONNECTED;
     wipe(c->hs_secret, sizeof(c->hs_secret));
     wipe(c->c_hs_traffic, sizeof(c->c_hs_traffic));
@@ -548,13 +558,44 @@ static int dispatch(struct ztls13_conn *c, uint32_t total, uint8_t *out, uint32_
     return r;
 }
 
+/* Processes every complete handshake message in c->hsbuf. */
+static int hs_process(struct ztls13_conn *c, uint8_t *out, uint32_t cap) {
+    uint32_t out_len = 0;
+    int r;
+
+    while (c->hs_len >= 4) {
+        uint32_t mlen = get24(c->hsbuf + 1);
+        uint32_t total;
+        if (mlen > ZTLS13_HS_MAX - 4)
+            return fail(c, -ZD_EOVERFLOW);
+        total = 4 + mlen;
+        if (c->hs_len < total)
+            break;
+        r = dispatch(c, total, out, cap, &out_len);
+        if (r < 0)
+            return fail(c, r);
+        if (c->hsbuf[0] == HS_SERVER_HELLO) {
+            /* ServerHello must not share a record with anything else */
+            if (c->hs_len != total)
+                return fail(c, -ZD_EINVAL);
+        }
+        zd_memmove(c->hsbuf, c->hsbuf + total, c->hs_len - total);
+        c->hs_len -= total;
+    }
+    if (c->state == ZTLS13_CONNECTED && c->hs_len != 0)
+        return fail(c, -ZD_EINVAL); /* nothing may follow server Finished here */
+    return (int)out_len;
+}
+
 int ztls13_handshake_record(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
                             uint8_t *out, uint32_t cap) {
     uint8_t ct;
-    uint32_t blen, out_len = 0;
+    uint32_t blen;
     int r;
     if (!c || !rec || !out)
         return -ZD_EINVAL;
+    if (c->quic)
+        return -ZD_ESTATE;
     if (c->state == ZTLS13_CONNECTED)
         return -ZD_ESTATE;
     if (c->state == ZTLS13_FAILED || c->state == ZTLS13_INIT)
@@ -602,29 +643,54 @@ int ztls13_handshake_record(struct ztls13_conn *c, const uint8_t *rec, uint32_t 
         c->hs_len += pt_len;
     }
 
-    /* process every complete handshake message in the buffer */
-    while (c->hs_len >= 4) {
-        uint32_t mlen = get24(c->hsbuf + 1);
-        uint32_t total;
-        if (mlen > ZTLS13_HS_MAX - 4)
-            return fail(c, -ZD_EOVERFLOW);
-        total = 4 + mlen;
-        if (c->hs_len < total)
-            break;
-        r = dispatch(c, total, out, cap, &out_len);
-        if (r < 0)
-            return fail(c, r);
-        if (c->hsbuf[0] == HS_SERVER_HELLO) {
-            /* ServerHello must not share a record with anything else */
-            if (c->hs_len != total)
-                return fail(c, -ZD_EINVAL);
-        }
-        zd_memmove(c->hsbuf, c->hsbuf + total, c->hs_len - total);
-        c->hs_len -= total;
-    }
-    if (c->state == ZTLS13_CONNECTED && c->hs_len != 0)
-        return fail(c, -ZD_EINVAL); /* nothing may follow server Finished here */
-    return (int)out_len;
+    return hs_process(c, out, cap);
+}
+
+int ztls13_enable_quic(struct ztls13_conn *c) {
+    if (!c)
+        return -ZD_EINVAL;
+    if (c->state != ZTLS13_INIT || c->quic)
+        return -ZD_ESTATE;
+    c->quic = 1;
+    return 0;
+}
+
+int ztls13_handshake_bytes(struct ztls13_conn *c, const uint8_t *data, uint32_t len,
+                           uint8_t *out, uint32_t cap) {
+    if (!c || (!data && len) || !out)
+        return -ZD_EINVAL;
+    if (!c->quic)
+        return -ZD_ESTATE;
+    if (c->state == ZTLS13_CONNECTED || c->state == ZTLS13_FAILED || c->state == ZTLS13_INIT)
+        return -ZD_ESTATE;
+    if (cap < ZTLS13_FIN_MAX)
+        return -ZD_EOVERFLOW;
+    if (len > ZTLS13_HS_MAX - c->hs_len)
+        return fail(c, -ZD_EOVERFLOW);
+    if (len)
+        zd_memcpy(c->hsbuf + c->hs_len, data, len);
+    c->hs_len += len;
+    return hs_process(c, out, cap);
+}
+
+int ztls13_hs_secrets(const struct ztls13_conn *c, uint8_t client[32], uint8_t server[32]) {
+    if (!c || !client || !server)
+        return -ZD_EINVAL;
+    if (c->state < ZTLS13_WAIT_EE || c->state > ZTLS13_WAIT_FIN)
+        return -ZD_ESTATE;
+    zd_memcpy(client, c->c_hs_traffic, 32);
+    zd_memcpy(server, c->s_hs_traffic, 32);
+    return 0;
+}
+
+int ztls13_app_secrets(const struct ztls13_conn *c, uint8_t client[32], uint8_t server[32]) {
+    if (!c || !client || !server)
+        return -ZD_EINVAL;
+    if (c->state != ZTLS13_CONNECTED)
+        return -ZD_ESTATE;
+    zd_memcpy(client, c->app_c_traffic, 32);
+    zd_memcpy(server, c->app_s_traffic, 32);
+    return 0;
 }
 
 int ztls13_write(struct ztls13_conn *c, const uint8_t *pt, uint32_t len,
@@ -633,7 +699,7 @@ int ztls13_write(struct ztls13_conn *c, const uint8_t *pt, uint32_t len,
     uint32_t i, total;
     if (!c || (!pt && len) || !out)
         return -ZD_EINVAL;
-    if (c->state != ZTLS13_CONNECTED)
+    if (c->quic || c->state != ZTLS13_CONNECTED)
         return -ZD_ESTATE;
     if (len > ZTLS13_MAX_PLAIN)
         return -ZD_EINVAL;
@@ -664,6 +730,8 @@ int ztls13_read(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
     int r;
     if (!c || !rec || !pt || !inner_type)
         return -ZD_EINVAL;
+    if (c->quic)
+        return -ZD_ESTATE;
     if (c->state != ZTLS13_CONNECTED)
         return -ZD_ESTATE;
     if (len < 5 || ztls13_record_len(rec, len) != (int)len || rec[0] != ZTLS13_CT_APPDATA)
