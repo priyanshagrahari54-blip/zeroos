@@ -120,6 +120,9 @@ storage-tools-check:
 zjfs-malicious-test:
 	python3 tools/test_zjfs_malicious_images.py
 	python3 tools/test_zjfs_credit_bound_contract.py
+	python3 tools/test_zjfs_fsck_fail_closed.py
+	python3 tools/test_stage_cert_evidence_strength.py
+	python3 tools/test_cert_runtime_evidence.py
 
 # D-34: DHCP retry exhaustion must not strand a host addressless forever.
 dhcp-recovery-test:

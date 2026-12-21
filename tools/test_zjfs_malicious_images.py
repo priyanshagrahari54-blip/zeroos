@@ -124,7 +124,7 @@ def main():
         "ZEROOS: storage malicious-image metadata self-test passed.",
         "mg_policy_cases", "mg_superblock_cases", "mg_dinode_cases",
         "mg_pointer_cases", "mg_cross_link_case", "mg_directory_cases",
-        "mg_journal_cases", "mg_path_cases",
+        "mg_journal_cases", "mg_path_cases", "mg_fatal_fsck_case",
     ):
         if required not in malicious:
             raise AssertionError("malicious selftest lost case: %s" % required)
@@ -135,7 +135,7 @@ def main():
     # --- host suite + CI wiring -------------------------------------------
     for required in ("case_superblock", "case_dinodes", "case_directory_records",
                      "case_block_pointers", "case_cross_link", "case_journal",
-                     "case_byte_fuzz"):
+                     "case_fatal_fsck", "case_byte_fuzz"):
         if required not in host:
             raise AssertionError("host malicious-image suite lost case: %s" % required)
     result = subprocess.run(

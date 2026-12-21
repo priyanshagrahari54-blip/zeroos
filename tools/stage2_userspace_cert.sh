@@ -66,4 +66,12 @@ gcc -std=c11 -Wall -Wextra -Werror -m64 -I"$repo_root/userspace/include" \
 python3 "$repo_root/tools/test_stage2_ipc_pipe_contract.py"
 python3 "$repo_root/tools/test_stage2_timed_wait_contract.py"
 
+# Runtime evidence (audit D-04): the milestone literals must be compiled into
+# the linked image and are asserted against the guest serial log by boot_test.sh.
+require_compiled "stage2-userspace-cert" "$kernel_elf" -- \
+  "ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed." \
+  "ZEROOS: event and pipe IPC foundations self-test passed." \
+  "ZEROOS: blocking event wait/wake path passed." \
+  "ZEROOS: userspace resource exhaustion/recovery passed."
+
 echo "stage2-userspace-cert: PASS"

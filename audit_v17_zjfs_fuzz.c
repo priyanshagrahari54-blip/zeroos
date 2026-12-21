@@ -253,9 +253,19 @@ int main(void){
         printf("H: corrupt-root-inode repair rc=%d fatal=%u | mount rw rc=%d readonly=%d\n",
                rcH,rh.fatal,mrc,ro);
         CHECK(rh.fatal>0,"H: corruption produced fatal findings");
-        /* D-58: observed fail-open — repair leaves no sticky ERROR, rw mount succeeds */
-        CHECK(mrc==0 && ro==0,"D-58: fatal fsck + repair still rw-mounts (fail-open confirmed)");
-        printf("INFO D-58: after repair-with-fatal=%u, mount rw rc=%d readonly=%d -> fail-open\n",rh.fatal,mrc,ro);
+        /* D-58 fixed: fatal fsck findings fail closed — check returns EUCLEAN and
+         * the sticky ERROR flag keeps the next mount read-only. */
+        CHECK(rcH==-117,"D-58: fatal fsck findings return EUCLEAN");
+        CHECK(mrc==0 && ro==1,"D-58: fatal repair leaves ERROR sticky, mount is read-only");
+        /* A corrupt root inode cannot be loaded at all: vfs_mount() refuses it
+         * at vfs_iget() (the boot self-test mg_fatal_fsck_case asserts both). */
+        struct vfs_inode root;
+        memset(&root,0,sizeof root);
+        int irc=vsb.ops && vsb.ops->read_inode ? vsb.ops->read_inode(&vsb,ZJ_ROOT_INO,&root) : -99;
+        printf("H: root read_inode rc=%d\n",irc);
+        CHECK(irc==-117,"D-58: corrupt root inode is refused by the inode read");
+        printf("INFO D-58: after repair-with-fatal=%u, check rc=%d, mount rw rc=%d readonly=%d -> fail-closed\n",
+               rh.fatal,rcH,mrc,ro);
         memcpy(image,pristine,IMG_BYTES);
     }
 

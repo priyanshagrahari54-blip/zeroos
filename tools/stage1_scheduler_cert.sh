@@ -58,4 +58,15 @@ require_symbols "stage1-scheduler-cert" "$kernel_elf" \
 
 python3 "$repo_root/tools/verify_isr_abi_disassembly.py" "$kernel_elf"
 
+# Runtime evidence (audit D-04): the milestone literals above must be compiled
+# into the linked image, and tools/boot_test.sh asserts them against the guest
+# serial log of the real QEMU boot.
+require_compiled "stage1-scheduler-cert" "$kernel_elf" -- \
+  "ZEROOS: scheduler certification passed." \
+  "ZEROOS: per-CPU scheduler ownership verified." \
+  "ZEROOS: scheduler policy and affinity self-test passed." \
+  "ZEROOS: scheduler context bounds self-test passed." \
+  "ZEROOS: ISR C-entry ABI, DF and IRET-state self-test passed." \
+  "ZEROOS: SMP startup recovery contract self-test passed."
+
 echo "stage1-scheduler-cert: PASS"

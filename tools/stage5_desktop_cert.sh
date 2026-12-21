@@ -22,6 +22,18 @@ require_marker "stage5-desktop-cert" \
 require_symbols "stage5-desktop-cert" "$kernel_elf" \
   session_start session_finished
 
+# The markers above are runtime properties (audit D-04): the literal must be
+# compiled into the linked image, and tools/boot_test.sh asserts these same
+# milestones against the guest serial log of a real QEMU boot.
+require_compiled "stage5-desktop-cert" \
+  "$(cert_resolve_build "$build_dir")/zeroos.elf" \
+  "$(cert_resolve_build "$build_dir")/session_probe_image.o" -- \
+  "ZEROOS: session compositor frame path passed." \
+  "ZEROOS: session scanout present contract passed." \
+  "ZEROOS: session shell process reaped cleanly." \
+  "ZEROOS: input blocking wait/wake path passed." \
+  "ZEROOS: display present contract verified."
+
 # Real executable check: the full desktop/compositor/UI suite, which also
 # covers the Ring-3 session lifecycle paths.
 require_binary "stage5-desktop-cert" "$build_dir" desktop-tests

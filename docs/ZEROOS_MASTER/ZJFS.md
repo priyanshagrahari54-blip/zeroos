@@ -209,11 +209,17 @@ fsck performs the following checks:
 - corrects link counts;
 - moves unreachable in-use inodes to `lost+found`;
 - recomputes the free counters;
-- clears ERROR;
+- clears ERROR **only when no fatal finding remains** (audit D-58: a repair
+  that leaves fatal damage keeps ERROR set, so the next mount is read-only);
 - writes a CLEAN superblock and the backup.
 
 Structural damage it cannot resolve safely is reported as **fatal**
-(exit 2) and nothing further is written.
+(exit 2) and nothing further is written. A fatal finding is fail-closed:
+`zjfs_check()` returns `-SE_UCLEAN` (audit D-58) instead of success, and the
+ERROR flag stays set so a read-write mount cannot write on top of damage
+that fsck could not repair. A damaged **root inode** goes one step further:
+the mount cannot load the root at all, so `vfs_mount()` refuses it instead
+of mounting read-only.
 
 Output ends with a summary line like the following, then `RESULT clean`,
 `RESULT repaired` or `RESULT fatal`:
@@ -227,6 +233,9 @@ Exit codes: 0 clean, 1 repaired, 2 fatal, 3 cannot open.
 `zjfs_check(repair=0)` in the kernel returns EROFS when a journal
 transaction is pending, because a read-only check will not modify the
 device. The self-tests always check after remount or with `repair=1`.
+Both the read-only scan and `repair=1` return `-SE_UCLEAN` when the report
+counts fatal findings; a repaired filesystem with zero fatal findings still
+clears ERROR and returns 0.
 
 ## 7a. Untrusted metadata validation (section L)
 
@@ -309,7 +318,10 @@ formatted ramdisk and, for each case, restores the on-disk state with
   to a valid backup and serves the tree;
 - **ERROR state:** the image mounts read-only, refuses create/unlink with
   EROFS, reads correctly, then `zjfs_check(repair=1)` clears ERROR and a
-  remount is read-write again;
+  remount is read-write again — and a fatal finding is the inverse case:
+  repair reports fatals, leaves ERROR set, and a remount stays read-only
+  (`mg_fatal_fsck_case`, `tools/storage/malicious_images.py`
+  `case_fatal_fsck`);
 - **dinodes:** symlink/char/block/FIFO/socket modes on both a file and a
   directory, a free slot (ESTALE), `tindirect`, oversize size, `blocks`
   over the volume, a directory size that is unaligned or exceeds its

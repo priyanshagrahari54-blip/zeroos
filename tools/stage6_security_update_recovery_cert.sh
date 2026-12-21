@@ -7,7 +7,8 @@ source "$repo_root/tools/cert_lib.sh"
 
 # Build tree to certify; passed by the Makefile so BUILD= overrides are honored.
 build_dir="${1:-build}"
-kernel_elf="$(cert_resolve_build "$build_dir")/zeroos.elf"
+build_root="$(cert_resolve_build "$build_dir")"
+kernel_elf="$build_root/zeroos.elf"
 
 # ---- 1. Enforcement markers in the sources --------------------------------
 # Security / update / recovery entry points that must exist in the tree.
@@ -103,7 +104,11 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
   zeroos_ed25519_verify \
   zeroos_verify_manifest \
   zeroos_verify_roots_add \
-  zeroos_verify_audit_verify
+  zeroos_verify_audit_verify \
+  net_fw_check_ipv6 \
+  net_fw_check_tcp \
+  net_fw_check_icmp \
+  sandbox_enforce_all
 
 # ---- 4. Real test binaries -------------------------------------------------
 # verify-core-test: FIPS 180-4 SHA-2 vectors, RFC 8032 Ed25519 vectors,
@@ -111,6 +116,12 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
 # desktop-tests: the full desktop suite, including the signed package/update
 # trust scenarios (test_trust.c).
 # crypto-core-test: RFC 8439 AEAD used by the update payload verifier.
+require_symbols "stage6-security-cert" "$build_root/desktop-tests" \
+  zd_update_verify_payload \
+  zd_snapshots_bind_update \
+  zd_recovery_run_fsck \
+  zd_vault_unlock
+
 require_binary "stage6-security-cert" "$build_dir" verify-core-test
 require_binary "stage6-security-cert" "$build_dir" desktop-tests
 require_binary "stage6-security-cert" "$build_dir" crypto-core-test
@@ -187,5 +198,12 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
   zeroos_session_switch_console \
   zeroos_shutdown_init \
   shutdown_prepare
+
+# Runtime evidence (audit D-04): the milestone literals must be compiled into
+# the linked image and are asserted against the guest serial log by boot_test.sh.
+require_compiled "stage6-security-cert" "$kernel_elf" -- \
+  "ZEROOS: verification core self-test passed." \
+  "ZEROOS: entropy core self-test passed" \
+  "ZEROOS: access-control core self-test passed."
 
 echo "stage6-security-update-recovery-cert: PASS"

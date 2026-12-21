@@ -35,6 +35,17 @@ require_symbols "stage4-hardware-cert" "$kernel_elf" \
   power_init power_shutdown zeroos_power_parse_fadt zeroos_power_resolve_s5 \
   zeroos_power_plan_s5
 
+# Runtime evidence (audit D-04): these literals must be compiled into the linked
+# image, and tools/boot_test.sh asserts each one against the guest serial log of
+# a real QEMU boot (tools/boot_milestones.txt).
+require_compiled "stage4-hardware-cert" "$kernel_elf" -- \
+  "ZEROOS: ACPI power core self-test passed." \
+  "ZEROOS: ACPI power management initialized" \
+  "ZEROOS: ACPI routing discovery:" \
+  "ZEROOS: LAPIC/IOAPIC timer routing activated." \
+  "ZEROOS: PS/2 keyboard input stack ready." \
+  "ZEROOS: PS/2 mouse pointer ready."
+
 # Real executable checks over the hardware core suites.
 require_binary "stage4-hardware-cert" "$build_dir" \
   display-core-test input-core-test usb-core-test driver-core-test dma-test \

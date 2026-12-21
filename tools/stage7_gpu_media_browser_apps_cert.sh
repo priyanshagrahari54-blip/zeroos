@@ -2,9 +2,12 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=cert_lib.sh
+source "$repo_root/tools/cert_lib.sh"
 
 # Build tree to certify; passed by the Makefile so BUILD= overrides are honored.
 build_dir="${1:-build}"
+build_root="$(cert_resolve_build "$build_dir")"
 
 required_patterns=(
   "zd_compositor_present"
@@ -29,9 +32,13 @@ for pattern in "${required_patterns[@]}"; do
   fi
 done
 
+# A grep only proves the name appears in a source file (audit D-61): a comment
+# or dead declaration would satisfy it. Every marker must also be a defined
+# symbol in the desktop test binary that is actually executed below.
+desktop_tests="$build_root/desktop-tests"
+require_symbols "stage7-gpu-media-cert" "$desktop_tests" "${required_patterns[@]}"
+
 # Run desktop display / audio / input core test binaries
-"$repo_root/$build_dir/display-core-test" >/dev/null
-"$repo_root/$build_dir/audio-core-test" >/dev/null
-"$repo_root/$build_dir/input-core-test" >/dev/null
+require_binary "stage7-gpu-media-cert" "$build_dir" display-core-test audio-core-test input-core-test
 
 echo "stage7-gpu-media-browser-apps-cert: source/host checks PASS (GPU/media/browser hardware certification not awarded)"

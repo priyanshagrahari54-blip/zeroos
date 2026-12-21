@@ -2,12 +2,15 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=cert_lib.sh
+source "$repo_root/tools/cert_lib.sh"
 
 # Build tree to certify; passed by the Makefile so BUILD= overrides are honored.
 build_dir="${1:-build}"
+build_root="$(cert_resolve_build "$build_dir")"
 
 # Verify kernel ELF image existence and SIMD-cleanliness
-test -f "$repo_root/$build_dir/zeroos.elf" || {
+test -f "$build_root/zeroos.elf" || {
   echo "stage10-cert: zeroos.elf missing" >&2
   exit 1
 }
@@ -18,7 +21,7 @@ test -f "$repo_root/$build_dir/zeroos.elf" || {
 # with a full device matrix and raw artifact hashes. Invalid/incomplete input or
 # failed targets propagates a non-zero status. Even TARGETS_PASS is explicitly
 # NOT_CERTIFIED until collector provenance and release sign-off are trusted.
-benchmark_args=("$repo_root/$build_dir/g560_certification_report.json")
+benchmark_args=("$build_root/g560_certification_report.json")
 if [ -n "${ZEROOS_MEASUREMENTS:-}" ]; then
   test -f "$ZEROOS_MEASUREMENTS" || {
     echo "stage10-cert: ZEROOS_MEASUREMENTS=$ZEROOS_MEASUREMENTS not found" >&2
@@ -28,7 +31,7 @@ if [ -n "${ZEROOS_MEASUREMENTS:-}" ]; then
 fi
 python3 "$repo_root/tools/g560_benchmark.py" "${benchmark_args[@]}"
 
-test -f "$repo_root/$build_dir/g560_certification_report.json" || {
+test -f "$build_root/g560_certification_report.json" || {
   echo "stage10-cert: failed to produce benchmark report" >&2
   exit 1
 }

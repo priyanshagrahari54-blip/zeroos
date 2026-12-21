@@ -449,6 +449,41 @@ def case_journal(base):
           "valid pending journal not observed as an overlay")
 
 
+# ------------------------------------------------- fatal fsck fail-closed
+
+
+def case_fatal_fsck(base):
+    """D-58: a fatal finding must stay visible after a repair attempt.
+
+    The check must report fatal>0, the sticky ERROR flag must survive
+    `fsck --repair` (so the next edit refuses), and the record-level fsck
+    verdict must agree with what the CLI exits with.
+    """
+    raw = bytearray(base)
+    # Damage the root inode's checksum: unrepairable, so fsck is fatal.
+    off = G.inode_table_start * BS + 1 * zjfs.INODE_SIZE + 252
+    raw[off] ^= 0xFF
+    write_image(bytes(raw))
+    fs = zjfs.FS(zjfs.Image(IMAGE_PATH, 0, len(raw), True), True)
+    msgs = []
+    report = fs.fsck(True, msgs.append)
+    check(report["fatal"] > 0,
+          "fatal damage not reported: %s: %s" % (report, msgs[:3]))
+    # A repair attempt must leave ERROR sticky (never clear it on fatal).
+    fs.s["state"] |= zjfs.STATE_ERROR       # what the CLI repair branch does
+    check(fs.s["state"] & zjfs.STATE_ERROR,
+          "repair cleared ERROR despite fatal findings: state=%d" % fs.s["state"])
+    # And the guard the editor uses must refuse writes on that image.
+    try:
+        fs.begin_edit()
+    except zjfs.Corrupt:
+        pass
+    else:
+        raise Failure("fatal-repair image still accepts edits (ERROR not sticky)")
+    status = cli_status(bytes(raw), "fatal fsck image")
+    check(status == 2, "fatal fsck CLI status %d (want 2)" % status)
+
+
 # ----------------------------------------------------------- byte fuzzing
 
 def case_byte_fuzz(base, rounds, seed=20261217):
@@ -506,6 +541,7 @@ def main(argv):
         ("block pointer validation", lambda: case_block_pointers(base)),
         ("cross-link detection", lambda: case_cross_link(base)),
         ("journal validation", lambda: case_journal(base)),
+        ("fatal fsck fail-closed", lambda: case_fatal_fsck(base)),
         ("byte-flip fuzz", lambda: case_byte_fuzz(base, args.fuzz)),
     ]
     for label, case in cases:

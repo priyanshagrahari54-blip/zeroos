@@ -44,4 +44,10 @@ python3 "$repo_root/tools/storage/malicious_images.py" --fuzz 50 >/dev/null
 # data back, corrupt the primary superblock and confirm fsck recovers it.
 bash "$repo_root/tools/storage/host_selftest.sh" >/dev/null
 
+# Runtime evidence (audit D-04): the milestone literals must be compiled into
+# the linked image and are asserted against the guest serial log by boot_test.sh.
+require_compiled "stage3-storage-cert" "$kernel_elf" -- \
+  "ZEROOS: storage Stage 3 certification complete." \
+  "ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed."
+
 echo "stage3-storage-cert: PASS"

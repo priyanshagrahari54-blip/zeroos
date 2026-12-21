@@ -16,10 +16,32 @@ cert_resolve_build() {
   esac
 }
 
+# cert_strip_comments <file>...
+#   Prints the files with C/C++ comments removed, string literals intact.
+#   `require_marker` matches against that text, so a marker that only survives
+#   in a comment no longer satisfies a stage gate (audit D-04).
+cert_strip_comments() {
+  python3 "$cert_repo_root/tools/cert_strip_comments.py" "$@"
+}
+
+# cert_strip_files <dir>
+#   Comment-stripped text of every source file under <dir>.
+cert_strip_files() {
+  local files=()
+  while IFS= read -r path; do files+=("$path"); done < <(
+    find "$1" -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \
+      -o -name '*.py' -o -name '*.sh' \) -print | LC_ALL=C sort
+  )
+  [ "${#files[@]}" -gt 0 ] || return 0
+  cert_strip_comments "${files[@]}"
+}
+
 # require_marker <label> <file>... -- <pattern>...
-#   Original behaviour: the pattern must appear in at least one of the files.
-#   Kept, because the marker strings are the serial contract the guest boot
-#   harness matches on.
+#   The pattern must appear in the *code* of at least one of the files: files
+#   are comment-stripped before matching, so a marker that only exists in a
+#   comment or dead documentation no longer passes (audit D-04). The strings
+#   are still the serial contract the guest boot harness matches on; the
+#   runtime-output half of the evidence is `require_runtime_marker` below.
 require_marker() {
   local label="$1"; shift
   local files=()
@@ -29,13 +51,53 @@ require_marker() {
   for pattern in "$@"; do
     local found=0 f
     for f in "${files[@]}"; do
-      # -r so a directory argument is searched recursively; the original gates
-      # used `grep -rnF` for the userspace trees and plain `grep -Fq` for
-      # single files, and both forms are passed here.
-      if grep -rqF "$pattern" "$f"; then found=1; break; fi
+      if [ -d "$f" ]; then
+        if grep -rqF "$pattern" "$f"; then
+          # Re-check the comment-stripped text so a comment-only hit does not
+          # satisfy the gate. The stripped text is captured into a variable
+          # first: `grep -q` in a pipeline would SIGPIPE the producer and
+          # `pipefail` would report the pipeline as a miss.
+          local stripped
+          stripped="$(cert_strip_files "$f" 2>/dev/null || true)"
+          if printf '%s' "$stripped" | grep -F "$pattern" >/dev/null; then
+            found=1
+            break
+          fi
+        fi
+      else
+        local text
+        text="$(cert_strip_comments "$f" 2>/dev/null || true)"
+        if printf '%s' "$text" | grep -F "$pattern" >/dev/null; then
+          found=1
+          break
+        fi
+      fi
     done
     if [ "$found" -eq 0 ]; then
-      echo "$label: missing required marker: $pattern" >&2
+      echo "$label: missing required marker in code (comments excluded): $pattern" >&2
+      return 1
+    fi
+  done
+}
+
+# require_compiled <label> <artifact>... -- <marker>...
+#   A runtime marker is a property of the compiled program, so the literal
+#   must be present in the bytes of an artifact that was actually built.
+#   This is the link-time half of the audit D-04 fix: a source grep alone can
+#   be satisfied by a string that never reaches the image.
+require_compiled() {
+  local label="$1"; shift
+  local artifacts=()
+  while [ "$1" != "--" ]; do artifacts+=("$1"); shift; done
+  shift
+  local marker found a
+  for marker in "$@"; do
+    found=0
+    for a in "${artifacts[@]}"; do
+      if [ -f "$a" ] && grep -aqF "$marker" "$a"; then found=1; break; fi
+    done
+    if [ "$found" -eq 0 ]; then
+      echo "$label: marker absent from linked artifact: $marker" >&2
       return 1
     fi
   done

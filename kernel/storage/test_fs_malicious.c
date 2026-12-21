@@ -523,7 +523,8 @@ static int mg_cross_link_case(struct mg_disk *d) {
     vfs_file_put(f);
     MG_CHECK(vfs_unmount("/x",0)==0,"cross-linked unmount");
     struct zj_check_report rep;
-    MG_CHECK(zjfs_check(d->device,0,&rep)==0,"fsck runs on cross-linked image");
+    MG_CHECK(zjfs_check(d->device,0,&rep)==-SE_UCLEAN,
+             "fatal fsck findings fail closed (D-58)");
     MG_CHECK(rep.fatal>0 && rep.structure_errors>0,
              "fsck reports the cross-linked block as fatal");
     MG_CHECK(mg_restore(d)==0,"cross-link restore");
@@ -579,10 +580,11 @@ static int mg_directory_cases(struct mg_disk *d) {
         MG_CHECK(vfs_unmount("/x",0)==0,"hostile dir record unmount");
         if (variant==0) {
             struct zj_check_report rep;
-            MG_CHECK(zjfs_check(d->device,0,&rep)==0,
-                     "fsck runs on hostile records");
+            int check_rc=zjfs_check(d->device,0,&rep);
             MG_CHECK(rep.fatal>0 || rep.structure_errors>0,
                      "fsck reports malformed directory records");
+            MG_CHECK(check_rc==-SE_UCLEAN,
+                     "fatal fsck findings fail closed (D-58)");
         }
         MG_CHECK(mg_restore(d)==0,"dir record restore");
     }
@@ -827,6 +829,66 @@ static int mg_path_cases(struct mg_disk *d) {
     return 0;
 }
 
+/* ------------------------------------------------- fatal fsck fail-closed */
+
+/* D-58: when fsck finds unrepairable structural damage (a cross-linked or
+ * unreadable inode), the check return code must report it and the ERROR
+ * flag must stay sticky, so the next mount is read-only instead of serving
+ * writes on top of corrupt metadata. */
+static int mg_fatal_fsck_case(struct mg_disk *d) {
+    uint8_t *work=mg_page(d,MG_WORK);
+    struct zj_check_report rep;
+    /* (a) Unreadable inode: fsck reports it as fatal, the sticky ERROR flag
+     * survives the repair attempt, and the next read-write mount is therefore
+     * read-only instead of writing on top of corrupt metadata. The huge-file
+     * inode is used rather than a directory: its blocks are still reachable
+     * from /x/dir, so the repair cannot move other inodes into lost+found and
+     * mutate blocks outside this test's snapshot. */
+    memcpy(work,mg_page(d,MG_ITABLE),ZJ_BLOCK_SIZE);
+    struct zj_dinode *big=(struct zj_dinode *)(work+
+        ((d->big_ino%ZJ_INODES_PER_BLOCK)*ZJ_INODE_SIZE));
+    big->checksum^=0xFFU;               /* unrepairable: the record is gone */
+    MG_CHECK(mg_write_block(d,d->inode_table_start,work)==0,"fatal fsck inode patch");
+    MG_CHECK(zjfs_check(d->device,1,&rep)==-SE_UCLEAN,
+             "repair of fatal inode damage fails closed (D-58)");
+    MG_CHECK(rep.fatal>0,"fsck reports the damaged inode as fatal");
+    /* ERROR stays set in the superblock, so a mount that can load its root is
+     * forced read-only instead of serving writes over corrupt metadata. */
+    MG_CHECK(mg_read_block(d,0,work)==0,"read superblock after fatal repair");
+    MG_CHECK((((struct zj_super *)work)->state&ZJ_STATE_ERROR)!=0,
+             "fatal repair leaves ERROR sticky in the superblock");
+    struct vfs_statfs s;
+    MG_CHECK(vfs_mount(d->device,"/x",0)==0,"ERROR-flagged image still mounts");
+    MG_CHECK(vfs_statfs("/x",&s)==0 && (s.flags&VFS_SB_RDONLY)!=0,
+             "fatal repair leaves ERROR sticky: mount is read-only");
+    MG_CHECK(vfs_unmount("/x",0)==0,"ERROR-flagged fatal unmount");
+    MG_CHECK(mg_restore(d)==0,"fatal fsck restore");
+
+    /* (b) Unreadable root inode: a read-only scan still fails closed, and the
+     * mount cannot load the root at all, so it is refused outright — strictly
+     * stronger than the read-only mount above. The read-only scan is used on
+     * purpose: a repair would move the now-unreachable inodes into lost+found
+     * and mutate blocks outside this test's snapshot. */
+    memcpy(work,mg_page(d,MG_ITABLE),ZJ_BLOCK_SIZE);
+    struct zj_dinode *root=(struct zj_dinode *)(work+
+        ((d->root_ino%ZJ_INODES_PER_BLOCK)*ZJ_INODE_SIZE));
+    root->checksum^=0xFFU;
+    MG_CHECK(mg_write_block(d,d->inode_table_start,work)==0,"fatal fsck root patch");
+    MG_CHECK(zjfs_check(d->device,0,&rep)==-SE_UCLEAN,
+             "read-only scan of a damaged root inode fails closed (D-58)");
+    MG_CHECK(rep.fatal>0,"fsck reports the damaged root inode as fatal");
+    MG_CHECK(vfs_mount(d->device,"/x",0)!=0,
+             "damaged root inode refuses the mount entirely");
+    MG_CHECK(mg_restore(d)==0,"fatal fsck root restore");
+
+    /* The restored pristine image mounts read-write again. */
+    MG_CHECK(vfs_mount(d->device,"/x",0)==0,"restored image mounts again");
+    MG_CHECK(vfs_statfs("/x",&s)==0 && (s.flags&VFS_SB_RDONLY)==0,
+             "restored image mounts read-write");
+    MG_CHECK(vfs_unmount("/x",0)==0,"restored image unmount");
+    return 0;
+}
+
 int storage_selftest_malicious(void) {
     /* Reuses the functional-test ramdisk: the ramdisk pool is bounded. */
     struct block_device *device=block_find("ramfs0");
@@ -850,6 +912,7 @@ int storage_selftest_malicious(void) {
     MG_RUN(mg_directory_cases(&disk),"directory-record-validation");
     MG_RUN(mg_journal_cases(&disk),"journal-validation");
     MG_RUN(mg_path_cases(&disk),"path-parsing");
+    MG_RUN(mg_fatal_fsck_case(&disk),"fatal-fsck-fail-closed");
 #undef MG_RUN
     (void)mg_restore(&disk);
     mg_free_pages(&disk);

@@ -3001,8 +3001,16 @@ int zjfs_check(struct block_device *device, int repair, struct zj_check_report *
         kmutex_lock(&fs->lock);
         rc=zjc_run(&c);
         if (rc==0 && repair) {
-            if (report->fatal==0)
+            if (report->fatal==0) {
                 fs->sb.state&=~ZJ_STATE_ERROR;
+            } else {
+                /* Fatal findings (cross-linked/unreadable metadata) are not
+                 * repairable by fsck: leave the sticky ERROR flag set so a
+                 * read-write mount is refused until a human resolves it
+                 * (audit D-58). Without this, "repair" cleared nothing and
+                 * the next rw mount wrote on top of corrupt metadata. */
+                fs->sb.state|=ZJ_STATE_ERROR;
+            }
             fs->sb.last_check_time=zj_now();
             rc=zj_begin(fs,1);
             if (rc==0)
@@ -3018,6 +3026,8 @@ int zjfs_check(struct block_device *device, int repair, struct zj_check_report *
     int close_rc=zj_close(fs);
     if (rc==0)
         rc=close_rc;
+    if (rc==0 && report->fatal)
+        rc=-SE_UCLEAN;          /* fatal findings: fail closed (audit D-58) */
     klog("ZEROOS: fsck %s: inodes=%llu blocks=%llu checksum_errors=%u structure_errors=%u leaked_blocks=%u leaked_inodes=%u link_errors=%u counter_errors=%u repaired=%u fatal=%u.",
          device->name,report->inodes_used,report->blocks_used,report->checksum_errors,
          report->structure_errors,report->leaked_blocks,report->leaked_inodes,

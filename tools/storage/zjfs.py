@@ -1599,6 +1599,10 @@ def main(argv):
                     fs.s["last_check_time"] = time.time_ns()
                     fs.commit(clean=True)
                 else:
+                    # Fatal findings are not repairable: keep ERROR sticky so
+                    # the filesystem cannot be edited until a human resolves
+                    # it (audit D-58; matches the kernel's zjfs_check).
+                    fs.s["state"] |= STATE_ERROR
                     fs.commit(clean=False)
             print("zjfs fsck: inodes_used=%d blocks_used=%d checksum=%d structure=%d leaked_blocks=%d "
                   "leaked_inodes=%d links=%d counters=%d repaired=%d fatal=%d error_flag=%d unclean=%d" % (

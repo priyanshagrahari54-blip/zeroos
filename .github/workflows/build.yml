@@ -149,6 +149,15 @@ jobs:
       - name: Verify ZJFS transaction-credit bound and chunked truncate
         run: python3 tools/test_zjfs_credit_bound_contract.py
 
+      - name: Verify ZJFS fsck fails closed on fatal findings
+        run: python3 tools/test_zjfs_fsck_fail_closed.py
+
+      - name: Verify stage cert scripts resolve BUILD= and require linked symbols
+        run: python3 tools/test_stage_cert_evidence_strength.py
+
+      - name: Verify stage cert markers are runtime evidence, not source text
+        run: python3 tools/test_cert_runtime_evidence.py
+
       - name: Verify DHCP retry-exhaustion recovery contract
         run: python3 tools/test_dhcp_recovery_contract.py
 
