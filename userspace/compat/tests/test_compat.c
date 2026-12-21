@@ -102,6 +102,8 @@ static void test_paths(void) {
     CHECK(zcompat_translate_path(&c, "c:/docs/y.txt", out,
                                  sizeof(out)) == ZCOMPAT_OK);
     CHECK(strcmp(out, "/data/win-c/docs/y.txt") == 0);
+    CHECK(zcompat_translate_path(&c,"C:\\",out,sizeof(out))==ZCOMPAT_OK);
+    CHECK(strcmp(out,"/data/win-c")==0);
 
     /* Explicit diagnostics: UNC, unknown drive, NTFS stream. */
     CHECK(zcompat_translate_path(&c, "\\\\srv\\share\\f", out,
@@ -112,8 +114,24 @@ static void test_paths(void) {
                                  sizeof(out)) == ZCOMPAT_UNSUPPORTED);
     CHECK(zcompat_translate_path(&c, "C:", out, sizeof(out)) ==
           ZCOMPAT_BADARG);
-    CHECK(c.stats.path_rejected == 4);
-    CHECK(c.stats.path_translated == 2);
+    CHECK(zcompat_translate_path(&c, "C:\\..\\escape", out,
+                                 sizeof(out)) == ZCOMPAT_UNSUPPORTED);
+    CHECK(zcompat_translate_path(&c, "C:\\safe\\..\\escape", out,
+                                 sizeof(out)) == ZCOMPAT_UNSUPPORTED);
+    CHECK(zcompat_translate_path(&c, "C:relative", out,
+                                 sizeof(out)) == ZCOMPAT_BADARG);
+    CHECK(zcompat_add_drive(&c,'E',"/data/../escape")==ZCOMPAT_BADARG);
+    {
+        char long_path[ZCOMPAT_WIN_PATH_MAX+2U];
+        long_path[0]='C'; long_path[1]=':'; long_path[2]='\\';
+        for (uint32_t i=3; i<sizeof(long_path)-1U; ++i)
+            long_path[i]='x';
+        long_path[sizeof(long_path)-1U]=0;
+        CHECK(zcompat_translate_path(&c,long_path,out,sizeof(out))==
+              ZCOMPAT_BADARG);
+    }
+    CHECK(c.stats.path_rejected == 8);
+    CHECK(c.stats.path_translated == 3);
 }
 
 static void test_registry(void) {
@@ -129,7 +147,13 @@ static void test_registry(void) {
     CHECK(zcompat_add_hive(&c, "HKCU", "/system/windows/hkcu", 1) ==
           ZCOMPAT_OK);
     CHECK(zcompat_add_hive(&c, "HKLM", "/dup", 1) == ZCOMPAT_BADSTATE);
+    CHECK(zcompat_add_hive(&c,"HKXX","/system/../outside",1)==
+          ZCOMPAT_BADARG);
+    CHECK(zcompat_add_hive(&c,"HKCR","/",0)==ZCOMPAT_OK);
 
+    CHECK(zcompat_reg_resolve(&c,"HKCR\\Settings",out,sizeof(out),
+                              &writable)==ZCOMPAT_OK);
+    CHECK(strcmp(out,"/Settings")==0);
     CHECK(zcompat_reg_resolve(&c, "HKLM\\Software\\Vendor\\App", out,
                               sizeof(out), &writable) == ZCOMPAT_OK);
     CHECK(strcmp(out, "/system/windows/hklm/Software/Vendor/App") == 0);
@@ -140,7 +164,13 @@ static void test_registry(void) {
     /* Unknown hive: explicit unsupported, never silently emulated. */
     CHECK(zcompat_reg_resolve(&c, "HKXX\\Ghost", out, sizeof(out),
                               &writable) == ZCOMPAT_UNSUPPORTED);
-    CHECK(c.stats.reg_rejected == 1);
+    CHECK(zcompat_reg_resolve(&c,"HKCU\\..\\HKLM\\Secret",out,
+                              sizeof(out),&writable)==ZCOMPAT_UNSUPPORTED);
+    CHECK(zcompat_reg_resolve(&c,"HKCU\\Settings\\..\\Secret",out,
+                              sizeof(out),&writable)==ZCOMPAT_UNSUPPORTED);
+    CHECK(zcompat_reg_resolve(&c,"HKCU\\Settings//Secret",out,
+                              sizeof(out),&writable)==ZCOMPAT_UNSUPPORTED);
+    CHECK(c.stats.reg_rejected == 4);
 
     CHECK(zcompat_reg_validate_value("k", ZCOMPAT_REG_SZ, sz,
                                      sizeof(sz)) == ZCOMPAT_OK);

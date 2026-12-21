@@ -8,6 +8,64 @@ static uint32_t zc_len(const char *s) {
     return n;
 }
 
+static uint32_t zc_len_bounded(const char *s, uint32_t limit) {
+    uint32_t n=0;
+    if (!s)
+        return 0;
+    while (n<=limit && s[n])
+        ++n;
+    return n;
+}
+
+/* Validate a canonical ZEROOS-absolute root. Rejecting dot components here
+ * is essential: translated Windows paths must never escape their configured
+ * mount/hive prefix through lexical traversal. */
+static int zc_safe_root(const char *path, uint32_t capacity) {
+    uint32_t len=zc_len_bounded(path,capacity-1U);
+    uint32_t start=1;
+    if (!path || len==0 || len>=capacity || path[0]!='/')
+        return 0;
+    if (len==1)
+        return 1;
+    if (path[len-1U]=='/')
+        return 0;
+    for (uint32_t i=1; i<=len; ++i) {
+        unsigned char ch=(unsigned char)path[i];
+        if (ch==0 || ch=='/') {
+            uint32_t n=i-start;
+            if (!n || (n==1U && path[start]=='.') ||
+                (n==2U && path[start]=='.' && path[start+1U]=='.'))
+                return 0;
+            start=i+1U;
+        } else if (ch<0x20U || ch==0x7fU || ch=='\\' || ch==':') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Validate a non-empty guest path tail, allowing Windows slash styles but
+ * rejecting empty, dot, dot-dot, control and device/stream components. */
+static int zc_safe_relative(const char *path, uint32_t max_length) {
+    uint32_t len=zc_len_bounded(path,max_length);
+    uint32_t start=0;
+    if (!path || len==0 || len>max_length)
+        return 0;
+    for (uint32_t i=0; i<=len; ++i) {
+        unsigned char ch=(unsigned char)path[i];
+        if (ch==0 || ch=='/' || ch=='\\') {
+            uint32_t n=i-start;
+            if (!n || (n==1U && path[start]=='.') ||
+                (n==2U && path[start]=='.' && path[start+1U]=='.'))
+                return 0;
+            start=i+1U;
+        } else if (ch<0x20U || ch==0x7fU || ch==':' || ch=='*' || ch=='?') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void zc_copy(char *dst, const char *src, uint32_t cap) {
     uint32_t i = 0;
     if (!cap)
@@ -71,7 +129,7 @@ void zcompat_init(struct zcompat *c) {
 
 int zcompat_add_drive(struct zcompat *c, char letter, const char *mount) {
     uint32_t i;
-    if (!c || !mount || !mount[0] || mount[0] != '/')
+    if (!c || !zc_safe_root(mount,ZCOMPAT_PATH))
         return ZCOMPAT_BADARG;
     if (letter >= 'a' && letter <= 'z')
         letter = (char)(letter - 'a' + 'A');
@@ -93,7 +151,10 @@ int zcompat_add_drive(struct zcompat *c, char letter, const char *mount) {
 int zcompat_add_hive(struct zcompat *c, const char *hive,
                      const char *scope, int writable) {
     uint32_t i;
-    if (!c || !hive || !hive[0] || !scope || !scope[0])
+    if (!c || !hive || !hive[0] ||
+        zc_len_bounded(hive,sizeof(c->hives[0].hive)-1U)>=
+            sizeof(c->hives[0].hive) ||
+        !zc_safe_root(scope,ZCOMPAT_PATH))
         return ZCOMPAT_BADARG;
     for (i = 0; i < ZCOMPAT_MAX_HIVES; ++i) {
         if (c->hives[i].used && zc_eq_ci(c->hives[i].hive, hive))
@@ -210,65 +271,53 @@ int zcompat_state(const struct zcompat *c, const char *name,
 int zcompat_translate_path(struct zcompat *c, const char *win_path,
                            char *out, uint32_t out_cap) {
     char letter;
-    uint32_t i, mount_len, src;
+    uint32_t i, mount_len, tail_len, input_len, separator;
     const struct zcompat_drive *d = 0;
 
     if (!c || !win_path || !out || out_cap < 2)
         return ZCOMPAT_BADARG;
-    if (win_path[0] == '\\' && win_path[1] == '\\') {
-        c->stats.path_rejected++; /* cast away const for counters */
-        return ZCOMPAT_UNSUPPORTED; /* UNC: explicit diagnostic */
-    }
-    if (!win_path[0] || !win_path[1] || win_path[1] != ':') {
+    input_len=zc_len_bounded(win_path,ZCOMPAT_WIN_PATH_MAX);
+    if (input_len==0 || input_len>ZCOMPAT_WIN_PATH_MAX) {
         c->stats.path_rejected++;
         return ZCOMPAT_BADARG;
     }
-    letter = win_path[0];
-    if (letter >= 'a' && letter <= 'z')
-        letter = (char)(letter - 'a' + 'A');
-    for (i = 0; i < ZCOMPAT_MAX_DRIVES; ++i)
-        if (c->drives[i].used && c->drives[i].letter == letter)
-            d = &c->drives[i];
+    if (win_path[0]=='\\' && win_path[1]=='\\') {
+        c->stats.path_rejected++;
+        return ZCOMPAT_UNSUPPORTED; /* UNC: explicit diagnostic */
+    }
+    if (input_len<3U || win_path[1]!=':' ||
+        (win_path[2]!='\\' && win_path[2]!='/')) {
+        c->stats.path_rejected++;
+        return ZCOMPAT_BADARG; /* reject drive-relative forms such as C:foo */
+    }
+    letter=win_path[0];
+    if (letter>='a' && letter<='z')
+        letter=(char)(letter-'a'+'A');
+    for (i=0; i<ZCOMPAT_MAX_DRIVES; ++i)
+        if (c->drives[i].used && c->drives[i].letter==letter)
+            d=&c->drives[i];
     if (!d) {
         c->stats.path_rejected++;
         return ZCOMPAT_NOTFOUND;
     }
-    /* NTFS alternate stream: "name:stream" after the drive colon —
-     * reject when a bare colon appears in the remainder. */
-    {
-        const char *rest = win_path + 2;
-        if (rest[0] == ':' ) {
-            c->stats.path_rejected++;
-            return ZCOMPAT_UNSUPPORTED;
-        }
-        for (i = 0; rest[i]; ++i)
-            if (rest[i] == ':') {
-                c->stats.path_rejected++;
-                return ZCOMPAT_UNSUPPORTED;
-            }
-    }
-    if (!win_path[2]) {
+    tail_len=input_len-3U;
+    if (tail_len && !zc_safe_relative(win_path+3,ZCOMPAT_WIN_PATH_MAX-3U)) {
         c->stats.path_rejected++;
-        return ZCOMPAT_BADARG; /* bare drive ("C:") has no path */
+        return ZCOMPAT_UNSUPPORTED; /* traversal/device/stream path refused */
     }
-    mount_len = zc_len(d->mount);
-    src = 2;
-    if (win_path[src] == '\\' || win_path[src] == '/')
-        ++src;
-    if (!win_path[src]) {
-        c->stats.path_rejected++;
-        return ZCOMPAT_BADARG;
-    }
-    if (mount_len + 1 + zc_len(win_path + src) + 1 > out_cap) {
+    mount_len=zc_len(d->mount);
+    separator=tail_len && mount_len!=1U ? 1U : 0U;
+    if (mount_len+separator+tail_len+1U>out_cap) {
         c->stats.path_rejected++;
         return ZCOMPAT_NOSPACE;
     }
-    for (i = 0; i < mount_len; ++i)
-        out[i] = d->mount[i];
-    out[i++] = '/'; /* separator between mount and the translated tail */
-    for (; win_path[src]; ++src)
-        out[i++] = (win_path[src] == '\\') ? '/' : win_path[src];
-    out[i] = 0;
+    for (i=0; i<mount_len; ++i)
+        out[i]=d->mount[i];
+    if (separator)
+        out[i++]='/';
+    for (uint32_t src=3; src<input_len; ++src)
+        out[i++]=(win_path[src]=='\\') ? '/' : win_path[src];
+    out[i]=0;
     c->stats.path_translated++;
     return ZCOMPAT_OK;
 }
@@ -277,41 +326,71 @@ int zcompat_translate_path(struct zcompat *c, const char *win_path,
 
 int zcompat_reg_resolve(struct zcompat *c, const char *key,
                         char *out, uint32_t out_cap, int *writable_out) {
-    uint32_t i, hive_len, k;
-    const struct zcompat_hive *h = 0;
+    uint32_t i, hive_len, scope_len, key_len, tail_len;
+    const struct zcompat_hive *h=0;
+    const char *rest;
+    const char *tail;
 
-    if (!c || !key || !out || out_cap < 2)
+    if (!c || !key || !out || out_cap<2)
         return ZCOMPAT_BADARG;
-    for (i = 0; i < ZCOMPAT_MAX_HIVES; ++i)
-        if (c->hives[i].used && zc_starts_ci(key, c->hives[i].hive)) {
-            hive_len = zc_len(c->hives[i].hive);
-            /* Boundary: hive token must end at '\' or end. */
-            if (key[hive_len] == 0 || key[hive_len] == '\\') {
-                h = &c->hives[i];
+    key_len=zc_len_bounded(key,ZCOMPAT_REG_KEY_MAX);
+    if (key_len==0 || key_len>ZCOMPAT_REG_KEY_MAX) {
+        c->stats.reg_rejected++;
+        return ZCOMPAT_BADARG;
+    }
+    for (i=0; i<ZCOMPAT_MAX_HIVES; ++i) {
+        if (c->hives[i].used && zc_starts_ci(key,c->hives[i].hive)) {
+            hive_len=zc_len(c->hives[i].hive);
+            if (key[hive_len]==0 || key[hive_len]=='\\') {
+                h=&c->hives[i];
                 break;
             }
         }
+    }
     if (!h) {
         c->stats.reg_rejected++;
         return ZCOMPAT_UNSUPPORTED;
     }
-    hive_len = zc_len(h->hive);
-    {
-        const char *rest = key + hive_len;
-        uint32_t total = zc_len(h->scope) + zc_len(rest);
-        if (total + 1 > out_cap)
-            return ZCOMPAT_NOSPACE;
-        for (k = 0; k < zc_len(h->scope); ++k)
-            out[k] = h->scope[k];
-        i = k;
-        for (k = 0; rest[k]; ++k) {
-            char ch = rest[k];
-            out[i++] = (ch == '\\') ? '/' : ch;
-        }
-        out[i] = 0;
+    hive_len=zc_len(h->hive);
+    rest=key+hive_len;
+    if (*rest && *rest!='\\') {
+        c->stats.reg_rejected++;
+        return ZCOMPAT_UNSUPPORTED;
     }
+    tail=*rest ? rest+1 : rest;
+    if (*tail) {
+        tail_len=zc_len_bounded(tail,ZCOMPAT_REG_KEY_MAX-hive_len-1U);
+        if (tail_len==0 || tail_len>ZCOMPAT_REG_KEY_MAX-hive_len-1U ||
+            !zc_safe_relative(tail,ZCOMPAT_REG_KEY_MAX-hive_len-1U)) {
+            c->stats.reg_rejected++;
+            return ZCOMPAT_UNSUPPORTED;
+        }
+        /* Registry components use backslash only. */
+        for (i=0; i<tail_len; ++i)
+            if (tail[i]=='/') {
+                c->stats.reg_rejected++;
+                return ZCOMPAT_UNSUPPORTED;
+            }
+    } else {
+        tail_len=0;
+    }
+    scope_len=zc_len(h->scope);
+    if (scope_len + (tail_len ?
+        (scope_len == 1U ? tail_len : 1U + tail_len) : 0U) + 1U > out_cap) {
+        c->stats.reg_rejected++;
+        return ZCOMPAT_NOSPACE;
+    }
+    for (i=0; i<scope_len; ++i)
+        out[i]=h->scope[i];
+    if (tail_len) {
+        if (scope_len!=1U)
+            out[i++]='/';
+        for (uint32_t j=0; j<tail_len; ++j)
+            out[i++]=(tail[j]=='\\') ? '/' : tail[j];
+    }
+    out[i]=0;
     if (writable_out)
-        *writable_out = h->writable;
+        *writable_out=h->writable;
     c->stats.reg_reads++;
     return ZCOMPAT_OK;
 }

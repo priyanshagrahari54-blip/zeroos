@@ -31,6 +31,8 @@
 #define ZCOMPAT_MAX_HIVES 4
 #define ZCOMPAT_NAME 48
 #define ZCOMPAT_PATH 96
+#define ZCOMPAT_WIN_PATH_MAX 260
+#define ZCOMPAT_REG_KEY_MAX 256
 
 enum zcompat_app_state {
     ZCOMPAT_APP_INSTALLING = 0,
