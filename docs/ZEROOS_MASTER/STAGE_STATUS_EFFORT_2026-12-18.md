@@ -119,8 +119,9 @@ user's optimization preference is high speed/capability plus lowest practical
 load, interpreted as adaptive: dormant/near-zero incremental background cost,
 fast foreground behavior, battery-first when unplugged and thermal safety. No
 literal zero resource use or unmeasured numeric target is promised. Resource
-caps should be recommended from measurements. Initial physical target: Lenovo
-G560, exact CPU/RAM/GPU/storage variant pending. The user wants coverage across
+caps should be recommended from measurements. Initial physical target: user's Lenovo G560, reported as Pentium P6100, 2 GB
+RAM, Intel integrated HD graphics and HDD; exact identifiers/condition and
+physical validation remain pending. The user wants coverage across
 Windows apps, APKs and gaming workloads, with exact tested rows rather than a
 universal claim; scratch-built ARM64 translation is the named new-tech priority.
 

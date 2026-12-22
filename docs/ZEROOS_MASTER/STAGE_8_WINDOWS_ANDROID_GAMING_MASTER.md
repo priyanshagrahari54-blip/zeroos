@@ -61,7 +61,8 @@ The user selected the following directions for this Stage 8 work:
   cost is impossible. Record boot, idle CPU/RAM/wakeups, launch/input latency,
   frame time, battery and thermal data before setting numerical targets.
 - **Hardware/workloads/innovation:** the user's initial physical target is a
-  Lenovo G560, but its exact CPU/RAM/GPU/storage variant is not yet recorded.
+  Lenovo G560, reported as Pentium P6100 / 2 GB RAM / Intel integrated HD /
+  HDD; verify exact device identifiers and condition before benchmarking.
   The user asked to cover Windows apps, APKs and gaming workload categories;
   exact app/version rows must still be selected and tested. Scratch-built ARM64
   translation is the named new-technology priority. No speedup is assumed until

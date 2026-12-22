@@ -518,7 +518,7 @@ Layering (authoritative `STORAGE.md` §1):
 | FR-PER-01 | Performance centre measures boot, idle CPU/RAM, wakeups, launch, syscall/IPC, scheduler latency, disk, network, frame time, decode, AI cost, background cost, suspend/resume, thermal | P1 | PARTIAL |
 | FR-PER-02 | Regression system: baseline stores hardware/firmware/build/workload/config/power state/methodology; statistical detection; never compare incomparable workloads | P1 | PARTIAL (`g560_benchmark.py` exists; baselines open) |
 | FR-PER-03 | Historical multiplier hypotheses (2–4× overhead, EEVDF 1.1–1.3×, reclaim 1.1–1.5×, HDD 1.2–2×, Vulkan 1.1–2×, hw decode 2–10×) remain **hypotheses until measured** | P0 | BINDING |
-| FR-PER-04 | Compatibility runtimes dormant when unused; target near-zero *incremental* idle/background CPU/wakeup cost and minimum measured idle RAM, while prioritizing foreground responsiveness, battery-first unplugged behavior and thermal safety; derive numeric budgets from repeatable exact-hardware benchmarks, never claim literal zero cost | P1 | SPEC-ONLY — user goal recorded; G560 variant and measured thresholds open |
+| FR-PER-04 | Compatibility runtimes dormant when unused; target near-zero *incremental* idle/background CPU/wakeup cost and minimum measured idle RAM, while prioritizing foreground responsiveness, battery-first unplugged behavior and thermal safety; derive numeric budgets from repeatable exact-hardware benchmarks, never claim literal zero cost | P1 | SPEC-ONLY — user goal recorded; reported G560 P6100/2 GB/Intel HD/HDD needs physical verification and measured thresholds |
 
 ---
 

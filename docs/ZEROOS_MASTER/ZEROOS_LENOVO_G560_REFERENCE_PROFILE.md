@@ -9,6 +9,9 @@ Lenovo G560 variants include 1st-generation Intel Core i3/i5 CPUs, Intel HM55, D
 
 ZEROOS must never assume a feature is present. Capability discovery selects the correct profile.
 
+### User-reported initial physical target
+The user's Lenovo G560 is reported as Pentium P6100, 2 GB RAM, Intel integrated HD graphics and an HDD. This exact configuration is not yet independently detected or physically certified; confirm the precise CPU string, graphics PCI ID, storage size/health and AC/battery condition when collecting the first benchmark. Treat this as the initial low-resource target profile, not evidence that every compatibility workload can run on it.
+
 ## 2. G560 Performance Profile
 
 Primary profile: **G560 Balanced Legacy**
