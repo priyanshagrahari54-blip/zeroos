@@ -15,8 +15,11 @@ suspend/resume and overflow handling. The fixed 1 MiB/512 KiB runtime accounting
 figures are policy estimates, not measured ART footprints. These APIs are
 host-tested only: they do not inspect an APK archive, translate ARM64
 instructions, execute ART, enforce actual socket access, or provide a Settings
-UI. Per-app performance/graphics controls and OS resource-governor integration
-remain open.
+UI. Windows and Android host cores now expose bounded per-app memory limits
+and runtime budgets, but only the Android model has fixed estimated runtime
+reserve figures. Neither model is connected to real process/page accounting or
+the OS resource governor. Settings UI, CPU-performance profiles and
+per-app graphics controls remain open.
 
 ## Mission
 Provide useful compatibility without turning compatibility runtimes into kernel dependencies or compromising native ZEROOS.

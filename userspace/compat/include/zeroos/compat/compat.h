@@ -1,6 +1,6 @@
 #ifndef ZEROOS_COMPAT_H
 #define ZEROOS_COMPAT_H
-/* Windows compatibility core (Stage 5 part C) — the parts that must be
+/* Windows compatibility core (Stage 8) — the parts that must be
  * real before any loader work: explicit process lifecycle where
  * INSTALLED != RUNNING, path and registry translation with explicit
  * diagnostics for anything unsupported, and DLL bookkeeping with
@@ -46,6 +46,7 @@ struct zcompat_app {
     enum zcompat_app_state state;
     uint32_t install_files;
     uint32_t resident_bytes;  /* must be 0 unless RUNNING */
+    uint32_t memory_limit_bytes; /* 0 = inherit runtime/system budget */
     uint32_t crashes;
     uint32_t restarts;
     uint8_t used;
@@ -95,6 +96,8 @@ struct zcompat_stats {
 };
 
 struct zcompat {
+    uint32_t total_resident_bytes;
+    uint32_t memory_budget_bytes; /* 0 = no local cap; OS budget still required */
     struct zcompat_app apps[ZCOMPAT_MAX_APPS];
     struct zcompat_drive drives[ZCOMPAT_MAX_DRIVES];
     struct zcompat_hive hives[ZCOMPAT_MAX_HIVES];
@@ -125,6 +128,11 @@ int zcompat_crash(struct zcompat *c, const char *name);
 int zcompat_uninstall(struct zcompat *c, const char *name);
 int zcompat_state(const struct zcompat *c, const char *name,
                   enum zcompat_app_state *out);
+/* Bounded host-side resource policy; this does not enforce OS page accounting. */
+int zcompat_set_memory_budget(struct zcompat *c, uint32_t budget_bytes);
+int zcompat_set_app_memory_limit(struct zcompat *c, const char *name,
+                                 uint32_t limit_bytes);
+int zcompat_reset_app_settings(struct zcompat *c, const char *name);
 
 /* --- path translation -------------------------------------------------
  * "C:\dir\file"  -> "<mount>/dir/file"  (backslashes folded, drive

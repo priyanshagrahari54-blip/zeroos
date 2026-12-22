@@ -187,6 +187,7 @@ int zcompat_install(struct zcompat *c, const char *name, uint32_t files) {
             c->apps[i].state = ZCOMPAT_APP_INSTALLED;
             c->apps[i].install_files = files;
             c->apps[i].resident_bytes = 0;
+            c->apps[i].memory_limit_bytes = 0;
             c->apps[i].used = 1;
             c->stats.installed++;
             return ZCOMPAT_OK;
@@ -197,16 +198,25 @@ int zcompat_install(struct zcompat *c, const char *name, uint32_t files) {
 
 int zcompat_start(struct zcompat *c, const char *name,
                   uint32_t resident_bytes) {
-    struct zcompat_app *a = app_find(c, name);
+    struct zcompat_app *a=app_find(c,name);
+    uint64_t total;
 
     if (!c || !a)
         return ZCOMPAT_NOTFOUND;
-    if (a->state == ZCOMPAT_APP_RUNNING)
-        return ZCOMPAT_BADSTATE; /* INSTALLED != RUNNING, twice: error */
-    if (a->state == ZCOMPAT_APP_INSTALLING)
+    if (a->state!=ZCOMPAT_APP_INSTALLED &&
+        a->state!=ZCOMPAT_APP_STOPPED)
         return ZCOMPAT_BADSTATE;
-    a->state = ZCOMPAT_APP_RUNNING;
-    a->resident_bytes = resident_bytes;
+    if (a->memory_limit_bytes && resident_bytes>a->memory_limit_bytes)
+        return ZCOMPAT_NOSPACE;
+    total=(uint64_t)c->total_resident_bytes+resident_bytes;
+    if (total>UINT32_MAX ||
+        (c->memory_budget_bytes && total>c->memory_budget_bytes))
+        return ZCOMPAT_NOSPACE;
+
+    /* Admission is checked before changing lifecycle/accounting state. */
+    a->state=ZCOMPAT_APP_RUNNING;
+    a->resident_bytes=resident_bytes;
+    c->total_resident_bytes=(uint32_t)total;
     c->stats.started++;
     return ZCOMPAT_OK;
 }
@@ -218,6 +228,9 @@ int zcompat_stop(struct zcompat *c, const char *name) {
         return ZCOMPAT_NOTFOUND;
     if (a->state != ZCOMPAT_APP_RUNNING)
         return ZCOMPAT_BADSTATE;
+    if (c->total_resident_bytes<a->resident_bytes)
+        return ZCOMPAT_ERR; /* accounting invariant violated; fail closed */
+    c->total_resident_bytes-=a->resident_bytes;
     a->state = ZCOMPAT_APP_STOPPED;
     a->resident_bytes = 0; /* dormant when unused: no residue */
     c->stats.stopped++;
@@ -231,6 +244,9 @@ int zcompat_crash(struct zcompat *c, const char *name) {
         return ZCOMPAT_NOTFOUND;
     if (a->state != ZCOMPAT_APP_RUNNING)
         return ZCOMPAT_BADSTATE;
+    if (c->total_resident_bytes<a->resident_bytes)
+        return ZCOMPAT_ERR; /* accounting invariant violated; fail closed */
+    c->total_resident_bytes-=a->resident_bytes;
     a->state = ZCOMPAT_APP_STOPPED;
     a->resident_bytes = 0;
     a->crashes++;
@@ -250,6 +266,7 @@ int zcompat_uninstall(struct zcompat *c, const char *name) {
     a->state = ZCOMPAT_APP_INSTALLING;
     a->install_files = 0;
     a->resident_bytes = 0;
+    a->memory_limit_bytes = 0;
     return ZCOMPAT_OK;
 }
 
@@ -264,6 +281,33 @@ int zcompat_state(const struct zcompat *c, const char *name,
         return ZCOMPAT_NOTFOUND;
     *out = a->state;
     return ZCOMPAT_OK;
+}
+
+int zcompat_set_memory_budget(struct zcompat *c, uint32_t budget_bytes) {
+    if (!c)
+        return ZCOMPAT_BADARG;
+    if (budget_bytes && c->total_resident_bytes>budget_bytes)
+        return ZCOMPAT_NOSPACE;
+    c->memory_budget_bytes=budget_bytes;
+    return ZCOMPAT_OK;
+}
+
+int zcompat_set_app_memory_limit(struct zcompat *c, const char *name,
+                                 uint32_t limit_bytes) {
+    struct zcompat_app *a;
+    if (!c || !name)
+        return ZCOMPAT_BADARG;
+    a=app_find(c,name);
+    if (!a)
+        return ZCOMPAT_NOTFOUND;
+    if (limit_bytes && a->resident_bytes>limit_bytes)
+        return ZCOMPAT_NOSPACE;
+    a->memory_limit_bytes=limit_bytes;
+    return ZCOMPAT_OK;
+}
+
+int zcompat_reset_app_settings(struct zcompat *c, const char *name) {
+    return zcompat_set_app_memory_limit(c,name,0);
 }
 
 /* --- paths -------------------------------------------------------------- */

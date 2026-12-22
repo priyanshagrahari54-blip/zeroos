@@ -70,14 +70,14 @@ graphics/fullscreen and notification controls.
 The Android host core now admits only arm64-v8a and x86_64 ABI metadata, rejects
 unspecified/unknown ABI values, defaults all permissions to denied, validates
 the storage root, gates shared-storage path translation, rejects cross-app data
-paths, clears notifications on revoke/reset, and resets app grants. It also has
-configurable runtime/app heap budgets, overflow-safe start admission, consistent
-resident-byte accounting across suspend/wake/resume/stop/crash, and idempotent
-suspend behavior. The current 1 MiB/512 KiB runtime overhead figures are model
-estimates, not measured ART footprints. This is host policy/accounting evidence
-only—not APK parsing, ABI translation, ART execution, actual socket/OS memory
-enforcement, or Settings UI. Graphics/performance controls and below-UI
-integration remain open.
+paths, clears notifications on revoke/reset, and resets app grants. Both
+Windows and Android host cores now have configurable per-app/runtime memory
+limits and overflow-safe, failure-atomic lifecycle admission/accounting. Android
+suspend/wake/resume accounting is tested and idempotent; its 1 MiB/512 KiB
+runtime overhead figures remain model estimates, not measured ART footprints.
+This is host policy/accounting evidence only—not APK parsing, ABI translation,
+ART or Windows execution, actual OS/socket memory enforcement, or Settings UI.
+Graphics/performance controls and below-UI integration remain open.
 
 The initial Wine audit found its upstream README requires kernel-level thread
 support and lists supported Unix-like hosts; ZEROOS is not currently one of
@@ -87,11 +87,11 @@ thread/syscall, licensing and isolation review, not a drop-in or adopted
 component. Sandbox inventory found no Wine or AArch64 QEMU executable; this is
 only a statement about the current development host.
 
-Evidence: `make compat-check` passes (`checks=280 failures=0`);
+Evidence: `make compat-check` passes (`checks=310 failures=0`);
 `make stage8-compat-host-check` and `git diff --check` pass. A separate
 AddressSanitizer/UBSan run also passes:
 `gcc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iuserspace/compat/include -o build/compat-tests-sanitize userspace/compat/src/*.c userspace/compat/tests/*.c && ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build/compat-tests-sanitize`
-(reports `checks=280 failures=0`). The Stage 8 target only aggregates the host
+(reports `checks=310 failures=0`). The Stage 8 target only aggregates the host
 compatibility suite (not runtime, QEMU, app, game or hardware certification).
 Stage 8 remains at the 13% baseline estimate; no support matrix rows are
 certified.

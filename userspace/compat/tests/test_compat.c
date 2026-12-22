@@ -73,6 +73,45 @@ static void test_lifecycle(void) {
     CHECK(zcompat_install(&c, "", 1) == ZCOMPAT_BADARG);
 }
 
+static void test_resource_budgets(void) {
+    struct zcompat c;
+    const uint32_t mib=1024U*1024U;
+    zcompat_init(&c);
+    CHECK(zcompat_install(&c,"WinA",1)==ZCOMPAT_OK);
+    CHECK(zcompat_install(&c,"WinB",1)==ZCOMPAT_OK);
+    CHECK(zcompat_set_memory_budget(&c,4U*mib)==ZCOMPAT_OK);
+    CHECK(zcompat_set_app_memory_limit(&c,"WinA",2U*mib)==ZCOMPAT_OK);
+    CHECK(zcompat_start(&c,"WinA",3U*mib)==ZCOMPAT_NOSPACE);
+    CHECK(c.apps[0].state==ZCOMPAT_APP_INSTALLED);
+    CHECK(c.total_resident_bytes==0);
+
+    CHECK(zcompat_set_app_memory_limit(&c,"WinA",4U*mib)==ZCOMPAT_OK);
+    CHECK(zcompat_start(&c,"WinA",3U*mib)==ZCOMPAT_OK);
+    CHECK(c.total_resident_bytes==3U*mib);
+    CHECK(zcompat_set_memory_budget(&c,2U*mib)==ZCOMPAT_NOSPACE);
+    CHECK(c.memory_budget_bytes==4U*mib);
+    CHECK(zcompat_set_app_memory_limit(&c,"WinA",2U*mib)==ZCOMPAT_NOSPACE);
+
+    CHECK(zcompat_start(&c,"WinB",mib)==ZCOMPAT_OK);
+    CHECK(c.total_resident_bytes==4U*mib);
+    CHECK(zcompat_stop(&c,"WinB")==ZCOMPAT_OK);
+    CHECK(c.total_resident_bytes==3U*mib);
+    CHECK(zcompat_stop(&c,"WinA")==ZCOMPAT_OK);
+    CHECK(c.total_resident_bytes==0);
+
+    CHECK(zcompat_set_app_memory_limit(&c,"WinB",1U*mib)==ZCOMPAT_OK);
+    CHECK(zcompat_start(&c,"WinB",2U*mib)==ZCOMPAT_NOSPACE);
+    CHECK(zcompat_reset_app_settings(&c,"WinB")==ZCOMPAT_OK);
+    CHECK(c.apps[1].memory_limit_bytes==0);
+    CHECK(zcompat_set_memory_budget(&c,0)==ZCOMPAT_OK);
+    CHECK(zcompat_start(&c,"WinB",UINT32_MAX)==ZCOMPAT_OK);
+    CHECK(c.total_resident_bytes==UINT32_MAX);
+    CHECK(zcompat_start(&c,"WinA",1)==ZCOMPAT_NOSPACE);
+    CHECK(c.total_resident_bytes==UINT32_MAX);
+    CHECK(zcompat_crash(&c,"WinB")==ZCOMPAT_OK);
+    CHECK(c.total_resident_bytes==0);
+}
+
 static void test_capacity(void) {
     struct zcompat c;
     char name[16];
@@ -313,6 +352,7 @@ extern void test_android_suite(int *p_checks, int *p_failures);
 
 int main(void) {
     RUN(test_lifecycle);
+    RUN(test_resource_budgets);
     RUN(test_capacity);
     RUN(test_paths);
     RUN(test_registry);
