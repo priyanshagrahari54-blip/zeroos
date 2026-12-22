@@ -33,6 +33,12 @@ required_patterns=(
   "zvpx_to_rgba"
   "zopus_init"
   "zopus_decode"
+  "zeme_set_key"
+  "zeme_decrypt_sample"
+  "zwebcodecs_create"
+  "zwebcodecs_decode"
+  "zms_sb_append"
+  "zms_abr_on_segment"
 )
 
 for pattern in "${required_patterns[@]}"; do
