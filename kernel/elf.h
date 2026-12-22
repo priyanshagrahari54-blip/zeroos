@@ -57,15 +57,25 @@ struct zeroos_elf_load_result {
 };
 
 /* Validate and map PT_LOAD segments into a process-owned user address space.
- * The input remains kernel-owned; no pointer from the image is retained. */
+ * The input remains kernel-owned; no pointer from the image is retained.
+ *
+ * An ET_DYN image loaded here is biased into the image window
+ * [ZEROOS_USER_BASE, ZEROOS_USER_IMAGE_LIMIT) by kernel/aslr.c on every load
+ * (slot 0, the deterministic base layout, while randomization is unarmed);
+ * result->load_bias / lowest_address / highest_address report the placement.
+ * ET_EXEC images keep their link-time addresses (bias 0). */
 int elf_system_init(void);
 int elf_load_image(struct process *process, const void *image,
                    uint64_t image_size,
                    struct zeroos_elf_load_result *result);
 /* Roll back all PT_LOAD mappings described by image. Missing pages are
- * tolerated so this is safe after a partially completed load. */
+ * tolerated so this is safe after a partially completed load. `placement` is
+ * the load result the mappings were created with (NULL falls back to the
+ * deterministic slot-0 layout); it is required for a randomized ET_DYN
+ * image, whose segment addresses only exist in that result. */
 int elf_unload_image(struct process *process, const void *image,
-                     uint64_t image_size);
+                     uint64_t image_size,
+                     const struct zeroos_elf_load_result *placement);
 int elf_debug_validate(void);
 
 #endif

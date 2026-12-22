@@ -161,6 +161,9 @@ jobs:
       - name: Verify DHCP retry-exhaustion recovery contract
         run: python3 tools/test_dhcp_recovery_contract.py
 
+      - name: Verify Stage 6 address-space randomization contract
+        run: python3 tools/test_aslr_contract.py
+
       - name: Verify malicious ZJFS images and filesystem security policy
         run: python3 tools/test_zjfs_malicious_images.py
 

@@ -1,4 +1,5 @@
 #include "elf.h"
+#include "aslr.h"
 #include "memory.h"
 #include "process.h"
 #include "user.h"
@@ -75,9 +76,11 @@ int elf_system_init(void) {
 static int elf_collect(const void *image, uint64_t image_size,
                        struct elf_load_segment *segments,
                        uint32_t *segment_count_out,
+                       uint64_t slide,
                        uint64_t *load_bias_out, uint64_t *entry_out,
                        uint64_t *program_header_out, uint64_t *lowest_out,
-                       uint64_t *highest_out, uint64_t *total_pages_out) {
+                       uint64_t *highest_out, uint64_t *total_pages_out,
+                       uint16_t *type_out) {
     const struct zeroos_elf64_ehdr *header;
     uint64_t phdr_bytes;
     uint64_t phdr_end;
@@ -166,6 +169,10 @@ static int elf_collect(const void *image, uint64_t image_size,
         if (minimum_page>ZEROOS_USER_BASE)
             return -ZEROOS_EINVAL;
         load_bias=ZEROOS_USER_BASE-minimum_page;
+        /* The ASLR slide is only ever non-zero for an ET_DYN image: an
+         * ET_EXEC image embeds absolute link-time addresses in its code. */
+        if (range_end(load_bias,slide,&load_bias)!=0)
+            return -ZEROOS_EINVAL;
     }
 
     uint64_t adjusted_low=~0ULL;
@@ -209,6 +216,12 @@ static int elf_collect(const void *image, uint64_t image_size,
     }
     if (executable!=2 || !canonical_address(entry))
         return -ZEROOS_EINVAL;
+    /* A relocated (ET_DYN) image must stay inside the image window: the
+     * kernel never maps a PIE over the guard gap or the stack window. */
+    if (header->type==ZEROOS_ELF_ET_DYN &&
+        (adjusted_low<ZEROOS_USER_BASE ||
+         adjusted_high>ZEROOS_USER_IMAGE_LIMIT))
+        return -ZEROOS_EINVAL;
 
     /* Publish AT_PHDR only when the table is actually covered by a readable
      * PT_LOAD. This keeps the auxiliary vector truthful for both ET_EXEC and
@@ -246,6 +259,8 @@ static int elf_collect(const void *image, uint64_t image_size,
     *lowest_out=adjusted_low;
     *highest_out=adjusted_high;
     *total_pages_out=total_pages;
+    if (type_out)
+        *type_out=header->type;
     return 0;
 }
 
@@ -278,17 +293,40 @@ int elf_load_image(struct process *process, const void *image,
     uint64_t highest=0;
     uint64_t total_pages=0;
     uint64_t mapped_index=0;
+    uint16_t image_type=0;
 
     if (!elf_workspace.initialized || !process || !image || !result)
         return -ZEROOS_EINVAL;
     lock_flags=spin_lock_irqsave(&elf_workspace.lock);
     for (uint32_t i=0; i<sizeof(elf_workspace.mapped); ++i)
         mapped[i]=0;
-    if (elf_collect(image,image_size,segments,&segment_count,&load_bias,
+    if (elf_collect(image,image_size,segments,&segment_count,0,&load_bias,
                     &entry,&program_header_address,&lowest,&highest,
-                    &total_pages)!=0) {
+                    &total_pages,&image_type)!=0) {
         spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
         return -ZEROOS_EINVAL;
+    }
+    if (image_type==ZEROOS_ELF_ET_DYN) {
+        /* Randomize an ET_DYN image inside the image window. The first pass
+         * above reports the slot-0 span (lowest..highest); aslr_place_image()
+         * picks a page-aligned base and a second pass rebases every segment,
+         * the entry point and the PHDR address onto it. */
+        uint64_t span=highest-lowest;
+        uint64_t placed=aslr_place_image(ZEROOS_USER_BASE,
+                                         ZEROOS_USER_IMAGE_LIMIT,span,
+                                         VMM_PAGE_SIZE,0);
+        if (!placed || placed<lowest) {
+            spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
+            return -ZEROOS_EINVAL;
+        }
+        if (placed>lowest &&
+            elf_collect(image,image_size,segments,&segment_count,
+                        placed-lowest,&load_bias,&entry,
+                        &program_header_address,&lowest,&highest,
+                        &total_pages,&image_type)!=0) {
+            spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
+            return -ZEROOS_EINVAL;
+        }
     }
 
     for (uint32_t i=0; i<segment_count; ++i) {
@@ -364,7 +402,8 @@ fail:
 }
 
 int elf_unload_image(struct process *process, const void *image,
-                     uint64_t image_size) {
+                     uint64_t image_size,
+                     const struct zeroos_elf_load_result *placement) {
     struct elf_load_segment *segments=elf_workspace.segments;
     uint64_t lock_flags;
     uint32_t segment_count=0;
@@ -374,12 +413,19 @@ int elf_unload_image(struct process *process, const void *image,
     uint64_t lowest=0;
     uint64_t highest=0;
     uint64_t total_pages=0;
+    uint64_t slide=0;
     if (!elf_workspace.initialized || !process)
         return -ZEROOS_EINVAL;
+    /* Only an ET_DYN image is slidable and elf_collect applies the slide to
+     * ET_DYN alone, so passing the placement's offset for every image type is
+     * safe: an ET_EXEC image is always unmapped at its link-time layout. */
+    if (placement && placement->lowest_address>ZEROOS_USER_BASE &&
+        placement->lowest_address<ZEROOS_USER_IMAGE_LIMIT)
+        slide=placement->lowest_address-ZEROOS_USER_BASE;
     lock_flags=spin_lock_irqsave(&elf_workspace.lock);
-    if (elf_collect(image,image_size,segments,&segment_count,&load_bias,
+    if (elf_collect(image,image_size,segments,&segment_count,slide,&load_bias,
                     &entry,&program_header_address,&lowest,&highest,
-                    &total_pages)!=0) {
+                    &total_pages,0)!=0) {
         spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
         return -ZEROOS_EINVAL;
     }

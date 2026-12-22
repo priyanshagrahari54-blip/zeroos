@@ -28,6 +28,7 @@
 #include "power.h"
 #include "verify_core.h"
 #include "random.h"
+#include "aslr.h"
 #include "net_socket_bridge.h"
 #include "elf_dynload.h"
 #include "access.h"
@@ -2291,6 +2292,13 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     serial_write_public("ZEROOS: entropy core self-test passed (sources=");
     serial_write_u64(random_source_count());
     serial_write_public(").\n");
+
+    /* Stage 6 address-space randomization: arm stack-span and ET_DYN image
+     * base placement from the CSPRNG. A boot that cannot arm fails closed
+     * here, before any userspace exists. */
+    if (aslr_self_test()!=0)
+        kernel_panic("address-space randomization self-test failed");
+    serial_write_public("ZEROOS: address-space randomization self-test passed.\n");
 
     /* Stage 6 signed package/update trust: the verification core carries its
      * own published-vector self-test (FIPS 180-4 SHA-2, RFC 8032 Ed25519).

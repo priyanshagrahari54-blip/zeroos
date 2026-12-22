@@ -1,4 +1,5 @@
 #include "user.h"
+#include "aslr.h"
 #include "elf.h"
 #include "exec.h"
 #include "memory.h"
@@ -3472,14 +3473,6 @@ restore_limit:
     return -1;
 }
 
-static void userspace_release_page(struct process *process,
-                                   uint64_t virtual_address,
-                                   void *physical) {
-    if (process_address_space_unmap_page(process,virtual_address)==0 &&
-        physical)
-        page_free(physical);
-}
-
 static int userspace_start_manager(void) {
     uint64_t image_size=0;
     uint64_t pid=0;
@@ -3489,7 +3482,7 @@ static int userspace_start_manager(void) {
     struct process *controller=0;
     struct thread *thread=0;
     struct zeroos_elf_load_result load_result={0};
-    void *stack_page=0;
+    struct zeroos_aslr_stack_plan stack_plan={0};
     zeroos_ipc_handle_t signal_handle=0;
     zeroos_ipc_handle_t wait_handle=0;
     zeroos_ipc_handle_t manager_wait=0;
@@ -3517,17 +3510,12 @@ static int userspace_start_manager(void) {
         load_result.entry!=ZEROOS_USER_CODE_BASE+MANAGER_ELF_ENTRY_OFFSET)
         goto fail;
     image_loaded=1;
-    stack_page=page_alloc_zero();
-    if (!stack_page ||
-        process_address_space_map_page(process,ZEROOS_USER_STACK_PAGE,
-                                       (uint64_t)stack_page,
-                                       VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0)
+    if (aslr_plan_stack(1,&stack_plan)!=0 ||
+        aslr_map_stack(process,&stack_plan)!=0)
         goto fail;
-    page_free(stack_page);
-    stack_page=0;
     stack_mapped=1;
     if (thread_create_user(process,load_result.entry,
-                           ZEROOS_USER_STACK_TOP,&tid)!=0)
+                           stack_plan.top,&tid)!=0)
         goto fail;
     thread=thread_lookup(tid);
     if (!thread)
@@ -3545,12 +3533,10 @@ static int userspace_start_manager(void) {
     return 0;
 
 fail:
-    if (stack_page)
-        page_free(stack_page);
     if (stack_mapped && process)
-        userspace_release_page(process,ZEROOS_USER_STACK_PAGE,0);
+        aslr_unmap_stack(process,&stack_plan);
     if (image_loaded && process)
-        (void)elf_unload_image(process,manager_elf_image,image_size);
+        (void)elf_unload_image(process,manager_elf_image,image_size,&load_result);
     if (process && process->state==PROCESS_NEW)
         (void)process_abort_new(process);
     if (controller) {
@@ -3576,7 +3562,7 @@ static int userspace_start_service(uint64_t attempt) {
     struct process *controller=0;
     struct thread *thread=0;
     struct zeroos_elf_load_result load_result={0};
-    void *stack_page=0;
+    struct zeroos_aslr_stack_plan stack_plan={0};
     uint8_t image_loaded=0;
     uint8_t stack_mapped=0;
     zeroos_ipc_handle_t controller_handle=0;
@@ -3628,18 +3614,13 @@ static int userspace_start_service(uint64_t attempt) {
         goto fail;
     image_loaded=1;
 
-    stack_page=page_alloc_zero();
-    if (!stack_page ||
-        process_address_space_map_page(worker,ZEROOS_USER_STACK_PAGE,
-                                       (uint64_t)stack_page,
-                                       VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0)
+    if (aslr_plan_stack(1,&stack_plan)!=0 ||
+        aslr_map_stack(worker,&stack_plan)!=0)
         goto fail;
-    page_free(stack_page);
-    stack_page=0;
     stack_mapped=1;
 
     if (thread_create_user(worker,load_result.entry,
-                           ZEROOS_USER_STACK_TOP,&thread_id)!=0)
+                           stack_plan.top,&thread_id)!=0)
         goto fail;
     thread=thread_lookup(thread_id);
     if (!thread) {
@@ -3667,12 +3648,10 @@ static int userspace_start_service(uint64_t attempt) {
     return 0;
 
 fail:
-    if (stack_page)
-        page_free(stack_page);
     if (stack_mapped && worker)
-        userspace_release_page(worker,ZEROOS_USER_STACK_PAGE,0);
+        aslr_unmap_stack(worker,&stack_plan);
     if (image_loaded && worker)
-        (void)elf_unload_image(worker,service_elf_image,image_size);
+        (void)elf_unload_image(worker,service_elf_image,image_size,&load_result);
     if (worker && worker->state==PROCESS_NEW)
         (void)process_abort_new(worker);
     if (controller) {
@@ -3826,7 +3805,7 @@ static void userspace_report_elf_failure(int result, uint64_t entry) {
 }
 
 int userspace_start_init(void) {
-    void *stack_page=0;
+    struct zeroos_aslr_stack_plan stack_plan={0};
     process_id_t pid=0;
     thread_id_t tid=0;
     struct zeroos_elf_load_result load_result={0};
@@ -3919,20 +3898,15 @@ int userspace_start_init(void) {
     }
     image_loaded=1;
 
-    stack_page=page_alloc_zero();
-    if (!stack_page ||
-        process_address_space_map_page(init_process,ZEROOS_USER_STACK_PAGE,
-                                       (uint64_t)stack_page,
-                                       VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0) {
+    if (aslr_plan_stack(1,&stack_plan)!=0 ||
+        aslr_map_stack(init_process,&stack_plan)!=0) {
         serial_write_public("ZEROOS: userspace init setup failed (stage=stack-map).\n");
         goto fail;
     }
-    page_free(stack_page);
-    stack_page=0;
     stack_mapped=1;
 
     if (thread_create_user(init_process,load_result.entry,
-                           ZEROOS_USER_STACK_TOP,&tid)!=0) {
+                           stack_plan.top,&tid)!=0) {
         serial_write_public("ZEROOS: userspace init setup failed (stage=thread-create).\n");
         goto fail;
     }
@@ -3951,12 +3925,10 @@ int userspace_start_init(void) {
     return 0;
 
 fail:
-    if (stack_page)
-        page_free(stack_page);
     if (stack_mapped && init_process)
-        userspace_release_page(init_process,ZEROOS_USER_STACK_PAGE,0);
+        aslr_unmap_stack(init_process,&stack_plan);
     if (image_loaded && init_process)
-        (void)elf_unload_image(init_process,init_elf_image,image_size);
+        (void)elf_unload_image(init_process,init_elf_image,image_size,&load_result);
     if (init_process) {
         if (process_abort_new(init_process)==0)
             init_process=0;
@@ -4068,8 +4040,10 @@ int userspace_service_step(void) {
 
 int userspace_debug_validate(void) {
     if (!userspace_initialized ||
-        ZEROOS_USER_STACK_PAGE>=ZEROOS_USER_STACK_TOP ||
-        ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE ||
+        ZEROOS_USER_STACK_WINDOW_LOW>=ZEROOS_USER_STACK_WINDOW_HIGH ||
+        ZEROOS_USER_IMAGE_LIMIT>ZEROOS_USER_STACK_WINDOW_LOW ||
+        ZEROOS_USER_STACK_PAGE<ZEROOS_USER_STACK_WINDOW_LOW ||
+        ZEROOS_USER_STACK_PAGE>=ZEROOS_USER_STACK_WINDOW_HIGH ||
         (ZEROOS_USER_STACK_TOP&0xfULL)!=0)
         return -1;
     if (init_reaped && (!init_process || !init_thread || service_started ||

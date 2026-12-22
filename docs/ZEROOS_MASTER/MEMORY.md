@@ -230,7 +230,10 @@ Production architecture must account for:
 - guard pages;
 - stack policy;
 - NX/W^X;
-- ASLR;
+- ASLR (implemented: `kernel/aslr_core.c` placement arithmetic +
+  `kernel/aslr.c` kernel glue — per-process randomized stack spans and
+  ET_DYN image bias inside the image window, armed from the entropy
+  CSPRNG, slot 0 deterministic);
 - TLB management;
 - SMP shootdowns;
 - page-table reclamation.

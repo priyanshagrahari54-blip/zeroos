@@ -85,6 +85,18 @@ require_marker "stage6-security-cert" \
   "zeroos_verify_core_self_test" \
   "Stage 6 verification core self-test failed"
 
+# Stage 6 memory/execution hardening: address-space randomization (stack span
+# placement and ET_DYN image bias) must be armed on the boot path and linked.
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/aslr.c" "$repo_root/kernel/aslr.h" \
+  "$repo_root/kernel/aslr_core.c" "$repo_root/kernel/kernel.c" -- \
+  "aslr_self_test" \
+  "aslr_plan_stack" \
+  "aslr_place_image" \
+  "zeroos_aslr_region_place" \
+  "zeroos_aslr_stack_span_plan" \
+  "ZEROOS: address-space randomization self-test passed."
+
 # ---- 3. Linked-image evidence ----------------------------------------------
 # The verification core is linked into the actual kernel image and its
 # exported entry points resolve there (proves it is not dead source).
@@ -99,6 +111,11 @@ require_marker "stage6-security-cert" \
 require_symbols "stage6-security-cert" "$kernel_elf" \
   random_init \
   zeroos_random_generate \
+  aslr_self_test \
+  aslr_plan_stack \
+  aslr_place_image \
+  zeroos_aslr_region_place \
+  zeroos_aslr_stack_span_plan \
   net_socket_bridge_init \
   zeroos_verify_core_self_test \
   zeroos_ed25519_verify \
@@ -126,6 +143,7 @@ require_binary "stage6-security-cert" "$build_dir" verify-core-test
 require_binary "stage6-security-cert" "$build_dir" desktop-tests
 require_binary "stage6-security-cert" "$build_dir" crypto-core-test
 require_binary "stage6-security-cert" "$build_dir" random-core-test
+require_binary "stage6-security-cert" "$build_dir" aslr-core-test
 require_binary "stage6-security-cert" "$build_dir" net-socket-bridge-test
 require_binary "stage6-security-cert" "$build_dir" access-core-test
 require_binary "stage6-security-cert" "$build_dir" access-kernel-policy-test
@@ -204,6 +222,7 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
 require_compiled "stage6-security-cert" "$kernel_elf" -- \
   "ZEROOS: verification core self-test passed." \
   "ZEROOS: entropy core self-test passed" \
+  "ZEROOS: address-space randomization self-test passed." \
   "ZEROOS: access-control core self-test passed."
 
 echo "stage6-security-update-recovery-cert: PASS"

@@ -1,4 +1,5 @@
 #include "elf_dynload.h"
+#include "aslr.h"
 #include "elf_dynamic.h"
 #include "elf.h"
 #include "process.h"
@@ -105,7 +106,8 @@ static int edl_map_object(struct process *process, const uint8_t *image,
         uint64_t page_end = edl_align_up(vaddr + memsz);
         for (uint64_t page = page_start; page < page_end; page += EDL_PAGE) {
             uint64_t target = page + bias;
-            if (target < ZEROOS_DYN_LOAD_BASE || target >= ZEROOS_DYN_LIMIT)
+            if (target < ZEROOS_USER_BASE ||
+                target >= ZEROOS_USER_IMAGE_LIMIT)
                 return -ZEROOS_DYN_ENOMEM;
             void *physical = page_alloc_zero();
             if (!physical)
@@ -274,6 +276,34 @@ int elf_dynload_apply(struct process *process, const void *main_image,
     rc = zeroos_dyn_plan_layout(spans, mins, 2U, biases, &layout_error);
     if (rc != 0)
         return rc;
+    /* ASLR: slide the planned pair as one image inside the image window.
+     * zeroos_dyn_plan_layout() lays both objects out from ZEROOS_DYN_LOAD_BASE;
+     * the placement decision (slot 0 = the deterministic base layout) shifts
+     * the whole pair by a page-aligned offset, and both biases move together
+     * so the objects keep their relative layout and relocation values. */
+    {
+        uint64_t total_span = 0;
+        for (uint32_t i = 0; i < 2U; ++i) {
+            uint64_t rounded =
+                (spans[i] + ZEROOS_DYN_PAGE_SIZE - 1ULL) &
+                ~(ZEROOS_DYN_PAGE_SIZE - 1ULL);
+            if (total_span > ~0ULL - rounded)
+                return -ZEROOS_DYN_ENOMEM;
+            total_span += rounded;
+        }
+        uint64_t placed = aslr_place_image(ZEROOS_USER_BASE,
+                                           ZEROOS_USER_IMAGE_LIMIT,
+                                           total_span,
+                                           ZEROOS_DYN_PAGE_SIZE, 0);
+        if (!placed || placed < ZEROOS_DYN_LOAD_BASE)
+            return -ZEROOS_DYN_ENOMEM;
+        uint64_t slide = placed - ZEROOS_DYN_LOAD_BASE;
+        for (uint32_t i = 0; i < 2U; ++i) {
+            if (biases[i] > ~0ULL - slide)
+                return -ZEROOS_DYN_ENOMEM;
+            biases[i] += slide;
+        }
+    }
 
     rc = edl_map_object(process, main_image, main_size, &main_info,
                         biases[0]);
@@ -325,19 +355,12 @@ int elf_dynload_run_probe(void) {
         klog("ZEROOS: dynamic linker probe image load failed (error=%d).", -rc);
         goto fail;
     }
-    /* One stack page, matching the other embedded probes. */
-    void *stack = page_alloc_zero();
-    if (!stack ||
-        process_address_space_map_page(process, ZEROOS_USER_STACK_PAGE,
-                                       (uint64_t)stack,
-                                       VMM_USER | VMM_WRITABLE |
-                                           VMM_NO_EXECUTE) != 0) {
-        if (stack)
-            page_free(stack);
+    /* One ASLR-placed stack page, matching the other embedded probes. */
+    struct zeroos_aslr_stack_plan stack_plan = {0};
+    if (aslr_plan_stack(1, &stack_plan) != 0 ||
+        aslr_map_stack(process, &stack_plan) != 0)
         goto fail;
-    }
-    page_free(stack);
-    if (thread_create_user(process, entry, ZEROOS_USER_STACK_TOP, &tid) != 0)
+    if (thread_create_user(process, entry, stack_plan.top, &tid) != 0)
         goto fail;
     struct thread *thread = thread_lookup(tid);
     t0 = timer_ticks();

@@ -21,6 +21,7 @@
 #include "../process.h"
 #include "../thread.h"
 #include "../user.h"
+#include "../aslr.h"
 #include "../vmm.h"
 #include "../pci.h"
 #include "../task.h"
@@ -217,20 +218,19 @@ extern const uint8_t storage_probe_image_end[];
 static void storage_run_user_probe(void) {
     uint64_t image_size=(uint64_t)(storage_probe_image_end-storage_probe_image_start);
     struct zeroos_elf_load_result load={0};
+    struct zeroos_aslr_stack_plan stack_plan;
     process_id_t pid;
     thread_id_t tid;
     if (process_create(0,&pid)!=0)
         storage_fail("user probe process");
     struct process *process=process_lookup(pid);
     uint32_t generation=process ? process->generation : 0;
-    void *stack=page_alloc_zero();
     if (!process || process_set_limits(process,1,1,512)!=0 ||
-        elf_load_image(process,storage_probe_image_start,image_size,&load)!=0 || !stack ||
-        process_address_space_map_page(process,ZEROOS_USER_STACK_PAGE,(uint64_t)stack,
-                                       VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0)
+        elf_load_image(process,storage_probe_image_start,image_size,&load)!=0 ||
+        aslr_plan_stack(1,&stack_plan)!=0 ||
+        aslr_map_stack(process,&stack_plan)!=0)
         storage_fail("user probe image load");
-    page_free(stack);                           /* the mapping holds the frame */
-    if (thread_create_user(process,load.entry,ZEROOS_USER_STACK_TOP,&tid)!=0)
+    if (thread_create_user(process,load.entry,stack_plan.top,&tid)!=0)
         storage_fail("user probe thread");
     struct thread *thread=thread_lookup(tid);
     uint64_t t0=timer_ticks();

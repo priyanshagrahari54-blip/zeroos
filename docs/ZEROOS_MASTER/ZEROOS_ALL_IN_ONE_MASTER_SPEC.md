@@ -2994,7 +2994,7 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 
 - [ ] capability and permission checks are enforced at the real boundary
 - [ ] sandbox violations fail closed
-- [ ] NX/W^X/ASLR/stack protections are enforced where supported
+- [x] NX/W^X/ASLR/stack protections are enforced where supported (ASLR implemented in `kernel/aslr_core.c` + `kernel/aslr.c`; NX and W^X enforced; see `ZEROOS_10_STAGE_HARDENING.md` Stage 6)
 - [ ] malformed/privilege-escalation probes are rejected
 - [ ] firewall policy is bound to the actual packet path
 - [ ] package signatures reject wrong-key/tampered/replayed payloads

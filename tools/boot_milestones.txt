@@ -18,6 +18,7 @@ ZEROOS: verification core self-test passed.
 ZEROOS: shutdown active-work core self-test passed.
 ZEROOS: access-control core self-test passed.
 re:ZEROOS: entropy core self-test passed \(sources=[0-9]+\)\.
+ZEROOS: address-space randomization self-test passed.
 ZEROOS: bootstrap stack guard verified.
 ZEROOS: CPU capabilities detected
 ZEROOS: physical page allocator initialized.

@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 net_icmp netif net_stack net_socket net_socket_bridge firewall dns_core dhcp_core input_core usb_core audio_core display_core gpu_core driver_core dma resource_core scancode_core mouse_core crypto random_core random net_nic power_core elf_dynamic verify_core access_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 net_icmp netif net_stack net_socket net_socket_bridge firewall dns_core dhcp_core input_core usb_core audio_core display_core gpu_core driver_core dma resource_core scancode_core mouse_core crypto random_core random aslr_core aslr net_nic power_core elf_dynamic verify_core access_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -19,7 +19,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test dhcp-recovery-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test dhcp-recovery-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test aslr-core-test aslr-contract-test
 
 all: iso
 
@@ -38,7 +38,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso zjfs-malicious-test completion-matrix deadline-test block-validation-test kstring-test userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix deadline-test block-validation-test kstring-test userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test aslr-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -127,6 +127,11 @@ zjfs-malicious-test:
 # D-34: DHCP retry exhaustion must not strand a host addressless forever.
 dhcp-recovery-test:
 	python3 tools/test_dhcp_recovery_contract.py
+
+# Stage 6 address-space randomization contract: stack-span placement, ET_DYN
+# image bias, launcher wiring and boot-gate evidence.
+aslr-contract-test:
+	python3 tools/test_aslr_contract.py
 
 # Stage certification gates. Every gate receives $(BUILD) and declares the
 # targets that produce the artifacts it consumes.
@@ -222,7 +227,7 @@ stage4-hardware-cert: elf hardware-core-test
 stage5-desktop-cert: elf desktop-check
 	bash tools/stage5_desktop_cert.sh $(BUILD)
 
-stage6-security-cert: elf hardware-core-test
+stage6-security-cert: elf hardware-core-test aslr-core-test
 	bash tools/stage6_security_update_recovery_cert.sh $(BUILD)
 
 stage7-gpu-media-cert: elf hardware-core-test
@@ -325,6 +330,12 @@ deadline-test: | $(BUILD)
 block-validation-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_validation_test.c -o $(BUILD)/block-validation-test
 	$(BUILD)/block-validation-test
+
+# Stage 6 address-space randomization core: pure placement arithmetic
+# (image-window base placement, stack-span planning) exercised on the host.
+aslr-core-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/aslr_core_test.c kernel/aslr_core.c -o $(BUILD)/aslr-core-test
+	$(BUILD)/aslr-core-test
 
 hardware-core-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_core_test.c kernel/net_core.c -o $(BUILD)/net-core-test
@@ -740,7 +751,7 @@ network-offline-check: offline-check
 # linkage and executes its named host suites, but it must not borrow static
 # milestone declarations as QEMU evidence. CI runs a stricter, attested matrix
 # after its real QEMU boot gate.
-completion-matrix: elf hardware-core-test desktop-check
+completion-matrix: elf hardware-core-test desktop-check aslr-core-test
 	python3 tools/completion_matrix.py --build-dir $(BUILD) --write \
 		--strict Boot=IMPLEMENTED \
 		--strict Memory=IMPLEMENTED \

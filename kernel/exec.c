@@ -1,4 +1,5 @@
 #include "exec.h"
+#include "aslr.h"
 #include "elf.h"
 #include "memory.h"
 #include "process.h"
@@ -71,7 +72,8 @@ static int exec_stack_push(uint64_t *cursor, uint64_t value) {
     return 0;
 }
 
-static int exec_stack_copy_string(uint64_t *cursor, uint64_t source_offset,
+static int exec_stack_copy_string(uint64_t *cursor, uint64_t stack_base,
+                                  uint64_t source_offset,
                                   uint64_t length, uint64_t *address_out) {
     if (!cursor || !address_out || length>*cursor)
         return -ZEROOS_E2BIG;
@@ -79,11 +81,12 @@ static int exec_stack_copy_string(uint64_t *cursor, uint64_t source_offset,
     for (uint64_t i=0; i<length; ++i)
         exec_workspace.stack[*cursor+i]=
             exec_workspace.strings[source_offset+i];
-    *address_out=ZEROOS_USER_STACK_PAGE+*cursor;
+    *address_out=stack_base+*cursor;
     return 0;
 }
 
 static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
+                            uint64_t stack_base,
                             uint64_t argc, uint64_t envc,
                             const struct zeroos_elf64_ehdr *header,
                             uint64_t *stack_pointer_out) {
@@ -100,7 +103,7 @@ static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
                exec_workspace.strings[offset+length]!=0)
             ++length;
         ++length;
-        if (exec_stack_copy_string(&cursor,offset,length,
+        if (exec_stack_copy_string(&cursor,stack_base,offset,length,
                                    &exec_workspace.environment_addresses[i])!=0)
             return -ZEROOS_E2BIG;
     }
@@ -114,7 +117,7 @@ static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
                exec_workspace.strings[offset+length]!=0)
             ++length;
         ++length;
-        if (exec_stack_copy_string(&cursor,offset,length,
+        if (exec_stack_copy_string(&cursor,stack_base,offset,length,
                                    &exec_workspace.argument_addresses[i])!=0)
             return -ZEROOS_E2BIG;
     }
@@ -157,7 +160,7 @@ static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
     if (exec_stack_push(&cursor,argc)!=0)
         return -ZEROOS_E2BIG;
 
-    *stack_pointer_out=ZEROOS_USER_STACK_PAGE+cursor;
+    *stack_pointer_out=stack_base+cursor;
     return 0;
 }
 
@@ -200,6 +203,7 @@ int exec_spawn(struct process *parent, uint64_t user_image,
     thread_id_t tid=0;
     struct process *child=0;
     struct zeroos_elf_load_result load_result={0};
+    struct zeroos_aslr_stack_plan stack_plan={0};
     const struct zeroos_elf64_ehdr *header;
     void *stack_page=0;
     uint64_t stack_pointer=0;
@@ -258,12 +262,17 @@ int exec_spawn(struct process *parent, uint64_t user_image,
         goto fail_locked;
     image_loaded=1;
 
+    if (aslr_plan_stack(1,&stack_plan)!=0 ||
+        stack_plan.pages!=1) {
+        failure_result=-ZEROOS_ENOMEM;
+        goto fail_locked;
+    }
     stack_page=page_alloc_zero();
     if (!stack_page) {
         failure_result=-ZEROOS_ENOMEM;
         goto fail_locked;
     }
-    if (process_address_space_map_page(child,ZEROOS_USER_STACK_PAGE,
+    if (process_address_space_map_page(child,stack_plan.base,
                                        (uint64_t)stack_page,
                                        VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0) {
         failure_result=-ZEROOS_ENOMEM;
@@ -272,7 +281,8 @@ int exec_spawn(struct process *parent, uint64_t user_image,
     stack_mapped=1;
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
         ((uint8_t *)(uint64_t)stack_page)[i]=0;
-    failure_result=exec_build_stack(&load_result,argc,envc,header,&stack_pointer);
+    failure_result=exec_build_stack(&load_result,stack_plan.base,argc,envc,
+                                    header,&stack_pointer);
     if (failure_result!=0)
         goto fail_locked;
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
@@ -292,9 +302,10 @@ fail_locked:
     if (stack_page)
         page_free(stack_page);
     if (stack_mapped && child)
-        (void)process_address_space_unmap_page(child,ZEROOS_USER_STACK_PAGE);
+        aslr_unmap_stack(child,&stack_plan);
     if (image_loaded && child)
-        (void)elf_unload_image(child,exec_workspace.image,image_size);
+        (void)elf_unload_image(child,exec_workspace.image,image_size,
+                               &load_result);
     if (child && child->state==PROCESS_NEW)
         (void)process_abort_new(child);
     spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
@@ -308,6 +319,10 @@ int exec_debug_validate(void) {
         ZEROOS_EXEC_MAX_IMAGE<VMM_PAGE_SIZE ||
         ZEROOS_USER_STACK_PAGE>=ZEROOS_USER_STACK_TOP ||
         ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE ||
+        ZEROOS_USER_STACK_WINDOW_LOW>=ZEROOS_USER_STACK_WINDOW_HIGH ||
+        ZEROOS_USER_STACK_PAGE<ZEROOS_USER_STACK_WINDOW_LOW ||
+        ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_WINDOW_HIGH ||
+        ZEROOS_USER_IMAGE_LIMIT>ZEROOS_USER_STACK_WINDOW_LOW ||
         (ZEROOS_USER_STACK_TOP&0xfULL)!=0)
         return -1;
     return 0;

@@ -9,6 +9,7 @@
 #include "thread.h"
 #include "elf.h"
 #include "user.h"
+#include "aslr.h"
 #include "syscall.h"
 
 extern void serial_write_public(const char *text);
@@ -39,7 +40,7 @@ static void session_main(void *argument) {
     thread_id_t tid;
     struct process *process;
     struct thread *thread;
-    void *stack;
+    struct zeroos_aslr_stack_plan stack_plan;
 #ifdef ZEROOS_BOOT_CERTIFICATION
     uint64_t status = ~0ULL;
     uint64_t t0;
@@ -55,23 +56,15 @@ static void session_main(void *argument) {
     if (elf_load_image(process, session_probe_image_start, image_size,
                        &load) != 0)
         session_fail("image load");
-    /* Stack: ZEROOS_USER_STACK_PAGES frames-worth of pages below
-     * ZEROOS_USER_STACK_TOP.  session_main alone reserves >17 KiB of
+    /* Stack: an ASLR-placed span of ZEROOS_USER_STACK_PAGES pages inside the
+     * stack window (slot 0 is the deterministic top-of-window span below
+     * ZEROOS_USER_STACK_TOP).  session_main alone reserves >17 KiB of
      * stack in one frame; a single page faulted below the mapped page
      * on the first local store (CI: session exit status). */
-    for (uint64_t page = 0; page < ZEROOS_USER_STACK_PAGES; ++page) {
-        stack = page_alloc_zero();
-        if (!stack ||
-            process_address_space_map_page(
-                process,
-                ZEROOS_USER_STACK_PAGE - page * ZEROOS_PAGE_SIZE,
-                (uint64_t)stack,
-                VMM_USER | VMM_WRITABLE | VMM_NO_EXECUTE) != 0)
-            session_fail("image load");
-        page_free(stack); /* the mapping holds the frame */
-    }
-    if (thread_create_user(process, load.entry, ZEROOS_USER_STACK_TOP,
-                           &tid) != 0)
+    if (aslr_plan_stack(ZEROOS_USER_STACK_PAGES, &stack_plan) != 0 ||
+        aslr_map_stack(process, &stack_plan) != 0)
+        session_fail("image load");
+    if (thread_create_user(process, load.entry, stack_plan.top, &tid) != 0)
         session_fail("thread create");
 
     thread = thread_lookup(tid);

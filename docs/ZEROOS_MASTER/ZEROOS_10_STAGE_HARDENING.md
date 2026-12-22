@@ -93,7 +93,7 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 
 - [x] capability and permission checks are enforced at the real boundary
 - [x] sandbox violations fail closed
-- [ ] NX/W^X/ASLR/stack protections are enforced where supported — open: NX and ELF W^X are enforced and CI-tested (NX-disabled boot gate, ELF loader W^X); **ASLR is not implemented** — no `aslr` symbol or address-randomization path exists in `kernel/`, and `MEMORY.md` lists ASLR under future work.
+- [x] NX/W^X/ASLR/stack protections are enforced where supported — NX and ELF W^X are enforced and CI-tested (NX-disabled boot gate, ELF loader W^X). ASLR is implemented in `kernel/aslr_core.c` (pure placement arithmetic, host-tested by `aslr-core-test`, 19,990 checks) and `kernel/aslr.c` (kernel glue armed from the entropy core CSPRNG): every user-process stack is a randomized span placed inside `ZEROOS_USER_STACK_WINDOW_LOW..ZEROOS_USER_STACK_WINDOW_HIGH` (image window / guard gap / stack window split in `kernel/user.h`), and every ET_DYN image (including the dynamic-loader object pair) is biased inside `ZEROOS_USER_BASE..ZEROOS_USER_IMAGE_LIMIT` while ET_EXEC images stay pinned. Entropy is drawn only from `random_u64()`; the boot path runs `aslr_self_test()` after `random_init()` and panics on failure; slot 0 reproduces the deterministic pre-ASLR layout. Guarded by `aslr-core-test`, `aslr-contract-test`, the boot marker `ZEROOS: address-space randomization self-test passed.` and the stage 6 cert (`require_symbols`/`require_compiled`/`require_binary`).
 - [x] malformed/privilege-escalation probes are rejected
 - [x] firewall policy is bound to the actual packet path
 - [x] package signatures reject wrong-key/tampered/replayed payloads
@@ -170,11 +170,11 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-61 of 93 items are ticked. 32 remain open, each annotated inline with its
+62 of 93 items are ticked. 31 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
-and Stage 10), the ASLR clause of the Stage 6 protection item, standalone
-recovery-mode boot (Stage 6), runtime driver-failure isolation (Stage 4),
+and Stage 10), standalone recovery-mode boot (Stage 6), runtime
+driver-failure isolation (Stage 4),
 guest TCP/DNS coverage (Stage 4), Wi-Fi adapter support and link measurement
 (Stage 4 and Stage 10), audio-path measurement (Stage 4), thermal sensor and
 thermal fault testing (Stage 4 and Stage 10), graphics translation on a real
@@ -256,7 +256,7 @@ recovery, `test_reliability.c` restart budget/backoff/degraded,
 `a11y`/`i18n` suites wired into `test_main.c`. Open: real GPU acceleration —
 `GRAPHICS.md` records framebuffer-only rendering.
 
-**Stage 6 — security / packages / updates / recovery (9 of 11 ticked; host + QEMU).**
+**Stage 6 — security / packages / updates / recovery (10 of 11 ticked; host + QEMU).**
 `stage6-security-update-recovery-cert` plus guest markers `Ring-3 transition,
 syscall ABI, and init recovery passed.`, `browser untrusted content policy
 passed.`, `SMP startup recovery contract self-test passed.`. Enforcement is
@@ -268,10 +268,17 @@ signature/manifest anti-rollback, package digest/quarantine
 (`test_package.c`), transactional update activate/commit/rollback with
 fail-injection (`test_update.c`), snapshot/rollback (`test_snapshot.c`,
 `test_recovery.c`), and `ipc-fuzz-test` / `zjfs-malicious-test` as the
-fuzz/fault-injection suite. Open: ASLR (not implemented — zero `aslr`
-references in `kernel/`; NX and W^X are enforced and CI-tested), and standalone
-recovery boot (recovery exists only as the `zd_recovery_*` desktop policy core;
-there is no GRUB or kernel recovery boot entry).
+fuzz/fault-injection suite. ASLR: `kernel/aslr_core.c` holds the pure placement
+arithmetic (image-window base placement, top-down stack-span planning) tested on
+the host by `aslr-core-test`; `kernel/aslr.c` maps per-process stack spans inside
+the stack window from `random_u64()` and slides ET_DYN images and the dynamic
+loader's object pair inside the image window, with slot 0 reproducing the
+deterministic layout. `aslr_self_test()` runs after `random_init()` on the boot
+path (panic on failure), the milestone `ZEROOS: address-space randomization
+self-test passed.` is required by the boot gate, and `aslr-contract-test` guards
+the wiring. Open: standalone recovery boot (recovery exists only as the
+`zd_recovery_*` desktop policy core; there is no GRUB or kernel recovery boot
+entry).
 
 **Stage 7 — GPU / media / browser / native apps (5 of 9 ticked; host + QEMU).**
 `stage7-gpu-media-browser-apps-cert` checks the desktop markers
