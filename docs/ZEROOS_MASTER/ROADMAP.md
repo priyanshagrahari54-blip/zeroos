@@ -1,3 +1,15 @@
+## 2026-12-22 — execution checkpoint from exact latest-main evidence
+
+**Current main:** `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) both passed. Build steps include native x86-64 build, reproducible release checks, kernel/ISO verification, QEMU boot, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication. No milestone count or stable ISO digest was available in the summary.
+
+**Immediate code priority:** PR #103, SYS_WAIT wrap-safe timeout arithmetic (audit D-47). The current main path still saturates an absolute deadline and uses signed casts for unsigned deltas. The candidate uses elapsed unsigned ticks and rejects finite timeouts above INT64_MAX. It is stale-base/non-mergeable against current main and lacks exact-head QEMU/Stage 1 evidence; rebase and run full candidate gates before integration. Do not duplicate or merge unverified code.
+
+**Parallel review queue:** PR #101 GPT backup entry-array consistency; PR #105 storage read-ahead, mmap dirty tracking and demand-grown stacks; remaining audit D-05, D-34 and D-41. Require exact-head native/reproducible, QEMU, persistence, ISO and Stage 1 evidence for kernel/storage changes.
+
+**Release gates still open:** branch protection/required checks; 600-second four-vCPU scheduler soak; physical G560/device matrix; interrupted-write and power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery; physical desktop display/input; Stage 2 IPC lifecycle. Browser/media/AI/compatibility follow the higher-priority boot, kernel, storage, driver/security/recovery and usable desktop work. Preserve all Stage 0–10 requirements; do not change existing UI work or inflate completion.
+
+---
+
 ## 2026-12-21 — El Torito boot-image extent validation merged; post-merge gates pending
 
 - Main includes squash merge `e9f52c9bc517fc5582932b43b5c898967d7dbe2b` (PR #102), based on `2a6b3cc84573605b0c3ea88c284513fb11e16a5e`. The fix makes ISO creation reject El Torito load counts outside 1..65535 and any requested load extent larger than the supplied boot image. ISO verification rejects zero load counts, catalog locations outside the declared volume, and boot-image extents outside either the declared volume or actual ISO bytes; it checks the complete 512-byte virtual-sector extent.
