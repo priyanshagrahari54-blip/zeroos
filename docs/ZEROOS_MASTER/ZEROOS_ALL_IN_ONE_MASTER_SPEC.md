@@ -569,7 +569,7 @@ Provide isolated modern application compatibility without contaminating the nati
 5. Keep compatibility runtimes sandboxed and resource-governed.
 6. Maintain explicit unsupported diagnostics; never silently emulate unsupported behavior.
 7. Establish a real Windows application compatibility matrix before publishing support claims.
-8. Audit Wine/comparable reuse before selecting a custom or adapted runtime; pin revision, file-level license, dependencies, ABI/OS assumptions, isolation tests and provenance before any import.
+8. Build ZEROOS-owned Windows and Android compatibility runtime cores from scratch (confirmed 2026-12-18); do not adopt Wine/Proton/Waydroid/AOSP/ART runtime code. Compiler/toolchain and applicable standard libraries are allowed; review any additional runtime dependency explicitly. Use existing projects as behavioral references only, and limit compatibility claims to exact tested rows.
 
 ### Android
 1. Maintain AOSP 14 / API 34 and arm64-v8a as the primary ABI; the approved direction also targets x86_64 natively and ARM64 through a separately validated translation backend.
@@ -1527,7 +1527,7 @@ Provide isolated modern application compatibility without contaminating the nati
 5. Keep compatibility runtimes sandboxed and resource-governed.
 6. Maintain explicit unsupported diagnostics; never silently emulate unsupported behavior.
 7. Establish a real Windows application compatibility matrix before publishing support claims.
-8. Audit Wine/comparable reuse before selecting a custom or adapted runtime; pin revision, file-level license, dependencies, ABI/OS assumptions, isolation tests and provenance before any import.
+8. Build ZEROOS-owned Windows and Android compatibility runtime cores from scratch (confirmed 2026-12-18); do not adopt Wine/Proton/Waydroid/AOSP/ART runtime code. Compiler/toolchain and applicable standard libraries are allowed; review any additional runtime dependency explicitly. Use existing projects as behavioral references only, and limit compatibility claims to exact tested rows.
 
 ### Android
 1. Maintain AOSP 14 / API 34 and arm64-v8a as the primary ABI; the approved direction also targets x86_64 natively and ARM64 through a separately validated translation backend.

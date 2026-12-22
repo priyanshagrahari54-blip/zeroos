@@ -34,11 +34,15 @@ The user selected the following directions for this Stage 8 work:
   no Android app support is claimed until the selected runtime actually runs
   each matrix workload. The translation implementation and its resource cost
   remain open engineering gates.
-- **Windows reuse-first audit:** inspect Wine or a comparable existing runtime
-  before deciding whether to port/adapt it. The first audit is research only:
-  no upstream code is adopted until its exact revision, file-level licensing,
-  dependencies, ABI/OS requirements, isolation, tests and provenance are
-  reviewed and recorded.
+- **Scratch-built compatibility engines (confirmed 2026-12-18):** implement
+  both Windows and Android compatibility runtime cores for ZEROOS rather than
+  adopting Wine/Proton/Waydroid/AOSP/ART runtime code. Compiler/toolchain and
+  applicable standard libraries are allowed; any additional runtime dependency
+  needs an explicit review before adoption. Public specifications and existing
+  projects may inform behavior, but are not code/runtime dependencies. This
+  means building a staged, deliberately limited app/API slice—not recreating
+  all of Windows or Android or promising universal compatibility. The previous
+  reuse-first direction is superseded.
 - **Per-app controls:** expose app-specific performance/resource profiles,
   graphics/fullscreen preferences where the backend supports them, notification
   controls, storage/network permission controls and reset-to-defaults. Policy
@@ -55,12 +59,12 @@ Stage 8's completion estimate or imply runtime certification.
 The Wine project README describes Wine as a Windows loader/API library for Unix,
 requires kernel-level thread support, and lists supported Unix-like hosts; the
 ZEROOS x86-64 kernel/userspace does not currently provide that host environment.
-Its top-level license is LGPL-2.1-or-later. This makes Wine a substantial
-port/adaptation candidate, not a drop-in runtime or an approved import. Further
-work must pin a revision, audit file-level notices/dependencies, and prototype
-the required POSIX/thread/syscall boundary before any adoption decision.
-Sources reviewed: [Wine project README](https://github.com/wine-mirror/wine)
-and [Wine LICENSE](https://github.com/wine-mirror/wine/blob/master/LICENSE).
+Its top-level license is LGPL-2.1-or-later. Under the confirmed scratch-built
+direction, Wine is an architecture/behavior reference only—not a port/adaptation
+candidate and not an approved code dependency. The same no-runtime-code-reuse
+rule applies to Proton, Waydroid and AOSP/ART. Existing audits remain useful for
+understanding API expectations, limitations and test cases. Sources reviewed:
+[Wine project README](https://github.com/wine-mirror/wine) and [Wine LICENSE](https://github.com/wine-mirror/wine/blob/master/LICENSE).
 
 The sandbox host is x86_64 and currently has no `qemu-system-aarch64`,
 `qemu-aarch64`, or Wine executable. This is an environment observation, not a
@@ -87,7 +91,7 @@ physical-device/game certification.
 Every compatibility runtime is a supervised user-space process tree with explicit CPU/RAM/I/O/GPU/network budgets, filesystem boundaries, permission mapping, crash isolation and suspend/resume semantics.
 
 ## 8.2 Windows
-Define production boundaries for PE/COFF validation, process/thread behavior, virtual memory expectations, Win32/Win64 API translation, synchronization primitives, DLL loading/import resolution, filesystem paths, registry compatibility and graphics/media integration. Audit Wine/comparable reuse first; no code is adopted until its pinned source, license, dependencies and ZEROOS integration gates are reviewed.
+Build a ZEROOS-owned, isolated Windows compatibility core. Define staged production boundaries for PE/COFF loading, process/thread behavior, virtual-memory expectations, a small Win32/Win64 API slice, synchronization primitives, DLL/import resolution, filesystem paths, registry compatibility and graphics/media. Start with an architecture/feasibility spike and one explicitly selected test app; expand APIs only when demanded by measured workloads. Existing runtimes may be studied as behavioral references, but their runtime code is not reused under the approved direction.
 
 Unsupported APIs must return deterministic errors. No fake success.
 
@@ -95,7 +99,7 @@ Unsupported APIs must return deterministic errors. No fake success.
 Evaluate a translation architecture suitable for the target hardware and supported APIs. Use measured compatibility tests. Do not copy third-party implementations blindly. GPU reset/crash must not take down the native desktop.
 
 ## 8.4 Android
-Baseline: isolated AOSP 14 / API 34, with arm64-v8a retained as primary, x86_64 as the planned native-host ABI, and a separate ARM64 translation backend required for dual-ABI execution. This is an approved target direction, not evidence of runtime availability; subject to licensing/build feasibility and actual validation. Define runtime lifecycle, package/APK management, permission mapping, storage boundary, graphics/audio/input/network bridges, launcher integration and service isolation.
+Target behavior: isolated Android app compatibility at AOSP 14 / API 34, with arm64-v8a retained as primary, x86_64 as the planned native-host ABI, and a separate ARM64 translation backend required for dual-ABI execution. Under the scratch-built decision, ZEROOS implements its own staged package/DEX/runtime and framework-API slice; it does not embed AOSP/ART runtime code. First run a feasibility spike for APK parsing, DEX execution/runtime requirements, native ABI needs and security boundaries before estimating the complete track. This is a target direction, not evidence of runtime availability. Define lifecycle, package/APK management, permission mapping, storage boundary, graphics/audio/input/network bridges, launcher integration and service isolation.
 
 ## 8.5 Android resource governance
 Android runtime remains dormant when unused. Enforce quotas, background limits, wakeup accounting, memory pressure handling and thermal adaptation. Android failure must not crash the native shell.
