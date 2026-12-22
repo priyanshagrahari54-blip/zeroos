@@ -101,6 +101,11 @@ int zandroid_install_apk(struct zandroid_runtime *rt, const struct zandroid_apk_
         return ZANDROID_BADARG;
     if (apk->target_sdk < 21 || apk->target_sdk > 36)
         return ZANDROID_UNSUPPORTED;
+    /* Dual-ABI package metadata gate only: accepting an ABI here does not
+     * claim a runtime backend can execute it. */
+    if (apk->abi != ZANDROID_ABI_ARM64_V8A &&
+        apk->abi != ZANDROID_ABI_X86_64)
+        return ZANDROID_UNSUPPORTED;
     if (find_app(rt, apk->package_name))
         return ZANDROID_BADSTATE; /* already installed */
 

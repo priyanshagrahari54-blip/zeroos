@@ -1,5 +1,10 @@
 /* ZEROOS Android Compatibility Core (Stage 8 / AOSP 14 API 34 Architecture)
  *
+ * ABI policy: retain arm64-v8a as the documented primary package ABI and
+ * admit x86_64 as the planned native-host ABI. This metadata gate is not an ABI
+ * translator or an executable ART runtime; ARM64 execution remains blocked
+ * until a separately validated translation backend exists.
+ *
  * Provides a demand-loaded, isolated Android runtime architecture:
  *  - Demand-loaded: dormant when unused (0 bytes resident); never permanently
  *    resident on a constrained 2 GB G560 profile.
@@ -58,11 +63,18 @@ enum zandroid_app_state {
     ZANDROID_APP_STOPPED
 };
 
+enum zandroid_abi {
+    ZANDROID_ABI_UNSPECIFIED = 0,
+    ZANDROID_ABI_ARM64_V8A = 1,
+    ZANDROID_ABI_X86_64 = 2
+};
+
 struct zandroid_apk_info {
     char package_name[ZANDROID_PKG_NAME_MAX];
     uint32_t min_sdk;
     uint32_t target_sdk;
     uint32_t version_code;
+    enum zandroid_abi abi;
     uint32_t requested_perms;
     uint32_t granted_perms;
     uint32_t apk_size_bytes;

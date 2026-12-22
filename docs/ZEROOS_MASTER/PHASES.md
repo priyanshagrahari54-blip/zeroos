@@ -1,6 +1,14 @@
 # ZEROOS — DEVELOPMENT PHASES
 Version: 1.0 | Stage/Substage Execution Plan
 
+> **Numbering crosswalk:** This 0–12 Phase roadmap is an older, finer-grained
+> plan and is not the canonical 0–10 Stage plan. In particular, Phase 9
+> Compatibility maps to Stage 8; Phases 10–11 (AI/automation/ecosystem) map to
+> Stage 9; Phase 12 release maps to Stage 10. Phase 8 resource/power work is
+> cross-cutting across Stages 4, 9 and 10. Do not compare equal numbers as if
+> they named the same deliverable. The canonical Stage 8 scope is Windows,
+> Android, compatibility and gaming.
+
 ## Phase 0 — Governance and Baseline
 ### 0.1 Repository contract
 Freeze documentation locations, branch policy, commit conventions and CI requirements.

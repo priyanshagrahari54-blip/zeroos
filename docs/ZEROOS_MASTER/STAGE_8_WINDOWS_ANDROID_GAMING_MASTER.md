@@ -2,20 +2,82 @@
 
 Status: PARTIAL — host-tested foundations only; no Windows/Android application or gaming compatibility row is end-to-end certified.
 
-Evidence note: `stage8-compat-cert` currently checks source markers and runs the
-host compatibility suite. It does not boot ZEROOS, execute foreign applications,
+Evidence note: `stage8-compat-host-check` depends on `compat-check` and reports
+that host-suite result only. It does not boot ZEROOS, execute foreign applications,
 run AOSP/ART, or perform game/hardware matrix tests; its PASS is not Stage 8
 certification. See `COMPLETION_MATRIX.md`, `VALIDATION.md`, and the live
-requirements for current evidence.
+requirements for current evidence. The Android core now validates declared
+package ABI metadata against arm64-v8a and x86_64 in host tests; it does not
+inspect an APK archive, translate ARM64 instructions, or execute ART. The
+per-app settings UI and below-UI enforcement are not implemented yet.
 
 ## Mission
 Provide useful compatibility without turning compatibility runtimes into kernel dependencies or compromising native ZEROOS.
+
+## Approved implementation direction
+
+The user selected the following directions for this Stage 8 work:
+
+- **Android dual ABI:** keep AOSP 14 / API 34 and arm64-v8a as the documented
+  primary ABI, add x86_64 as the native-host ABI, and pursue ARM64 translation
+  as a separate backend. Installing ABI metadata is not execution evidence;
+  no Android app support is claimed until the selected runtime actually runs
+  each matrix workload. The translation implementation and its resource cost
+  remain open engineering gates.
+- **Windows reuse-first audit:** inspect Wine or a comparable existing runtime
+  before deciding whether to port/adapt it. The first audit is research only:
+  no upstream code is adopted until its exact revision, file-level licensing,
+  dependencies, ABI/OS requirements, isolation, tests and provenance are
+  reviewed and recorded.
+- **Per-app controls:** expose app-specific performance/resource profiles,
+  graphics/fullscreen preferences where the backend supports them, notification
+  controls, storage/network permission controls and reset-to-defaults. Policy
+  must be enforced below the UI; a disabled/unsupported capability must fail
+  clearly rather than imply that a preference is active. Controls must use the
+  original ZEROOS shell and preserve its documented Theme Studio options,
+  accessibility and Hindi/English localization.
+
+Controller/gamepad support remains out of scope. These decisions do not raise
+Stage 8's completion estimate or imply runtime certification.
+
+### Initial feasibility audit
+
+The Wine project README describes Wine as a Windows loader/API library for Unix,
+requires kernel-level thread support, and lists supported Unix-like hosts; the
+ZEROOS x86-64 kernel/userspace does not currently provide that host environment.
+Its top-level license is LGPL-2.1-or-later. This makes Wine a substantial
+port/adaptation candidate, not a drop-in runtime or an approved import. Further
+work must pin a revision, audit file-level notices/dependencies, and prototype
+the required POSIX/thread/syscall boundary before any adoption decision.
+Sources reviewed: [Wine project README](https://github.com/wine-mirror/wine)
+and [Wine LICENSE](https://github.com/wine-mirror/wine/blob/master/LICENSE).
+
+The sandbox host is x86_64 and currently has no `qemu-system-aarch64`,
+`qemu-aarch64`, or Wine executable. This is an environment observation, not a
+claim that the target system cannot eventually provide those components.
+
+### Compatibility-matrix proposal (reference-matrix drafting approved; entries not yet tested)
+
+These are candidate workload classes, not support claims. Exact release/build
+numbers and test hardware still need pinning/approval before a row can move
+beyond UNKNOWN:
+
+| Runtime | Candidate reference workload | Required evidence before any claim |
+|---|---|---|
+| Windows x86_64 | 7-Zip x64; Notepad++ x64 | Exact version/hash, installer and portable flows as applicable, launch/UI/input, file open/save, uninstall, crash containment, API diagnostics and resource capture |
+| Android x86_64 | Minimal API-34 AOSP sample APK without Play Services | Exact source revision/APK hash, install/permission/launch/lifecycle/storage/notification checks and runtime/resource capture |
+| Android arm64-v8a | Same API-34 sample built for arm64-v8a | Same checks plus proof of the ARM64 translation backend, ABI correctness and measured translation cost |
+| Gaming | Small reproducible open-source game/render workload first; GTA-V-class remains a later target workload | Exact binary/content/runtime/driver/hardware, fullscreen/frame-pacing/input/thermal/memory-pressure/soak measurements; never a universal claim |
+
+The reference candidates still need exact version selection and an executable
+runtime. The tests must distinguish host unit tests, ZEROOS/QEMU execution and
+physical-device/game certification.
 
 ## 8.1 Compatibility architecture
 Every compatibility runtime is a supervised user-space process tree with explicit CPU/RAM/I/O/GPU/network budgets, filesystem boundaries, permission mapping, crash isolation and suspend/resume semantics.
 
 ## 8.2 Windows
-Define production boundaries for PE/COFF validation, process/thread behavior, virtual memory expectations, Win32/Win64 API translation, synchronization primitives, DLL loading/import resolution, filesystem paths, registry compatibility and graphics/media integration.
+Define production boundaries for PE/COFF validation, process/thread behavior, virtual memory expectations, Win32/Win64 API translation, synchronization primitives, DLL loading/import resolution, filesystem paths, registry compatibility and graphics/media integration. Audit Wine/comparable reuse first; no code is adopted until its pinned source, license, dependencies and ZEROOS integration gates are reviewed.
 
 Unsupported APIs must return deterministic errors. No fake success.
 
@@ -23,13 +85,15 @@ Unsupported APIs must return deterministic errors. No fake success.
 Evaluate a translation architecture suitable for the target hardware and supported APIs. Use measured compatibility tests. Do not copy third-party implementations blindly. GPU reset/crash must not take down the native desktop.
 
 ## 8.4 Android
-Baseline: isolated AOSP 14 / API 34 architecture as documented by the master plan, subject to licensing/build feasibility and actual validation. Define runtime lifecycle, package/APK management, permission mapping, storage boundary, graphics/audio/input/network bridges, launcher integration and service isolation.
+Baseline: isolated AOSP 14 / API 34, with arm64-v8a retained as primary, x86_64 as the planned native-host ABI, and a separate ARM64 translation backend required for dual-ABI execution. This is an approved target direction, not evidence of runtime availability; subject to licensing/build feasibility and actual validation. Define runtime lifecycle, package/APK management, permission mapping, storage boundary, graphics/audio/input/network bridges, launcher integration and service isolation.
 
 ## 8.5 Android resource governance
 Android runtime remains dormant when unused. Enforce quotas, background limits, wakeup accounting, memory pressure handling and thermal adaptation. Android failure must not crash the native shell.
 
 ## 8.6 Unified application experience
 Native, Windows and Android apps must have distinct runtime identities while sharing the shell only through documented interfaces. Search, launcher, notifications, files and task switching must not bypass security boundaries.
+
+The compatibility-app settings surface must allow per-app resource/performance profile, graphics/fullscreen preferences where supported, notification controls, storage/network permission controls and reset-to-defaults. The permission broker and runtime enforce choices below the UI; reset and permission changes are auditable. Keep native Theme Studio customization, keyboard accessibility, semantic labels, scalable presentation and Hindi/English localization intact. Until a control is wired to a real backend, show it as unavailable rather than pretending the setting took effect.
 
 ## 8.7 Gaming
 Gaming is an optimization/certification workload, not a promise of universal compatibility. Define performance governor, fullscreen/presentation policy, shader/cache management, CPU/GPU scheduling hints, thermal limits and frame pacing. Controller/gamepad support remains out of scope unless separately re-authorized.

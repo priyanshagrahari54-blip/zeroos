@@ -59,6 +59,7 @@ static void test_app_lifecycle_and_dormancy(void) {
         .package_name = "org.zeroos.calc",
         .min_sdk = 26,
         .target_sdk = 34,
+        .abi = ZANDROID_ABI_X86_64,
         .version_code = 100,
         .requested_perms = ZANDROID_PERM_INTERNET | ZANDROID_PERM_POST_NOTIFICATIONS,
         .apk_size_bytes = 2048000
@@ -97,6 +98,33 @@ static void test_app_lifecycle_and_dormancy(void) {
     CHECK(zandroid_get_app_state(&rt, "org.zeroos.calc", &state) == ZANDROID_NOTFOUND);
 }
 
+static void test_dual_abi_metadata_policy(void) {
+    struct zandroid_runtime rt;
+    struct zandroid_apk_info arm64 = {
+        .package_name = "org.zeroos.arm64sample",
+        .min_sdk = 26,
+        .target_sdk = ZANDROID_API_LEVEL_TARGET,
+        .version_code = 1,
+        .abi = ZANDROID_ABI_ARM64_V8A
+    };
+    struct zandroid_apk_info invalid = {
+        .package_name = "org.zeroos.unsupportedabi",
+        .min_sdk = 26,
+        .target_sdk = ZANDROID_API_LEVEL_TARGET,
+        .version_code = 1,
+        .abi = ZANDROID_ABI_UNSPECIFIED
+    };
+
+    zandroid_init(&rt, "/data/android");
+    /* Both selected ABI classes pass package-metadata admission. This is
+     * not evidence that either APK can execute in an Android runtime. */
+    CHECK(zandroid_install_apk(&rt, &arm64) == ZANDROID_OK);
+    CHECK(rt.apps[0].apk.abi == ZANDROID_ABI_ARM64_V8A);
+    CHECK(zandroid_install_apk(&rt, &invalid) == ZANDROID_UNSUPPORTED);
+    invalid.abi = (enum zandroid_abi)99;
+    CHECK(zandroid_install_apk(&rt, &invalid) == ZANDROID_UNSUPPORTED);
+}
+
 static void test_permissions_matrix(void) {
     struct zandroid_runtime rt;
     zandroid_init(&rt, "/data/android");
@@ -105,6 +133,7 @@ static void test_permissions_matrix(void) {
         .package_name = "org.zeroos.camera",
         .min_sdk = 28,
         .target_sdk = 34,
+        .abi = ZANDROID_ABI_X86_64,
         .version_code = 1,
         .requested_perms = ZANDROID_PERM_INTERNET | ZANDROID_PERM_CAMERA | ZANDROID_PERM_RECORD_AUDIO
     };
@@ -138,7 +167,8 @@ static void test_path_translation_and_sandboxing(void) {
     struct zandroid_apk_info apk = {
         .package_name = "org.zeroos.notes",
         .min_sdk = 26,
-        .target_sdk = 34
+        .target_sdk = 34,
+        .abi = ZANDROID_ABI_X86_64
     };
     CHECK(zandroid_install_apk(&rt, &apk) == ZANDROID_OK);
 
@@ -167,6 +197,7 @@ static void test_bridges_and_fault_isolation(void) {
         .package_name = "org.zeroos.messenger",
         .min_sdk = 26,
         .target_sdk = 34,
+        .abi = ZANDROID_ABI_X86_64,
         .requested_perms = ZANDROID_PERM_INTERNET | ZANDROID_PERM_POST_NOTIFICATIONS
     };
     CHECK(zandroid_install_apk(&rt, &apk) == ZANDROID_OK);
@@ -218,6 +249,7 @@ static void test_bridges_and_fault_isolation(void) {
 void test_android_suite(int *p_checks, int *p_failures) {
     RUN(test_runtime_lifecycle);
     RUN(test_app_lifecycle_and_dormancy);
+    RUN(test_dual_abi_metadata_policy);
     RUN(test_permissions_matrix);
     RUN(test_path_translation_and_sandboxing);
     RUN(test_bridges_and_fault_isolation);

@@ -25,7 +25,7 @@ not equal physical-hardware certification.
 | 5 | Desktop and first-party apps | 44% | Host-tested compositor/window/input/settings/accessibility cores and an embedded session wired to kernel display/input APIs | Finish dependable live display/input/session and shell chrome; integrate usable first-party apps; physical desktop usability and degraded/recovery states | Desktop/compositor engineer, userspace/app engineer, accessibility QA | 12–24 person-weeks plus physical UI testing |
 | 6 | Security, updates and recovery | 22% | Crypto primitives, sandbox/firewall/update/recovery policy cores with host tests | Enforce permissions end-to-end; secret/key and storage-encryption design; signed packages/updates, anti-rollback, transactional recovery and independently bootable recovery path; security/fault review | Security engineer, kernel isolation engineer, update/recovery engineer, security QA | 12–24 person-weeks |
 | 7 | GPU, media, browser and native apps | 15% | Policy/lifecycle and desktop app foundations; some host-tested media/browser contracts | Actual GPU backend/driver and video decode; real browser-engine integration; validated playback/performance and native app framework; no unsupported acceleration claims | GPU/graphics engineer, browser/media engineer, app engineer, performance QA | 25–50 person-weeks |
-| 8 | Windows, Android, VM and gaming | 13% (baseline estimate; see incremental log below) | PE validation and compatibility bookkeeping foundations; host-tested Windows path/registry boundary checks; Android baseline/contract | Implement a tested Win32/Win64 execution slice; isolated AOSP 14 runtime; packaging/permissions; measured Windows/Android/game compatibility matrix and runtime/gaming integration | Compatibility/runtime engineers, virtualization engineer, QA/lab | 40–80+ person-weeks |
+| 8 | Windows, Android, VM and gaming | 13% (baseline estimate; see incremental log below) | PE validation and compatibility bookkeeping foundations; host-tested Windows path/registry boundary checks; Android ABI metadata admission only (arm64-v8a/x86_64) | Implement a tested Win32/Win64 execution slice; isolated dual-ABI AOSP 14 runtime plus ARM64 translation; packaging/permissions; per-app controls; measured Windows/Android/game matrix and runtime/gaming integration | Compatibility/runtime engineers, virtualization engineer, QA/lab | 40–80+ person-weeks |
 | 9 | ZERO AI, ecosystem and performance | 16% | Permission-broker/automation and lifecycle/performance policy cores with host tests | Real local/remote model adapters and inference; permissioned action execution/audit; operational ecosystem services; benchmarks and regression baselines | AI/runtime engineer, service/platform engineer, performance/security QA | 20–40 person-weeks |
 | 10 | Hardware, soak and release certification | 10% | Some CI/release/QEMU evidence and bootable-image workflow from prior snapshots | Exact-head repeated QEMU and full release gates; 600s soak; G560/device matrix; storage power-loss, S5, installer/recovery, signed/SBOM artifacts and physical desktop validation. The current sandbox lacks `qemu-system-x86_64` and GRUB ISO tooling, so local boot/ISO proof is unavailable here. | Release engineer, hardware validation lab, reliability/security QA, subsystem owners | 8–16 person-weeks plus external lab/calendar time |
 
@@ -56,6 +56,32 @@ API implementation, validate behavior in ZEROOS/QEMU or on hardware, implement
 or run ART/AOSP, or certify any Windows/Android/game compatibility-matrix row.
 Those remain Stage 8 blockers. The 13% figure above is retained as the latest
 stage-wide estimate, not raised based on this narrow host-only increment.
+
+A follow-on Stage 8 increment records user-approved direction: retain
+arm64-v8a as the AOSP primary ABI, add x86_64 native-host packages, and require
+an independently validated ARM64 translation backend; evaluate Wine or a
+comparable runtime before considering custom implementation; provide per-app
+resource/performance, supported graphics/fullscreen, notification,
+storage/network permission and reset controls. The Android host core now
+admits only arm64-v8a and x86_64 ABI metadata and rejects unspecified/unknown
+ABI values. This is package-metadata validation only—not APK parsing, ABI
+translation, ART execution, or permission/settings UI. The selected per-app
+controls are documented requirements; their UI and below-UI enforcement are
+still open.
+
+The initial Wine audit found its upstream README requires kernel-level thread
+support and lists supported Unix-like hosts; ZEROOS is not currently one of
+those hosts. Its top-level LICENSE is LGPL-2.1-or-later. Wine is therefore a
+port/adaptation candidate requiring further pinned-revision, dependency,
+thread/syscall, licensing and isolation review, not a drop-in or adopted
+component. Sandbox inventory found no Wine or AArch64 QEMU executable; this is
+only a statement about the current development host.
+
+Evidence: `make compat-check` passes (`checks=200 failures=0`),
+`make stage8-compat-host-check` passes, and `git diff --check` passes. The
+Stage 8 target only aggregates the host compatibility suite (not runtime, QEMU,
+app, game or hardware certification). Stage 8 remains at the 13%
+baseline estimate; no support matrix rows are certified.
 
 ## Recommended order
 
