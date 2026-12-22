@@ -8,7 +8,8 @@
  * The encoder never inserts into the dynamic table: it advertises
  * QPACK_MAX_TABLE_CAPACITY 0 and sends Required Insert Count 0, so every
  * field section is self-contained.  The decoder refuses any reference to the
- * dynamic table, and refuses Huffman-coded strings (no Huffman decoder yet).
+ * dynamic table.  Huffman-coded strings are decoded with the RFC 7541 code
+ * shared with HPACK (zhpack_huff_decode).
  *
  * Return convention for protocol checks: 0 on success, a positive HTTP/3 or
  * QPACK error code (ZH3_ERR_*, the connection closes with it), or a negative
@@ -94,8 +95,7 @@ int zhttp3_qpack_encode(uint8_t *out, size_t cap, const struct zhttp3_field *fie
 /* Decodes a field section.  Names and values are copied into scratch, and the
  * fields point into it.  Returns 0, ZH3_ERR_QPACK_DECOMPRESSION_FAILED
  * (dynamic table reference, Required Insert Count != 0, malformed input,
- * uppercase name), or -ZD_EINVAL for a Huffman-coded string (unsupported here,
- * not a protocol fault) or -ZD_ENOSPC when fields or scratch are full. */
+ * uppercase name), or -ZD_ENOSPC when fields or scratch are full. */
 int zhttp3_qpack_decode(const uint8_t *in, size_t len, struct zhttp3_field *fields,
                         size_t max_fields, size_t *count, uint8_t *scratch,
                         size_t scratch_cap);

@@ -1,5 +1,6 @@
 #include <zeroos/desktop/zhttp3.h>
 #include <zeroos/desktop/zquic.h>
+#include <zeroos/desktop/zhpack.h>
 
 /* RFC 9204 Appendix A, Table 4.  Index 0 is the first row. */
 static const struct {
@@ -383,26 +384,48 @@ static int zh3_scratch_put(uint8_t *scratch, size_t cap, size_t *used, const cha
     return 0;
 }
 
-/* Reads a string literal into scratch.  Huffman-coded strings are refused. */
+/* Copies one string literal body (n bytes at in[*off]) into scratch, decoding
+ * Huffman coding (RFC 7541 section 5.2, the same code HPACK uses) when huff is
+ * set.  Huffman output that does not fit is -ZD_ENOSPC; malformed Huffman
+ * coding (bad padding, EOS) is a QPACK error. */
+static int zh3_bytes_get(const uint8_t *in, size_t len, size_t *off, int huff, uint64_t n,
+                         uint8_t *scratch, size_t cap, size_t *used, const char **dst,
+                         size_t *dst_len) {
+    int r;
+    if (n > (uint64_t)(len - *off))
+        return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
+    if (huff) {
+        uint32_t dl = 0;
+        r = zhpack_huff_decode(scratch + *used, (uint32_t)(cap - *used), in + *off, (uint32_t)n, &dl);
+        if (r == -ZD_EOVERFLOW)
+            return -ZD_ENOSPC;
+        if (r)
+            return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
+        *dst = (const char *)(scratch + *used);
+        *dst_len = dl;
+        *used += dl;
+    } else {
+        r = zh3_scratch_put(scratch, cap, used, (const char *)in + *off, (size_t)n, dst);
+        if (r)
+            return r;
+        *dst_len = (size_t)n;
+    }
+    *off += (size_t)n;
+    return 0;
+}
+
+/* String literal with its H bit (bit 7 of the first byte) and a 7-bit length. */
 static int zh3_str_get(const uint8_t *in, size_t len, size_t *off, uint8_t *scratch, size_t cap,
                        size_t *used, const char **dst, size_t *dst_len) {
     uint64_t n;
-    int r;
+    int huff, r;
     if (*off >= len)
         return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
-    if (in[*off] & 0x80u)
-        return -ZD_EINVAL;
+    huff = (in[*off] & 0x80u) != 0;
     r = zh3_qint_get(in, len, off, 7, &n);
     if (r)
         return r;
-    if (n > len - *off)
-        return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
-    r = zh3_scratch_put(scratch, cap, used, (const char *)in + *off, (size_t)n, dst);
-    if (r)
-        return r;
-    *off += (size_t)n;
-    *dst_len = (size_t)n;
-    return 0;
+    return zh3_bytes_get(in, len, off, huff, n, scratch, cap, used, dst, dst_len);
 }
 
 static int zh3_field_add(struct zhttp3_field *fields, size_t max_fields, size_t *count,
@@ -484,24 +507,21 @@ int zhttp3_qpack_decode(const uint8_t *in, size_t len, struct zhttp3_field *fiel
             if (r)
                 return r;
         } else if (b & 0x20u) {
-            /* literal with literal name: 0 0 1 N H namelen(3+) */
+            /* literal with literal name: 0 0 1 N H namelen(3+); H is bit 3 */
             const char *dn, *dv;
             size_t nl, vl;
             uint64_t n64;
-            if (b & 0x08u)
-                return -ZD_EINVAL; /* Huffman-coded name */
+            int huff = (b & 0x08u) != 0;
             r = zh3_qint_get(in, len, &off, 3, &n64);
             if (r)
                 return r;
-            if (n64 == 0 || n64 > len - off)
+            if (n64 == 0)
                 return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
-            nl = (size_t)n64;
-            if (!zh3_name_lower((const char *)in + off, nl))
-                return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
-            r = zh3_scratch_put(scratch, scratch_cap, &used, (const char *)in + off, nl, &dn);
+            r = zh3_bytes_get(in, len, &off, huff, n64, scratch, scratch_cap, &used, &dn, &nl);
             if (r)
                 return r;
-            off += nl;
+            if (!zh3_name_lower(dn, nl))
+                return ZH3_ERR_QPACK_DECOMPRESSION_FAILED;
             r = zh3_str_get(in, len, &off, scratch, scratch_cap, &used, &dv, &vl);
             if (r)
                 return r;

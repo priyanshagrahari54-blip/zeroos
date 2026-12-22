@@ -4,6 +4,7 @@
 
 #include <zeroos/desktop/zdoh.h>
 #include <zeroos/desktop/zhttp3.h>
+#include <zeroos/desktop/zhpack.h>
 #include "test_harness.h"
 
 /* 12-byte header, QNAME 7example3com0, QTYPE A, QCLASS IN = 29 bytes */
@@ -219,11 +220,21 @@ static void test_h3_response(void) {
         r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, bad, sizeof(bad));
         ZD_CHECK(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl) == ZH3_ERR_MESSAGE_ERROR);
     }
-    /* a Huffman-coded header value is unsupported, not a protocol fault */
+    /* a Huffman-coded :status ("200", RFC 7541 Huffman code) is accepted:
+     * 00 00 (prefix), 5f 0a (:status, index 25), 8x (H=1, length), value */
     {
-        static const uint8_t huff[] = {0x00, 0x00, 0x5f, 0x0a, 0x81, 'a'};
-        r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, huff, sizeof(huff));
-        ZD_CHECK_ERR(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl), ZD_EINVAL);
+        uint8_t blk[16];
+        int hl = zhpack_huff_encode(blk + 5, sizeof(blk) - 5, (const uint8_t *)"200", 3);
+        ZD_CHECK(hl > 0 && hl < 0x7f);
+        blk[0] = 0x00;
+        blk[1] = 0x00;
+        blk[2] = 0x5f;
+        blk[3] = 0x0a;
+        blk[4] = (uint8_t)(0x80u | (unsigned)hl);
+        r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, blk, 5 + (size_t)hl);
+        ZD_CHECK(r > 0);
+        ZD_CHECK(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl) == 0);
+        ZD_CHECK(st == 200 && bl == 0);
     }
     ZD_CHECK_ERR(zdoh_h3_response(NULL, 0, &st, body, sizeof(body), &bl), ZD_EINVAL);
 }

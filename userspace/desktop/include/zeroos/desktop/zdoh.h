@@ -58,8 +58,8 @@ int zdoh_h3_post_request(uint8_t *out, size_t cap, const char *host, const uint8
  * with the static-only QPACK decoder), DATA frames are appended to body, and
  * unknown frames are skipped.  Trailing HEADERS are ignored.  Returns 0, a
  * positive HTTP/3 error code (missing :status, DATA before HEADERS, a frame cut
- * short), -ZD_EINVAL (Huffman-coded header, which this build cannot decode), or
- * -ZD_ENOSPC when body is too small.  The caller must check status == 200. */
+ * short), or -ZD_ENOSPC when body or header scratch is too small.  The caller
+ * must check status == 200. */
 int zdoh_h3_response(const uint8_t *in, size_t len, uint16_t *status, uint8_t *body, size_t cap,
                      size_t *body_len);
 

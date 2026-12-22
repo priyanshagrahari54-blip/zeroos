@@ -193,21 +193,37 @@ static void test_qpack_rejects(void) {
     static const uint8_t bigidx[] = {0x00, 0x00, 0xff, 0x2a};
     /* value length 11 but only 5 bytes follow */
     static const uint8_t trunc[] = {0x00, 0x00, 0x51, 0x0b, '/', 'i', 'n', 'd', 'e'};
-    /* Huffman-coded value (H bit set): unsupported here, not a protocol fault */
-    static const uint8_t huff[] = {0x00, 0x00, 0x51, 0x81, 'a'};
+    /* Huffman value with bad padding: '0' (00000) then 000 padding, not EOS ones */
+    static const uint8_t badpad[] = {0x00, 0x00, 0x51, 0x81, 0x00};
     /* uppercase literal name */
     static const uint8_t upper[] = {0x00, 0x00, 0x23, 'A', 'b', 'c', 0x00};
-    /* literal name with the H bit set (bit 3 of 0x28) */
-    static const uint8_t hname[] = {0x00, 0x00, 0x2a, 'a', 0x00};
     ZD_CHECK(zhttp3_qpack_decode(ric, sizeof(ric), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
     ZD_CHECK(zhttp3_qpack_decode(dyn, sizeof(dyn), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
     ZD_CHECK(zhttp3_qpack_decode(postb, sizeof(postb), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
     ZD_CHECK(zhttp3_qpack_decode(bigidx, sizeof(bigidx), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
     ZD_CHECK(zhttp3_qpack_decode(trunc, sizeof(trunc), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
-    ZD_CHECK_ERR(zhttp3_qpack_decode(huff, sizeof(huff), g_fields, 16, &count, g_scratch, sizeof(g_scratch)), ZD_EINVAL);
+    ZD_CHECK(zhttp3_qpack_decode(badpad, sizeof(badpad), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
     ZD_CHECK(zhttp3_qpack_decode(upper, sizeof(upper), g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == ZH3_ERR_QPACK_DECOMPRESSION_FAILED);
-    ZD_CHECK_ERR(zhttp3_qpack_decode(hname, sizeof(hname), g_fields, 16, &count, g_scratch, sizeof(g_scratch)), ZD_EINVAL);
     ZD_CHECK(zhttp3_qpack_decode(NULL, 0, g_fields, 16, &count, g_scratch, sizeof(g_scratch)) == -ZD_EINVAL);
+}
+
+/* RFC 7541 C.4.1: "www.example.com" Huffman-coded (12 bytes) */
+static void test_qpack_huffman(void) {
+    static const uint8_t www[12] = {0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
+    /* literal with name reference :authority (index 0), Huffman value of 12 bytes */
+    static const uint8_t block[] = {0x00, 0x00, 0x50, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff};
+    /* literal name "a" Huffman-coded (0x1f: 00011 + 111 padding), plain value "v" */
+    static const uint8_t hname[] = {0x00, 0x00, 0x29, 0x1f, 0x01, 'v'};
+    size_t count = 0;
+    ZD_CHECK_OK(zhttp3_qpack_decode(block, sizeof(block), g_fields, 16, &count, g_scratch, sizeof(g_scratch)));
+    ZD_CHECK(count == 1 && g_fields[0].name_len == 10 && zd_memcmp(g_fields[0].name, ":authority", 10) == 0);
+    ZD_CHECK(g_fields[0].value_len == 15 && zd_memcmp(g_fields[0].value, "www.example.com", 15) == 0);
+    ZD_CHECK(zd_memcmp(www, block + 4, 12) == 0);
+    ZD_CHECK_OK(zhttp3_qpack_decode(hname, sizeof(hname), g_fields, 16, &count, g_scratch, sizeof(g_scratch)));
+    ZD_CHECK(count == 1 && g_fields[0].name_len == 1 && g_fields[0].name[0] == 'a');
+    ZD_CHECK(g_fields[0].value_len == 1 && g_fields[0].value[0] == 'v');
+    /* decoded output larger than the scratch buffer is ENOSPC, not a fault */
+    ZD_CHECK_ERR(zhttp3_qpack_decode(block, sizeof(block), g_fields, 16, &count, g_scratch, 8), ZD_ENOSPC);
 }
 
 void zd_test_zhttp3_suite(void) {
@@ -218,4 +234,5 @@ void zd_test_zhttp3_suite(void) {
     ZD_RUN(test_qpack_integers_and_forms);
     ZD_RUN(test_qpack_round_trip);
     ZD_RUN(test_qpack_rejects);
+    ZD_RUN(test_qpack_huffman);
 }
