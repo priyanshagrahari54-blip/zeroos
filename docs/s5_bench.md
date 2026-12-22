@@ -17,9 +17,10 @@ target; that hardware has not been measured.
 - zwebgl2: framebuffer, clear, scissor, solid triangle fill with top-left rule.
   Shaders, textures, depth, blending: not implemented.
 - zwgsl: GLSL ES 3.00 front end (lexer, parser, type checker). Code generation not started.
-- zquic: CRYPTO/TLS bridge, packet, ACK, loss, and flow control / stream state
-  (zquic_flow). Connection layer (packet protection tied to handshake keys,
-  short-header packets, stream I/O) not started.
+- zquic: CRYPTO/TLS bridge, packet, ACK, loss, flow control and stream state
+  (zquic_flow), packet-number spaces with handshake and 1-RTT keys taken from
+  ztls13, short-header packets, and a 64-packet replay window (zquic_pkt).
+  Connection state machine, stream I/O, and key update are not started.
 - zhttp3: QPACK static-only with Huffman string decoding (RFC 7541 code shared
   with HPACK), HTTP/3 frames, DoH over HTTP/3 (zdoh).
 - webhttp: protocol selection (HTTP/3 when ready, else HTTP/2 on ALPN h2, else
