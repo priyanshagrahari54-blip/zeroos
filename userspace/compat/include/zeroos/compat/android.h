@@ -46,6 +46,13 @@
 #define ZANDROID_PERM_ACCESS_FINE_LOCATION  (1u << 3)
 #define ZANDROID_PERM_READ_MEDIA_IMAGES     (1u << 4)
 #define ZANDROID_PERM_POST_NOTIFICATIONS    (1u << 5)
+#define ZANDROID_PERM_SHARED_STORAGE        (1u << 6) /* ZEROOS-mediated shared files */
+#define ZANDROID_PERM_ALL (ZANDROID_PERM_INTERNET | ZANDROID_PERM_CAMERA | \
+                           ZANDROID_PERM_RECORD_AUDIO | \
+                           ZANDROID_PERM_ACCESS_FINE_LOCATION | \
+                           ZANDROID_PERM_READ_MEDIA_IMAGES | \
+                           ZANDROID_PERM_POST_NOTIFICATIONS | \
+                           ZANDROID_PERM_SHARED_STORAGE)
 
 enum zandroid_runtime_state {
     ZANDROID_RT_DORMANT = 0,   /* not loaded, 0 bytes resident */
@@ -163,12 +170,16 @@ int zandroid_stop_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_crash_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_get_app_state(const struct zandroid_runtime *rt, const char *package_name, enum zandroid_app_state *out_state);
 
-/* Permission Management */
+/* Permission Management: install starts with no grants. INTERNET and the
+ * ZEROOS shared-storage grant are user-controlled, like runtime permissions. */
 int zandroid_grant_permission(struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
 int zandroid_revoke_permission(struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
 int zandroid_check_permission(const struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
+/* Reset user grants to least privilege; notifications from the app are cleared. */
+int zandroid_reset_app_permissions(struct zandroid_runtime *rt, const char *package_name);
 
-/* Path translation & boundary enforcement */
+/* Path translation & boundary enforcement. /sdcard requires the explicit
+ * ZANDROID_PERM_SHARED_STORAGE grant; /data remains app-private. */
 int zandroid_translate_path(struct zandroid_runtime *rt, const char *package_name,
                             const char *guest_path, char *out_path, uint32_t out_cap);
 

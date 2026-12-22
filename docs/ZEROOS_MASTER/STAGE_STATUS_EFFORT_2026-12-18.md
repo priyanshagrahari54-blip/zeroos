@@ -57,17 +57,23 @@ or run ART/AOSP, or certify any Windows/Android/game compatibility-matrix row.
 Those remain Stage 8 blockers. The 13% figure above is retained as the latest
 stage-wide estimate, not raised based on this narrow host-only increment.
 
-A follow-on Stage 8 increment records user-approved direction: retain
-arm64-v8a as the AOSP primary ABI, add x86_64 native-host packages, and require
-an independently validated ARM64 translation backend; evaluate Wine or a
-comparable runtime before considering custom implementation; provide per-app
-resource/performance, supported graphics/fullscreen, notification,
-storage/network permission and reset controls. The Android host core now
-admits only arm64-v8a and x86_64 ABI metadata and rejects unspecified/unknown
-ABI values. This is package-metadata validation only—not APK parsing, ABI
-translation, ART execution, or permission/settings UI. The selected per-app
-controls are documented requirements; their UI and below-UI enforcement are
-still open.
+A follow-on Stage 8 increment records user-approved direction: broad Windows
+compatibility is a goal, but support claims remain limited to exact tested
+matrix rows; Windows and occasional Android APK workloads receive equal
+engineering priority. Keep arm64-v8a as the AOSP primary ABI, add x86_64 as a
+native-host ABI, and pursue ARM64 translation first within the Android track.
+Audit Wine/comparable reuse before custom runtime work. The user requested full
+per-app controls in a Settings page, safe defaults, and reset: network/shared
+storage denied until granted, Balanced performance by default, plus supported
+graphics/fullscreen and notification controls.
+
+The Android host core now admits only arm64-v8a and x86_64 ABI metadata, rejects
+unspecified/unknown ABI values, defaults all permissions to denied, validates
+the storage root, gates shared-storage path translation, rejects cross-app data
+paths, clears notifications on revoke/reset, and resets app grants. This is
+host policy-core evidence only—not APK parsing, ABI translation, ART execution,
+actual socket enforcement, or Settings UI. Graphics/performance controls and
+below-UI integration remain open.
 
 The initial Wine audit found its upstream README requires kernel-level thread
 support and lists supported Unix-like hosts; ZEROOS is not currently one of
@@ -77,7 +83,7 @@ thread/syscall, licensing and isolation review, not a drop-in or adopted
 component. Sandbox inventory found no Wine or AArch64 QEMU executable; this is
 only a statement about the current development host.
 
-Evidence: `make compat-check` passes (`checks=200 failures=0`),
+Evidence: `make compat-check` passes (`checks=237 failures=0`),
 `make stage8-compat-host-check` passes, and `git diff --check` passes. The
 Stage 8 target only aggregates the host compatibility suite (not runtime, QEMU,
 app, game or hardware certification). Stage 8 remains at the 13%

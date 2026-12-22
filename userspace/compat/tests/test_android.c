@@ -50,6 +50,16 @@ static void test_runtime_lifecycle(void) {
     CHECK(rt.total_resident_bytes == 0);
 }
 
+static void test_storage_root_validation(void) {
+    struct zandroid_runtime rt;
+    zandroid_init(&rt,"/data/../outside");
+    CHECK(strcmp(rt.storage_root,"/data/android")==0);
+    zandroid_init(&rt,"/safe/android-store");
+    CHECK(strcmp(rt.storage_root,"/safe/android-store")==0);
+    zandroid_init(&rt,"/");
+    CHECK(strcmp(rt.storage_root,"/data/android")==0);
+}
+
 static void test_app_lifecycle_and_dormancy(void) {
     struct zandroid_runtime rt;
     enum zandroid_app_state state;
@@ -139,12 +149,15 @@ static void test_permissions_matrix(void) {
     };
     CHECK(zandroid_install_apk(&rt, &apk) == ZANDROID_OK);
 
-    /* Normal permission: internet granted automatically */
+    /* User-selected safe default: even network is denied until granted. */
+    CHECK(zandroid_check_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_INTERNET) == ZANDROID_PERMISSION_DENIED);
+    CHECK(zandroid_grant_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_INTERNET) == ZANDROID_OK);
     CHECK(zandroid_check_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_INTERNET) == ZANDROID_OK);
+    CHECK(zandroid_revoke_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_INTERNET) == ZANDROID_OK);
 
     /* Dangerous runtime permission: camera denied initially */
     CHECK(zandroid_check_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_CAMERA) == ZANDROID_PERMISSION_DENIED);
-    CHECK(rt.stats.permissions_rejected == 1);
+    CHECK(rt.stats.permissions_rejected == 2);
 
     /* Grant camera permission */
     CHECK(zandroid_grant_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_CAMERA) == ZANDROID_OK);
@@ -153,10 +166,31 @@ static void test_permissions_matrix(void) {
     /* Revoke camera permission */
     CHECK(zandroid_revoke_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_CAMERA) == ZANDROID_OK);
     CHECK(zandroid_check_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_CAMERA) == ZANDROID_PERMISSION_DENIED);
-    CHECK(rt.stats.permissions_rejected == 2);
+    CHECK(rt.stats.permissions_rejected == 3);
+
+    /* Permission APIs reject unknown and multi-bit requests. */
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.camera",0)==ZANDROID_BADARG);
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.camera",
+          ZANDROID_PERM_CAMERA|ZANDROID_PERM_RECORD_AUDIO)==ZANDROID_BADARG);
+    CHECK(zandroid_check_permission(&rt,"org.zeroos.camera",1u<<31)==ZANDROID_BADARG);
 
     /* Cannot grant permission not requested in manifest */
     CHECK(zandroid_grant_permission(&rt, "org.zeroos.camera", ZANDROID_PERM_ACCESS_FINE_LOCATION) == ZANDROID_BADARG);
+
+    /* Reset returns the app to least privilege and clears every user grant. */
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.camera",
+                                    ZANDROID_PERM_CAMERA)==ZANDROID_OK);
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.camera",
+                                    ZANDROID_PERM_INTERNET)==ZANDROID_OK);
+    CHECK(zandroid_reset_app_permissions(&rt,"org.zeroos.camera")==ZANDROID_OK);
+    CHECK(zandroid_check_permission(&rt,"org.zeroos.camera",
+                                    ZANDROID_PERM_CAMERA)==
+          ZANDROID_PERMISSION_DENIED);
+    CHECK(zandroid_check_permission(&rt,"org.zeroos.camera",
+                                    ZANDROID_PERM_INTERNET)==
+          ZANDROID_PERMISSION_DENIED);
+    CHECK(zandroid_reset_app_permissions(&rt,"org.zeroos.missing")==
+          ZANDROID_NOTFOUND);
 }
 
 static void test_path_translation_and_sandboxing(void) {
@@ -168,13 +202,25 @@ static void test_path_translation_and_sandboxing(void) {
         .package_name = "org.zeroos.notes",
         .min_sdk = 26,
         .target_sdk = 34,
-        .abi = ZANDROID_ABI_X86_64
+        .abi = ZANDROID_ABI_X86_64,
+        .requested_perms = ZANDROID_PERM_SHARED_STORAGE
     };
     CHECK(zandroid_install_apk(&rt, &apk) == ZANDROID_OK);
 
-    /* Shared storage translation */
+    /* Shared storage stays private until the user grants the app access. */
+    CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/sdcard/docs/note.txt", path, sizeof(path)) == ZANDROID_PERMISSION_DENIED);
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.notes",
+                                    ZANDROID_PERM_SHARED_STORAGE)==ZANDROID_OK);
+    CHECK(zandroid_translate_path(&rt,"org.zeroos.notes",
+                                  "/sdcard/docs/note.txt",path,16)==
+          ZANDROID_NOSPACE);
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/sdcard/docs/note.txt", path, sizeof(path)) == ZANDROID_OK);
     CHECK(strcmp(path, "/data/android/shared/docs/note.txt") == 0);
+    CHECK(zandroid_revoke_permission(&rt,"org.zeroos.notes",
+                                     ZANDROID_PERM_SHARED_STORAGE)==ZANDROID_OK);
+    CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/sdcard/docs/note.txt", path, sizeof(path)) == ZANDROID_PERMISSION_DENIED);
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.notes",
+                                    ZANDROID_PERM_SHARED_STORAGE)==ZANDROID_OK);
 
     /* App private storage translation */
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/data/databases/app.db", path, sizeof(path)) == ZANDROID_OK);
@@ -184,9 +230,19 @@ static void test_path_translation_and_sandboxing(void) {
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/sdcard/../etc/passwd", path, sizeof(path)) == ZANDROID_UNSUPPORTED);
     CHECK(rt.stats.path_traversals_blocked == 1);
 
+    /* Component boundaries cannot alias another root/package. */
+    CHECK(zandroid_translate_path(&rt,"org.zeroos.notes","/sdcard-backup/x",
+                                  path,sizeof(path))==ZANDROID_UNSUPPORTED);
+    CHECK(zandroid_translate_path(&rt,"org.zeroos.notes",
+                                  "/data/data/org.zeroos.other/secrets",
+                                  path,sizeof(path))==ZANDROID_UNSUPPORTED);
+    CHECK(zandroid_translate_path(&rt,"org.zeroos.notes","/data/database/x",
+                                  path,sizeof(path))==ZANDROID_OK);
+    CHECK(strcmp(path,"/data/android/data/org.zeroos.notes/database/x")==0);
+
     /* Access outside allowed root rejected */
     CHECK(zandroid_translate_path(&rt, "org.zeroos.notes", "/etc/shadow", path, sizeof(path)) == ZANDROID_UNSUPPORTED);
-    CHECK(rt.stats.path_traversals_blocked == 2);
+    CHECK(rt.stats.path_traversals_blocked == 4);
 }
 
 static void test_bridges_and_fault_isolation(void) {
@@ -224,7 +280,36 @@ static void test_bridges_and_fault_isolation(void) {
     CHECK(zandroid_grant_permission(&rt, "org.zeroos.messenger", ZANDROID_PERM_POST_NOTIFICATIONS) == ZANDROID_OK);
     CHECK(zandroid_bridge_post_notification(&rt, "org.zeroos.messenger", 1, "Msg", "Hello", 2) == ZANDROID_OK);
     CHECK(rt.stats.notifications_posted == 1);
+    CHECK(zandroid_revoke_permission(&rt,"org.zeroos.messenger",
+                                     ZANDROID_PERM_POST_NOTIFICATIONS)==
+          ZANDROID_OK);
+    CHECK(rt.notifications[0].active==0);
+    CHECK(zandroid_bridge_post_notification(&rt,"org.zeroos.messenger",1,
+                                            "Msg","Denied",2)==
+          ZANDROID_PERMISSION_DENIED);
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.messenger",
+                                    ZANDROID_PERM_POST_NOTIFICATIONS)==
+          ZANDROID_OK);
+    CHECK(zandroid_bridge_post_notification(&rt,"org.zeroos.messenger",1,
+                                            "Msg","Hello again",2)==
+          ZANDROID_OK);
+    CHECK(rt.stats.notifications_posted==2);
     CHECK(zandroid_bridge_cancel_notification(&rt, "org.zeroos.messenger", 1) == ZANDROID_OK);
+
+    /* Settings reset revokes access and clears live notifications. */
+    CHECK(zandroid_grant_permission(&rt,"org.zeroos.messenger",
+                                    ZANDROID_PERM_INTERNET)==ZANDROID_OK);
+    CHECK(zandroid_bridge_post_notification(&rt,"org.zeroos.messenger",2,
+                                            "Msg","Reset me",2)==ZANDROID_OK);
+    CHECK(zandroid_reset_app_permissions(&rt,"org.zeroos.messenger")==
+          ZANDROID_OK);
+    CHECK(zandroid_check_permission(&rt,"org.zeroos.messenger",
+                                    ZANDROID_PERM_INTERNET)==
+          ZANDROID_PERMISSION_DENIED);
+    CHECK(rt.notifications[0].active==0);
+    CHECK(zandroid_bridge_post_notification(&rt,"org.zeroos.messenger",3,
+                                            "Msg","Denied",2)==
+          ZANDROID_PERMISSION_DENIED);
 
     /* Motion bridge */
     struct zandroid_motion_event motion = {
@@ -248,6 +333,7 @@ static void test_bridges_and_fault_isolation(void) {
 
 void test_android_suite(int *p_checks, int *p_failures) {
     RUN(test_runtime_lifecycle);
+    RUN(test_storage_root_validation);
     RUN(test_app_lifecycle_and_dormancy);
     RUN(test_dual_abi_metadata_policy);
     RUN(test_permissions_matrix);

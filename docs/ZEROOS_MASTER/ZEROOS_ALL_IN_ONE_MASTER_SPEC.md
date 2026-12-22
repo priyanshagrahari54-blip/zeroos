@@ -579,7 +579,7 @@ Provide isolated modern application compatibility without contaminating the nati
 5. Do not claim Android app/device support until actual ABI/runtime workloads pass CI or real-hardware evidence.
 
 ### Per-app controls
-Expose supported resource/performance profile, graphics/fullscreen preference, notification controls, storage/network permission controls and reset-to-defaults. Enforce policy below the UI; unsupported controls must be unavailable or return explicit diagnostics. Preserve ZEROOS Theme Studio customization, accessibility and Hindi/English localization.
+Expose supported resource/performance profile, graphics/fullscreen preference, notification controls, storage/network permission controls and reset-to-defaults. Safe defaults: Balanced profile, network and shared storage denied until the user grants them. Enforce policy below the UI; unsupported controls must be unavailable or return explicit diagnostics. Preserve ZEROOS Theme Studio customization, accessibility and Hindi/English localization.
 
 ### Gaming
 1. Build game process lifecycle and performance governor on top of real graphics/runtime capabilities.
@@ -1537,7 +1537,7 @@ Provide isolated modern application compatibility without contaminating the nati
 5. Do not claim Android app/device support until actual ABI/runtime workloads pass CI or real-hardware evidence.
 
 ### Per-app controls
-Expose supported resource/performance profile, graphics/fullscreen preference, notification controls, storage/network permission controls and reset-to-defaults. Enforce policy below the UI; unsupported controls must be unavailable or return explicit diagnostics. Preserve ZEROOS Theme Studio customization, accessibility and Hindi/English localization.
+Expose supported resource/performance profile, graphics/fullscreen preference, notification controls, storage/network permission controls and reset-to-defaults. Safe defaults: Balanced profile, network and shared storage denied until the user grants them. Enforce policy below the UI; unsupported controls must be unavailable or return explicit diagnostics. Preserve ZEROOS Theme Studio customization, accessibility and Hindi/English localization.
 
 ### Gaming
 1. Build game process lifecycle and performance governor on top of real graphics/runtime capabilities.

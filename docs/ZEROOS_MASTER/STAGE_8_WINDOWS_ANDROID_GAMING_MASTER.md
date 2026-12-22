@@ -6,10 +6,14 @@ Evidence note: `stage8-compat-host-check` depends on `compat-check` and reports
 that host-suite result only. It does not boot ZEROOS, execute foreign applications,
 run AOSP/ART, or perform game/hardware matrix tests; its PASS is not Stage 8
 certification. See `COMPLETION_MATRIX.md`, `VALIDATION.md`, and the live
-requirements for current evidence. The Android core now validates declared
-package ABI metadata against arm64-v8a and x86_64 in host tests; it does not
-inspect an APK archive, translate ARM64 instructions, or execute ART. The
-per-app settings UI and below-UI enforcement are not implemented yet.
+requirements for current evidence. The Android host core validates declared
+package ABI metadata against arm64-v8a and x86_64, defaults requested permissions
+to denied (including network), validates the storage root, gates shared-storage
+paths, blocks cross-app data paths, and resets grants/live notifications. These
+APIs are host-tested only: they do not inspect an
+APK archive, translate ARM64 instructions, execute ART, enforce actual socket
+access, or provide a Settings UI. Per-app performance/graphics controls and
+below-UI enforcement remain open.
 
 ## Mission
 Provide useful compatibility without turning compatibility runtimes into kernel dependencies or compromising native ZEROOS.
