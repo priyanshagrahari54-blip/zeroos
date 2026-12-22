@@ -137,4 +137,21 @@ int wh_response_from_fields(struct wh_response *out, const struct wh_field *fiel
  * -ZD_EINVAL when END_STREAM arrives before content-length is reached. */
 int wh_body_check(const struct wh_response *r, uint64_t received, uint8_t end_stream);
 
+/* Protocol selection (docs/zbrowser.md: negotiate HTTP/3 and QUIC, fall back,
+ * do not force them).  The caller reports what it has already established:
+ *   h3_ready      QUIC handshake completed and the origin advertised h3
+ *                 (Alt-Svc); only then is HTTP/3 used.
+ *   h2_negotiated ALPN selected h2 on the TLS connection.
+ * Plain http: never uses HTTP/2 or HTTP/3 (no h2c, and QUIC is TLS 1.3 only).
+ * Preference: HTTP/3, then HTTP/2, then HTTP/1.1.  Returns 0 and sets *out,
+ * or -ZD_EINVAL for a null out pointer. */
+enum wh_version {
+    WH_V_1_1 = 1,
+    WH_V_2 = 2,
+    WH_V_3 = 3
+};
+
+int wh_select_version(uint8_t https, uint8_t h3_ready, uint8_t h2_negotiated,
+                      enum wh_version *out);
+
 #endif

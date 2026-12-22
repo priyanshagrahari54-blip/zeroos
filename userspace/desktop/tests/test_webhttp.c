@@ -388,6 +388,19 @@ static void test_no_body_when_done_immediately(void) {
     ZD_CHECK_EQ(used, (uint32_t)(sizeof(msg) - 1 - 5));
 }
 
+static void test_version_selection(void) {
+    enum wh_version v = 0;
+    /* https: HTTP/3 when ready, else HTTP/2 when ALPN chose h2, else HTTP/1.1 */
+    ZD_CHECK_OK(wh_select_version(1, 1, 1, &v)); ZD_CHECK(v == WH_V_3);
+    ZD_CHECK_OK(wh_select_version(1, 1, 0, &v)); ZD_CHECK(v == WH_V_3);
+    ZD_CHECK_OK(wh_select_version(1, 0, 1, &v)); ZD_CHECK(v == WH_V_2);
+    ZD_CHECK_OK(wh_select_version(1, 0, 0, &v)); ZD_CHECK(v == WH_V_1_1);
+    /* http: never HTTP/2 or HTTP/3, even when the flags say so */
+    ZD_CHECK_OK(wh_select_version(0, 1, 1, &v)); ZD_CHECK(v == WH_V_1_1);
+    ZD_CHECK_OK(wh_select_version(0, 0, 1, &v)); ZD_CHECK(v == WH_V_1_1);
+    ZD_CHECK_ERR(wh_select_version(1, 0, 0, NULL), ZD_EINVAL);
+}
+
 void zd_test_webhttp_suite(void) {
     ZD_RUN(test_request_build);
     ZD_RUN(test_request_rejects);
@@ -404,4 +417,5 @@ void zd_test_webhttp_suite(void) {
     ZD_RUN(test_fields_map);
     ZD_RUN(test_fields_rejects);
     ZD_RUN(test_no_body_when_done_immediately);
+    ZD_RUN(test_version_selection);
 }

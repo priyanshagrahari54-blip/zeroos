@@ -463,3 +463,20 @@ int wh_body_check(const struct wh_response *r, uint64_t received, uint8_t end_st
     }
     return 0;
 }
+
+int wh_select_version(uint8_t https, uint8_t h3_ready, uint8_t h2_negotiated,
+                      enum wh_version *out) {
+    if (!out)
+        return -ZD_EINVAL;
+    if (!https) {
+        *out = WH_V_1_1;
+        return 0;
+    }
+    if (h3_ready)
+        *out = WH_V_3;
+    else if (h2_negotiated)
+        *out = WH_V_2;
+    else
+        *out = WH_V_1_1;
+    return 0;
+}
