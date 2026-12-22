@@ -18,7 +18,10 @@ target; that hardware has not been measured.
   depth buffer with the GL comparison functions and interpolated depth, and
   blending with the GL factors.  Shaders (zwgsl codegen), textures, stencil and
   the GL object model: not implemented.
-- zwgsl: GLSL ES 3.00 front end (lexer, parser, type checker). Code generation not started.
+- zwgsl: GLSL ES 3.00 front end (lexer, parser, type checker) and an AST
+  interpreter (zwgsl_compile / zwgsl_run): locals, globals, user functions,
+  control flow, discard, swizzles, constructors, and the built-ins. Values are
+  floats; no bytecode. Not wired into zwebgl2 draw calls yet.
 - zquic: CRYPTO/TLS bridge, packet, ACK, loss, flow control and stream state
   (zquic_flow), packet-number spaces with handshake and 1-RTT keys taken from
   ztls13, short-header packets, and a 64-packet replay window (zquic_pkt).

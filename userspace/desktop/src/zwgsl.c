@@ -1177,3 +1177,1008 @@ int zwgsl_check(const char *src, size_t len, int stage, struct zwgsl_info *info,
     }
     return 0;
 }
+
+/* ---- executor ----------------------------------------------------------
+ * The source is already accepted by zwgsl_check, so this second parser only
+ * builds the AST; it does not report errors except for pool overflow. */
+
+enum zw_nk {
+    E_LIT = 1, E_VAR, E_SWZ, E_NEG, E_NOT, E_BIN, E_ASSIGN, E_CTOR, E_CALL,
+    E_BI1, E_BI2, E_DOT, E_LEN,
+    S_EXPR, S_DECL, S_IF, S_RET, S_DISCARD, S_BLOCK
+};
+
+struct zwc {
+    struct zwgsl_prog *p;
+    struct zw_ctx cx;
+    struct zwgsl_error err;
+    int rc;
+    int32_t ilast;
+    const char *sn[ZWGSL_MAX_SLOTS];
+    size_t sl[ZWGSL_MAX_SLOTS];
+    int32_t sslot[ZWGSL_MAX_SLOTS];
+    uint32_t nscope;
+    const char *fnn[ZWGSL_MAX_FUNCS];
+    size_t fnl[ZWGSL_MAX_FUNCS];
+};
+
+static void cw_adv(struct zwc *w) {
+    int r = lex_next(&w->cx);
+    if (r && !w->rc)
+        w->rc = r;
+}
+
+static int cw_is(struct zwc *w, const char *s) { return at_punct(&w->cx, s); }
+static int cw_word(struct zwc *w, const char *s) { return at_word(&w->cx, s); }
+
+static void cw_expect(struct zwc *w, const char *s) {
+    if (cw_is(w, s))
+        cw_adv(w);
+    else if (!w->rc)
+        w->rc = -ZD_EINVAL;
+}
+
+static int32_t cw_node(struct zwc *w, uint8_t kind, int32_t ty) {
+    struct zwgsl_node *n;
+    uint32_t i = w->p->nnodes;
+    if (i >= ZWGSL_MAX_NODES) {
+        if (!w->rc)
+            w->rc = -ZD_ENOSPC;
+        return 0;
+    }
+    n = &w->p->nodes[i];
+    zd_memset(n, 0, sizeof(*n));
+    n->kind = kind;
+    n->ty = ty;
+    n->a = -1;
+    n->b = -1;
+    n->c = -1;
+    n->first = -1;
+    n->next = -1;
+    w->p->nnodes++;
+    return (int32_t)i;
+}
+
+static void cw_link(struct zwc *w, int32_t *first, int32_t *last, int32_t n) {
+    if (n < 0)
+        return;
+    if (*first < 0)
+        *first = n;
+    else
+        w->p->nodes[*last].next = n;
+    *last = n;
+}
+
+static int32_t cw_slot(struct zwc *w, int32_t ty) {
+    uint32_t i = w->p->nslots;
+    if (i >= ZWGSL_MAX_SLOTS) {
+        if (!w->rc)
+            w->rc = -ZD_ENOSPC;
+        return 0;
+    }
+    w->p->nslots++;
+    w->p->slots[i].ty = ty;
+    return (int32_t)i;
+}
+
+static void cw_push(struct zwc *w, const struct zw_tok *name, int32_t slot) {
+    if (w->nscope >= ZWGSL_MAX_SLOTS) {
+        if (!w->rc)
+            w->rc = -ZD_ENOSPC;
+        return;
+    }
+    w->sn[w->nscope] = name->s;
+    w->sl[w->nscope] = name->n;
+    w->sslot[w->nscope] = slot;
+    w->nscope++;
+}
+
+static int32_t cw_lookup(struct zwc *w, const struct zw_tok *t) {
+    uint32_t i = w->nscope;
+    while (i-- > 0) {
+        if (w->sl[i] == t->n && zd_memcmp(w->sn[i], t->s, t->n) == 0)
+            return w->sslot[i];
+    }
+    if (!w->rc)
+        w->rc = -ZD_EINVAL;
+    return 0;
+}
+
+static int cw_fnfind(struct zwc *w, const char *s, size_t n) {
+    uint32_t i;
+    for (i = 0; i < w->p->nfn; ++i) {
+        if (w->fnl[i] == n && zd_memcmp(w->fnn[i], s, n) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int cw_name_index(const struct zw_tok *t, const char *const names[], int count) {
+    int i;
+    for (i = 0; i < count; ++i) {
+        size_t l = zd_str_length(names[i]);
+        if (l == t->n && zd_memcmp(names[i], t->s, t->n) == 0)
+            return i;
+    }
+    return 0;
+}
+
+static int32_t cw_binty(int op, int32_t a, int32_t b) {
+    if (op >= OP_LT)
+        return TY_BOOL;
+    if (is_vec(a))
+        return a;
+    if (is_vec(b))
+        return b;
+    return a;
+}
+
+static float zw_parse_num(const char *s, size_t n) {
+    float v = 0.0f, scale = 1.0f;
+    size_t i = 0;
+    int frac = 0, eneg = 0;
+    uint32_t ex = 0, k;
+    for (; i < n; ++i) {
+        char ch = s[i];
+        if (ch == '.') {
+            frac = 1;
+            continue;
+        }
+        if (ch == 'e' || ch == 'E')
+            break;
+        if (ch < '0' || ch > '9')
+            continue;
+        if (frac) {
+            scale *= 0.1f;
+            v += (float)(ch - '0') * scale;
+        } else {
+            v = v * 10.0f + (float)(ch - '0');
+        }
+    }
+    if (i < n) {
+        ++i;
+        if (i < n && (s[i] == '+' || s[i] == '-')) {
+            eneg = s[i] == '-';
+            ++i;
+        }
+        for (; i < n; ++i) {
+            if (s[i] >= '0' && s[i] <= '9')
+                ex = ex * 10u + (uint32_t)(s[i] - '0');
+        }
+        for (k = 0; k < ex && k < 64u; ++k)
+            v = eneg ? v * 0.1f : v * 10.0f;
+    }
+    return v;
+}
+
+static int32_t cw_expr(struct zwc *w);
+
+static void cw_args(struct zwc *w, int32_t n) {
+    int32_t last = -1;
+    cw_expect(w, "(");
+    if (!cw_is(w, ")")) {
+        for (;;) {
+            int32_t e = cw_expr(w);
+            if (last < 0)
+                w->p->nodes[n].first = e;
+            else
+                w->p->nodes[last].next = e;
+            last = e;
+            if (!cw_is(w, ","))
+                break;
+            cw_adv(w);
+        }
+    }
+    cw_expect(w, ")");
+}
+
+static int32_t cw_primary(struct zwc *w) {
+    struct zw_tok t = w->cx.tok;
+    int32_t n;
+    int ty, bk;
+    if (t.kind == TK_INT || t.kind == TK_FLOAT) {
+        n = cw_node(w, E_LIT, t.kind == TK_INT ? TY_INT : TY_FLOAT);
+        w->p->nodes[n].lit[0] = zw_parse_num(t.s, t.n);
+        cw_adv(w);
+        return n;
+    }
+    if (cw_is(w, "(")) {
+        cw_adv(w);
+        n = cw_expr(w);
+        cw_expect(w, ")");
+        return n;
+    }
+    if (tok_eq(&t, "true") || tok_eq(&t, "false")) {
+        n = cw_node(w, E_LIT, TY_BOOL);
+        w->p->nodes[n].lit[0] = tok_eq(&t, "true") ? 1.0f : 0.0f;
+        cw_adv(w);
+        return n;
+    }
+    ty = ty_of_tok(&t);
+    if (ty != TY_ERR) {
+        cw_adv(w);
+        n = cw_node(w, E_CTOR, ty);
+        cw_args(w, n);
+        return n;
+    }
+    cw_adv(w);
+    if (cw_is(w, "(")) {
+        int fi = cw_fnfind(w, t.s, t.n);
+        if (fi >= 0) {
+            n = cw_node(w, E_CALL, w->p->fns[fi].ret);
+            w->p->nodes[n].a = fi;
+            cw_args(w, n);
+            return n;
+        }
+        bk = bi_find(t.s, t.n);
+        if (bk == BI_GEN1) {
+            static const char *const names[] = {"sin", "cos", "sqrt", "abs", "floor", "fract", "normalize"};
+            n = cw_node(w, E_BI1, TY_FLOAT);
+            w->p->nodes[n].op = (uint8_t)cw_name_index(&t, names, 7);
+            cw_args(w, n);
+            w->p->nodes[n].ty = w->p->nodes[w->p->nodes[n].first].ty;
+            return n;
+        }
+        if (bk == BI_GEN2) {
+            static const char *const names[] = {"min", "max"};
+            int32_t a0, a1;
+            n = cw_node(w, E_BI2, TY_FLOAT);
+            w->p->nodes[n].op = (uint8_t)cw_name_index(&t, names, 2);
+            cw_args(w, n);
+            a0 = w->p->nodes[n].first;
+            a1 = a0 >= 0 ? w->p->nodes[a0].next : -1;
+            w->p->nodes[n].ty = (a0 >= 0 && a1 >= 0) ? cw_binty(OP_ADD, w->p->nodes[a0].ty, w->p->nodes[a1].ty)
+                                                     : TY_FLOAT;
+            return n;
+        }
+        n = cw_node(w, bk == BI_DOT ? E_DOT : E_LEN, TY_FLOAT);
+        cw_args(w, n);
+        return n;
+    }
+    n = cw_node(w, E_VAR, TY_FLOAT);
+    w->p->nodes[n].a = cw_lookup(w, &t);
+    w->p->nodes[n].ty = w->p->slots[w->p->nodes[n].a].ty;
+    return n;
+}
+
+static int32_t cw_postfix(struct zwc *w) {
+    int32_t e = cw_primary(w);
+    while (cw_is(w, ".")) {
+        struct zw_tok t;
+        int32_t s;
+        int base, k, i, sc;
+        cw_adv(w);
+        t = w->cx.tok;
+        cw_adv(w);
+        base = w->p->nodes[e].ty;
+        k = (int)t.n;
+        sc = is_vec(base) ? TY_FLOAT : base;
+        s = cw_node(w, E_SWZ, k == 1 ? sc : k == 2 ? TY_VEC2 : k == 3 ? TY_VEC3 : TY_VEC4);
+        w->p->nodes[s].a = e;
+        w->p->nodes[s].nswz = (uint8_t)k;
+        for (i = 0; i < k && i < 4; ++i)
+            w->p->nodes[s].swz[i] = (uint8_t)swz_index(t.s[i]);
+        e = s;
+    }
+    return e;
+}
+
+static int32_t cw_unary(struct zwc *w) {
+    if (cw_is(w, "-")) {
+        int32_t e, n;
+        cw_adv(w);
+        e = cw_unary(w);
+        n = cw_node(w, E_NEG, w->p->nodes[e].ty);
+        w->p->nodes[n].a = e;
+        return n;
+    }
+    if (cw_is(w, "+")) {
+        cw_adv(w);
+        return cw_unary(w);
+    }
+    if (cw_is(w, "!")) {
+        int32_t e, n;
+        cw_adv(w);
+        e = cw_unary(w);
+        n = cw_node(w, E_NOT, TY_BOOL);
+        w->p->nodes[n].a = e;
+        return n;
+    }
+    return cw_postfix(w);
+}
+
+static int32_t cw_binary(struct zwc *w, int minprec) {
+    int32_t lhs = cw_unary(w);
+    int op = 0, prec = 0;
+    while (w->cx.tok.kind == TK_PUNCT && binop_of(&w->cx.tok, &op, &prec) && prec >= minprec) {
+        int32_t rhs, n;
+        cw_adv(w);
+        rhs = cw_binary(w, prec + 1);
+        n = cw_node(w, E_BIN, cw_binty(op, w->p->nodes[lhs].ty, w->p->nodes[rhs].ty));
+        w->p->nodes[n].op = (uint8_t)op;
+        w->p->nodes[n].a = lhs;
+        w->p->nodes[n].b = rhs;
+        lhs = n;
+    }
+    return lhs;
+}
+
+static int32_t cw_expr(struct zwc *w) {
+    int32_t lhs = cw_binary(w, 1);
+    int op = 0;
+    if (assign_op(&w->cx.tok, &op)) {
+        int32_t rhs, n, slot;
+        cw_adv(w);
+        rhs = cw_expr(w);
+        slot = w->p->nodes[lhs].kind == E_SWZ ? w->p->nodes[w->p->nodes[lhs].a].a : w->p->nodes[lhs].a;
+        n = cw_node(w, E_ASSIGN, w->p->slots[slot].ty);
+        w->p->nodes[n].a = slot;
+        w->p->nodes[n].b = rhs;
+        w->p->nodes[n].op = op < 0 ? 0 : (uint8_t)(op + 1);
+        if (w->p->nodes[lhs].kind == E_SWZ) {
+            uint32_t i;
+            w->p->nodes[n].nswz = w->p->nodes[lhs].nswz;
+            for (i = 0; i < 4; ++i)
+                w->p->nodes[n].swz[i] = w->p->nodes[lhs].swz[i];
+        }
+        return n;
+    }
+    return lhs;
+}
+
+static int32_t cw_block(struct zwc *w);
+
+static int32_t cw_decl(struct zwc *w, int is_const) {
+    int32_t wrap, first = -1, last = -1;
+    int32_t ty;
+    if (is_const)
+        cw_adv(w);
+    ty = ty_of_tok(&w->cx.tok);
+    cw_adv(w);
+    wrap = cw_node(w, S_BLOCK, TY_VOID);
+    for (;;) {
+        struct zw_tok name = w->cx.tok;
+        int32_t init = -1, d, slot;
+        cw_adv(w);
+        if (cw_is(w, "=")) {
+            cw_adv(w);
+            init = cw_expr(w);
+        }
+        slot = cw_slot(w, ty);
+        cw_push(w, &name, slot);
+        d = cw_node(w, S_DECL, ty);
+        w->p->nodes[d].a = slot;
+        w->p->nodes[d].b = init;
+        cw_link(w, &first, &last, d);
+        if (!cw_is(w, ","))
+            break;
+        cw_adv(w);
+    }
+    cw_expect(w, ";");
+    w->p->nodes[wrap].first = first;
+    return wrap;
+}
+
+static int32_t cw_stmt(struct zwc *w) {
+    if (cw_is(w, "{"))
+        return cw_block(w);
+    if (cw_is(w, ";")) {
+        cw_adv(w);
+        return -1;
+    }
+    if (cw_word(w, "if")) {
+        int32_t c, t, e = -1, n;
+        cw_adv(w);
+        cw_expect(w, "(");
+        c = cw_expr(w);
+        cw_expect(w, ")");
+        t = cw_stmt(w);
+        if (cw_word(w, "else")) {
+            cw_adv(w);
+            e = cw_stmt(w);
+        }
+        n = cw_node(w, S_IF, TY_VOID);
+        w->p->nodes[n].a = c;
+        w->p->nodes[n].b = t;
+        w->p->nodes[n].c = e;
+        return n;
+    }
+    if (cw_word(w, "return")) {
+        int32_t e = -1, n;
+        cw_adv(w);
+        if (!cw_is(w, ";"))
+            e = cw_expr(w);
+        cw_expect(w, ";");
+        n = cw_node(w, S_RET, TY_VOID);
+        w->p->nodes[n].a = e;
+        return n;
+    }
+    if (cw_word(w, "discard")) {
+        cw_adv(w);
+        cw_expect(w, ";");
+        return cw_node(w, S_DISCARD, TY_VOID);
+    }
+    if (cw_word(w, "const"))
+        return cw_decl(w, 1);
+    if (ty_of_tok(&w->cx.tok) != TY_ERR) {
+        /* a type name starts a declaration unless it is a constructor call */
+        struct zw_lex save_lx = w->cx.lx;
+        struct zw_tok save_tok = w->cx.tok;
+        int is_ctor;
+        cw_adv(w);
+        is_ctor = cw_is(w, "(");
+        w->cx.lx = save_lx;
+        w->cx.tok = save_tok;
+        if (!is_ctor)
+            return cw_decl(w, 0);
+    }
+    {
+        int32_t e = cw_expr(w), n;
+        cw_expect(w, ";");
+        n = cw_node(w, S_EXPR, TY_VOID);
+        w->p->nodes[n].a = e;
+        return n;
+    }
+}
+
+static int32_t cw_block(struct zwc *w) {
+    uint32_t mark = w->nscope;
+    int32_t first = -1, last = -1, b;
+    cw_expect(w, "{");
+    while (!cw_is(w, "}") && w->cx.tok.kind != TK_EOF && w->rc == 0) {
+        int32_t s = cw_stmt(w);
+        cw_link(w, &first, &last, s);
+    }
+    cw_expect(w, "}");
+    w->nscope = mark;
+    b = cw_node(w, S_BLOCK, TY_VOID);
+    w->p->nodes[b].first = first;
+    return b;
+}
+
+static void cw_function(struct zwc *w, int32_t ret, const struct zw_tok *name) {
+    uint32_t idx = w->p->nfn, mark = w->nscope;
+    struct zwgsl_fn *f;
+    int32_t body;
+    if (idx >= ZWGSL_MAX_FUNCS) {
+        if (!w->rc)
+            w->rc = -ZD_ENOSPC;
+        return;
+    }
+    w->fnn[idx] = name->s;
+    w->fnl[idx] = name->n;
+    w->p->nfn++;
+    f = &w->p->fns[idx];
+    f->ret = ret;
+    f->np = 0;
+    cw_expect(w, "(");
+    if (cw_word(w, "void")) {
+        cw_adv(w);
+    } else if (!cw_is(w, ")")) {
+        for (;;) {
+            int32_t pt, slot;
+            struct zw_tok pn;
+            if (cw_word(w, "const") || cw_word(w, "in"))
+                cw_adv(w);
+            pt = ty_of_tok(&w->cx.tok);
+            cw_adv(w);
+            pn = w->cx.tok;
+            cw_adv(w);
+            slot = cw_slot(w, pt);
+            cw_push(w, &pn, slot);
+            if (f->np < 4)
+                f->pslot[f->np++] = slot;
+            if (!cw_is(w, ","))
+                break;
+            cw_adv(w);
+        }
+    }
+    cw_expect(w, ")");
+    body = cw_block(w);
+    f->body = body;
+    w->nscope = mark;
+    if (name->n == 4 && zd_memcmp(name->s, "main", 4) == 0)
+        w->p->main_fn = (int32_t)idx;
+}
+
+static void cw_add_var(struct zwc *w, const struct zw_tok *name, int32_t slot, int32_t kind) {
+    struct zwgsl_var *v;
+    uint32_t i = w->p->nvar;
+    if (i >= ZWGSL_MAX_VARS || name->n >= sizeof(v->name)) {
+        if (!w->rc)
+            w->rc = -ZD_ENOSPC;
+        return;
+    }
+    v = &w->p->vars[i];
+    zd_memcpy(v->name, name->s, name->n);
+    v->name[name->n] = 0;
+    v->nlen = (uint32_t)name->n;
+    v->slot = slot;
+    v->kind = kind;
+    w->p->nvar++;
+}
+
+static void cw_external(struct zwc *w) {
+    int32_t kind = -1, ty, slot;
+    if (cw_word(w, "layout")) {
+        cw_adv(w);
+        cw_expect(w, "(");
+        while (!cw_is(w, ")") && w->cx.tok.kind != TK_EOF)
+            cw_adv(w);
+        cw_expect(w, ")");
+    }
+    for (;;) {
+        if (cw_word(w, "const")) {
+            /* a const global has an initialiser, which runs before main */
+        } else if (cw_word(w, "in"))
+            kind = ZWGSL_VAR_IN;
+        else if (cw_word(w, "out"))
+            kind = ZWGSL_VAR_OUT;
+        else if (cw_word(w, "uniform"))
+            kind = ZWGSL_VAR_UNIFORM;
+        else if (!cw_word(w, "highp") && !cw_word(w, "mediump") && !cw_word(w, "lowp"))
+            break;
+        cw_adv(w);
+    }
+    ty = ty_of_tok(&w->cx.tok);
+    cw_adv(w);
+    for (;;) {
+        struct zw_tok name = w->cx.tok;
+        int32_t init = -1, d;
+        cw_adv(w);
+        if (cw_is(w, "(")) {
+            cw_function(w, ty, &name);
+            return;
+        }
+        slot = cw_slot(w, ty);
+        if (kind >= 0)
+            cw_add_var(w, &name, slot, kind);
+        cw_push(w, &name, slot);
+        if (cw_is(w, "=")) {
+            cw_adv(w);
+            init = cw_expr(w);
+        }
+        if (init >= 0) {
+            d = cw_node(w, S_DECL, ty);
+            w->p->nodes[d].a = slot;
+            w->p->nodes[d].b = init;
+            if (w->p->init < 0)
+                w->p->init = d;
+            else
+                w->p->nodes[w->ilast].next = d;
+            w->ilast = d;
+        }
+        if (!cw_is(w, ","))
+            break;
+        cw_adv(w);
+    }
+    cw_expect(w, ";");
+}
+
+int zwgsl_compile(struct zwgsl_prog *p, const char *src, size_t len, int stage,
+                  struct zwgsl_error *err) {
+    static struct zwc w; /* static: the parser state is large */
+    struct zwgsl_info info;
+    static const char vname[] = "gl_Position";
+    static const char fname[] = "gl_FragCoord";
+    int r, i;
+    if (!p || !err)
+        return -ZD_EINVAL;
+    /* reset first: a failed compile must not leave an earlier program runnable */
+    zd_memset(p, 0, sizeof(*p));
+    p->main_fn = -1;
+    p->init = -1;
+    r = zwgsl_check(src, len, stage, &info, err);
+    if (r)
+        return r;
+    zd_memset(&w, 0, sizeof(w));
+    p->stage = stage;
+    p->main_fn = -1;
+    p->init = -1;
+    p->nslots = 1; /* slot 0 is the built-in */
+    p->slots[0].ty = TY_VEC4;
+    w.p = p;
+    w.ilast = -1;
+    w.cx.src = src;
+    w.cx.len = len;
+    w.cx.err = &w.err;
+    w.cx.lx.line = 1;
+    w.cx.lx.col = 1;
+    if (stage == ZWGSL_STAGE_VERTEX) {
+        w.sn[0] = vname;
+        w.sl[0] = sizeof(vname) - 1;
+        cw_add_var(&w, &(struct zw_tok){0, vname, sizeof(vname) - 1, 0, 0}, 0, ZWGSL_VAR_OUT);
+    } else {
+        w.sn[0] = fname;
+        w.sl[0] = sizeof(fname) - 1;
+        cw_add_var(&w, &(struct zw_tok){0, fname, sizeof(fname) - 1, 0, 0}, 0, ZWGSL_VAR_IN);
+    }
+    w.sslot[0] = 0;
+    w.nscope = 1;
+    cw_adv(&w);
+    /* #version 300 es: the checker has verified these four tokens */
+    for (i = 0; i < 4; ++i)
+        cw_adv(&w);
+    while (w.cx.tok.kind != TK_EOF && w.rc == 0) {
+        if (cw_word(&w, "precision")) {
+            while (!cw_is(&w, ";") && w.cx.tok.kind != TK_EOF)
+                cw_adv(&w);
+            cw_expect(&w, ";");
+        } else {
+            cw_external(&w);
+        }
+    }
+    if (w.rc)
+        return w.rc;
+    if (p->main_fn < 0)
+        return -ZD_EINVAL;
+    return 0;
+}
+
+int zwgsl_var_find(const struct zwgsl_prog *p, const char *name, size_t len) {
+    uint32_t i;
+    for (i = 0; i < p->nvar; ++i) {
+        if (p->vars[i].nlen == len && zd_memcmp(p->vars[i].name, name, len) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+int zwgsl_var_set(struct zwgsl_prog *p, int var, const float *v, int n) {
+    const struct zwgsl_var *d;
+    struct zwgsl_val *s;
+    int i, size;
+    if (!p || var < 0 || (uint32_t)var >= p->nvar || !v)
+        return -ZD_EINVAL;
+    d = &p->vars[var];
+    if (d->kind == ZWGSL_VAR_OUT)
+        return -ZD_EINVAL;
+    s = &p->slots[d->slot];
+    size = vec_size(s->ty);
+    if (n != size)
+        return -ZD_EINVAL;
+    for (i = 0; i < size; ++i)
+        s->v[i] = v[i];
+    return 0;
+}
+
+int zwgsl_var_get(const struct zwgsl_prog *p, int var, float *v, int *n) {
+    const struct zwgsl_val *s;
+    int i, size;
+    if (!p || var < 0 || (uint32_t)var >= p->nvar || !v || !n)
+        return -ZD_EINVAL;
+    s = &p->slots[p->vars[var].slot];
+    size = vec_size(s->ty);
+    for (i = 0; i < size; ++i)
+        v[i] = s->v[i];
+    *n = size;
+    return 0;
+}
+
+int zwgsl_discarded(const struct zwgsl_prog *p) { return p->discarded; }
+
+/* ---- math without libm -------------------------------------------------- */
+
+static float zw_floor(float x) {
+    int32_t t;
+    if (x >= 8388608.0f || x <= -8388608.0f)
+        return x;
+    t = (int32_t)x;
+    if ((float)t > x)
+        t--;
+    return (float)t;
+}
+
+static float zw_trunc(float r) {
+    if (r >= 2.0e9f)
+        return 2.0e9f;
+    if (r <= -2.0e9f)
+        return -2.0e9f;
+    return (float)(int32_t)r;
+}
+
+static float zw_sin(float x) {
+    const float two_pi = 6.2831853f;
+    float k = zw_floor(x / two_pi + 0.5f);
+    float r = x - k * two_pi; /* now in [-pi, pi] */
+    float r2 = r * r, term = r, sum = r;
+    int i;
+    for (i = 1; i <= 6; ++i) {
+        term *= -r2 / (float)((2 * i) * (2 * i + 1));
+        sum += term;
+    }
+    return sum;
+}
+
+static float zw_cos(float x) { return zw_sin(x + 1.5707963f); }
+
+static float zw_sqrt(float x) {
+    float g;
+    int i;
+    if (x <= 0.0f)
+        return 0.0f;
+    g = x > 1.0f ? x : 1.0f;
+    for (i = 0; i < 24; ++i)
+        g = 0.5f * (g + x / g);
+    return g;
+}
+
+static float zw_comp(const struct zwgsl_val *v, int i) {
+    return vec_size(v->ty) == 1 ? v->v[0] : v->v[i];
+}
+
+static float zw_arith(int op, float x, float y, int is_int) {
+    switch (op) {
+    case OP_ADD: return x + y;
+    case OP_SUB: return x - y;
+    case OP_MUL: return x * y;
+    default: {
+        float r;
+        if (y == 0.0f)
+            return 0.0f;
+        r = x / y;
+        return is_int ? zw_trunc(r) : r;
+    }
+    }
+}
+
+static float zw_fn1(int op, float x) {
+    switch (op) {
+    case 0: return zw_sin(x);
+    case 1: return zw_cos(x);
+    case 2: return zw_sqrt(x);
+    case 3: return x < 0.0f ? -x : x;
+    case 4: return zw_floor(x);
+    default: return x - zw_floor(x);
+    }
+}
+
+/* ---- interpreter -------------------------------------------------------- */
+
+static void st(struct zwgsl_prog *p, int32_t idx);
+
+static void ev(struct zwgsl_prog *p, int32_t idx, struct zwgsl_val *o) {
+    const struct zwgsl_node *nd = &p->nodes[idx];
+    struct zwgsl_val a, b, t;
+    int i, n;
+    o->ty = nd->ty;
+    switch (nd->kind) {
+    case E_LIT:
+        for (i = 0; i < 4; ++i)
+            o->v[i] = nd->lit[i];
+        return;
+    case E_VAR:
+        *o = p->slots[nd->a];
+        return;
+    case E_SWZ:
+        ev(p, nd->a, &t);
+        for (i = 0; i < nd->nswz; ++i)
+            o->v[i] = t.v[nd->swz[i]];
+        return;
+    case E_NEG:
+        ev(p, nd->a, &a);
+        n = vec_size(nd->ty);
+        for (i = 0; i < n; ++i)
+            o->v[i] = -zw_comp(&a, i);
+        return;
+    case E_NOT:
+        ev(p, nd->a, &a);
+        o->v[0] = a.v[0] == 0.0f ? 1.0f : 0.0f;
+        return;
+    case E_BIN: {
+        int is_int = nd->ty == TY_INT;
+        if (nd->op == OP_AND || nd->op == OP_OR) {
+            int shortc;
+            ev(p, nd->a, &a);
+            shortc = nd->op == OP_AND ? a.v[0] == 0.0f : a.v[0] != 0.0f;
+            if (shortc) {
+                o->v[0] = nd->op == OP_AND ? 0.0f : 1.0f;
+            } else {
+                ev(p, nd->b, &b);
+                o->v[0] = b.v[0] != 0.0f ? 1.0f : 0.0f;
+            }
+            return;
+        }
+        ev(p, nd->a, &a);
+        ev(p, nd->b, &b);
+        if (nd->op >= OP_LT) {
+            float x = a.v[0], y = b.v[0];
+            int r = 0;
+            switch (nd->op) {
+            case OP_LT: r = x < y; break;
+            case OP_GT: r = x > y; break;
+            case OP_LE: r = x <= y; break;
+            case OP_GE: r = x >= y; break;
+            case OP_EQ: r = x == y; break;
+            default: r = x != y; break;
+            }
+            o->v[0] = r ? 1.0f : 0.0f;
+            return;
+        }
+        n = vec_size(nd->ty);
+        for (i = 0; i < n; ++i)
+            o->v[i] = zw_arith(nd->op, zw_comp(&a, i), zw_comp(&b, i), is_int);
+        return;
+    }
+    case E_ASSIGN: {
+        struct zwgsl_val *s = &p->slots[nd->a];
+        struct zwgsl_val rhs, cur;
+        int sz = nd->nswz ? nd->nswz : vec_size(s->ty);
+        int is_int = s->ty == TY_INT;
+        ev(p, nd->b, &rhs);
+        for (i = 0; i < sz; ++i)
+            cur.v[i] = nd->nswz ? s->v[nd->swz[i]] : s->v[i];
+        for (i = 0; i < sz; ++i) {
+            float y = zw_comp(&rhs, i);
+            float res = nd->op == 0 ? y : zw_arith(nd->op - 1, cur.v[i], y, is_int);
+            if (nd->nswz)
+                s->v[nd->swz[i]] = res;
+            else
+                s->v[i] = res;
+        }
+        *o = *s;
+        return;
+    }
+    case E_CTOR: {
+        float comp[16];
+        int nc = 0, t2;
+        int32_t e = nd->first;
+        while (e >= 0 && nc < 16) {
+            struct zwgsl_val arg;
+            int k, m;
+            ev(p, e, &arg);
+            m = vec_size(arg.ty);
+            for (k = 0; k < m && nc < 16; ++k)
+                comp[nc++] = arg.v[k];
+            e = p->nodes[e].next;
+        }
+        t2 = vec_size(nd->ty);
+        for (i = 0; i < t2; ++i) {
+            if (nc == 1)
+                o->v[i] = comp[0];
+            else
+                o->v[i] = i < nc ? comp[i] : 0.0f;
+            if (nd->ty == TY_INT)
+                o->v[i] = zw_trunc(o->v[i]);
+            else if (nd->ty == TY_BOOL)
+                o->v[i] = o->v[i] != 0.0f ? 1.0f : 0.0f;
+        }
+        return;
+    }
+    case E_CALL: {
+        const struct zwgsl_fn *f = &p->fns[nd->a];
+        struct zwgsl_val args[4];
+        int32_t e = nd->first;
+        int k = 0;
+        while (e >= 0 && k < 4) {
+            ev(p, e, &args[k]);
+            k++;
+            e = p->nodes[e].next;
+        }
+        for (i = 0; i < k && i < f->np; ++i)
+            p->slots[f->pslot[i]] = args[i];
+        st(p, f->body);
+        if (p->flow == 1)
+            p->flow = 0;
+        *o = p->ret;
+        o->ty = nd->ty;
+        return;
+    }
+    case E_BI1: {
+        float x[4];
+        ev(p, nd->first, &a);
+        n = vec_size(nd->ty);
+        for (i = 0; i < n; ++i)
+            x[i] = zw_comp(&a, i);
+        if (nd->op == 6) { /* normalize */
+            float len = 0.0f;
+            for (i = 0; i < n; ++i)
+                len += x[i] * x[i];
+            len = zw_sqrt(len);
+            for (i = 0; i < n; ++i)
+                o->v[i] = len > 0.0f ? x[i] / len : x[i];
+        } else {
+            for (i = 0; i < n; ++i)
+                o->v[i] = zw_fn1(nd->op, x[i]);
+        }
+        return;
+    }
+    case E_BI2: {
+        int32_t a1 = p->nodes[nd->first].next;
+        ev(p, nd->first, &a);
+        ev(p, a1, &b);
+        n = vec_size(nd->ty);
+        for (i = 0; i < n; ++i) {
+            float x = zw_comp(&a, i), y = zw_comp(&b, i);
+            if (nd->op == 0)
+                o->v[i] = x < y ? x : y;
+            else
+                o->v[i] = x > y ? x : y;
+        }
+        return;
+    }
+    case E_DOT: {
+        int32_t a1 = p->nodes[nd->first].next;
+        float sum = 0.0f;
+        ev(p, nd->first, &a);
+        ev(p, a1, &b);
+        n = vec_size(a.ty);
+        for (i = 0; i < n; ++i)
+            sum += zw_comp(&a, i) * zw_comp(&b, i);
+        o->v[0] = sum;
+        return;
+    }
+    case E_LEN: {
+        float sum = 0.0f;
+        ev(p, nd->first, &a);
+        n = vec_size(a.ty);
+        for (i = 0; i < n; ++i)
+            sum += zw_comp(&a, i) * zw_comp(&a, i);
+        o->v[0] = zw_sqrt(sum);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+static void st(struct zwgsl_prog *p, int32_t idx) {
+    const struct zwgsl_node *nd;
+    struct zwgsl_val t;
+    int i;
+    if (idx < 0)
+        return;
+    nd = &p->nodes[idx];
+    switch (nd->kind) {
+    case S_EXPR:
+        ev(p, nd->a, &t);
+        break;
+    case S_DECL:
+        if (nd->b >= 0) {
+            ev(p, nd->b, &t);
+            for (i = 0; i < 4; ++i)
+                p->slots[nd->a].v[i] = t.v[i];
+        } else {
+            for (i = 0; i < 4; ++i)
+                p->slots[nd->a].v[i] = 0.0f;
+        }
+        break;
+    case S_IF:
+        ev(p, nd->a, &t);
+        if (t.v[0] != 0.0f)
+            st(p, nd->b);
+        else if (nd->c >= 0)
+            st(p, nd->c);
+        break;
+    case S_RET:
+        if (nd->a >= 0)
+            ev(p, nd->a, &p->ret);
+        p->flow = 1;
+        break;
+    case S_DISCARD:
+        p->flow = 2;
+        p->discarded = 1;
+        break;
+    case S_BLOCK: {
+        int32_t c;
+        for (c = nd->first; c >= 0 && p->flow == 0; c = p->nodes[c].next)
+            st(p, c);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+int zwgsl_run(struct zwgsl_prog *p) {
+    int32_t c;
+    if (!p || p->main_fn < 0)
+        return -ZD_EINVAL;
+    p->flow = 0;
+    p->discarded = 0;
+    for (c = p->init; c >= 0 && p->flow == 0; c = p->nodes[c].next)
+        st(p, c);
+    st(p, p->fns[p->main_fn].body);
+    p->flow = 0;
+    return 0;
+}
