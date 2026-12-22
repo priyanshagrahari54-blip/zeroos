@@ -60,6 +60,79 @@ static void test_storage_root_validation(void) {
     CHECK(strcmp(rt.storage_root,"/data/android")==0);
 }
 
+static void test_runtime_resource_budgets(void) {
+    struct zandroid_runtime rt;
+    struct zandroid_apk_info a={
+        .package_name="org.zeroos.budgeta",
+        .min_sdk=26,
+        .target_sdk=ZANDROID_API_LEVEL_TARGET,
+        .version_code=1,
+        .abi=ZANDROID_ABI_X86_64
+    };
+    struct zandroid_apk_info b={
+        .package_name="org.zeroos.budgetb",
+        .min_sdk=26,
+        .target_sdk=ZANDROID_API_LEVEL_TARGET,
+        .version_code=1,
+        .abi=ZANDROID_ABI_X86_64
+    };
+    const uint32_t mib=1024U*1024U;
+
+    zandroid_init(&rt,"/data/android");
+    CHECK(zandroid_install_apk(&rt,&a)==ZANDROID_OK);
+    CHECK(zandroid_install_apk(&rt,&b)==ZANDROID_OK);
+    CHECK(zandroid_set_memory_budget(&rt,4U*mib)==ZANDROID_OK);
+    CHECK(zandroid_set_app_memory_limit(&rt,"org.zeroos.budgeta",2U*mib)==
+          ZANDROID_OK);
+    CHECK(zandroid_start_app(&rt,"org.zeroos.budgeta",3U*mib)==ZANDROID_NOSPACE);
+    CHECK(rt.state==ZANDROID_RT_DORMANT && rt.total_resident_bytes==0);
+
+    CHECK(zandroid_set_app_memory_limit(&rt,"org.zeroos.budgeta",4U*mib)==
+          ZANDROID_OK);
+    CHECK(zandroid_start_app(&rt,"org.zeroos.budgeta",3U*mib)==ZANDROID_OK);
+    CHECK(rt.total_resident_bytes==4U*mib); /* 1 MiB estimate + app heap */
+    CHECK(zandroid_start_app(&rt,"org.zeroos.budgetb",1U*mib)==ZANDROID_NOSPACE);
+    CHECK(rt.apps[1].state==ZANDROID_APP_INSTALLED);
+    CHECK(rt.total_resident_bytes==4U*mib); /* failed admission is atomic */
+    CHECK(zandroid_set_memory_budget(&rt,3U*mib)==ZANDROID_NOSPACE);
+    CHECK(rt.memory_budget_bytes==4U*mib);
+    CHECK(zandroid_set_app_memory_limit(&rt,"org.zeroos.budgeta",2U*mib)==
+          ZANDROID_NOSPACE);
+
+    CHECK(zandroid_runtime_suspend(&rt)==ZANDROID_OK);
+    CHECK(zandroid_uninstall_app(&rt,"org.zeroos.budgeta")==ZANDROID_BADSTATE);
+    CHECK(rt.apps[0].resident_bytes==3U*mib/2U);
+    CHECK(rt.total_resident_bytes==2U*mib); /* 512 KiB + half the app heap */
+    CHECK(zandroid_runtime_suspend(&rt)==ZANDROID_OK); /* idempotent */
+    CHECK(rt.apps[0].resident_bytes==3U*mib/2U);
+    CHECK(rt.total_resident_bytes==2U*mib);
+
+    CHECK(zandroid_runtime_wake(&rt)==ZANDROID_OK);
+    CHECK(rt.total_resident_bytes==5U*mib/2U);
+    CHECK(zandroid_start_app(&rt,"org.zeroos.budgeta",1U)==ZANDROID_OK);
+    CHECK(rt.apps[0].resident_bytes==3U*mib/2U); /* resume keeps allocation */
+    CHECK(rt.total_resident_bytes==5U*mib/2U);
+    CHECK(zandroid_stop_app(&rt,"org.zeroos.budgeta")==ZANDROID_OK);
+    CHECK(rt.state==ZANDROID_RT_WARM && rt.total_resident_bytes==mib);
+    CHECK(zandroid_set_app_memory_limit(&rt,"org.zeroos.budgeta",1U*mib)==
+          ZANDROID_OK);
+    CHECK(zandroid_reset_app_settings(&rt,"org.zeroos.budgeta")==ZANDROID_OK);
+    CHECK(rt.apps[0].memory_limit_bytes==0);
+
+    CHECK(zandroid_start_app(&rt,"org.zeroos.budgetb",UINT32_MAX)==
+          ZANDROID_NOSPACE);
+    CHECK(rt.total_resident_bytes==mib); /* overflow rejected without mutation */
+    CHECK(zandroid_runtime_stop(&rt)==ZANDROID_OK);
+    CHECK(rt.state==ZANDROID_RT_DORMANT && rt.total_resident_bytes==0);
+    CHECK(zandroid_set_memory_budget(&rt,512U*1024U)==ZANDROID_OK);
+    CHECK(zandroid_runtime_wake(&rt)==ZANDROID_NOSPACE);
+    CHECK(rt.state==ZANDROID_RT_DORMANT && rt.total_resident_bytes==0);
+    CHECK(zandroid_set_memory_budget(&rt,mib)==ZANDROID_OK);
+    CHECK(zandroid_runtime_wake(&rt)==ZANDROID_OK);
+    CHECK(rt.total_resident_bytes==mib);
+    CHECK(zandroid_runtime_stop(&rt)==ZANDROID_OK);
+}
+
 static void test_app_lifecycle_and_dormancy(void) {
     struct zandroid_runtime rt;
     enum zandroid_app_state state;
@@ -334,6 +407,7 @@ static void test_bridges_and_fault_isolation(void) {
 void test_android_suite(int *p_checks, int *p_failures) {
     RUN(test_runtime_lifecycle);
     RUN(test_storage_root_validation);
+    RUN(test_runtime_resource_budgets);
     RUN(test_app_lifecycle_and_dormancy);
     RUN(test_dual_abi_metadata_policy);
     RUN(test_permissions_matrix);

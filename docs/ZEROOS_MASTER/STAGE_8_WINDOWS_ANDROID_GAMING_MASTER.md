@@ -9,11 +9,14 @@ certification. See `COMPLETION_MATRIX.md`, `VALIDATION.md`, and the live
 requirements for current evidence. The Android host core validates declared
 package ABI metadata against arm64-v8a and x86_64, defaults requested permissions
 to denied (including network), validates the storage root, gates shared-storage
-paths, blocks cross-app data paths, and resets grants/live notifications. These
-APIs are host-tested only: they do not inspect an
-APK archive, translate ARM64 instructions, execute ART, enforce actual socket
-access, or provide a Settings UI. Per-app performance/graphics controls and
-below-UI enforcement remain open.
+paths, blocks cross-app data paths, resets grants/live notifications, and
+accounts configurable runtime/app memory budgets with checked admission,
+suspend/resume and overflow handling. The fixed 1 MiB/512 KiB runtime accounting
+figures are policy estimates, not measured ART footprints. These APIs are
+host-tested only: they do not inspect an APK archive, translate ARM64
+instructions, execute ART, enforce actual socket access, or provide a Settings
+UI. Per-app performance/graphics controls and OS resource-governor integration
+remain open.
 
 ## Mission
 Provide useful compatibility without turning compatibility runtimes into kernel dependencies or compromising native ZEROOS.

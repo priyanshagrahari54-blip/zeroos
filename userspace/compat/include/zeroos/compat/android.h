@@ -38,6 +38,8 @@
 #define ZANDROID_PKG_NAME_MAX 64
 #define ZANDROID_PATH_MAX 128
 #define ZANDROID_API_LEVEL_TARGET 34  /* Android 14 */
+#define ZANDROID_RUNTIME_WARM_BYTES (1024u * 1024u) /* policy estimate, not measurement */
+#define ZANDROID_RUNTIME_SUSPENDED_BYTES (512u * 1024u) /* policy estimate, not measurement */
 
 /* Runtime permissions bitmask */
 #define ZANDROID_PERM_INTERNET              (1u << 0)
@@ -92,6 +94,7 @@ struct zandroid_app {
     enum zandroid_app_state state;
     uint32_t uid;
     uint32_t resident_bytes;
+    uint32_t memory_limit_bytes; /* 0 = inherit runtime/system budget */
     uint32_t crashes;
     uint8_t used;
 };
@@ -148,6 +151,7 @@ struct zandroid_stats {
 struct zandroid_runtime {
     enum zandroid_runtime_state state;
     uint32_t total_resident_bytes;
+    uint32_t memory_budget_bytes; /* 0 = no local cap; actual OS budget still required */
     struct zandroid_app apps[ZANDROID_MAX_APPS];
     struct zandroid_notification notifications[ZANDROID_MAX_NOTIFICATIONS];
     struct zandroid_stats stats;
@@ -160,6 +164,11 @@ void zandroid_init(struct zandroid_runtime *rt, const char *storage_root);
 int zandroid_runtime_wake(struct zandroid_runtime *rt);
 int zandroid_runtime_suspend(struct zandroid_runtime *rt);
 int zandroid_runtime_stop(struct zandroid_runtime *rt);
+/* Budget 0 disables this local cap; a real OS memory budget must still be
+ * supplied by the resource governor before production use. */
+int zandroid_set_memory_budget(struct zandroid_runtime *rt, uint32_t budget_bytes);
+int zandroid_set_app_memory_limit(struct zandroid_runtime *rt,
+                                  const char *package_name, uint32_t limit_bytes);
 
 /* Package / App lifecycle */
 int zandroid_install_apk(struct zandroid_runtime *rt, const struct zandroid_apk_info *apk);
@@ -177,6 +186,7 @@ int zandroid_revoke_permission(struct zandroid_runtime *rt, const char *package_
 int zandroid_check_permission(const struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
 /* Reset user grants to least privilege; notifications from the app are cleared. */
 int zandroid_reset_app_permissions(struct zandroid_runtime *rt, const char *package_name);
+int zandroid_reset_app_settings(struct zandroid_runtime *rt, const char *package_name);
 
 /* Path translation & boundary enforcement. /sdcard requires the explicit
  * ZANDROID_PERM_SHARED_STORAGE grant; /data remains app-private. */
