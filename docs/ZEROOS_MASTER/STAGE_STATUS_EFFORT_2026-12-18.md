@@ -94,12 +94,12 @@ thread/syscall, licensing and isolation review, not a drop-in or adopted
 component. Sandbox inventory found no Wine or AArch64 QEMU executable; this is
 only a statement about the current development host.
 
-Evidence after the ARM64 interpreter and PE load-plan POCs: `make compat-check`
-passes (`checks=350 failures=0`);
+Evidence after the ARM64 interpreter, PE load-plan and APK ZIP inspection POCs:
+`make compat-check` passes (`checks=376 failures=0`);
 `make stage8-compat-host-check` and `git diff --check` pass. A separate
 AddressSanitizer/UBSan run also passes:
 `gcc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iuserspace/compat/include -o build/compat-tests-sanitize userspace/compat/src/*.c userspace/compat/tests/*.c && ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build/compat-tests-sanitize`
-(reports `checks=350 failures=0`). The Stage 8 target only aggregates the host
+(reports `checks=376 failures=0`). The Stage 8 target only aggregates the host
 compatibility suite (not runtime, QEMU, app, game or hardware certification).
 Stage 8 remains at the 13% baseline estimate; no support matrix rows are
 certified.
@@ -134,11 +134,12 @@ scratch-built ARM64 translation is the named new-tech priority.
 
 A host-only ARM64 reference interpreter now executes a deliberately small
 AArch64 subset; it is not a binary translator/JIT and does not run APKs. Next
-implementation gates are Windows relocation/import planning, APK/DEX structural
-validation, and a separately reviewed W^X code-generation prototype. The PE
-load-plan builder is host-tested metadata only. Pin exact workload versions and
-security/resource pass criteria before schedule re-estimation. Stage 8 remains
-13% until foreign apps execute in the real runtime.
+implementation gates are Windows relocation/import planning, APK signature /
+payload integrity and manifest/DEX validation, and a separately reviewed W^X
+code-generation prototype. The PE load plan and APK ZIP scanner are host-tested
+metadata only. Pin exact workload versions and security/resource pass criteria
+before schedule re-estimation. Stage 8 remains 13% until foreign apps execute in
+the real runtime.
 
 ## Recommended order
 

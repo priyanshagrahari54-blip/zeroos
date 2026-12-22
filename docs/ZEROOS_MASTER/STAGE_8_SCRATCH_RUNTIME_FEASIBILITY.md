@@ -42,10 +42,13 @@ measurement.
 
 ### Android and ARM64
 
-- `userspace/compat/src/android.c` and `android.h` currently model APK metadata,
-  permissions, paths, lifecycle and estimated memory policy. They do not read a
-  ZIP/APK file, parse binary AndroidManifest.xml, verify or execute DEX, provide
-  ART, or run ARM64 instructions.
+- `userspace/compat/src/android.c` and `android.h` model package metadata,
+  permissions, paths, lifecycle and estimated memory policy. A new bounded
+  `zapk_inspect` parser now checks classic single-disk ZIP/APK EOCD/central/local
+  header bounds, entry paths, supported compression metadata and relevant
+  manifest/DEX/native-library names. It does not authenticate signatures or
+  payload CRCs, decompress files, check entry-range overlap, parse binary
+  AndroidManifest.xml/DEX, install packages, provide ART or run ARM64 code.
 - The public ZEROOS syscall ABI includes process spawn, files, IPC, mmap and
   mprotect; the inspected interface has no POSIX socket syscall or generic
   user-thread-create syscall. Any Android networking/thread behavior therefore
@@ -112,11 +115,11 @@ untested and may be blocked by their APIs or G560 resources.
 
 ### 3. Android first-execution slice
 
-After the ARM64 instruction POC, stage an independent APK/DEX feasibility
-prototype: bounded ZIP central-directory/APK metadata parser; manifest and DEX
-header/section validation; unsupported-feature diagnostics; then a minimal DEX
-execution contract and a tiny API-34 sample. Do not call a metadata parser an
-Android runtime. The ARM64 backend must execute its native code correctly before
+The bounded classic-ZIP/APK structural parser now exists; next add payload
+integrity/signature policy, safe extraction, binary manifest and DEX header/
+section validation with explicit unsupported diagnostics. Then define a minimal
+DEX execution contract and tiny API-34 sample. Do not call archive inspection
+an Android runtime. The ARM64 backend must actually execute native code before
 claiming the arm64-v8a sample works. x86_64 native execution is the subsequent
 ABI track, not a substitute for the approved ARM64-first sequence.
 
@@ -176,9 +179,9 @@ Reference pages reviewed (research only): QEMU [emulation overview](https://www.
 
 ## Validation performed for this spike
 
-- `make compat-check`: PASS, `checks=350 failures=0`.
+- `make compat-check`: PASS, `checks=376 failures=0`.
 - `make stage8-compat-host-check`: PASS; host tests only.
-- Separate AddressSanitizer/UBSan host suite: PASS, `checks=350 failures=0`.
+- Separate AddressSanitizer/UBSan host suite: PASS, `checks=376 failures=0`.
 - `qemu-system-x86_64`, `qemu-system-aarch64`, `qemu-aarch64`,
   `aarch64-linux-gnu-gcc` and `clang` were not found in this sandbox.
 - No Windows executable, APK, ARM64 native translator/JIT, Android/ART runtime

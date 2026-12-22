@@ -13,10 +13,14 @@ paths, blocks cross-app data paths, resets grants/live notifications, and
 accounts configurable runtime/app memory budgets with checked admission,
 suspend/resume and overflow handling. The fixed 1 MiB/512 KiB runtime accounting
 figures are policy estimates, not measured ART footprints. These APIs are
-host-tested only: they do not inspect an APK archive, translate ARM64
-instructions, execute ART, enforce actual socket access, or provide a Settings
-UI. Windows and Android host cores now expose bounded per-app memory limits
-and runtime budgets, but only the Android model has fixed estimated runtime
+host-tested only: a small parser now inspects classic ZIP/APK directory and
+local-header structure, but does not verify APK signatures/CRCs, decompress
+payloads, parse AndroidManifest.xml/DEX, install packages or execute apps. The
+ARM64 interpreter is only a tiny semantics oracle, not a translator. Actual
+socket enforcement and Settings UI remain open. Windows and Android host cores
+now expose bounded per-app memory limits
+and runtime budgets; Windows PE validation/section load planning is host-tested
+metadata only. Only Android has fixed estimated runtime
 reserve figures. Neither model is connected to real process/page accounting or
 the OS resource governor. Settings UI, CPU-performance profiles and
 per-app graphics controls remain open.

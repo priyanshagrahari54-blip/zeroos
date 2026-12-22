@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <zeroos/compat/android.h>
+#include <zeroos/compat/apk.h>
 
 static int checks = 0, failures = 0;
 static const char *current = "";
@@ -25,6 +26,171 @@ static const char *current = "";
         current = #fn;                                                       \
         fn();                                                                \
     } while (0)
+
+struct apk_fixture_entry {
+    const char *name;
+    const char *data;
+    uint16_t flags;
+    uint16_t method;
+    uint32_t local_offset;
+    uint32_t central_offset;
+};
+
+static void zip_put16(uint8_t *p, uint16_t value) {
+    p[0]=(uint8_t)value;
+    p[1]=(uint8_t)(value>>8);
+}
+
+static void zip_put32(uint8_t *p, uint32_t value) {
+    p[0]=(uint8_t)value;
+    p[1]=(uint8_t)(value>>8);
+    p[2]=(uint8_t)(value>>16);
+    p[3]=(uint8_t)(value>>24);
+}
+
+static uint32_t make_apk_fixture(uint8_t *buffer,
+                                struct apk_fixture_entry *entries,
+                                uint16_t entry_count) {
+    uint32_t position=0, cd_offset, cd_size;
+    uint16_t i;
+
+    memset(buffer,0,4096);
+    for (i=0; i<entry_count; ++i) {
+        uint16_t name_length=(uint16_t)strlen(entries[i].name);
+        uint16_t data_length=(uint16_t)strlen(entries[i].data);
+        uint8_t *local;
+        entries[i].local_offset=position;
+        local=buffer+position;
+        zip_put32(local,0x04034b50U);
+        zip_put16(local+4,20U);
+        zip_put16(local+6,entries[i].flags);
+        zip_put16(local+8,entries[i].method);
+        zip_put32(local+14,0x12345678U);
+        zip_put32(local+18,data_length);
+        zip_put32(local+22,data_length);
+        zip_put16(local+26,name_length);
+        zip_put16(local+28,0U);
+        memcpy(local+30,entries[i].name,name_length);
+        memcpy(local+30+name_length,entries[i].data,data_length);
+        position+=30U+name_length+data_length;
+        if (entries[i].flags & (1U<<3)) {
+            zip_put32(buffer+position,0x08074b50U);
+            zip_put32(buffer+position+4,0x12345678U);
+            zip_put32(buffer+position+8,data_length);
+            zip_put32(buffer+position+12,data_length);
+            position+=16U;
+        }
+    }
+
+    cd_offset=position;
+    for (i=0; i<entry_count; ++i) {
+        uint16_t name_length=(uint16_t)strlen(entries[i].name);
+        uint16_t data_length=(uint16_t)strlen(entries[i].data);
+        uint8_t *central;
+        entries[i].central_offset=position;
+        central=buffer+position;
+        zip_put32(central,0x02014b50U);
+        zip_put16(central+4,20U);
+        zip_put16(central+6,20U);
+        zip_put16(central+8,entries[i].flags);
+        zip_put16(central+10,entries[i].method);
+        zip_put32(central+16,0x12345678U);
+        zip_put32(central+20,data_length);
+        zip_put32(central+24,data_length);
+        zip_put16(central+28,name_length);
+        zip_put16(central+30,0U);
+        zip_put16(central+32,0U);
+        zip_put16(central+34,0U);
+        zip_put32(central+42,entries[i].local_offset);
+        memcpy(central+46,entries[i].name,name_length);
+        position+=46U+name_length;
+    }
+    cd_size=position-cd_offset;
+    zip_put32(buffer+position,0x06054b50U);
+    zip_put16(buffer+position+8,entry_count);
+    zip_put16(buffer+position+10,entry_count);
+    zip_put32(buffer+position+12,cd_size);
+    zip_put32(buffer+position+16,cd_offset);
+    zip_put16(buffer+position+20,0U);
+    return position+22U;
+}
+
+static void test_apk_zip_inspection(void) {
+    uint8_t archive[4096];
+    struct apk_fixture_entry entries[4]={
+        {"AndroidManifest.xml","xml",0,ZAPK_METHOD_STORE,0,0},
+        {"classes.dex","dex",0,ZAPK_METHOD_STORE,0,0},
+        {"lib/arm64-v8a/libdemo.so","a64",0,ZAPK_METHOD_STORE,0,0},
+        {"lib/x86_64/libdemo.so","x64",0,ZAPK_METHOD_STORE,0,0}
+    };
+    struct zapk_info info;
+    uint32_t size;
+
+    size=make_apk_fixture(archive,entries,4);
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_OK);
+    CHECK(info.entry_count==4);
+    CHECK(info.manifest_count==1 && info.dex_count==1);
+    CHECK(info.arm64_library_count==1 && info.x86_64_library_count==1);
+    CHECK(info.total_uncompressed_bytes==12);
+    CHECK(info.manifest.uncompressed_size==3);
+    CHECK(info.first_dex.uncompressed_size==3);
+    CHECK(info.first_dex.data_offset<size);
+
+    /* Data-descriptor form with a CRC and sizes after compressed bytes. */
+    entries[0].flags=(1U<<3);
+    size=make_apk_fixture(archive,entries,1);
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_OK);
+    CHECK(info.manifest_count==1);
+    archive[entries[0].local_offset+30U+
+            (uint32_t)strlen(entries[0].name)+
+            (uint32_t)strlen(entries[0].data)+4U]=0; /* bad descriptor CRC */
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_BAD_ZIP);
+
+    size=make_apk_fixture(archive,entries,1);
+    zip_put32(archive+entries[0].central_offset+20U,0x1000U);
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_BAD_ZIP); /* data past CD */
+
+    entries[0].flags=1U; /* encrypted entry */
+    size=make_apk_fixture(archive,entries,1);
+    info.entry_count=0xa5a5U;
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_UNSUPPORTED);
+    CHECK(info.entry_count==0xa5a5U); /* output remains unchanged on failure */
+
+    entries[0].flags=0;
+    entries[0].name="../escape";
+    size=make_apk_fixture(archive,entries,1);
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_UNSAFE_PATH);
+
+    entries[0].name="AndroidManifest.xml";
+    entries[0].method=99;
+    size=make_apk_fixture(archive,entries,1);
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_UNSUPPORTED);
+
+    entries[0].method=ZAPK_METHOD_STORE;
+    size=make_apk_fixture(archive,entries,1);
+    archive[entries[0].local_offset+30U]='X'; /* local/central name mismatch */
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_BAD_ZIP);
+
+    size=make_apk_fixture(archive,entries,1);
+    zip_put16(archive+size-22U+10U,0xffffU); /* ZIP64 sentinel */
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_UNSUPPORTED);
+
+    entries[0].name="AndroidManifest.xml";
+    entries[1].name="AndroidManifest.xml";
+    size=make_apk_fixture(archive,entries,2);
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_BAD_ZIP);
+
+    entries[0].name="AndroidManifest.xml";
+    size=make_apk_fixture(archive,entries,1);
+    archive[size-22U]=0;
+    CHECK(zapk_inspect(archive,size,&info)==ZAPK_BAD_ZIP);
+    CHECK(zapk_inspect(archive,21U,&info)==ZAPK_TRUNCATED);
+    CHECK(zapk_inspect(NULL,size,&info)==ZAPK_BADARG);
+    CHECK(zapk_inspect(archive,size,NULL)==ZAPK_BADARG);
+    CHECK(zapk_result_str(ZAPK_OK)!=NULL);
+    CHECK(zapk_result_str(ZAPK_UNSAFE_PATH)!=NULL);
+    CHECK(zapk_result_str(-99)!=NULL);
+}
 
 static void test_runtime_lifecycle(void) {
     struct zandroid_runtime rt;
@@ -405,6 +571,7 @@ static void test_bridges_and_fault_isolation(void) {
 }
 
 void test_android_suite(int *p_checks, int *p_failures) {
+    RUN(test_apk_zip_inspection);
     RUN(test_runtime_lifecycle);
     RUN(test_storage_root_validation);
     RUN(test_runtime_resource_budgets);
