@@ -154,6 +154,21 @@ Examples:
 settings, document metadata, package state and update slots are persistent.
 Scheduler queues, renderer caches and decoded thumbnails are volatile/reclaimable.
 
+## 16a. Recovery Boot State
+The standalone recovery boot (Stage 6) is selected from the bootloader, not
+from a running desktop: the GRUB `ZEROOS recovery` entry passes the Multiboot2
+command-line token `zeroos.recovery=1` (plus `zeroos.recovery.poweroff=1` for
+the CI gate). The kernel parses that command line fail-closed before the
+desktop bring-up and, when requested, runs one recovery task that reuses only
+the physical allocator, the direct map, the IDT/timer and ACPI/S5; the
+scheduler probe chain, storage manager, network stack and desktop session are
+not started. The recovery task probes PCI/AHCI/NVMe, maps GPT and runs the
+standalone `zjfs_check()` on every ZEROOS-ZJFS partition; `zeroos.recovery.repair=1`
+opts into the repair pass and the default is check-only (the checker still
+replays a pending journal so the filesystem is consistent, but it applies no
+repairs without the opt-in token), and the recovery task never mounts the
+desktop filesystem tree.
+
 ## 17. Fast Switch Principle
 For instant feature switching:
 User action

@@ -190,6 +190,9 @@ jobs:
       - name: Verify ACPI S5 power-off gate fails closed
         run: python3 tools/test_poweroff_gate_fail_closed.py
 
+      - name: Verify standalone recovery boot gate fails closed
+        run: python3 tools/test_recovery_boot_gate_fail_closed.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
@@ -739,6 +742,27 @@ jobs:
           grep -q "ZEROOS: shutdown active-work quiesced: phases=8" build-reboot-active/serial.log
           grep -q "ZEROOS: reboot during active work evidence verified:" build-reboot-active/serial.log
           grep -q "ZEROOS: platform reset requested (" build-reboot-active/serial.log
+
+      - name: Standalone recovery boot certification
+        run: |
+          # Stage 6: boot the normal production kernel from an image whose
+          # GRUB config selects the `ZEROOS recovery` entry, so the kernel
+          # reads `zeroos.recovery=1` from the Multiboot2 command line and
+          # skips the desktop bring-up entirely. The guest powers the machine
+          # off when the recovery run completes, so, like the S5 gate, QEMU
+          # exits on its own and a timeout fails the gate.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-recovery/serial.log' ERR
+          make iso-recovery
+          bash tools/recovery_boot_test.sh --build-dir build-recovery --timeout 60
+          grep -q "ZEROOS: boot mode: standalone recovery (desktop skipped)." build-recovery/serial.log
+          grep -q "ZEROOS: recovery boot started (standalone; desktop not started)." build-recovery/serial.log
+          grep -q "ZEROOS: recovery boot complete." build-recovery/serial.log
+          grep -q "ZEROOS: ACPI S5 power-off plan issued." build-recovery/serial.log
+          if grep -q "ZEROOS: scheduler certification passed." build-recovery/serial.log; then
+            echo "recovery boot ran the normal desktop bring-up" >&2
+            exit 1
+          fi
 
       - name: Build production release image
         run: |

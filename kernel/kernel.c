@@ -35,6 +35,8 @@
 #include "shutdown.h"
 #include "deferred_reclaim.h"
 #include "abi_policy.h"
+#include "recovery_boot.h"
+#include "recovery_boot_core.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -2172,6 +2174,16 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     serial_write_u64(multiboot_info);
     serial_write_public("\n");
 
+    /* Standalone recovery boot: read the bootloader command line while the
+     * temporary identity map still covers the Multiboot2 information block.
+     * The parser self-test is fatal; an absent or malformed command line
+     * leaves the recovery request zero, which is the ordinary desktop boot. */
+    if (recovery_boot_request(multiboot_info)!=0)
+        kernel_panic("recovery boot command-line core self-test failed");
+    if (recovery_boot_active())
+        serial_write_public("ZEROOS: boot mode: standalone recovery (desktop skipped).\n");
+    else
+        serial_write_public("ZEROOS: boot mode: normal desktop.\n");
     memory_init(multiboot_info);
     if (memory_total_pages()==0)
         kernel_panic("Multiboot memory map contained no usable pages");
@@ -2278,6 +2290,45 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
      * and the platform keeps running without ACPI shutdown. */
     if (power_init()!=0)
         kernel_panic("ACPI power core self-test failed");
+
+    /*
+     * Standalone recovery boot (Stage 6): the bootloader selected the GRUB
+     * `ZEROOS recovery` entry. Everything a recovery environment needs -
+     * serial, physical memory, the paging/direct map, the IDT with the timer,
+     * ACPI/S5 - is already up; the desktop bring-up that follows (entropy,
+     * ASLR, verification self-tests, SMP, the scheduler probe chain, the
+     * storage manager, the network stack and the desktop session) is skipped
+     * entirely. One kernel task owns the recovery run: it probes the storage
+     * controllers, maps GPT and runs the standalone ZJFS checker. It needs
+     * the scheduler because the checker blocks on real I/O and may issue an
+     * ACPI power-off, both of which require task context.
+     */
+    if (recovery_boot_active()) {
+        if (task_system_init()!=0)
+            kernel_panic("recovery task system initialization failed");
+        if (scheduler_init()!=0)
+            kernel_panic("recovery scheduler initialization failed");
+        if (process_system_init()!=0 || thread_system_init()!=0 ||
+            ipc_system_init()!=0 || shmem_system_init()!=0)
+            kernel_panic("recovery object-system initialization failed");
+        if (access_system_init()!=0 || shutdown_self_test()!=0)
+            kernel_panic("recovery access-control/shutdown core self-test failed");
+        serial_write_public("ZEROOS: recovery: shutdown active-work core self-test passed.\n");
+        deferred_reclaim_init();
+        if (timer_register_tick_hook(scheduler_tick)!=0)
+            kernel_panic("recovery timer hook registration failed");
+        recovery_boot_start();
+        if (task_debug_validate()!=0)
+            kernel_panic("recovery pre-start task validation failed");
+        serial_write_public("ZEROOS: publishing per-CPU scheduler start gate.\n");
+        task_publish_scheduler_start();
+        serial_write_public("ZEROOS: entering kernel task scheduler.\n");
+        scheduler_start();
+        /* The bootstrap never regains control from the scheduler; if it ever
+         * did, stay in the recovery branch instead of falling through into
+         * the desktop bring-up. */
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     /* Kernel entropy core: mix RDRAND/TSC/tick/CMOS entropy and prove the
      * CSPRNG state machine. Fatal when no entropy exists, because a boot

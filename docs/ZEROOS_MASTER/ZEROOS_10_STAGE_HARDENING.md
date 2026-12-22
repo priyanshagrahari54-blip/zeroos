@@ -100,7 +100,10 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 - [x] update activation is transactional
 - [x] interrupted/failed update deterministically rolls back
 - [x] snapshots and rollback are recovery-tested
-- [ ] recovery boots independently of the normal desktop — open: recovery exists only as the desktop policy core `zd_recovery_*` (`userspace/desktop/src/recovery.c`). There is no GRUB recovery entry, kernel recovery boot mode, or standalone recovery image.
+- [x] recovery boots independently of the normal desktop — the GRUB menu has a `ZEROOS recovery` entry that passes `zeroos.recovery=1` (plus `zeroos.recovery.poweroff=1`) on the Multiboot2 command line. `kernel/recovery_boot_core.c` (pure, host-tested by `recovery-boot-core-test`, 39 checks) parses that command line fail-closed (an absent or malformed line is the normal desktop boot); `kernel/recovery_boot.c` reads the Multiboot2 info block, and `kernel/kernel.c` branches before the entropy/ASLR/SMP/desktop bring-up into a recovery-only scheduler path with one kernel task that probes PCI/AHCI/NVMe, maps GPT, runs the standalone `zjfs_check()` on every ZEROOS-ZJFS partition (check-only unless `zeroos.recovery.repair=1`) and optionally issues an ACPI S5 power-off. The recovery branch arms its own
+minimal kernel services (object tables, the access/shutdown core self-tests and
+the deferred-reclaim queue) so `power_shutdown()`'s ordered shutdown phases run
+on initialized subsystems. No scheduler probe chain, storage manager, network stack or desktop session starts. The `make iso-recovery` image bakes `grub/grub-recovery.cfg` (defaults to the recovery entry) and `tools/recovery_boot_test.sh` boots it with QEMU (no `-no-shutdown`, so the guest must power itself off), asserting the ordered markers `ZEROOS: boot mode: standalone recovery (desktop skipped).`, `ZEROOS: recovery boot started (standalone; desktop not started).`, `ZEROOS: recovery boot complete.` and the S5 plan while rejecting any desktop bring-up milestone; `tools/test_recovery_boot_gate_fail_closed.py` guards the gate, and the Stage 6 cert requires the recovery symbols.
 - [x] security fuzz/fault-injection suite is green
 
 ## Stage 7 — GPU / media / browser / native apps
@@ -170,10 +173,10 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-62 of 93 items are ticked. 31 remain open, each annotated inline with its
+63 of 93 items are ticked. 30 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
-and Stage 10), standalone recovery-mode boot (Stage 6), runtime
+and Stage 10), runtime
 driver-failure isolation (Stage 4),
 guest TCP/DNS coverage (Stage 4), Wi-Fi adapter support and link measurement
 (Stage 4 and Stage 10), audio-path measurement (Stage 4), thermal sensor and
@@ -256,7 +259,7 @@ recovery, `test_reliability.c` restart budget/backoff/degraded,
 `a11y`/`i18n` suites wired into `test_main.c`. Open: real GPU acceleration —
 `GRAPHICS.md` records framebuffer-only rendering.
 
-**Stage 6 — security / packages / updates / recovery (10 of 11 ticked; host + QEMU).**
+**Stage 6 — security / packages / updates / recovery (11 of 11 ticked; host + QEMU).**
 `stage6-security-update-recovery-cert` plus guest markers `Ring-3 transition,
 syscall ABI, and init recovery passed.`, `browser untrusted content policy
 passed.`, `SMP startup recovery contract self-test passed.`. Enforcement is
@@ -276,9 +279,16 @@ loader's object pair inside the image window, with slot 0 reproducing the
 deterministic layout. `aslr_self_test()` runs after `random_init()` on the boot
 path (panic on failure), the milestone `ZEROOS: address-space randomization
 self-test passed.` is required by the boot gate, and `aslr-contract-test` guards
-the wiring. Open: standalone recovery boot (recovery exists only as the
-`zd_recovery_*` desktop policy core; there is no GRUB or kernel recovery boot
-entry).
+the wiring. Standalone recovery boot: `grub/grub.cfg` carries a
+`ZEROOS recovery` entry passing `zeroos.recovery=1` on the Multiboot2 command
+line; `kernel/recovery_boot_core.c` parses it fail-closed (host-tested by
+`recovery-boot-core-test`), `kernel/recovery_boot.c` owns the recovery task
+(PCI/AHCI/NVMe probe, GPT, standalone `zjfs_check()`, optional ACPI S5), and
+`kernel/kernel.c` skips the entropy/ASLR/SMP probe chain, storage manager,
+network and desktop session entirely. The `Standalone recovery boot
+certification` CI gate boots `make iso-recovery` (grub-recovery.cfg selects the
+recovery entry) and requires the guest to power itself off with the ordered
+`ZEROOS: recovery ...` markers and no desktop bring-up milestone.
 
 **Stage 7 — GPU / media / browser / native apps (5 of 9 ticked; host + QEMU).**
 `stage7-gpu-media-browser-apps-cert` checks the desktop markers

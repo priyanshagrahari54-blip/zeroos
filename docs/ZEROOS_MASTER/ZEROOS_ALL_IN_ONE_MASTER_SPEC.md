@@ -3001,7 +3001,7 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 - [ ] update activation is transactional
 - [ ] interrupted/failed update deterministically rolls back
 - [ ] snapshots and rollback are recovery-tested
-- [ ] recovery boots independently of the normal desktop
+- [x] recovery boots independently of the normal desktop (GRUB `ZEROOS recovery` entry + Multiboot2 command line + standalone recovery kernel task; see `ZEROOS_10_STAGE_HARDENING.md` Stage 6)
 - [ ] security fuzz/fault-injection suite is green
 
 ## Stage 7 — GPU / media / browser / native apps

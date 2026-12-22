@@ -97,6 +97,27 @@ require_marker "stage6-security-cert" \
   "zeroos_aslr_stack_span_plan" \
   "ZEROOS: address-space randomization self-test passed."
 
+# Stage 6 standalone recovery boot: the GRUB recovery entry passes the
+# recovery token on the Multiboot2 command line; the kernel parses it in
+# recovery_boot_core.c, branches in kernel.c and runs the recovery task in
+# recovery_boot.c (PCI/AHCI/NVMe probe, GPT, standalone zjfs_check, optional S5).
+require_marker "stage6-security-cert" \
+  "$repo_root/kernel/recovery_boot.c" "$repo_root/kernel/recovery_boot.h" \
+  "$repo_root/kernel/recovery_boot_core.c" "$repo_root/kernel/recovery_boot_core.h" \
+  "$repo_root/kernel/kernel.c" -- \
+  "recovery_boot_request" \
+  "recovery_boot_active" \
+  "recovery_boot_start" \
+  "zeroos_recovery_parse" \
+  "zeroos_recovery_check_outcome" \
+  "ZEROOS: recovery boot started (standalone; desktop not started)." \
+  "ZEROOS: recovery boot complete."
+
+require_marker "stage6-security-cert" \
+  "$repo_root/grub/grub.cfg" "$repo_root/grub/grub-recovery.cfg" -- \
+  "menuentry \"ZEROOS recovery\"" \
+  "zeroos.recovery=1"
+
 # ---- 3. Linked-image evidence ----------------------------------------------
 # The verification core is linked into the actual kernel image and its
 # exported entry points resolve there (proves it is not dead source).
@@ -116,6 +137,12 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
   aslr_place_image \
   zeroos_aslr_region_place \
   zeroos_aslr_stack_span_plan \
+  recovery_boot_request \
+  recovery_boot_active \
+  recovery_boot_start \
+  zeroos_recovery_parse \
+  zeroos_recovery_check_outcome \
+  zeroos_recovery_core_self_test \
   net_socket_bridge_init \
   zeroos_verify_core_self_test \
   zeroos_ed25519_verify \
@@ -144,6 +171,7 @@ require_binary "stage6-security-cert" "$build_dir" desktop-tests
 require_binary "stage6-security-cert" "$build_dir" crypto-core-test
 require_binary "stage6-security-cert" "$build_dir" random-core-test
 require_binary "stage6-security-cert" "$build_dir" aslr-core-test
+require_binary "stage6-security-cert" "$build_dir" recovery-boot-core-test
 require_binary "stage6-security-cert" "$build_dir" net-socket-bridge-test
 require_binary "stage6-security-cert" "$build_dir" access-core-test
 require_binary "stage6-security-cert" "$build_dir" access-kernel-policy-test

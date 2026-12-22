@@ -19,7 +19,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test dhcp-recovery-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test aslr-core-test aslr-contract-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test iso-recovery recovery-boot-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test dhcp-recovery-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test aslr-core-test aslr-contract-test recovery-boot-core-test
 
 all: iso
 
@@ -38,7 +38,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso zjfs-malicious-test completion-matrix deadline-test block-validation-test kstring-test userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test aslr-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso zjfs-malicious-test completion-matrix deadline-test block-validation-test kstring-test userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test aslr-core-test recovery-boot-core-test block-op-stats-test block-health-test lock-core-test deferred-work-test abi-policy-test proc-accounting-test network-security-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ipc-fuzz-test shutdown-activity-test final-gap-audit desktop-check session-font-check compat-check storage-tools-check release-symbols sbom stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
 
 # Section AG final gap policy: source-derived sweep over all 17 bullets, with a
 # fail-closed allow-list. Regenerates nothing (pass --write to the tool to
@@ -227,7 +227,7 @@ stage4-hardware-cert: elf hardware-core-test
 stage5-desktop-cert: elf desktop-check
 	bash tools/stage5_desktop_cert.sh $(BUILD)
 
-stage6-security-cert: elf hardware-core-test aslr-core-test
+stage6-security-cert: elf hardware-core-test aslr-core-test recovery-boot-core-test
 	bash tools/stage6_security_update_recovery_cert.sh $(BUILD)
 
 stage7-gpu-media-cert: elf hardware-core-test
@@ -336,6 +336,13 @@ block-validation-test: | $(BUILD)
 aslr-core-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/aslr_core_test.c kernel/aslr_core.c -o $(BUILD)/aslr-core-test
 	$(BUILD)/aslr-core-test
+
+# Stage 6 standalone recovery boot core: pure Multiboot2 command-line
+# recovery-request parser, the recovery milestones and the fsck outcome
+# table, exercised on the host.
+recovery-boot-core-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/recovery_boot_core_test.c kernel/recovery_boot_core.c -o $(BUILD)/recovery-boot-core-test
+	$(BUILD)/recovery-boot-core-test
 
 hardware-core-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_core_test.c kernel/net_core.c -o $(BUILD)/net-core-test
@@ -627,7 +634,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(BUILD)/recovery_boot_core.o $(BUILD)/recovery_boot.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -758,6 +765,7 @@ network-offline-check: offline-check
 # breaks the QEMU manifest's clean-revision binding). Keep this prerequisite
 # list in lockstep with the `host=[...]` entries in tools/completion_matrix.py.
 completion-matrix: elf hardware-core-test desktop-check aslr-core-test \
+	recovery-boot-core-test \
 	abi-policy-test block-health-test deferred-work-test ipc-fuzz-test \
 	lock-core-test shutdown-activity-test
 	python3 tools/completion_matrix.py --build-dir $(BUILD) --write \
@@ -774,11 +782,16 @@ verify-multiboot2:
 	@test -f $(KERNEL) || { echo "verify-multiboot2: $(KERNEL) missing"; exit 1; }
 	python3 tools/verify_multiboot2.py $(KERNEL) --expect-wxhxb 1024x768x32
 
-iso: $(KERNEL)
+# GRUB configuration baked into the image. The recovery gate overrides it
+# with grub/grub-recovery.cfg, which selects the `ZEROOS recovery` entry by
+# default (the shipped grub.cfg keeps the desktop entry as the default).
+GRUB_CFG ?= grub/grub.cfg
+
+iso: $(KERNEL) verify-multiboot2
 	rm -rf $(BUILD)/iso
 	mkdir -p $(BUILD)/iso/boot/grub
 	cp $(KERNEL) $(BUILD)/iso/boot/zeroos.elf
-	cp grub/grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
+	cp $(GRUB_CFG) $(BUILD)/iso/boot/grub/grub.cfg
 	@if command -v grub-mkrescue >/dev/null 2>&1; then \
 		grub-mkrescue -o $(ISO) $(BUILD)/iso; \
 	else \
@@ -852,9 +865,24 @@ iso-reboot-active:
 reboot-active-test:
 	bash tools/reboot_active_test.sh --build-dir $(REBOOT_ACTIVE_BUILD)
 
+# Standalone recovery boot gate image: the normal production kernel, baked with
+# grub/grub-recovery.cfg so GRUB selects the `ZEROOS recovery` entry. The
+# kernel reads `zeroos.recovery=1` from the Multiboot2 command line, skips the
+# desktop bring-up entirely and runs the recovery task; the guest powers off
+# at the end. Built in its own tree so it never overwrites build/zeroos.iso.
+RECOVERY_BUILD := $(BUILD)-recovery
+iso-recovery:
+	@$(MAKE) --no-print-directory BUILD=$(RECOVERY_BUILD) \
+		GRUB_CFG=grub/grub-recovery.cfg iso
+	@echo "iso-recovery: standalone recovery gate image at $(RECOVERY_BUILD)/zeroos.iso"
+
+# Standalone recovery boot test. See tools/recovery_boot_test.sh.
+recovery-boot-test:
+	bash tools/recovery_boot_test.sh --build-dir $(RECOVERY_BUILD)
+
 clean:
 	rm -rf $(BUILD) $(TEST_BUILD) $(POWEROFF_BUILD) $(REBOOT_ACTIVE_BUILD) \
-	       $(STAGE1_SOAK_BUILD) $(STAGE1_RACE_BUILD)
+	       $(RECOVERY_BUILD) $(STAGE1_SOAK_BUILD) $(STAGE1_RACE_BUILD)
 
 # ZEROOS_CERTIFICATION=1 builds the finite-probe certification flavour of both
 # the kernel and the embedded session. It must be a command-line variable so

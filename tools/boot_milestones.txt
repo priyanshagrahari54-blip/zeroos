@@ -11,6 +11,7 @@
 #                           (same semantics as the CI grep, so `.*` is a
 #                           wildcard rather than literal text)
 
+ZEROOS: boot mode: normal desktop.
 ZEROOS: foundation milestone reached.
 ZEROOS: ACPI power core self-test passed.
 ZEROOS: ACPI power management initialized (fadt=1 s5=1
