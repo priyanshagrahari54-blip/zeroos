@@ -22,8 +22,9 @@ target; that hardware has not been measured.
   ztls13, short-header packets, and a 64-packet replay window (zquic_pkt).
   Congestion control (NewReno window, zquic_cc), PTO and persistent-congestion
   arithmetic (RFC 9002 6.2, 7.6) are in zquic_cc. Connection state machine
-  (zquic_conn) covers handshake, app streams, loss retransmit and peer close;
-  it does not yet arm PTO timers or drive zquic_cc. Key update is not started.
+  (zquic_conn) covers handshake, app streams, loss retransmit, PTO probes
+  (PING), a NewReno window gating new data, and peer close. Pacing and key
+  update are not started.
 - zhttp3: QPACK static-only with Huffman string decoding (RFC 7541 code shared
   with HPACK), HTTP/3 frames, DoH over HTTP/3 (zdoh).
 - webhttp: protocol selection (HTTP/3 when ready, else HTTP/2 on ALPN h2, else

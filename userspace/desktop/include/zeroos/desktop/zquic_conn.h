@@ -25,9 +25,12 @@
  *   - CONNECTION_CLOSE from the peer moves the connection to CLOSED.
  *
  * What it does not do yet (listed so nothing is silently assumed):
- *   - Probe timeouts (PTO) and persistent congestion.  A flight whose packets
- *     are all lost, with no later ACK, stalls until the caller closes it.
- *   - Congestion control and pacing (no send window beyond flow control).
+ *   - Probe timeouts (PTO, zqc_timeout / zqc_on_timeout): the caller must
+ *     poll zqc_timeout and call zqc_on_timeout at that time.  Each probe is a
+ *     PING.  Persistent congestion is detected per loss sweep, which only
+ *     approximates RFC 9002 7.6.2.
+ *   - Congestion window (zquic_cc, NewReno) gates new CRYPTO and STREAM data.
+ *     Pacing is not implemented.
  *   - Server role, 0-RTT, Retry, connection migration, key update.
  *   - PATH_CHALLENGE responses, NEW_CONNECTION_ID handling, stateless reset.
  *   - Transport-parameter validation beyond the values listed above.
@@ -42,6 +45,7 @@
 #include <zeroos/desktop/common.h>
 #include <zeroos/desktop/zquic.h>
 #include <zeroos/desktop/zquic_ack.h>
+#include <zeroos/desktop/zquic_cc.h>
 #include <zeroos/desktop/zquic_crypto.h>
 #include <zeroos/desktop/zquic_flow.h>
 #include <zeroos/desktop/zquic_frame.h>
@@ -57,6 +61,7 @@
 #define ZQC_DGRAM_MAX 1400u        /* datagram size we build */
 #define ZQC_INITIAL_MIN 1200u      /* client Initial datagrams (RFC 9000 14.1) */
 #define ZQC_CHUNK 800u             /* payload bytes per CRYPTO or STREAM frame */
+#define ZQC_MAX_ACK_DELAY_US 25000u /* RFC 9002 6.2.1 default max_ack_delay (25 ms) */
 
 enum zqc_state {
     ZQC_IDLE = 0,
@@ -77,6 +82,7 @@ enum zqc_state {
 struct zqc_sent {
     uint64_t pn;
     uint8_t used;
+    uint8_t eliciting;   /* ack-eliciting: carries anything but ACK/PADDING */
     uint8_t has_crypto;
     uint8_t has_stream;
     uint8_t s_fin;
@@ -87,6 +93,8 @@ struct zqc_sent {
     uint64_t sd_id;
     uint32_t c_len;
     uint32_t s_len;
+    uint32_t bytes;      /* datagram bytes, as counted by the loss tracker */
+    uint64_t sent_us;
 };
 
 struct zqc_level {
@@ -150,6 +158,10 @@ struct zquic_conn {
     uint64_t peer_sd_bidi_remote; /* streams we open */
     uint64_t peer_sd_uni;         /* uni streams we open */
     struct zquic_rtt rtt;
+    struct zquic_cc cc;       /* congestion window over all packets (RFC 9002 7) */
+    uint32_t pto_count;       /* consecutive probe timeouts; reset by an ACK */
+    int probe_pending;        /* a PING probe must go out */
+    int probe_lvl;            /* level that carries the probe */
 
     struct zquic_tx_credit conn_tx;
     struct zquic_rx_credit conn_rx;
@@ -195,6 +207,15 @@ int zqc_stream_read(struct zquic_conn *c, uint64_t id, uint8_t *out, size_t cap,
                     int *fin);
 
 enum zqc_state zqc_state(const struct zquic_conn *c);
+
+/* Next probe timeout deadline in microseconds, or 0 when no ack-eliciting
+ * packet is in flight (nothing to probe).  The earliest of the per-space
+ * deadlines (RFC 9002 6.2.1); max_ack_delay applies to the 1-RTT space only. */
+uint64_t zqc_timeout(const struct zquic_conn *c);
+
+/* Call when the clock reaches zqc_timeout.  Returns 1 when a probe timeout
+ * fired: the next zqc_send carries a PING probe (RFC 9002 6.2.4). */
+int zqc_on_timeout(struct zquic_conn *c, uint64_t now_us);
 
 /* Non-zero when the peer closed the connection; *code is its error code. */
 int zqc_closed_by_peer(const struct zquic_conn *c, uint64_t *code);

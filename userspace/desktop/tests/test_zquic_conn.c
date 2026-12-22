@@ -412,6 +412,52 @@ static void test_loss_retransmit(void) {
 }
 
 /* The server closes the connection with a transport error. */
+/* A write that the server never acknowledges.  The probe timeout (RFC 9002
+ * 6.2) fires at the computed deadline, not before, and the next datagram
+ * carries a PING probe that the server can see.  Stream 8 is fresh. */
+static void test_pto_probe(void) {
+    static const uint8_t data[10] = "PROBEDATA!";
+    uint8_t pt[ZQC_DGRAM_MAX];
+    size_t pt_len = 0;
+    uint64_t pn = 0, t0 = 8000000, d;
+    struct zquic_frame f;
+    uint8_t *p = g_dgram;
+    size_t pos = 0, bp = 0;
+    uint8_t body[64];
+    /* the server acknowledges 0..last sent, so the window is open again (the
+     * earlier tests left packets unacknowledged, and the window gates new data) */
+    zd_memset(&f, 0, sizeof(f));
+    f.type = ZQF_ACK;
+    f.u.ack.largest = g_c.lv[2].loss.next_pn - 1;
+    f.u.ack.delay = 0;
+    f.u.ack.first_range = f.u.ack.largest;
+    f.u.ack.range_count = 0;
+    f.u.ack.has_ecn = 0;
+    ZD_CHECK(zqc_stream_write(&g_c, 8, data, sizeof(data), 0) == (int)sizeof(data));
+    /* the stream has no send credit yet: the same packet carries the ACK and
+     * MAX_STREAM_DATA for stream 8, opening it */
+    ZD_CHECK_OK(put_frame(body, sizeof(body), &bp, &f));
+    zd_memset(&f, 0, sizeof(f));
+    f.type = ZQF_MAX_STREAM_DATA;
+    f.u.max_stream_data.stream = 8;
+    f.u.max_stream_data.value = 1000;
+    ZD_CHECK_OK(put_frame(body, sizeof(body), &bp, &f));
+    ZD_CHECK_OK(srv_short(&srv_app, body, bp, p, sizeof(g_dgram), &pos));
+    ZD_CHECK_OK(zqc_recv(&g_c, t0 - 1, p, pos));
+    ZD_CHECK(zquic_cc_available(&g_c.cc) >= ZQUIC_MAX_DATAGRAM);
+    ZD_CHECK(client_send_1rtt(t0, &pn, pt, &pt_len) == 0);
+    ZD_CHECK(find_frame(pt, pt_len, ZQF_STREAM, &f) && f.u.stream.stream == 8);
+    d = zqc_timeout(&g_c);
+    ZD_CHECK(d > t0);
+    ZD_CHECK(zqc_on_timeout(&g_c, d - 1) == 0);
+    ZD_CHECK(zqc_on_timeout(&g_c, d) == 1);
+    ZD_CHECK(client_send_1rtt(d + 1, &pn, pt, &pt_len) == 0);
+    ZD_CHECK(find_frame(pt, pt_len, ZQF_PING, &f));
+    /* the probe is ack-eliciting and in flight: a new deadline exists, and
+     * the backoff doubles the duration, so it lies later than the first one */
+    ZD_CHECK(zqc_timeout(&g_c) > d);
+}
+
 static void test_peer_close(void) {
     size_t pos = 0, bp = 0;
     uint8_t body[64];
@@ -443,5 +489,6 @@ void zd_test_zquic_conn_suite(void) {
     ZD_RUN(test_client_finished);
     ZD_RUN(test_app_streams_and_flow_control);
     ZD_RUN(test_loss_retransmit);
+    ZD_RUN(test_pto_probe);
     ZD_RUN(test_peer_close);
 }

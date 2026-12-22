@@ -207,6 +207,7 @@ int zqc_start(struct zquic_conn *c, struct ztls13_conn *tls, const uint8_t *dcid
         zquic_ack_init(&c->lv[i].ack);
     }
     zquic_rtt_init(&c->rtt);
+    zquic_cc_init(&c->cc);
     zquic_crypto_rx_init(&c->crx[0]);
     zquic_crypto_rx_init(&c->crx[1]);
     zquic_tx_credit_init(&c->conn_tx, 0);
@@ -248,8 +249,16 @@ static uint64_t on_frame(struct zquic_conn *c, int lvl, uint64_t now_us, const s
     case ZQF_ACK:
     case ZQF_ACK_ECN: {
         struct zquic_ack_outcome out;
-        if (zquic_space_on_ack(&c->lv[lvl].loss, f, now_us, (uint32_t)c->ack_delay_exp, &c->rtt, &out) != 0)
+        struct zqc_level *L = &c->lv[lvl];
+        uint64_t largest_sent = 0;
+        uint32_t i;
+        if (zquic_space_on_ack(&L->loss, f, now_us, (uint32_t)c->ack_delay_exp, &c->rtt, &out) != 0)
             return ZQC_ERR_PROTOCOL;
+        for (i = 0; i < ZQUIC_INFLIGHT_MAX; ++i)
+            if (L->sent[i].used && L->sent[i].pn == L->loss.largest_acked)
+                largest_sent = L->sent[i].sent_us;
+        zquic_cc_on_ack(&c->cc, out.acked_bytes, largest_sent);
+        c->pto_count = 0;
         *ack_seen = 1;
         return 0;
     }
@@ -337,6 +346,8 @@ static void loss_sweep(struct zquic_conn *c, int lvl, uint64_t now_us) {
     uint32_t n_lost = 0, i, j;
     if (zquic_space_detect_loss(&L->loss, now_us, &c->rtt, lost, ZQUIC_INFLIGHT_MAX, &n_lost) != 0)
         return;
+    uint64_t lost_bytes = 0, first_lost = 0, last_lost = 0;
+    int any_lost = 0;
     for (i = 0; i < ZQUIC_INFLIGHT_MAX; ++i) {
         struct zqc_sent *e = &L->sent[i];
         int is_lost = 0, in_flight = 0;
@@ -351,6 +362,12 @@ static void loss_sweep(struct zquic_conn *c, int lvl, uint64_t now_us) {
         if (!is_lost && in_flight)
             continue;
         if (is_lost) {
+            if (!any_lost || e->sent_us < first_lost)
+                first_lost = e->sent_us;
+            if (!any_lost || e->sent_us > last_lost)
+                last_lost = e->sent_us;
+            any_lost = 1;
+            lost_bytes += e->bytes;
             if (e->has_crypto && lvl < 2) {
                 struct zqc_cout *co = &c->co[lvl];
                 requeue_range(&co->lo, &co->hi, &co->lost, e->c_off, e->c_off + e->c_len);
@@ -373,6 +390,54 @@ static void loss_sweep(struct zquic_conn *c, int lvl, uint64_t now_us) {
         }
         e->used = 0;
     }
+    if (any_lost) {
+        zquic_cc_on_loss(&c->cc, lost_bytes, last_lost, now_us);
+        /* per-sweep approximation of RFC 9002 7.6.2: span of this sweep's losses */
+        if (zquic_persistent_congestion(&c->rtt, first_lost, last_lost,
+                                        lvl == 2 ? ZQC_MAX_ACK_DELAY_US : 0))
+            zquic_cc_on_persistent(&c->cc);
+    }
+}
+
+uint64_t zqc_timeout(const struct zquic_conn *c) {
+    uint64_t best = 0;
+    int lvl;
+    if (c->state == ZQC_CLOSED)
+        return 0;
+    for (lvl = 0; lvl < 3; ++lvl) {
+        const struct zqc_level *L = &c->lv[lvl];
+        uint64_t last = 0, d;
+        int have = 0, i;
+        if (!L->ks.have_keys)
+            continue;
+        for (i = 0; i < (int)ZQUIC_INFLIGHT_MAX; ++i)
+            if (L->sent[i].used && L->sent[i].eliciting && (!have || L->sent[i].sent_us > last)) {
+                last = L->sent[i].sent_us;
+                have = 1;
+            }
+        if (!have)
+            continue;
+        d = zquic_pto_deadline(&c->rtt, last, lvl == 2 ? ZQC_MAX_ACK_DELAY_US : 0, c->pto_count);
+        if (best == 0 || d < best)
+            best = d;
+    }
+    return best;
+}
+
+int zqc_on_timeout(struct zquic_conn *c, uint64_t now_us) {
+    uint64_t d = zqc_timeout(c);
+    int lvl;
+    if (d == 0 || now_us < d)
+        return 0;
+    c->pto_count++;
+    c->probe_pending = 1;
+    c->probe_lvl = 0;
+    for (lvl = 2; lvl >= 0; --lvl)
+        if (c->lv[lvl].ks.have_keys && lvl_ready(c, lvl)) {
+            c->probe_lvl = lvl;
+            break;
+        }
+    return 1;
 }
 
 static int process_packet(struct zquic_conn *c, int lvl, uint64_t now_us, uint8_t *pkt, size_t pkt_len,
@@ -498,6 +563,7 @@ static size_t header_size(const struct zquic_conn *c, int lvl, size_t body_len) 
 
 struct send_plan {
     int has_ack;
+    int ping;       /* PING probe after a PTO */
     int lvl;
     int crypto;     /* CRYPTO frame from co[lvl] */
     int crypto_retx;
@@ -573,13 +639,15 @@ static int build_packet(struct zquic_conn *c, int lvl, uint64_t now_us, uint8_t 
     uint32_t pn_len = 0;
     int w, r, i;
     int eliciting = 0;
+    int cc_block = 0;
     struct zqc_sent *slot = NULL;
 
     zd_memset(&p, 0, sizeof(p));
     p.lvl = lvl;
     if (!lvl_ready(c, lvl))
         return 0;
-    if (lvl == 0 && c->co[0].next >= c->co[0].len && !c->co[0].lost && !L->ack_pending)
+    if (lvl == 0 && c->co[0].next >= c->co[0].len && !c->co[0].lost && !L->ack_pending &&
+        !(c->probe_pending && c->probe_lvl == lvl))
         return 0;
 
     overhead = lvl == 2 ? 1 + c->dcid_len + 4 + ZQUIC_TAG_LEN
@@ -598,11 +666,21 @@ static int build_packet(struct zquic_conn *c, int lvl, uint64_t now_us, uint8_t 
             p.has_ack = w > 0;
         }
     }
-    /* 2. CRYPTO (Initial, Handshake) or STREAM / flow control (1-RTT) */
+    /* 2. probe PING after a PTO (RFC 9002 6.2.4) */
+    if (c->probe_pending && c->probe_lvl == lvl) {
+        pl[pl_len++] = 0x01; /* PING */
+        p.ping = 1;
+    }
+
+    /* 3. CRYPTO (Initial, Handshake) or STREAM / flow control (1-RTT).  New
+     * data waits for congestion window room; probes and ACKs do not. */
+    cc_block = !p.ping && zquic_cc_available(&c->cc) < ZQUIC_MAX_DATAGRAM;
     if (lvl < 2) {
         struct zqc_cout *co = &c->co[lvl];
         uint64_t room = budget > pl_len ? budget - pl_len : 0;
-        if (co->lost && co->lo < co->hi) {
+        if (cc_block) {
+            /* nothing: window closed */
+        } else if (co->lost && co->lo < co->hi) {
             p.crypto = 1;
             p.crypto_retx = 1;
             p.c_off = co->lo;
@@ -655,7 +733,8 @@ static int build_packet(struct zquic_conn *c, int lvl, uint64_t now_us, uint8_t 
                 break; /* one flow-control update per packet */
             }
         }
-        plan_stream(c, &p, budget > pl_len ? budget - pl_len : 0);
+        if (!cc_block)
+            plan_stream(c, &p, budget > pl_len ? budget - pl_len : 0);
         if (p.stream) {
             struct zqc_stream *s = &c->streams[p.stream_idx];
             struct zquic_frame f;
@@ -709,9 +788,10 @@ static int build_packet(struct zquic_conn *c, int lvl, uint64_t now_us, uint8_t 
     /* the loss tracker must number packets the same way */
     {
         uint64_t lpn = 0;
-        eliciting = p.stream || p.crypto || p.max_data || p.max_sd;
+        eliciting = p.stream || p.crypto || p.max_data || p.max_sd || p.ping;
         if (zquic_space_on_sent(&L->loss, now_us, (uint32_t)total, eliciting, &lpn) != 0 || lpn != pn)
             return -ZD_EINVAL;
+        zquic_cc_on_sent(&c->cc, total);
     }
     for (i = 0; i < (int)ZQUIC_INFLIGHT_MAX; ++i)
         if (!L->sent[i].used) {
@@ -723,6 +803,12 @@ static int build_packet(struct zquic_conn *c, int lvl, uint64_t now_us, uint8_t 
     zd_memset(slot, 0, sizeof(*slot));
     slot->used = 1;
     slot->pn = pn;
+    slot->eliciting = (uint8_t)eliciting;
+    slot->bytes = (uint32_t)total;
+    slot->sent_us = now_us;
+    if (p.ping) {
+        c->probe_pending = 0;
+    }
     if (p.crypto) {
         slot->has_crypto = 1;
         slot->c_off = p.c_off;
