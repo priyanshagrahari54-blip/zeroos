@@ -327,6 +327,7 @@ static void test_dlls(void) {
 static void test_pe(void) {
     static uint8_t img[1024];
     struct zpe_info info;
+    struct zpe_load_plan plan;
     int rc;
 
     /* minimal valid x86-64 PE32+ skeleton */
@@ -353,6 +354,33 @@ static void test_pe(void) {
     CHECK(info.section_count == 1);
     CHECK(info.entry_rva == 0x10);
     CHECK(info.file_size == sizeof(img));
+
+    /* PE section mapping plan reports copy/zero-fill metadata only. */
+    MK_BASE();
+    img[0xb2]=0x40;                         /* preferred base 0x00400000 */
+    img[0x190]=0x30; img[0x191]=0;          /* virtual size 0x30 */
+    img[0x198]=0x10;                        /* raw size 0x10 */
+    img[0x19c]=0x00; img[0x19d]=0x02;       /* raw file offset 0x200 */
+    img[0x1ac]=0x20; img[0x1af]=0x60;       /* read + execute + code */
+    CHECK(zpe_build_load_plan(img,sizeof(img),&plan)==ZPE_OK);
+    CHECK(plan.preferred_image_base==0x400000ULL);
+    CHECK(plan.image_size==0x1000 && plan.header_size==0x200);
+    CHECK(plan.entry_rva==0x10 && plan.section_count==1);
+    CHECK(plan.sections[0].virtual_address==0x200);
+    CHECK(plan.sections[0].virtual_size==0x30);
+    CHECK(plan.sections[0].raw_offset==0x200);
+    CHECK(plan.sections[0].raw_size==0x10);
+    CHECK(plan.sections[0].mapped_size==0x30);
+    CHECK(plan.sections[0].zero_fill_size==0x20);
+    CHECK(plan.sections[0].characteristics==
+          (ZPE_SCN_MEM_EXECUTE|ZPE_SCN_MEM_READ|0x20U));
+
+    plan.image_size=0xdeadbeefU;
+    img[0]='X';
+    CHECK(zpe_build_load_plan(img,sizeof(img),&plan)==ZPE_BAD_MAGIC);
+    CHECK(plan.image_size==0xdeadbeefU); /* failed build is atomic */
+    CHECK(zpe_build_load_plan(NULL,sizeof(img),&plan)==ZPE_BADARG);
+
     CHECK(zpe_result_str(ZPE_OK) != NULL);
     CHECK(zpe_result_str(ZPE_BAD_MAGIC) != NULL);
     CHECK(zpe_result_str(-99) != NULL);

@@ -487,7 +487,7 @@ Layering (authoritative `STORAGE.md` §1):
 
 | ID | Requirement | Pri | Status |
 |---|---|---|---|
-| FR-WIN-01 | ZEROOS-owned scratch-built, isolated user-space Win32/Win64 compatibility runtime (never kernel dependency; no Wine/Proton runtime code): PE/COFF validation, process/thread semantics, VM expectations, API translation, sync primitives, DLL load/import/refcount, path/registry translation, graphics/media integration | P1 | PARTIAL — PE validator + lifecycle/paths/registry/DLL bookkeeping host-tested (`make compat-check`); **scratch-built Win32 API/execution slice open** |
+| FR-WIN-01 | ZEROOS-owned scratch-built, isolated user-space Win32/Win64 compatibility runtime (never kernel dependency; no Wine/Proton runtime code): PE/COFF validation, section load planning, process/thread semantics, VM expectations, API translation, sync primitives, DLL load/import/refcount, path/registry translation, graphics/media integration | P1 | PARTIAL — PE validator/load-plan + lifecycle/paths/registry/DLL bookkeeping host-tested (`make compat-check`); **relocations/import resolution/Win32 execution slice open** |
 | FR-WIN-02 | Unsupported APIs return deterministic documented errors — no fake success | P0 | BINDING |
 | FR-WIN-03 | Compatibility matrix by exact app/version/workload with UNKNOWN/EXPERIMENTAL/TESTED/CERTIFIED/BLOCKED; claims only from tested rows | P1 | BINDING — **matrix currently empty of end-to-end apps** |
 | FR-WIN-04 | Graphics translation (e.g. DirectX-class → Vulkan-class) only where technically viable + measured; GPU reset must not kill native desktop | P2 | SPEC-ONLY |

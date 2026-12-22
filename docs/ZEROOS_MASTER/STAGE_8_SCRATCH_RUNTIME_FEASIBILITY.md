@@ -101,14 +101,14 @@ selected.
 
 ### 2. Windows first-execution slice
 
-The next Windows implementation unit should be a **load-plan builder** over
-validated PE32+ x86-64 input: bounded section/RVA mapping plan, image layout,
-entry point and explicit rejection reasons. Keep it host-testable and separate
-from kernel code. Then add relocation/import handling and process launch behind
-an isolated runtime boundary. Start with a tiny purpose-built test PE for loader
-correctness; only after that expand the API set demanded by the pinned 7-Zip and
-Notepad++ candidate rows. The candidate apps remain untested and may be blocked
-by their required APIs or G560 resources.
+A host-tested **load-plan builder** now consumes the validated PE32+ x86-64
+section table and reports preferred image base, headers, entry RVA, raw copy
+ranges, zero-fill sizes and section flags. It is metadata only: it does not
+allocate/map pages, apply relocations, resolve imports or execute code. Next,
+add bounded relocation/import planning and launch behind an isolated runtime
+boundary. Begin with purpose-built test PE fixtures; only then expand API
+coverage demanded by pinned 7-Zip and Notepad++ rows. Those apps remain
+untested and may be blocked by their APIs or G560 resources.
 
 ### 3. Android first-execution slice
 
@@ -176,9 +176,9 @@ Reference pages reviewed (research only): QEMU [emulation overview](https://www.
 
 ## Validation performed for this spike
 
-- `make compat-check`: PASS, `checks=336 failures=0`.
+- `make compat-check`: PASS, `checks=350 failures=0`.
 - `make stage8-compat-host-check`: PASS; host tests only.
-- Separate AddressSanitizer/UBSan host suite: PASS, `checks=336 failures=0`.
+- Separate AddressSanitizer/UBSan host suite: PASS, `checks=350 failures=0`.
 - `qemu-system-x86_64`, `qemu-system-aarch64`, `qemu-aarch64`,
   `aarch64-linux-gnu-gcc` and `clang` were not found in this sandbox.
 - No Windows executable, APK, ARM64 native translator/JIT, Android/ART runtime
@@ -189,9 +189,10 @@ Reference pages reviewed (research only): QEMU [emulation overview](https://www.
 
 The former 40–80+ person-week Stage 8 estimate remains superseded; this spike is
 not enough evidence to replace it with a credible new range. The ARM64
-reference interpreter POC now exists; re-estimate after (1) a PE load-plan
-prototype, (2) APK/DEX feasibility results, (3) exact workload/version pins and
-(4) a separately reviewed W^X JIT feasibility experiment.
+reference interpreter and PE load-plan builder now exist; re-estimate after
+(1) APK/DEX feasibility results, (2) exact workload/version pins, (3) Windows
+relocation/import handling and (4) a separately reviewed W^X JIT feasibility
+experiment.
 
 Stage 8 remains at 13%. A compatibility row may advance only with the actual
 runtime and exact app running on the named environment, security/resource checks,

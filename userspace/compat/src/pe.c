@@ -108,6 +108,53 @@ int zpe_validate(const uint8_t *image, uint32_t file_size,
     return ZPE_OK;
 }
 
+int zpe_build_load_plan(const uint8_t *image, uint32_t file_size,
+                        struct zpe_load_plan *out_plan) {
+    struct zpe_info info;
+    uint32_t pe_off, optional_off, section_off, optional_size;
+    uint32_t index;
+    int rc;
+
+    if (!image || !out_plan)
+        return ZPE_BADARG;
+    rc=zpe_validate(image,file_size,&info);
+    if (rc!=ZPE_OK)
+        return rc;
+
+    pe_off=rd32(image+0x3c);
+    optional_off=pe_off+24U;
+    optional_size=(uint32_t)image[pe_off+20U] |
+                  ((uint32_t)image[pe_off+21U]<<8);
+    section_off=optional_off+optional_size;
+
+    /* Validation succeeded and no later operation can fail; only now mutate
+     * caller output so malformed input leaves the previous plan untouched. */
+    for (index=0; index<sizeof(*out_plan); ++index)
+        ((uint8_t *)out_plan)[index]=0;
+    out_plan->preferred_image_base=(uint64_t)rd32(image+optional_off+24U) |
+        ((uint64_t)rd32(image+optional_off+28U)<<32);
+    out_plan->image_size=info.image_size;
+    out_plan->header_size=info.header_size;
+    out_plan->entry_rva=info.entry_rva;
+    out_plan->section_count=info.section_count;
+
+    for (index=0; index<info.section_count; ++index) {
+        const uint8_t *section=image+section_off+(uint64_t)index*40ULL;
+        struct zpe_section_plan *plan=&out_plan->sections[index];
+        uint32_t virtual_size=rd32(section+8U);
+        uint32_t raw_size=rd32(section+16U);
+        plan->virtual_size=virtual_size;
+        plan->virtual_address=rd32(section+12U);
+        plan->raw_size=raw_size;
+        plan->raw_offset=rd32(section+20U);
+        plan->mapped_size=virtual_size>raw_size ? virtual_size : raw_size;
+        plan->zero_fill_size=plan->mapped_size>raw_size ?
+                             plan->mapped_size-raw_size : 0;
+        plan->characteristics=rd32(section+36U);
+    }
+    return ZPE_OK;
+}
+
 const char *zpe_result_str(int result) {
     switch (result) {
     case ZPE_OK: return "ok";
