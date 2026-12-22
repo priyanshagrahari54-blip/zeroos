@@ -89,6 +89,7 @@ void zd_test_webengine_suite(void);
 void zd_test_zquic_suite(void);
 void zd_test_zquic_frame_suite(void);
 void zd_test_zquic_ack_suite(void);
+void zd_test_zquic_loss_suite(void);
 
 int main(void) {
     printf("ZEROOS desktop platform core tests\n");
@@ -175,6 +176,7 @@ int main(void) {
     zd_test_zquic_suite();
     zd_test_zquic_frame_suite();
     zd_test_zquic_ack_suite();
+    zd_test_zquic_loss_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");
