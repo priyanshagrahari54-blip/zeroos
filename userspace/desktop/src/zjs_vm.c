@@ -201,6 +201,45 @@ static int obj_new(struct zjs *j, uint8_t kind, uint32_t *idx_out) {
     return -ZD_ENOSPC;
 }
 
+/* ---- hidden classes (shapes) ----
+ * shape 0 is reserved for the empty layout.  Adding property `name` to an
+ * object moves it to the (unique) child shape of its current shape.  The
+ * invariant props[i].name == shapes[shape].names[i] lets inline caches
+ * turn property access into one shape compare + one indexed load. */
+static void shape_ensure(struct zjs *j) {
+    if (j->shape_count == 0) {
+        j->shapes[0].count = 0;
+        j->shapes[0].parent = 0xffffu;
+        j->shape_count = 1;
+    }
+}
+
+static void shape_update(struct zjs *j, struct zjs_obj *o, uint32_t name) {
+    uint32_t i, parent = o->shape, want = o->prop_count; /* = old count + 1 */
+    shape_ensure(j);
+    for (i = 0; i < j->shape_count; ++i) {
+        struct zjs_shape *sh = &j->shapes[i];
+        if (sh->parent == parent && sh->count == want &&
+            sh->names[want - 1] == name) {
+            o->shape = (uint16_t)i;
+            return;
+        }
+    }
+    if (j->shape_count < ZJS_SHAPES) {
+        struct zjs_shape *sh = &j->shapes[j->shape_count];
+        uint32_t k;
+        sh->count = (uint8_t)want;
+        sh->parent = parent;
+        for (k = 0; k + 1 < want; ++k)
+            sh->names[k] = j->shapes[parent].names[k];
+        sh->names[want - 1] = name;
+        o->shape = j->shape_count++;
+    }
+    /* shape table full: keep the old shape - the invariant still holds for
+     * the object's earlier properties; inline caches just never hit for
+     * the new tail (they compare the full shape id) */
+}
+
 static struct zjs_val *obj_slot(struct zjs *j, struct zjs_obj *o,
                                 uint32_t name, int create) {
     uint32_t i;
@@ -223,7 +262,9 @@ static struct zjs_val *obj_slot(struct zjs *j, struct zjs_obj *o,
         return 0;
     o->props[o->prop_count].name = name;
     o->props[o->prop_count].value = mk_undef();
-    return &o->props[o->prop_count++].value;
+    o->prop_count++;
+    shape_update(j, o, name);
+    return &o->props[o->prop_count - 1].value;
 }
 
 /* ============================= globals ============================= */
@@ -1949,6 +1990,89 @@ void zjs_jh_set_global(struct zjs *j, struct zjs_val *top, uint32_t name) {
     g = glob_find(j, name, 1);
     if (g)
         g->value = j->stack[j->sp - 1];
+}
+
+static void zjs_ic_fill(struct zjs *j, uint32_t slot, struct zjs_obj *ob,
+                        uint32_t name) {
+    uint32_t i;
+    struct zjs_ic *ic = &j->ic[slot];
+    struct zjs_shape *sh = (ob->shape < j->shape_count) ? &j->shapes[ob->shape]
+                                                        : NULL;
+    for (i = 0; i < ob->prop_count && i < ZJS_PROPS; ++i) {
+        if (ob->props[i].name == name) {
+            /* Cache only when the shape fully describes the entry: the fast
+             * path treats (shape, idx) -> name as an invariant. Properties
+             * added after the shape table filled up stay uncached (slow but
+             * correct); the monomorphic miss path keeps working. */
+            if (sh && i < sh->count && sh->names[i] == name) {
+                ic->shape = (uint16_t)ob->shape;
+                ic->idx = (uint8_t)i;
+                ic->name = name;
+                return;
+            }
+            ic->shape = 0xffffu;
+            return;
+        }
+    }
+    ic->shape = 0xffffu;
+}
+
+/* -- IC slow paths: exact ZJS_OP_GET_PROP / SET_PROP semantics plus cache
+ * fills. The opcode reads own properties only (plus the length special
+ * case), so the cache invariant "own prop at props[idx]" matches. */
+void zjs_jh_get_prop_ic(struct zjs *j, struct zjs_val *top, uint32_t name,
+                        uint32_t slot) {
+    struct zjs_val o;
+    struct zjs_val *s = NULL;
+    int len_idx;
+    jh_sync(j, top);
+    if (!j->sp)
+        return;
+    j->stats.ic_misses++;
+    slot %= ZJS_IC;
+    o = j->stack[--j->sp];
+    len_idx = zjs_intern(j, "length", 6);
+    if (len_idx >= 0 && str_eq(j, name, (uint32_t)len_idx)) {
+        if (o.type == ZJS_T_ARRAY && o.u.obj < ZJS_OBJECTS) {
+            j->stack[j->sp++] =
+                mk_num((double)j->objects[o.u.obj].arr_len);
+            return;
+        }
+        if (o.type == ZJS_T_STRING && o.u.str < j->str_count) {
+            j->stack[j->sp++] = mk_num((double)j->str_len[o.u.str]);
+            return;
+        }
+    }
+    if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
+        struct zjs_obj *ob = obj_get(j, o.u.obj);
+        if (ob) {
+            s = obj_slot(j, ob, name, 0);
+            if (s)
+                zjs_ic_fill(j, slot, ob, name);
+        }
+    }
+    j->stack[j->sp++] = s ? *s : mk_undef();
+}
+
+void zjs_jh_set_prop_ic(struct zjs *j, struct zjs_val *top, uint32_t name,
+                        uint32_t slot) {
+    struct zjs_val v, o;
+    jh_sync(j, top);
+    if (j->sp < 2)
+        return;
+    j->stats.ic_misses++;
+    slot %= ZJS_IC;
+    v = j->stack[--j->sp];
+    o = j->stack[--j->sp];
+    if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
+        struct zjs_obj *ob = obj_get(j, o.u.obj);
+        struct zjs_val *sl = ob ? obj_slot(j, ob, name, 1) : 0;
+        if (sl) {
+            *sl = v;
+            zjs_ic_fill(j, slot, ob, name);
+        }
+    }
+    j->stack[j->sp++] = v;
 }
 
 void zjs_jh_get_prop(struct zjs *j, struct zjs_val *top, uint32_t name) {

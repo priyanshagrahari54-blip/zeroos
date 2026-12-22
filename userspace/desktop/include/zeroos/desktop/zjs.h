@@ -12,6 +12,8 @@
 #define ZJS_STR_ARENA    32768u
 #define ZJS_OBJECTS      256
 #define ZJS_PROPS        8      /* per object */
+#define ZJS_SHAPES       128    /* hidden classes (shared prop layouts) */
+#define ZJS_IC           48     /* monomorphic inline-cache slots */
 #define ZJS_GLOBALS      128
 #define ZJS_ARR_ARENA    4096
 #define ZJS_CODE_ARENA   32768u
@@ -76,10 +78,29 @@ struct zjs_frame {
 
 struct zjs; /* forward: natives reference the engine */
 
+/* hidden class: the ordered own-property name list of a family of
+ * objects that grew their properties in the same order */
+struct zjs_shape {
+    uint8_t count;
+    uint8_t pad[3];
+    uint32_t parent;           /* shape before the last property, 0xFFFF root */
+    uint32_t names[ZJS_PROPS];
+};
+
+/* monomorphic inline cache slot: cached (shape -> prop index) */
+struct zjs_ic {
+    uint32_t name;
+    uint16_t shape;
+    uint16_t idx;
+};
+
 struct zjs_obj {
     uint8_t kind;              /* OBJECT / FUNCTION / NATIVE / ARRAY */
     uint8_t used;
     uint16_t prop_count;
+    uint16_t shape;            /* hidden-class id (invariant: props[i].name
+                                * == shapes[shape].names[i]) */
+    uint16_t pad_shape;
     uint32_t code_off, arity, locals;
     uint32_t code_end;         /* bytecode extent for JIT */
     int32_t native;
@@ -113,6 +134,7 @@ struct zjs_global {
 struct zjs_stats {
     uint32_t lex_tokens, bytecode_ops, vm_ops, calls, errors;
     uint32_t jit_compiles, jit_entries, jit_slowcalls;
+    uint32_t ic_hits, ic_misses;
     uint32_t jit_hot_compiles, jit_deopts, jit_cfi_rejects, fb_poly;
 };
 
@@ -133,6 +155,9 @@ struct zjs {
     uint32_t frame_count;
     struct zjs_obj objects[ZJS_OBJECTS];
     uint32_t obj_count;
+    struct zjs_shape shapes[ZJS_SHAPES];
+    uint16_t shape_count;
+    struct zjs_ic ic[ZJS_IC];
     struct zjs_val arr_arena[ZJS_ARR_ARENA];
     uint32_t arr_used;
     struct zjs_global globals[ZJS_GLOBALS];
@@ -218,6 +243,12 @@ void zjs_jh_get_global(struct zjs *j, struct zjs_val *top, uint32_t name);
 void zjs_jh_set_global(struct zjs *j, struct zjs_val *top, uint32_t name);
 void zjs_jh_get_prop(struct zjs *j, struct zjs_val *top, uint32_t name);
 void zjs_jh_set_prop(struct zjs *j, struct zjs_val *top, uint32_t name);
+/* IC-aware variants: `slot` indexes j->ic[]; the slow path records
+ * (shape, prop index) for the JIT's next guarded fast path. */
+void zjs_jh_get_prop_ic(struct zjs *j, struct zjs_val *top, uint32_t name,
+                        uint32_t slot);
+void zjs_jh_set_prop_ic(struct zjs *j, struct zjs_val *top, uint32_t name,
+                        uint32_t slot);
 void zjs_jh_get_elem(struct zjs *j, struct zjs_val *top);
 void zjs_jh_set_elem(struct zjs *j, struct zjs_val *top);
 void zjs_jh_new_object(struct zjs *j, struct zjs_val *top);

@@ -28,6 +28,90 @@ static struct zjs *jit_setup(struct zjs *j, uint32_t cap) {
     return j;
 }
 
+/* ---- inline caches: monomorphic hits and shape-change invalidation ---- */
+
+static void jit_ic(void) {
+    struct zjs j;
+    struct zjs_val r;
+
+    /* monomorphic property reads in a loop: second iteration onwards the
+     * inline cache must hit */
+    if (jit_setup(&j, 0)) {
+        static const char *src =
+            "var o = {a: 1, b: 2, c: 3}; var s = 0; var i = 0;"
+            "while (i < 50) { s = s + o.a + o.b + o.c; i = i + 1; } s";
+        uint32_t n = 0;
+        while (src[n])
+            n++;
+        ZD_CHECK_OK(zjs_eval(&j, src, n, &r));
+        ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 300.0);
+        ZD_CHECK(j.stats.ic_hits > 0);
+    }
+
+    /* shape change mid-loop: adding a property must invalidate the cached
+     * entry (miss) and re-cache; values must stay correct throughout */
+    if (jit_setup(&j, 0)) {
+        static const char *src =
+            "var o = {a: 1}; var s = 0; var i = 0;"
+            "while (i < 40) { s = s + o.a; if (i == 20) { o.b = 5; }"
+            " i = i + 1; } s + o.b";
+        uint32_t n = 0, before;
+        while (src[n])
+            n++;
+        ZD_CHECK_OK(zjs_eval(&j, src, n, &r));
+        ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 45.0);
+        before = j.stats.ic_misses;
+        ZD_CHECK(j.stats.ic_hits > 0);
+        ZD_CHECK(before > 0); /* the o.b create missed at least once */
+    }
+
+    /* monomorphic writes: x = x + 1 style updates through the cache */
+    if (jit_setup(&j, 0)) {
+        static const char *src =
+            "var o = {n: 0}; var i = 0; while (i < 30) { o.n = o.n + 1;"
+            " i = i + 1; } o.n";
+        uint32_t n = 0;
+        while (src[n])
+            n++;
+        ZD_CHECK_OK(zjs_eval(&j, src, n, &r));
+        ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 30.0);
+        ZD_CHECK(j.stats.ic_hits > 0);
+    }
+
+    /* dense-array elements in a loop (type-guarded path, no IC needed) */
+    if (jit_setup(&j, 0)) {
+        static const char *src =
+            "var a = [1, 2, 3, 4]; var s = 0; var i = 0;"
+            "while (i < 25) { s = s + a[0] + a[3]; a[1] = a[1] + 1;"
+            " i = i + 1; } s + a[1]";
+        uint32_t n = 0;
+        while (src[n])
+            n++;
+        ZD_CHECK_OK(zjs_eval(&j, src, n, &r));
+        ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 152.0);
+        ZD_CHECK(j.stats.ic_hits > 0);
+    }
+
+    /* two engines must agree on cached-path results */
+    {
+        static const char *src =
+            "var o = {x: 7, y: 1}; var i = 0; while (i < 30) { o.x = o.x + o.y;"
+            " i = i + 1; } o.x";
+        uint32_t n = 0;
+        struct zjs j2;
+        struct zjs_val r2;
+        while (src[n])
+            n++;
+        if (jit_setup(&j, 0) && jit_setup(&j2, 0)) {
+            ZD_CHECK_OK(zjs_eval(&j, src, n, &r));
+            ZD_CHECK_OK(zjs_eval(&j2, src, n, &r2));
+            ZD_CHECK(r.type == ZJS_T_NUMBER && r.u.number == 37.0);
+            ZD_CHECK(r2.type == r.type && r2.u.number == r.u.number);
+            ZD_CHECK(j.stats.ic_hits > 0 && j2.stats.ic_hits > 0);
+            }
+    }
+}
+
 /* ---- A/B equivalence: jit vs interpreter on one program ---- */
 
 static void ab_num(const char *src, double want) {
@@ -446,6 +530,7 @@ void zd_test_zjs_jit_suite(void) {
     ZD_RUN(jit_cfi);
     ZD_RUN(jit_reval);
     ZD_RUN(jit_fallback);
+  ZD_RUN(jit_ic);
   ZD_RUN(jit_wx);
   ZD_RUN(jit_blind);
   ZD_RUN(jit_layout_random);

@@ -146,8 +146,23 @@ static void x_mov_ri(struct asm *a, int dst, uint64_t imm) {
 #define OFF_BSE  ((int32_t)offsetof(struct zjs_frame, base))
 #define OFF_DEOPT ((int32_t)offsetof(struct zjs, jit_deopt))
 #define OFF_BLIND ((int32_t)offsetof(struct zjs, jit_blind))
+#define OFF_OBJS  ((int32_t)offsetof(struct zjs, objects))
+#define OFF_ARRA  ((int32_t)offsetof(struct zjs, arr_arena))
+#define OFF_IC0   ((int32_t)offsetof(struct zjs, ic))
+#define OFF_ICHIT ((int32_t)offsetof(struct zjs, stats) + \
+                   (int32_t)offsetof(struct zjs_stats, ic_hits))
+#define OFF_OUSED ((int32_t)offsetof(struct zjs_obj, used))
+#define OFF_OSHAP ((int32_t)offsetof(struct zjs_obj, shape))
+#define OFF_OPROP ((int32_t)offsetof(struct zjs_obj, props))
+#define OFF_OARRF ((int32_t)offsetof(struct zjs_obj, arr_off))
+#define OFF_OARRL ((int32_t)offsetof(struct zjs_obj, arr_len))
+#define OBJ_SZ    ((int32_t)sizeof(struct zjs_obj))
+#define PROP_SZ   ((int32_t)sizeof(((struct zjs_obj *)0)->props[0]))
 
 static void x_load_r(struct asm *a, int dst, int base, int32_t disp);
+static void x_addr(struct asm *a, int reg, int base, int index, int scale,
+                   int32_t disp);
+static void x_modrm_rr(struct asm *a, int reg, int rm);
 
 /* xor dst, src (64-bit) */
 static void x_xor_rr(struct asm *a, int dst, int src) {
@@ -164,6 +179,83 @@ static void x_mov_ri_bl(struct asm *a, int dst, uint64_t imm, uint64_t key) {
     a_b(a, (uint8_t)(0xB8 + (dst & 7)));
     a_u64(a, imm ^ key);
     x_xor_rr(a, dst, 11);
+}
+
+/* cmp reg32, imm32 */
+static void x_cmp_ri32(struct asm *a, int reg, uint32_t imm) {
+    x_rex(a, 0, 0, 0, reg);
+    a_b(a, 0x81);
+    a_b(a, (uint8_t)(0xF8 | (reg & 7))); /* /7 */
+    a_u32(a, imm);
+}
+
+/* imul dst32, src32, imm32 */
+static void x_imul_ri32(struct asm *a, int dst, int src, uint32_t imm) {
+    x_rex(a, 0, dst, 0, src);
+    a_b(a, 0x69);
+    x_modrm_rr(a, dst, src);
+    a_u32(a, imm);
+}
+
+/* movzx dst32, word [base + disp32] */
+static void x_movzx16(struct asm *a, int dst, int base, int32_t disp) {
+    x_rex(a, 0, dst, 0, base);
+    a_b(a, 0x0F);
+    a_b(a, 0xB7);
+    x_addr(a, dst, base, -1, 0, disp);
+}
+
+/* add dword [base + disp32], imm8 */
+static void x_add_mi8(struct asm *a, int base, int32_t disp, uint8_t imm) {
+    x_rex(a, 0, 0, 0, base);
+    a_b(a, 0x83);
+    x_addr(a, 0, base, -1, 0, disp);
+    a_b(a, imm);
+}
+
+/* lea dst, [base + index + disp32] (scale 1) */
+static void x_lea_bd(struct asm *a, int dst, int base, int index, int32_t disp) {
+    x_rex(a, 1, dst, 0, base);
+    a_b(a, 0x8D);
+    x_addr(a, dst, base, index, 0, disp);
+}
+
+/* cvttsd2si rax, xmm0 */
+static void x_cvttsd2si_rax(struct asm *a) {
+    a_b(a, 0xF2);
+    x_rex(a, 1, 0, 0, 0);
+    a_b(a, 0x0F);
+    a_b(a, 0x2C);
+    a_b(a, 0xC0); /* modrm: reg=rax, rm=xmm0 */
+}
+
+/* cmp rm32, reg32 */
+static void x_cmp_rr(struct asm *a, int rm, int reg) {
+    x_rex(a, 0, reg, 0, rm);
+    a_b(a, 0x39);
+    x_modrm_rr(a, reg, rm);
+}
+
+/* add rm32, reg32 */
+static void x_add_rr(struct asm *a, int rm, int reg) {
+    x_rex(a, 0, reg, 0, rm);
+    a_b(a, 0x01);
+    x_modrm_rr(a, reg, rm);
+}
+
+/* test reg64, reg64 (64-bit flags) */
+static void x_test64(struct asm *a, int reg) {
+    x_rex(a, 1, reg, 0, reg);
+    a_b(a, 0x85);
+    x_modrm_rr(a, reg, reg);
+}
+
+/* shr reg64, imm8 */
+static void x_shr64_i8(struct asm *a, int reg, uint8_t imm) {
+    x_rex(a, 1, 0, 0, reg);
+    a_b(a, 0xC1);
+    a_b(a, (uint8_t)(0xE8 | (reg & 7))); /* /5 */
+    a_b(a, imm);
 }
 
 /* [base + disp32] addressing: base in {r12..r15, rbp..} needs SIB when
@@ -550,6 +642,173 @@ static void e_helper_call(struct asm *a, void *fn) {
     x_mov_ri(a, 0, (uint64_t)(uintptr_t)fn);
     x_call_rax(a);
     e_reload_top(a);
+}
+
+/* ---- inline-cache fast paths (Sprint 3d) ----
+ * Monomorphic property IC: guard obj->shape against the cached slot shape
+ * (one compare), then load props[idx] directly.  The slow helper records
+ * the (shape, index) pair for next time.  Slots are keyed by the bytecode
+ * offset of the callsite (deterministic, reproducible). */
+
+static void patch_all(struct asm *a, const uint32_t *fix, int n, uint32_t to) {
+    int i;
+    for (i = 0; i < n; ++i)
+        a_patch_u32(a, fix[i], to);
+}
+
+/* load rax = &j->objects[value.u.obj] for the value at [base+disp];
+ * queue-jumps to `fix[]` on type/index mismatch.  Clobbers rax, rcx. */
+static void e_objptr(struct asm *a, int base, int32_t disp,
+                     uint32_t *fix, int *nf) {
+    uint32_t ok;
+    x_load32(a, 0, base, disp);        /* eax = value.type */
+    x_cmp_ri32(a, 0, (uint32_t)ZJS_T_OBJECT);
+    ok = x_jcc(a, 4);                  /* je ok */
+    x_cmp_ri32(a, 0, (uint32_t)ZJS_T_FUNCTION);
+    fix[(*nf)++] = x_jcc(a, 5);        /* jne slow */
+    a_patch_u32(a, ok, a->len);
+    x_load32(a, 0, base, disp + 8);    /* eax = u.obj */
+    x_cmp_ri32(a, 0, (uint32_t)ZJS_OBJECTS);
+    fix[(*nf)++] = x_jcc(a, 3);        /* jae slow */
+    x_imul_ri32(a, 0, 0, (uint32_t)OBJ_SZ);
+    x_lea_bd(a, 0, 12, 0, OFF_OBJS);   /* rax = &objects[idx] */
+    x_load32(a, 1, 0, OFF_OUSED);      /* .used must be set */
+    x_test64(a, 1);
+    fix[(*nf)++] = x_jcc(a, 4);        /* jz slow */
+}
+
+/* shape + idx guards against ic[slot]; rax = &obj on entry, rdx = &props[idx] */
+static void e_ic_guard(struct asm *a, uint32_t slot, uint32_t *fix, int *nf) {
+    x_movzx16(a, 1, 0, OFF_OSHAP);                  /* ecx = obj->shape */
+    x_movzx16(a, 2, 12, OFF_IC0 + slot * 8 + 4);    /* edx = ic.shape */
+    x_cmp_rr(a, 1, 2);                              /* cmp ecx, edx */
+    fix[(*nf)++] = x_jcc(a, 5);                     /* jne slow */
+    x_movzx16(a, 2, 12, OFF_IC0 + slot * 8 + 6);    /* edx = ic.idx */
+    x_cmp_ri32(a, 2, (uint32_t)ZJS_PROPS - 1);
+    fix[(*nf)++] = x_jcc(a, 7);                     /* ja slow */
+    x_imul_ri32(a, 2, 2, (uint32_t)PROP_SZ);
+    x_lea_bd(a, 2, 0, 2, OFF_OPROP);                /* rdx = &props[idx] */
+}
+
+/* GET_PROP fast: obj at [r14-16] replaced by the property value. */
+static void e_getprop_fast(struct asm *a, uint32_t slot, uint32_t name,
+                           uint64_t key) {
+    uint32_t fix[8], done_f;
+    int nf = 0;
+    e_objptr(a, 14, -16, fix, &nf);
+    e_ic_guard(a, slot, fix, &nf);
+    x_load32(a, 1, 2, 8);               /* ecx = props[idx].value.type */
+    x_store32(a, 14, -16, 1);
+    x_load_r(a, 1, 2, 16);              /* rcx = value.u */
+    x_store_r(a, 14, -8, 1);
+    x_add_mi8(a, 12, OFF_ICHIT, 1);
+    done_f = x_jmp(a);
+    patch_all(a, fix, nf, a->len);      /* slow: */
+    x_mov_ri_bl(a, 2, name, key);       /* rdx = name */
+    x_mov_ri(a, 1, slot);               /* rcx = ic slot */
+    e_helper_call(a, (void *)(uintptr_t)zjs_jh_get_prop_ic);
+    a_patch_u32(a, done_f, a->len);
+}
+
+/* SET_PROP fast: obj at [r14-32], v at [r14-16]; store v, leave v. */
+static void e_setprop_fast(struct asm *a, uint32_t slot, uint32_t name,
+                           uint64_t key) {
+    uint32_t fix[8], done_f;
+    int nf = 0;
+    e_objptr(a, 14, -32, fix, &nf);
+    e_ic_guard(a, slot, fix, &nf);
+    x_load32(a, 1, 14, -16);            /* ecx = v.type */
+    x_store32(a, 2, 8, 1);
+    x_load_r(a, 1, 14, -8);
+    x_store_r(a, 2, 16, 1);             /* props[idx].value = v */
+    x_load32(a, 1, 14, -16);            /* ecx = v.type again */
+    x_store32(a, 14, -32, 1);           /* stack: pop2 push v */
+    x_load_r(a, 1, 14, -8);
+    x_store_r(a, 14, -24, 1);
+    x_sub_ri8(a, 14, 16);
+    x_add_mi8(a, 12, OFF_ICHIT, 1);
+    done_f = x_jmp(a);
+    patch_all(a, fix, nf, a->len);      /* slow: */
+    x_mov_ri_bl(a, 2, name, key);
+    x_mov_ri(a, 1, slot);
+    e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_prop_ic);
+    a_patch_u32(a, done_f, a->len);
+}
+
+/* shared array-index guard: obj value at [base+odisp], key at [base+kdisp].
+ * On success r8 = &obj and edx = index (checked < 2^32). */
+static void e_arridx(struct asm *a, int base, int32_t odisp, int32_t kdisp,
+                     uint32_t *fix, int *nf) {
+    x_load32(a, 0, base, odisp);        /* obj.type */
+    x_cmp_ri32(a, 0, (uint32_t)ZJS_T_ARRAY);
+    fix[(*nf)++] = x_jcc(a, 5);
+    x_load32(a, 0, base, kdisp);        /* key.type */
+    x_cmp_ri32(a, 0, (uint32_t)ZJS_T_NUMBER);
+    fix[(*nf)++] = x_jcc(a, 5);
+    x_load32(a, 0, base, odisp + 8);    /* obj.u.obj */
+    x_cmp_ri32(a, 0, (uint32_t)ZJS_OBJECTS);
+    fix[(*nf)++] = x_jcc(a, 3);
+    x_imul_ri32(a, 0, 0, (uint32_t)OBJ_SZ);
+    x_lea_bd(a, 0, 12, 0, OFF_OBJS);    /* rax = &obj */
+    x_load32(a, 1, 0, OFF_OUSED);       /* arr->used */
+    x_test64(a, 1);
+    fix[(*nf)++] = x_jcc(a, 4);         /* jz slow */
+    x_mov_rr(a, 8, 0);                  /* r8 = &obj */
+    x_movsd_load(a, base, kdisp + 8);   /* xmm0 = key number */
+    x_cvttsd2si_rax(a);                 /* rax = trunc(key) */
+    x_test64(a, 0);
+    fix[(*nf)++] = x_jcc(a, 8);         /* js slow */
+    x_mov_rr(a, 2, 0);                  /* edx = idx */
+    x_shr64_i8(a, 0, 32);
+    fix[(*nf)++] = x_jcc(a, 5);         /* jnz slow (idx >= 2^32) */
+    x_load32(a, 1, 8, OFF_OARRL);       /* ecx = arr_len */
+    x_cmp_rr(a, 2, 1);                  /* cmp edx, ecx */
+    fix[(*nf)++] = x_jcc(a, 3);         /* jae slow */
+}
+
+/* GET_ELEM fast: numeric index into a dense array.
+ * stack: obj at [r14-32], key at [r14-16] -> value at [r14-32]. */
+static void e_getelem_fast(struct asm *a) {
+    uint32_t fix[10], done_f;
+    int nf = 0;
+    e_arridx(a, 14, -32, -16, fix, &nf);
+    x_load32(a, 1, 8, OFF_OARRF);       /* ecx = arr_off */
+    x_add_rr(a, 1, 2);                  /* ecx += idx */
+    x_lea_scaled(a, 2, 1, 12, OFF_ARRA); /* rdx = &arr_arena[off+idx] */
+    x_load32(a, 1, 2, 0);               /* copy 16B value down */
+    x_store32(a, 14, -32, 1);
+    x_load_r(a, 1, 2, 8);
+    x_store_r(a, 14, -24, 1);
+    x_sub_ri8(a, 14, 16);
+    x_add_mi8(a, 12, OFF_ICHIT, 1);
+    done_f = x_jmp(a);
+    patch_all(a, fix, nf, a->len);      /* slow: */
+    e_helper_call(a, (void *)(uintptr_t)zjs_jh_get_elem);
+    a_patch_u32(a, done_f, a->len);
+}
+
+/* SET_ELEM fast: obj [r14-48], key [r14-32], v [r14-16] -> leaves v. */
+static void e_setelem_fast(struct asm *a) {
+    uint32_t fix[10], done_f;
+    int nf = 0;
+    e_arridx(a, 14, -48, -32, fix, &nf);
+    x_load32(a, 1, 8, OFF_OARRF);
+    x_add_rr(a, 1, 2);
+    x_lea_scaled(a, 2, 1, 12, OFF_ARRA); /* rdx = &arr_arena[off+idx] */
+    x_load32(a, 1, 14, -16);            /* store v */
+    x_store32(a, 2, 0, 1);
+    x_load_r(a, 1, 14, -8);
+    x_store_r(a, 2, 8, 1);
+    x_load32(a, 1, 14, -16);            /* ecx = v.type again */
+    x_store32(a, 14, -48, 1);           /* leave v */
+    x_load_r(a, 1, 14, -8);
+    x_store_r(a, 14, -40, 1);
+    x_sub_ri8(a, 14, 32);
+    x_add_mi8(a, 12, OFF_ICHIT, 1);
+    done_f = x_jmp(a);
+    patch_all(a, fix, nf, a->len);
+    e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_elem);
+    a_patch_u32(a, done_f, a->len);
 }
 
 /* copy 16 bytes [src_base+src_disp] -> [dst_base+dst_disp] using rax/rdx */
@@ -1267,18 +1526,16 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_global);
             break;
         case ZJS_OP_GET_PROP:
-            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
-            e_helper_call(a, (void *)(uintptr_t)zjs_jh_get_prop);
+            e_getprop_fast(a, bc % ZJS_IC, opnd[0], j->jit_blind);
             break;
         case ZJS_OP_SET_PROP:
-            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
-            e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_prop);
+            e_setprop_fast(a, bc % ZJS_IC, opnd[0], j->jit_blind);
             break;
         case ZJS_OP_GET_ELEM:
-            e_helper_call(a, (void *)(uintptr_t)zjs_jh_get_elem);
+            e_getelem_fast(a);
             break;
         case ZJS_OP_SET_ELEM:
-            e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_elem);
+            e_setelem_fast(a);
             break;
         case ZJS_OP_NEW_OBJECT:
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_new_object);
@@ -1372,6 +1629,14 @@ int zjs_jit_init(struct zjs *j, void *exec_buf, uint32_t cap) {
     j->jit_cap = cap;
     j->jit_used = 0;
     j->jit_force_interp = 0;
+    {
+        uint32_t k;
+        for (k = 0; k < ZJS_IC; ++k) {
+            j->ic[k].shape = 0xffffu; /* never matches a real shape */
+            j->ic[k].idx = 0;
+            j->ic[k].name = 0;
+        }
+    }
     /* unseal any previous code: the buffer starts writable again */
     jit_prot((uint8_t *)exec_buf, cap, 1);
     /* default per-run seed when the caller did not provide one */
