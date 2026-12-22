@@ -1,0 +1,133 @@
+#include <zeroos/desktop/zwebgl2.h>
+
+int zwgl2_init(struct zwgl2_ctx *c, uint8_t *buf, size_t buf_len, uint32_t w, uint32_t h) {
+    if (!c || !buf || w == 0 || h == 0 || w > ZWGL2_MAX_DIM || h > ZWGL2_MAX_DIM)
+        return -ZD_EINVAL;
+    if (buf_len < (size_t)w * (size_t)h * 4u)
+        return -ZD_EOVERFLOW;
+    zd_memset(c, 0, sizeof(*c));
+    c->rgba = buf;
+    c->w = w;
+    c->h = h;
+    c->x0 = 0;
+    c->y0 = 0;
+    c->x1 = w;
+    c->y1 = h;
+    return 0;
+}
+
+void zwgl2_clear(struct zwgl2_ctx *c, const uint8_t rgba[4]) {
+    uint32_t x, y;
+    for (y = c->y0; y < c->y1; ++y) {
+        uint8_t *row = c->rgba + ((size_t)y * c->w + c->x0) * 4u;
+        for (x = c->x0; x < c->x1; ++x) {
+            row[0] = rgba[0];
+            row[1] = rgba[1];
+            row[2] = rgba[2];
+            row[3] = rgba[3];
+            row += 4;
+        }
+    }
+}
+
+void zwgl2_set_color(struct zwgl2_ctx *c, const uint8_t rgba[4]) {
+    zd_memcpy(c->color, rgba, 4);
+}
+
+int zwgl2_scissor(struct zwgl2_ctx *c, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint64_t x1, y1;
+    if (w == 0 || h == 0)
+        return -ZD_EINVAL;
+    x1 = (uint64_t)x + w;
+    y1 = (uint64_t)y + h;
+    if (x >= c->w || y >= c->h)
+        return -ZD_EINVAL;
+    c->x0 = x;
+    c->y0 = y;
+    c->x1 = x1 > c->w ? c->w : (uint32_t)x1;
+    c->y1 = y1 > c->h ? c->h : (uint32_t)y1;
+    return 0;
+}
+
+/* Top-left rule for an edge with direction (dx, dy) in a positive-area triangle:
+ * a pixel centre exactly on the edge is inside only on a top or left edge.
+ * Reversing the direction flips the answer, so a shared edge is drawn once. */
+static int is_top_left(int64_t dx, int64_t dy) {
+    return dy < 0 || (dy == 0 && dx > 0);
+}
+
+static int64_t floor_div(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0)))
+        --q;
+    return q;
+}
+
+/* Edge function: positive on the inside of edge a->b for points to its left. */
+static int64_t edge(const struct zwgl2_pt *a, const struct zwgl2_pt *b, int64_t px, int64_t py) {
+    return ((int64_t)b->x - a->x) * (py - a->y) - ((int64_t)b->y - a->y) * (px - a->x);
+}
+
+void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]) {
+    struct zwgl2_pt p[3];
+    int64_t area, minx, miny, maxx, maxy, px, py;
+    int64_t bias[3];
+    int i;
+    p[0] = v[0];
+    p[1] = v[1];
+    p[2] = v[2];
+    area = edge(&p[0], &p[1], p[2].x, p[2].y);
+    if (area == 0)
+        return;
+    if (area < 0) { /* make the winding positive */
+        struct zwgl2_pt t = p[1];
+        p[1] = p[2];
+        p[2] = t;
+    }
+    /* bounding box in pixels, clipped to the scissor */
+    minx = p[0].x;
+    maxx = p[0].x;
+    miny = p[0].y;
+    maxy = p[0].y;
+    for (i = 1; i < 3; ++i) {
+        if (p[i].x < minx) minx = p[i].x;
+        if (p[i].x > maxx) maxx = p[i].x;
+        if (p[i].y < miny) miny = p[i].y;
+        if (p[i].y > maxy) maxy = p[i].y;
+    }
+    minx = floor_div(minx, ZWGL2_SUB);
+    miny = floor_div(miny, ZWGL2_SUB);
+    maxx = floor_div(maxx + ZWGL2_SUB - 1, ZWGL2_SUB);
+    maxy = floor_div(maxy + ZWGL2_SUB - 1, ZWGL2_SUB);
+    if (minx < (int64_t)c->x0) minx = c->x0;
+    if (miny < (int64_t)c->y0) miny = c->y0;
+    if (maxx > (int64_t)c->x1) maxx = c->x1;
+    if (maxy > (int64_t)c->y1) maxy = c->y1;
+    /* the top-left bias per edge: 0 when the edge is top-left, -1 otherwise */
+    for (i = 0; i < 3; ++i) {
+        const struct zwgl2_pt *a = &p[i], *b = &p[(i + 1) % 3];
+        bias[i] = is_top_left((int64_t)b->x - a->x, (int64_t)b->y - a->y) ? 0 : -1;
+    }
+    for (py = miny; py < maxy; ++py) {
+        for (px = minx; px < maxx; ++px) {
+            int inside = 1;
+            int64_t cx = px * ZWGL2_SUB + ZWGL2_SUB / 2;
+            int64_t cy = py * ZWGL2_SUB + ZWGL2_SUB / 2;
+            uint8_t *dst;
+            for (i = 0; i < 3 && inside; ++i) {
+                const struct zwgl2_pt *a = &p[i], *b = &p[(i + 1) % 3];
+                int64_t e = edge(a, b, cx, cy);
+                if (e < 0 || (e == 0 && bias[i] < 0))
+                    inside = 0;
+            }
+            if (!inside)
+                continue;
+            dst = c->rgba + ((size_t)py * c->w + (size_t)px) * 4u;
+            dst[0] = c->color[0];
+            dst[1] = c->color[1];
+            dst[2] = c->color[2];
+            dst[3] = c->color[3];
+            ++c->pixels;
+        }
+    }
+}
