@@ -20,6 +20,10 @@ required_patterns=(
   "zd_study_init"
   "zd_capsule_post"
   "zd_cc_select_section"
+  "wh_select_version"
+  "zwgl_get_context_route"
+  "zwgl2_fill_triangle"
+  "zquic_rx_on_data"
 )
 
 for pattern in "${required_patterns[@]}"; do
