@@ -439,9 +439,11 @@ static int handle_cert_verify(struct ztls13_conn *c, const uint8_t *b, uint32_t 
     return 0;
 }
 
-/* Verifies server Finished, then produces the client Finished record. */
+/* Verifies server Finished, then produces the client Finished.  With
+ * raw == 0 the output is a sealed TLS record; with raw == 1 it is the bare
+ * handshake message (transport-agnostic ztls_io mode, for QUIC CRYPTO). */
 static int handle_server_finished(struct ztls13_conn *c, const uint8_t *b, uint32_t n,
-                                  uint8_t *out, uint32_t cap) {
+                                  uint8_t *out, uint32_t cap, int raw) {
     uint8_t key[32], expect[32], th[32], sf_th[32], cfin[4 + 32], inner[4 + 32 + 1];
     uint32_t i, diff = 0, rec_len;
     uint8_t aad[5];
@@ -468,6 +470,18 @@ static int handle_server_finished(struct ztls13_conn *c, const uint8_t *b, uint3
     zhmac_sha256(key, 32, sf_th, 32, cfin + 4);
     cfin[0] = HS_FINISHED;
     put24(cfin + 1, 32);
+    if (raw) {
+        if (cap < 36)
+            return -ZD_EOVERFLOW;
+        zd_memcpy(out, cfin, 36);
+        c->state = ZTLS13_CONNECTED;
+        wipe(c->hs_secret, sizeof(c->hs_secret));
+        wipe(c->c_hs_traffic, sizeof(c->c_hs_traffic));
+        wipe(c->s_hs_traffic, sizeof(c->s_hs_traffic));
+        wipe(c->x_priv, sizeof(c->x_priv));
+        wipe(key, sizeof(key));
+        return 36;
+    }
     zd_memcpy(inner, cfin, 36);
     inner[36] = ZTLS13_CT_HANDSHAKE;
     rec_len = 5 + 37 + 16;
@@ -496,7 +510,7 @@ static int handle_server_finished(struct ztls13_conn *c, const uint8_t *b, uint3
 
 /* Dispatches one complete handshake message at c->hsbuf[0..total). */
 static int dispatch(struct ztls13_conn *c, uint32_t total, uint8_t *out, uint32_t cap,
-                    uint32_t *out_len) {
+                    uint32_t *out_len, int raw) {
     uint8_t type = c->hsbuf[0];
     uint32_t n = total - 4;
     const uint8_t *b = c->hsbuf + 4;
@@ -536,7 +550,7 @@ static int dispatch(struct ztls13_conn *c, uint32_t total, uint8_t *out, uint32_
             return -ZD_EINVAL;
         /* verify against the transcript before this message */
         {
-            int w = handle_server_finished(c, b, n, out, cap);
+            int w = handle_server_finished(c, b, n, out, cap, raw);
             if (w < 0)
                 return w;
             *out_len = (uint32_t)w;
@@ -611,7 +625,7 @@ int ztls13_handshake_record(struct ztls13_conn *c, const uint8_t *rec, uint32_t 
         total = 4 + mlen;
         if (c->hs_len < total)
             break;
-        r = dispatch(c, total, out, cap, &out_len);
+        r = dispatch(c, total, out, cap, &out_len, 0);
         if (r < 0)
             return fail(c, r);
         if (c->hsbuf[0] == HS_SERVER_HELLO) {
@@ -680,3 +694,80 @@ int ztls13_read(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
 }
 
 int ztls13_state(const struct ztls13_conn *c) { return c ? c->state : ZTLS13_FAILED; }
+
+
+/* ---- ztls_io: transport-agnostic handshake feed/pull (QUIC CRYPTO) ---- */
+
+int ztls13_client_hello_msg(struct ztls13_conn *c, uint8_t *out, uint32_t cap) {
+    int r = ztls13_client_hello(c, out, cap);
+    uint32_t i;
+    if (r < 0)
+        return r;
+    /* strip the 5-byte record header: CRYPTO streams carry bare handshake
+     * messages.  The transcript already hashes the message bytes. */
+    for (i = 0; i + 5 < (uint32_t)r; ++i)
+        out[i] = out[i + 5];
+    return r - 5;
+}
+
+int ztls13_io_feed(struct ztls13_conn *c, const uint8_t *buf, uint32_t len,
+                   uint32_t *consumed, uint8_t *out, uint32_t cap,
+                   uint32_t *out_len) {
+    uint32_t off = 0, produced = 0;
+    int r;
+    if (!c || (!buf && len) || !consumed || !out || !out_len)
+        return -ZD_EINVAL;
+    *consumed = 0;
+    *out_len = 0;
+    if (c->state < ZTLS13_WAIT_SH || c->state > ZTLS13_WAIT_FIN)
+        return -ZD_ESTATE;
+    if (cap < 36)
+        return -ZD_EOVERFLOW;
+    while (off < len || c->hs_len >= 4) {
+        uint32_t mlen, total, take, space;
+        if (c->hs_len < 4 && off >= len)
+            break;
+        /* stream reassembly into hsbuf (bounded, never wraps) */
+        if (c->hs_len < 4 || (c->hs_len >= 4 &&
+            c->hs_len < 4 + (uint32_t)get24(c->hsbuf + 1))) {
+            space = ZTLS13_HS_MAX - c->hs_len;
+            take = len - off;
+            if (take > space)
+                take = space;
+            if (take == 0)
+                break; /* need more input; hsbuf full of a huge header */
+            zd_memcpy(c->hsbuf + c->hs_len, buf + off, take);
+            c->hs_len += take;
+            off += take;
+            if (c->hs_len >= 4) {
+                mlen = (uint32_t)get24(c->hsbuf + 1);
+                if (mlen > ZTLS13_HS_MAX - 4)
+                    return fail(c, -ZD_EOVERFLOW);
+            }
+            continue;
+        }
+        mlen = (uint32_t)get24(c->hsbuf + 1);
+        total = 4 + mlen;
+        if (total > ZTLS13_HS_MAX)
+            return fail(c, -ZD_EOVERFLOW);
+        if (c->hs_len < total)
+            break;
+        {
+            uint32_t w = 0;
+            r = dispatch(c, total, out + produced, cap - produced, &w, 1);
+            if (r < 0)
+                return fail(c, r);
+            produced += w;
+        }
+        /* shift the tail of the reassembly buffer down */
+        {
+            uint32_t i, rest = c->hs_len - total;
+            for (i = 0; i < rest; ++i)
+                c->hsbuf[i] = c->hsbuf[total + i];
+            c->hs_len = rest;
+        }
+    }
+    *consumed = off;
+    *out_len = produced;
+    return 0;
+}

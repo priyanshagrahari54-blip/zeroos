@@ -130,4 +130,22 @@ int ztls13_read(struct ztls13_conn *c, const uint8_t *rec, uint32_t len,
 
 int ztls13_state(const struct ztls13_conn *c);
 
+/* ---- ztls_io: transport-agnostic handshake feed/pull --------------------
+ * For transports that carry bare handshake messages on a byte stream (QUIC
+ * CRYPTO frames) instead of TLS records.  No record layer is involved: the
+ * same handshake state machine runs on message bytes.
+
+ * Writes the bare ClientHello handshake message (type+len header included)
+ * into out.  Returns its length or a negative code.  Call once, in INIT. */
+int ztls13_client_hello_msg(struct ztls13_conn *c, uint8_t *out, uint32_t cap);
+
+/* Feeds handshake stream bytes (possibly fragmented across calls; partial
+ * trailing messages are buffered internally).  Consumes complete messages
+ * from buf[0..len), sets *consumed, and if the server Finished was accepted
+ * writes the bare client Finished message (36 bytes) to out and sets
+ * *out_len (state becomes CONNECTED).  Returns 0 or a negative code. */
+int ztls13_io_feed(struct ztls13_conn *c, const uint8_t *buf, uint32_t len,
+                   uint32_t *consumed, uint8_t *out, uint32_t cap,
+                   uint32_t *out_len);
+
 #endif

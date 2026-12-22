@@ -4,6 +4,7 @@
  * chain, and byte-exact expected ClientHello and client Finished records. */
 
 #include <zeroos/desktop/ztls13.h>
+#include <zeroos/desktop/zaes_gcm.h>
 #include "test_harness.h"
 #include "test_ztls13_vec.h"
 
@@ -237,6 +238,77 @@ static void test_ec_leaf_handshake(void) {
     ZD_CHECK(ztls13_state(c) == ZTLS13_CONNECTED);
 }
 
+/* ztls_io: bare handshake messages over a byte stream (QUIC CRYPTO path) */
+static void test_io_feed(void) {
+    static struct ztls13_conn c;
+    static uint8_t ch[512], out[64], pt[1024], fin[64], nonce[12];
+    uint32_t cons = 0, olen = 0, i;
+    int n, r;
+
+    ZD_CHECK_OK(ztls13_client_init(&c, ZT13_HOST, ZT13_ROOT_DER, ZT13_ROOT_LEN,
+                                   ZT13_NOW, ZT13_ENTROPY));
+    n = ztls13_client_hello_msg(&c, ch, sizeof(ch));
+    ZD_CHECK(n == (int)sizeof(ZT13_CLIENT_HELLO));
+    ZD_CHECK(zd_memcmp(ch, ZT13_CLIENT_HELLO, sizeof(ZT13_CLIENT_HELLO)) == 0);
+
+    /* bare ServerHello (strip record header), byte-at-a-time reassembly */
+    for (i = 5; i < sizeof(ZT13_SH_REC); ++i) {
+        r = ztls13_io_feed(&c, &ZT13_SH_REC[i], 1, &cons, out, sizeof(out), &olen);
+        ZD_CHECK_OK(r);
+        ZD_CHECK(cons == 1 && olen == 0);
+    }
+
+    /* decrypt the sealed server records with the derived handshake keys
+     * (this also proves key derivation matches the generator) */
+    zd_memcpy(nonce, c.hs_s_iv, 12); /* seq 0: IV unchanged */
+    ZD_CHECK_OK(zgcm_open(&c.hs_s_key, nonce, 12, ZT13_REC1, 5,
+                          ZT13_REC1 + 5, sizeof(ZT13_REC1) - 5 - ZGCM_TAG,
+                          ZT13_REC1 + sizeof(ZT13_REC1) - ZGCM_TAG, pt));
+    /* EncryptedExtensions + Certificate: two messages, fed in odd chunks.
+     * The trailing inner content-type byte of the TLS record is stripped:
+     * CRYPTO streams carry bare handshake messages. */
+    {
+        uint32_t m1 = (uint32_t)sizeof(ZT13_REC1) - 5 - ZGCM_TAG - 1;
+        ZD_CHECK(pt[m1] == 22);
+        r = ztls13_io_feed(&c, pt, 7, &cons, out, sizeof(out), &olen);
+        ZD_CHECK_OK(r);
+        ZD_CHECK(cons == 7 && olen == 0);
+        r = ztls13_io_feed(&c, pt + 7, m1 - 7, &cons, out, sizeof(out), &olen);
+        ZD_CHECK_OK(r);
+        ZD_CHECK(cons == m1 - 7 && olen == 0);
+    }
+
+    zd_memcpy(nonce, c.hs_s_iv, 12);
+    nonce[11] ^= 1; /* seq 1 */
+    ZD_CHECK_OK(zgcm_open(&c.hs_s_key, nonce, 12, ZT13_REC2, 5,
+                          ZT13_REC2 + 5, sizeof(ZT13_REC2) - 5 - ZGCM_TAG,
+                          ZT13_REC2 + sizeof(ZT13_REC2) - ZGCM_TAG, pt));
+    /* CertificateVerify + server Finished -> raw client Finished */
+    {
+        uint32_t m2 = (uint32_t)sizeof(ZT13_REC2) - 5 - ZGCM_TAG - 1;
+        ZD_CHECK(pt[m2] == 22);
+        r = ztls13_io_feed(&c, pt, m2, &cons, out, sizeof(out), &olen);
+        ZD_CHECK_OK(r);
+        ZD_CHECK(cons == m2);
+    }
+    ZD_CHECK(olen == 36);
+    ZD_CHECK(ztls13_state(&c) == ZTLS13_CONNECTED);
+
+    /* the raw Finished must equal the inner message of the record path */
+    zd_memcpy(nonce, c.app_c_iv, 12); /* wrong key on purpose? no: fin used hs_c_key seq0 */
+    ZD_CHECK_OK(zgcm_open(&c.hs_c_key, c.hs_c_iv, 12, ZT13_CLIENT_FIN_REC, 5,
+                          ZT13_CLIENT_FIN_REC + 5,
+                          sizeof(ZT13_CLIENT_FIN_REC) - 5 - ZGCM_TAG,
+                          ZT13_CLIENT_FIN_REC + sizeof(ZT13_CLIENT_FIN_REC) - ZGCM_TAG,
+                          fin));
+    ZD_CHECK(fin[36] == 22); /* inner content type */
+    ZD_CHECK(zd_memcmp(out, fin, 36) == 0);
+
+    /* connected: no more handshake input */
+    r = ztls13_io_feed(&c, out, 1, &cons, out, sizeof(out), &olen);
+    ZD_CHECK_ERR(r, ZD_ESTATE);
+}
+
 void zd_test_ztls13_suite(void) {
     zd_test_current = "ztls13";
     ZD_RUN(test_client_hello_golden);
@@ -251,4 +323,5 @@ void zd_test_ztls13_suite(void) {
     ZD_RUN(test_negative_server_hello);
     ZD_RUN(test_negative_states);
     ZD_RUN(test_ec_leaf_handshake);
+    ZD_RUN(test_io_feed);
 }
