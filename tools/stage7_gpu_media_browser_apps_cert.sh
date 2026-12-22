@@ -31,6 +31,8 @@ required_patterns=(
   "zvpx_init"
   "zvpx_decode"
   "zvpx_to_rgba"
+  "zopus_init"
+  "zopus_decode"
 )
 
 for pattern in "${required_patterns[@]}"; do
