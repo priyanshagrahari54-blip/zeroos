@@ -115,11 +115,20 @@ start with narrow, measured app/API slices and exact tested matrix rows.
 
 The prior Stage 8 effort estimate of 40–80+ person-weeks is no longer valid.
 A full-project sum that included it is likewise invalid until re-estimated. The
-next planning gate is a small feasibility spike: Windows PE-to-first-app path;
-Android APK/DEX execution, framework API and native ABI requirements; and the
-ARM64 translation boundary. Pin the first reference workload(s), security
-boundary and measurable pass criteria before committing to a schedule. Stage 8
-remains 13% until new runtime execution evidence exists.
+user's optimization preference is high speed/capability plus lowest practical
+load, interpreted as adaptive: dormant/near-zero incremental background cost,
+fast foreground behavior, battery-first when unplugged and thermal safety. No
+literal zero resource use or unmeasured numeric target is promised. Resource
+caps should be recommended from measurements. Initial physical target: Lenovo
+G560, exact CPU/RAM/GPU/storage variant pending. The user wants coverage across
+Windows apps, APKs and gaming workloads, with exact tested rows rather than a
+universal claim; scratch-built ARM64 translation is the named new-tech priority.
+
+Next planning gate: feasibility spikes for Windows PE-to-first-app; Android
+APK/DEX execution, framework API and native ABI requirements; and the ARM64
+translation boundary. Record exact G560 hardware, then pin reference workloads,
+security boundaries and measurable pass criteria before committing to a
+schedule. Stage 8 remains 13% until new runtime execution evidence exists.
 
 ## Recommended order
 

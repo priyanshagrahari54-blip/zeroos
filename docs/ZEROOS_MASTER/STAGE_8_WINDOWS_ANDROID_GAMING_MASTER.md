@@ -50,6 +50,22 @@ The user selected the following directions for this Stage 8 work:
   clearly rather than imply that a preference is active. Controls must use the
   original ZEROOS shell and preserve its documented Theme Studio options,
   accessibility and Hindi/English localization.
+- **Performance, resources and power (user preference recorded 2026-12-18):**
+  aim for high responsiveness/capability with the lowest practical overhead.
+  Interpret “near-zero resources” as near-zero *incremental idle/background*
+  work: compatibility runtimes should be dormant when unused; active foreground
+  workloads may use the resources they need. Use adaptive behavior—fast while
+  foregrounded, battery-first when unplugged, thermally safe under heat—with
+  user-selectable advanced controls. Recommend caps from measurements, not
+  guesses; literal zero resource use or simultaneous maximum speed and zero
+  cost is impossible. Record boot, idle CPU/RAM/wakeups, launch/input latency,
+  frame time, battery and thermal data before setting numerical targets.
+- **Hardware/workloads/innovation:** the user's initial physical target is a
+  Lenovo G560, but its exact CPU/RAM/GPU/storage variant is not yet recorded.
+  The user asked to cover Windows apps, APKs and gaming workload categories;
+  exact app/version rows must still be selected and tested. Scratch-built ARM64
+  translation is the named new-technology priority. No speedup is assumed until
+  correctness and cost are measured against a baseline.
 
 Controller/gamepad support remains out of scope. These decisions do not raise
 Stage 8's completion estimate or imply runtime certification.
