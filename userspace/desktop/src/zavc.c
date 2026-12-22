@@ -2456,6 +2456,7 @@ static int decode_slice(struct zavc_ctx *c, const uint8_t *rbsp, uint32_t len,
         if (idr)
             c->dpb_is_ref[slot] = nal_ref ? 1 : 0;
         c->dpb_frame_num[slot] = (uint32_t)frame_num;
+        c->dpb[slot].keyframe = idr ? 1 : 0; /* IDR marks a keyframe */
     } else {
         if (!c->dpb_used[c->dpb_cur])
             return -ZD_ESTATE;
