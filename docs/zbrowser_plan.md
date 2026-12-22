@@ -46,6 +46,13 @@ Exit: JS microbenchmarks >= 10x interpreter.
   allocation, CFI-checked exits)
 - WASM 2.0: decoder, SIMD, threads, reference types (shared IR)
 Exit: benchmark-class JIT; WASM apps run.
+- DONE 3a-3c: tier ladder (interp -> baseline -> typed-specialized with
+  deopt + CFI), WASM v1 integer/linear-memory, W^X sealed code, constant
+  blinding, persistent zjs_eval (cross-fn names/globals/call targets).
+- DONE 3d: hidden classes (shapes), 48 monomorphic inline caches per
+  engine, dense-array element fast paths. Bench vs interp: numeric 4.43x,
+  branchy 4.17x, object props 3.92x, fib 2.55x, hot-calls 2.61x.
+- NEXT: register allocator, second-level tiering, WASM SIMD/threads.
 
 ### Sprint 4 — Media (Phase 3)
 - Demux MP4/WebM; decode H.264+AAC+VP8/9+Opus (SSE2, 1080p60 on i3)
