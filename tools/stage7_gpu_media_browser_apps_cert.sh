@@ -39,6 +39,7 @@ required_patterns=(
   "zwebcodecs_decode"
   "zms_sb_append"
   "zms_abr_on_segment"
+  "zjs_jit_seed"
 )
 
 for pattern in "${required_patterns[@]}"; do

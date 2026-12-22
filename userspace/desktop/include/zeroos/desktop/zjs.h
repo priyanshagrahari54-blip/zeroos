@@ -148,6 +148,8 @@ struct zjs {
     int jit_force_interp;      /* A/B testing + fallback */
     int jit_deopt;             /* set by specialized-code guard exit */
     uint32_t jit_ent[32];      /* CFI: valid native entry offsets */
+    uint64_t jit_blind;        /* constant-blinding key (per engine) */
+    uint64_t jit_rnd;          /* layout-randomization PRNG state */
     uint8_t jit_nent;
 };
 
@@ -180,6 +182,9 @@ double zjs_number(struct zjs *j, struct zjs_val v);
  * maps it, hosted tests mmap it).  Compiled code is invalidated on
  * every zjs_eval.  0 / -ZD_EINVAL. */
 int zjs_jit_init(struct zjs *j, void *exec_buf, uint32_t cap);
+/* Seed the JIT's constant-blinding key + layout PRNG. Call before the
+ * first compile for a per-run key; tests seed explicitly. */
+void zjs_jit_seed(struct zjs *j, uint64_t seed);
 void zjs_jit_invalidate(struct zjs *j);       /* drop all native code */
 /* Compile bytecode [code_off, code_end) into the arena.  0, or
  * -ZD_ENOSPC (arena full) / -ZD_EINVAL.  Internal use + tests. */

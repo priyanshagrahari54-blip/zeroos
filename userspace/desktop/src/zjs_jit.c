@@ -16,6 +16,58 @@
 
 #include <stddef.h>
 
+/* ---------------- hardening: W^X + blinding + layout ----------------
+ * Sprint 3c (hardening pass 1, from the Sprint 2 exit criteria):
+ *  - W^X: generated code is written RW, then sealed RX.  Each compiled
+ *    function owns whole pages (the write cursor is page-aligned), so a
+ *    page is never RWX: it is either writable (unsealed tail) or
+ *    executable (sealed code).  Hosted builds use mprotect; freestanding
+ *    builds no-op here and the kernel maps the pages (same contract).
+ *  - constant blinding: attacker-influenced immediates (bytecode operand
+ *    values, number payloads) are XOR-blinded with a per-engine key that
+ *    lives in the context, never in code (JIT-spray hardening).
+ *  - randomized layout: each function starts after a random INT3 pad, so
+ *    code offsets vary per engine seed (misaligned CFI entries trap).
+ */
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && defined(__linux__)
+#include <sys/mman.h>
+static int jit_prot(uint8_t *p, uint32_t len, int write) {
+    uintptr_t start = (uintptr_t)p & ~(uintptr_t)4095u;
+    uintptr_t end = ((uintptr_t)p + len + 4095u) & ~(uintptr_t)4095u;
+    if (end <= start)
+        return 0;
+    return mprotect((void *)start, end - start,
+                    write ? (PROT_READ | PROT_WRITE)
+                          : (PROT_READ | PROT_EXEC));
+}
+#else
+static int jit_prot(uint8_t *p, uint32_t len, int write) {
+    (void)p;
+    (void)len;
+    (void)write;
+    return 0;
+}
+#endif
+
+/* xorshift64* - fine for layout randomization (not crypto). */
+static uint64_t jit_rand(struct zjs *j) {
+    uint64_t x = j->jit_rnd;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    j->jit_rnd = x;
+    return x;
+}
+
+void zjs_jit_seed(struct zjs *j, uint64_t seed) {
+    if (!j)
+        return;
+    if (!seed)
+        seed = 0x9E3779B97F4A7C15ull;
+    j->jit_rnd = seed;
+    j->jit_blind = jit_rand(j) | 1u; /* odd, non-zero */
+}
+
 /* ---------------- assembler ---------------- */
 
 struct asm {
@@ -85,6 +137,33 @@ static void x_mov_ri(struct asm *a, int dst, uint64_t imm) {
     x_rex(a, 1, 0, 0, dst);
     a_b(a, (uint8_t)(0xB8 + (dst & 7)));
     a_u64(a, imm);
+}
+
+#define OFF_SP   ((int32_t)offsetof(struct zjs, sp))
+#define OFF_FRC  ((int32_t)offsetof(struct zjs, frame_count))
+#define OFF_FRM  ((int32_t)offsetof(struct zjs, frames))
+#define OFF_STK  ((int32_t)offsetof(struct zjs, stack))
+#define OFF_BSE  ((int32_t)offsetof(struct zjs_frame, base))
+#define OFF_DEOPT ((int32_t)offsetof(struct zjs, jit_deopt))
+#define OFF_BLIND ((int32_t)offsetof(struct zjs, jit_blind))
+
+static void x_load_r(struct asm *a, int dst, int base, int32_t disp);
+
+/* xor dst, src (64-bit) */
+static void x_xor_rr(struct asm *a, int dst, int src) {
+    x_rex(a, 1, src, 0, dst);
+    a_b(a, 0x31);
+    x_modrm_rr(a, src, dst);
+}
+
+/* mov dst, imm64 with constant blinding: the raw immediate never appears
+ * in the code stream (xor with the per-engine key held in the context). */
+static void x_mov_ri_bl(struct asm *a, int dst, uint64_t imm, uint64_t key) {
+    x_load_r(a, 11, 12, OFF_BLIND); /* r11 = j->jit_blind */
+    x_rex(a, 1, 0, 0, dst);
+    a_b(a, (uint8_t)(0xB8 + (dst & 7)));
+    a_u64(a, imm ^ key);
+    x_xor_rr(a, dst, 11);
 }
 
 /* [base + disp32] addressing: base in {r12..r15, rbp..} needs SIB when
@@ -398,6 +477,7 @@ struct jctx {
     uint8_t asp;
     uint8_t typed;                  /* binop operands both NUMBER */
     uint32_t deopt_fix[16];         /* guard-fail jumps -> deopt stub */
+    uint32_t entry_off;             /* native entry (past the INT3 pad) */
     uint32_t n_deopt;
     struct jblk blk_cache[JIT_MAX_BLOCKS]; /* converged block states */
     uint32_t nblk;
@@ -447,12 +527,6 @@ static void e_arg_guards(struct jctx *c) {
 
 
 /* field offsets inside struct zjs */
-#define OFF_SP   ((int32_t)offsetof(struct zjs, sp))
-#define OFF_FRC  ((int32_t)offsetof(struct zjs, frame_count))
-#define OFF_FRM  ((int32_t)offsetof(struct zjs, frames))
-#define OFF_STK  ((int32_t)offsetof(struct zjs, stack))
-#define OFF_BSE  ((int32_t)offsetof(struct zjs_frame, base))
-#define OFF_DEOPT ((int32_t)offsetof(struct zjs, jit_deopt))
 
 /* emit: rax = (r14 - r13) >> 4 ; [r12+OFF_SP] = eax   (sync sp) */
 static void e_sync_sp(struct asm *a) {
@@ -493,10 +567,11 @@ static void e_push_copy(struct asm *a, int sbase, int32_t sdisp) {
     x_add_ri8(a, 14, 16);
 }
 
-/* write a simple value (type + u) at [r14], r14 += 16 */
-static void e_push_imm(struct asm *a, uint32_t type, uint64_t u) {
+/* write a simple value (type + u) at [r14], r14 += 16; the u payload is
+ * constant-blinded (it carries bytecode-derived data like numbers) */
+static void e_push_imm(struct asm *a, uint32_t type, uint64_t u, uint64_t key) {
     x_store_i32(a, 14, 0, type);
-    x_mov_ri(a, 0, u);
+    x_mov_ri_bl(a, 0, u, key);
     x_store_r(a, 14, 8, 0);
     x_add_ri8(a, 14, 16);
 }
@@ -952,12 +1027,25 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
     c.n_deopt = 0;
     c.asp = 0;
     a = &c.a;
+
+    /* W^X: each function owns whole pages.  The previous function's pages
+     * were sealed RX; round the cursor up past them (the gap is sealed
+     * dead space).  The tail pages we are about to write stay RW. */
+    j->jit_used = (j->jit_used + 4095u) & ~4095u;
+    if (j->jit_used >= j->jit_cap)
+        return -ZD_ENOSPC;
     a->buf = j->jit_code + j->jit_used;
     a->cap = j->jit_cap - j->jit_used;
     a->len = 0;
     a->err = 0;
     for (i = 0; i < ZJS_CODE_ARENA; ++i)
         c.map[i] = 0xffffffffu;
+
+    /* randomized layout: random-length INT3 pad before the prologue; the
+     * CFI entry is registered after it (misaligned entries land on INT3) */
+    c.entry_off = 1u + (uint32_t)(jit_rand(j) & 15u);
+    for (i = 0; i < c.entry_off; ++i)
+        a_b(a, 0xCC);
 
     if (f) {
         jit_analyze(&c);
@@ -1008,22 +1096,22 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
         case ZJS_OP_NOP:
             break;
         case ZJS_OP_PUSH_UNDEF:
-            e_push_imm(a, (uint32_t)ZJS_T_UNDEFINED, 0);
+            e_push_imm(a, (uint32_t)ZJS_T_UNDEFINED, 0, j->jit_blind);
             if (f)
                 as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_NULL:
-            e_push_imm(a, (uint32_t)ZJS_T_NULL, 0);
+            e_push_imm(a, (uint32_t)ZJS_T_NULL, 0, j->jit_blind);
             if (f)
                 as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_TRUE:
-            e_push_imm(a, (uint32_t)ZJS_T_BOOL, 1);
+            e_push_imm(a, (uint32_t)ZJS_T_BOOL, 1, j->jit_blind);
             if (f)
                 as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_FALSE:
-            e_push_imm(a, (uint32_t)ZJS_T_BOOL, 0);
+            e_push_imm(a, (uint32_t)ZJS_T_BOOL, 0, j->jit_blind);
             if (f)
                 as_push(&c, AS_UNK);
             break;
@@ -1031,13 +1119,13 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             double d = opnd[0] < 256 ? j->numbers[opnd[0]] : 0.0;
             uint64_t bits = 0;
             zd_memcpy(&bits, &d, sizeof(bits));
-            e_push_imm(a, (uint32_t)ZJS_T_NUMBER, bits);
+            e_push_imm(a, (uint32_t)ZJS_T_NUMBER, bits, j->jit_blind);
             if (f)
                 as_push(&c, AS_NUM);
             break;
         }
         case ZJS_OP_PUSH_STR:
-            e_push_imm(a, (uint32_t)ZJS_T_STRING, opnd[0]);
+            e_push_imm(a, (uint32_t)ZJS_T_STRING, opnd[0], j->jit_blind);
             if (f)
                 as_push(&c, AS_UNK);
             break;
@@ -1135,7 +1223,7 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             break;
         case ZJS_OP_CALL:
         case ZJS_OP_CALL_NEW:
-            x_mov_ri(a, 2, opnd[0]);              /* rdx = argc */
+            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind); /* rdx = argc */
             x_mov_ri(a, 1, /*rcx: 4th arg*/ op == ZJS_OP_CALL_NEW); /* rcx = is_new */
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_call);
             break;
@@ -1151,6 +1239,7 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             break;
         }
         case ZJS_OP_GET_LOCAL:
+            if (opnd[0] >= ZJS_LOCALS) { a->err = 1; break; }
             e_local_addr(a, opnd[0]);
             e_push_copy(a, 1, 0);
             if (f)
@@ -1159,6 +1248,7 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
                                 : AS_UNK);
             break;
         case ZJS_OP_SET_LOCAL:
+            if (opnd[0] >= ZJS_LOCALS) { a->err = 1; break; }
             e_local_addr(a, opnd[0]);
             e_copy16(a, 1, 0, 14, -16);
             if (f) {
@@ -1169,19 +1259,19 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             }
             break;
         case ZJS_OP_GET_GLOBAL:
-            x_mov_ri(a, 2, opnd[0]);
+            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_get_global);
             break;
         case ZJS_OP_SET_GLOBAL:
-            x_mov_ri(a, 2, opnd[0]);
+            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_global);
             break;
         case ZJS_OP_GET_PROP:
-            x_mov_ri(a, 2, opnd[0]);
+            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_get_prop);
             break;
         case ZJS_OP_SET_PROP:
-            x_mov_ri(a, 2, opnd[0]);
+            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_set_prop);
             break;
         case ZJS_OP_GET_ELEM:
@@ -1197,10 +1287,10 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_new_array);
             break;
         case ZJS_OP_PUSH_FUNC:
-            x_mov_ri(a, 2, opnd[0]);
-            x_mov_ri(a, 1, /*rcx: 4th arg*/ opnd[1]);
-            x_mov_ri(a, 8, opnd[2]);
-            x_mov_ri(a, 9, opnd[3]);
+            x_mov_ri_bl(a, 2, opnd[0], j->jit_blind);
+            x_mov_ri_bl(a, 1, /*rcx: 4th arg*/ opnd[1], j->jit_blind);
+            x_mov_ri_bl(a, 8, opnd[2], j->jit_blind);
+            x_mov_ri_bl(a, 9, opnd[3], j->jit_blind);
             e_helper_call(a, (void *)(uintptr_t)zjs_jh_push_func);
             break;
         default:
@@ -1233,14 +1323,17 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
     if (a->err || a->len > a->cap)
         return -ZD_ENOSPC;
     if (native_off)
-        *native_off = (int32_t)j->jit_used;
+        *native_off = (int32_t)(j->jit_used + c.entry_off);
     j->jit_used += a->len;
-    /* CFI: only registered entry offsets may be called */
+    /* CFI: only registered entry offsets may be called (past the pad) */
     if (j->jit_nent < 32) {
         j->jit_ent[j->jit_nent] =
-            (uint32_t)(native_off ? *native_off : (int32_t)(j->jit_used));
+            (uint32_t)(native_off ? *native_off
+                                  : (int32_t)(j->jit_used - a->len + c.entry_off));
         j->jit_nent++;
     }
+    /* W^X: seal this function's pages RX (whole pages, never RWX) */
+    jit_prot(a->buf, a->len, 0);
     j->stats.jit_compiles++;
     return 0;
 }
@@ -1279,6 +1372,11 @@ int zjs_jit_init(struct zjs *j, void *exec_buf, uint32_t cap) {
     j->jit_cap = cap;
     j->jit_used = 0;
     j->jit_force_interp = 0;
+    /* unseal any previous code: the buffer starts writable again */
+    jit_prot((uint8_t *)exec_buf, cap, 1);
+    /* default per-run seed when the caller did not provide one */
+    if (!j->jit_blind)
+        zjs_jit_seed(j, (uint64_t)(uintptr_t)j ^ ((uint64_t)(uintptr_t)exec_buf << 17));
     zjs_jit_invalidate(j);
     return 0;
 }
@@ -1287,6 +1385,8 @@ void zjs_jit_invalidate(struct zjs *j) {
     uint32_t i;
     if (!j)
         return;
+    if (j->jit_code && j->jit_cap)
+        jit_prot(j->jit_code, j->jit_cap, 1); /* unseal: writes will resume */
     j->jit_used = 0;
     j->jit_nent = 0;
     j->jit_deopt = 0;

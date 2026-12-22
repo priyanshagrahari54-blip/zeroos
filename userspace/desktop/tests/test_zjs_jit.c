@@ -17,7 +17,7 @@ static void *g_jitbuf;
 static struct zjs *jit_setup(struct zjs *j, uint32_t cap) {
     zjs_init(j);
     if (!g_jitbuf) {
-        g_jitbuf = mmap(NULL, JIT_BUF_SZ, PROT_READ | PROT_WRITE | PROT_EXEC,
+        g_jitbuf = mmap(NULL, JIT_BUF_SZ, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     }
     if (g_jitbuf == MAP_FAILED || !g_jitbuf) {
@@ -245,7 +245,13 @@ static void jit_cfi(void) {
     /* recompile something so the arena has entries */
     zjs_jit_invalidate(&j);
     zjs_eval(&j, src, (uint32_t)strlen(src), &r);
-    ZD_CHECK(zjs_jit_valid_entry(&j, 0)); /* top-level entry */
+    {
+        /* top-level entry is past the randomized INT3 pad */
+        int32_t top = j.jit_nent ? (int32_t)j.jit_ent[j.jit_nent - 1] : -1;
+        ZD_CHECK(top > 0);
+        ZD_CHECK(zjs_jit_valid_entry(&j, top));
+    }
+    ZD_CHECK(!zjs_jit_valid_entry(&j, 0)); /* pad: must trap, not run */
     ZD_CHECK(!zjs_jit_valid_entry(&j, -1));
     ZD_CHECK(!zjs_jit_valid_entry(&j, 99999));
     ZD_CHECK(!zjs_jit_valid_entry(&j, 12345));
@@ -269,8 +275,13 @@ static void jit_reval(void) {
     /* old mid-arena entries were dropped by invalidate */
     ZD_CHECK(!zjs_jit_valid_entry(&j, 100));
     ZD_CHECK(!zjs_jit_valid_entry(&j, 250));
-    /* the fresh top-level entry is registered */
-    ZD_CHECK(zjs_jit_valid_entry(&j, 0));
+    /* the fresh top-level entry is registered (past the INT3 pad) */
+    {
+        int32_t top = j.jit_nent ? (int32_t)j.jit_ent[j.jit_nent - 1] : -1;
+        ZD_CHECK(top > 0);
+        ZD_CHECK(zjs_jit_valid_entry(&j, top));
+        ZD_CHECK(!zjs_jit_valid_entry(&j, 0)); /* pad is not callable */
+    }
     ZD_CHECK(j.jit_nent <= 32);
 }
 
@@ -287,6 +298,140 @@ static void jit_fallback(void) {
     ZD_CHECK_EQ(j.stats.jit_compiles, 0u);
 }
 
+/* ---- hardening (Sprint 3c): W^X, blinding, randomized layout ---- */
+
+static struct zjs *jit_setup_own(struct zjs *j, void **buf) {
+    zjs_init(j);
+    *buf = mmap(NULL, JIT_BUF_SZ, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (!*buf || *buf == MAP_FAILED) {
+        *buf = NULL;
+        return NULL;
+    }
+    zjs_jit_init(j, *buf, JIT_BUF_SZ);
+    return j;
+}
+
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && defined(__linux__)
+static int region_has_w(const void *p, uint32_t len) {
+    uintptr_t lo = (uintptr_t)p, hi = lo + len;
+    char line[256];
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f)
+        return -1;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long a1 = 0, a2 = 0;
+        char perm[8] = {0};
+        if (sscanf(line, "%lx-%lx %7s", &a1, &a2, perm) == 3) {
+            if (a2 > lo && a1 < hi && perm[1] == 'w') {
+                fclose(f);
+                return 1;
+            }
+        }
+    }
+    fclose(f);
+    return 0;
+}
+#endif
+
+static void jit_wx(void) {
+    struct zjs j;
+    void *buf = NULL;
+    struct zjs_val r;
+    static const char src[] =
+        "function f(n){var s=0;var i=0;while(i<n){s=s+i*2;i=i+1;}return s;}"
+        "f(20);";
+
+    if (!jit_setup_own(&j, &buf))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, src, (uint32_t)sizeof(src) - 1, &r));
+    ZD_CHECK_EQ(r.type, ZJS_T_NUMBER);
+    ZD_CHECK(r.u.number == 380.0);
+    ZD_CHECK(j.stats.jit_compiles > 0); /* tier-up actually happened */
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && defined(__linux__)
+    /* sealed code pages must not be writable (W^X: never RWX) */
+    if (j.jit_used)
+        ZD_CHECK_EQ(region_has_w(j.jit_code, j.jit_used), 0);
+#endif
+    /* and still runs after sealing */
+    {
+        struct zjs_val r2;
+        ZD_CHECK_OK(zjs_eval(&j, "f(5);", 5, &r2));
+        ZD_CHECK(r2.u.number == 20.0);
+    }
+}
+
+static void jit_blind(void) {
+    struct zjs j;
+    void *buf = NULL;
+    struct zjs_val r;
+    static const char lit[] = "1.2345678901234567e+300";
+    char src[160];
+    double d;
+    uint64_t bits = 0;
+    uint32_t i;
+    int found = 0;
+
+    snprintf(src, sizeof(src),
+             "function g(x){return x+%s;}g(1);g(2);g(3);g(4);g(0);", lit);
+
+    if (!jit_setup_own(&j, &buf))
+        return;
+    ZD_CHECK_OK(zjs_eval(&j, src, (uint32_t)strlen(src), &r));
+    ZD_CHECK(j.stats.jit_compiles > 0);
+    ZD_CHECK_EQ(r.type, ZJS_T_NUMBER);
+    d = r.u.number;            /* the engine's exact constant */
+    zd_memcpy(&bits, &d, sizeof(bits));
+    /* the raw constant must not appear in the code stream (blinded) */
+    for (i = 0; i + 8 <= j.jit_used; ++i) {
+        uint64_t v = 0;
+        zd_memcpy(&v, j.jit_code + i, 8);
+        if (v == bits) {
+            found = 1;
+            break;
+        }
+    }
+    ZD_CHECK(!found);
+    /* behaviour unchanged */
+    {
+        struct zjs_val r2;
+        ZD_CHECK_OK(zjs_eval(&j, "g(1);", 5, &r2));
+        ZD_CHECK(r2.type == ZJS_T_NUMBER);
+        ZD_CHECK(r2.u.number == d + 1.0);
+    }
+}
+
+static void jit_layout_random(void) {
+    struct zjs j1, j2, j3;
+    void *b1 = NULL, *b2 = NULL, *b3 = NULL;
+    struct zjs_val r;
+    static const char src[] = "function h(x){return x*3+1;}h(4);";
+
+    /* different seeds -> different code layout / blinded constants */
+    if (jit_setup_own(&j1, &b1)) {
+        zjs_jit_seed(&j1, 0x1111222233334444ull);
+        ZD_CHECK_OK(zjs_eval(&j1, src, (uint32_t)sizeof(src) - 1, &r));
+    }
+    if (jit_setup_own(&j2, &b2)) {
+        zjs_jit_seed(&j2, 0xaaaabbbbccccddddull);
+        ZD_CHECK_OK(zjs_eval(&j2, src, (uint32_t)sizeof(src) - 1, &r));
+    }
+    if (j1.jit_used && j2.jit_used) {
+        uint32_t n = j1.jit_used < j2.jit_used ? j1.jit_used : j2.jit_used;
+        ZD_CHECK(j1.jit_used != j2.jit_used ||
+                 zd_memcmp(j1.jit_code, j2.jit_code, n) != 0);
+    }
+    /* same seed -> reproducible code (deterministic builds) */
+    if (jit_setup_own(&j3, &b3)) {
+        zjs_jit_seed(&j3, 0x1111222233334444ull);
+        ZD_CHECK_OK(zjs_eval(&j3, src, (uint32_t)sizeof(src) - 1, &r));
+    }
+    if (j1.jit_used && j3.jit_used) {
+        ZD_CHECK_EQ(j1.jit_used, j3.jit_used);
+        ZD_CHECK(zd_memcmp(j1.jit_code, j3.jit_code, j1.jit_used) == 0);
+    }
+}
+
 void zd_test_zjs_jit_suite(void) {
     ZD_RUN(jit_arith);
     ZD_RUN(jit_compare);
@@ -301,4 +446,7 @@ void zd_test_zjs_jit_suite(void) {
     ZD_RUN(jit_cfi);
     ZD_RUN(jit_reval);
     ZD_RUN(jit_fallback);
+  ZD_RUN(jit_wx);
+  ZD_RUN(jit_blind);
+  ZD_RUN(jit_layout_random);
 }

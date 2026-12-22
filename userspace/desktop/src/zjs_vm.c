@@ -2137,20 +2137,27 @@ int zjs_eval(struct zjs *j, const char *src, uint32_t len,
              struct zjs_val *result) {
     struct zjs_c c;
     struct zjs_val res = mk_undef();
+    uint32_t start, n0;
     int r;
 
     if (!j)
         return -ZD_EINVAL;
     if (result)
         *result = res;
-    j->number_count = 0;
     if (zjs_load(j, src, len) < 0)
         return -ZD_EINVAL;
+
+    /* Append the new program's bytecode after any earlier evals: function
+     * objects defined by previous scripts stay valid (the browser runs one
+     * <script> at a time against one engine).  Parse errors roll the arena
+     * back (fail closed); a full arena returns -ZD_ENOSPC rather than
+     * corrupting earlier state. */
+    start = j->code_len;
+    n0 = j->number_count;
     /* compiler state (parser runs over j->src) */
     zd_memset(&c, 0, sizeof(c));
     c.j = j;
     c.scratch = (uint32_t)local_add(&c, (uint32_t)zjs_intern(j, "__post", 6));
-    j->code_len = 0;
 
     advance(&c);
     {
@@ -2163,13 +2170,17 @@ int zjs_eval(struct zjs *j, const char *src, uint32_t len,
     }
     emit(&c, ZJS_OP_HALT);
     if (c.error) {
+        int overflow = (j->code_len >= ZJS_CODE_ARENA || j->number_count >= 256);
+        j->code_len = start;        /* roll back partial appends */
+        j->number_count = n0;
+        zjs_jit_invalidate(j);
         j->stats.errors++;
-        return -ZD_EINVAL;
+        return overflow ? -ZD_ENOSPC : -ZD_EINVAL;
     }
     /* runtime stack: [this, callee-slot, top-level locals...] */
     j->sp = 0;
     j->frame_count = 1;
-    j->frames[0].ip = 0;
+    j->frames[0].ip = start;
     j->frames[0].base = 0;
     j->stack[j->sp++] = mk_undef(); /* top-level this */
     {
@@ -2181,7 +2192,7 @@ int zjs_eval(struct zjs *j, const char *src, uint32_t len,
     if (j->jit_code && !j->jit_force_interp) {
         int32_t no;
         zjs_jit_invalidate(j);
-        if (zjs_jit_compile(j, 0, j->code_len, &no) == 0) {
+        if (zjs_jit_compile(j, start, j->code_len, &no) == 0) {
             zjs_jit_fn fn =
                 (zjs_jit_fn)(void *)(j->jit_code + (uint32_t)no);
             j->stats.jit_entries++;
