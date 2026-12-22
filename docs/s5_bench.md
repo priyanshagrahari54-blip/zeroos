@@ -20,7 +20,10 @@ target; that hardware has not been measured.
 - zquic: CRYPTO/TLS bridge, packet, ACK, loss, flow control and stream state
   (zquic_flow), packet-number spaces with handshake and 1-RTT keys taken from
   ztls13, short-header packets, and a 64-packet replay window (zquic_pkt).
-  Connection state machine, stream I/O, and key update are not started.
+  Congestion control (NewReno window, zquic_cc), PTO and persistent-congestion
+  arithmetic (RFC 9002 6.2, 7.6) are in zquic_cc. Connection state machine
+  (zquic_conn) covers handshake, app streams, loss retransmit and peer close;
+  it does not yet arm PTO timers or drive zquic_cc. Key update is not started.
 - zhttp3: QPACK static-only with Huffman string decoding (RFC 7541 code shared
   with HPACK), HTTP/3 frames, DoH over HTTP/3 (zdoh).
 - webhttp: protocol selection (HTTP/3 when ready, else HTTP/2 on ALPN h2, else
