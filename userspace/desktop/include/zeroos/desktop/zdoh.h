@@ -45,4 +45,22 @@ int zdoh_build_query(const char *name, uint16_t qtype, uint8_t *out, uint32_t ca
  * truncated input, including pointer loops and forward pointers. */
 int zdoh_parse_response(const uint8_t *msg, uint32_t len, struct zdoh_response *out);
 
+/* DNS-over-HTTPS over HTTP/3 (RFC 8484 section 4.1 on RFC 9114).  The request
+ * stream is a HEADERS frame (POST /dns-query, application/dns-message, the
+ * content length) followed by a DATA frame holding the query.  The query
+ * message is the one zdoh_build_query produces.  Returns bytes written, or
+ * -ZD_EINVAL (host empty or longer than ZDOH_MAX_NAME, empty or oversize query),
+ * -ZD_ENOSPC, or a positive HTTP/3 error code from zhttp3. */
+int zdoh_h3_post_request(uint8_t *out, size_t cap, const char *host, const uint8_t *query,
+                         size_t qlen);
+
+/* Parses a response stream: the first HEADERS frame gives :status (decoded
+ * with the static-only QPACK decoder), DATA frames are appended to body, and
+ * unknown frames are skipped.  Trailing HEADERS are ignored.  Returns 0, a
+ * positive HTTP/3 error code (missing :status, DATA before HEADERS, a frame cut
+ * short), -ZD_EINVAL (Huffman-coded header, which this build cannot decode), or
+ * -ZD_ENOSPC when body is too small.  The caller must check status == 200. */
+int zdoh_h3_response(const uint8_t *in, size_t len, uint16_t *status, uint8_t *body, size_t cap,
+                     size_t *body_len);
+
 #endif

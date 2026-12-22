@@ -3,6 +3,7 @@
  * 93.184.216.34 whose owner name is the compression pointer C00C (offset 12). */
 
 #include <zeroos/desktop/zdoh.h>
+#include <zeroos/desktop/zhttp3.h>
 #include "test_harness.h"
 
 /* 12-byte header, QNAME 7example3com0, QTYPE A, QCLASS IN = 29 bytes */
@@ -139,6 +140,94 @@ static void test_nxdomain_and_aaaa(void) {
     ZD_CHECK(r.rr[0].data[0] == 0x20 && r.rr[0].data[15] == 0x2f);
 }
 
+
+/* HTTP/3 DoH transport: request and response streams built and parsed with
+ * zhttp3 (RFC 8484 over RFC 9114). */
+static uint8_t g_h3[1024];
+static uint8_t g_h3_scratch[512];
+static struct zhttp3_field g_h3_fields[8];
+
+static void test_h3_request(void) {
+    static const uint8_t q[5] = {1, 2, 3, 4, 5};
+    uint64_t type = 0, plen = 0;
+    size_t count = 0, off;
+    int n, h, h2;
+    n = zdoh_h3_post_request(g_h3, sizeof(g_h3), "dns.example", q, sizeof(q));
+    ZD_CHECK(n > 0);
+    h = zhttp3_frame_get(g_h3, (size_t)n, &type, &plen);
+    ZD_CHECK(h > 0 && type == ZH3_FRAME_HEADERS);
+    ZD_CHECK(zhttp3_qpack_decode(g_h3 + h, (size_t)plen, g_h3_fields, 8, &count, g_h3_scratch, sizeof(g_h3_scratch)) == 0);
+    ZD_CHECK(count == 7);
+    ZD_CHECK(count == 7 && g_h3_fields[0].value_len == 4 && zd_memcmp(g_h3_fields[0].value, "POST", 4) == 0);
+    ZD_CHECK(count == 7 && g_h3_fields[2].value_len == 11 && zd_memcmp(g_h3_fields[2].value, "dns.example", 11) == 0);
+    ZD_CHECK(count == 7 && g_h3_fields[3].value_len == 10 && zd_memcmp(g_h3_fields[3].value, "/dns-query", 10) == 0);
+    ZD_CHECK(count == 7 && g_h3_fields[6].value_len == 1 && g_h3_fields[6].value[0] == '5');
+    /* the DATA frame follows and carries the query exactly */
+    off = (size_t)h + (size_t)plen;
+    h2 = zhttp3_frame_get(g_h3 + off, (size_t)n - off, &type, &plen);
+    ZD_CHECK(h2 > 0 && type == ZH3_FRAME_DATA && plen == sizeof(q));
+    ZD_CHECK(off + (size_t)h2 + (size_t)plen == (size_t)n);
+    ZD_CHECK(zd_memcmp(g_h3 + off + (size_t)h2, q, sizeof(q)) == 0);
+    /* refusals */
+    ZD_CHECK_ERR(zdoh_h3_post_request(g_h3, sizeof(g_h3), "", q, sizeof(q)), ZD_EINVAL);
+    ZD_CHECK_ERR(zdoh_h3_post_request(g_h3, sizeof(g_h3), NULL, q, sizeof(q)), ZD_EINVAL);
+    ZD_CHECK_ERR(zdoh_h3_post_request(g_h3, sizeof(g_h3), "dns.example", q, 0), ZD_EINVAL);
+    ZD_CHECK_ERR(zdoh_h3_post_request(g_h3, 10, "dns.example", q, sizeof(q)), ZD_ENOSPC);
+}
+
+static void test_h3_response(void) {
+    /* HEADERS with :status 200 (static index 25, block 00 00 d9), an unknown
+     * frame to skip, then DATA "he" and "llo" */
+    static const uint8_t block[3] = {0x00, 0x00, 0xd9};
+    static const uint8_t junk[2] = {9, 9};
+    uint8_t body[16];
+    size_t n = 0, m, bl = 0;
+    uint16_t st = 0;
+    int r;
+    r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, block, sizeof(block));
+    ZD_CHECK(r > 0);
+    n += (size_t)r;
+    r = zhttp3_frame_put(g_h3 + n, sizeof(g_h3) - n, 0x21u, junk, sizeof(junk));
+    ZD_CHECK(r > 0);
+    n += (size_t)r;
+    r = zhttp3_frame_put(g_h3 + n, sizeof(g_h3) - n, ZH3_FRAME_DATA, (const uint8_t *)"he", 2);
+    ZD_CHECK(r > 0);
+    n += (size_t)r;
+    r = zhttp3_frame_put(g_h3 + n, sizeof(g_h3) - n, ZH3_FRAME_DATA, (const uint8_t *)"llo", 3);
+    ZD_CHECK(r > 0);
+    n += (size_t)r;
+    ZD_CHECK_OK(zdoh_h3_response(g_h3, n, &st, body, sizeof(body), &bl));
+    ZD_CHECK(st == 200 && bl == 5 && zd_memcmp(body, "hello", 5) == 0);
+    /* a cut stream is a frame error */
+    ZD_CHECK(zdoh_h3_response(g_h3, n - 1, &st, body, sizeof(body), &bl) == ZH3_ERR_FRAME_ERROR);
+    /* body buffer too small */
+    ZD_CHECK_ERR(zdoh_h3_response(g_h3, n, &st, body, 4, &bl), ZD_ENOSPC);
+    /* DATA before HEADERS */
+    m = 0;
+    r = zhttp3_frame_put(g_h3 + m, sizeof(g_h3), ZH3_FRAME_DATA, (const uint8_t *)"x", 1);
+    ZD_CHECK(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl) == ZH3_ERR_FRAME_UNEXPECTED);
+    /* no :status (the block is :method GET), and an empty stream */
+    {
+        static const uint8_t nostatus[3] = {0x00, 0x00, 0xd1};
+        r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, nostatus, sizeof(nostatus));
+        ZD_CHECK(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl) == ZH3_ERR_MESSAGE_ERROR);
+        ZD_CHECK(zdoh_h3_response(g_h3, 0, &st, body, sizeof(body), &bl) == ZH3_ERR_MESSAGE_ERROR);
+    }
+    /* a non-numeric status */
+    {
+        static const uint8_t bad[] = {0x00, 0x00, 0x5f, 0x0a, 0x03, '2', 'x', '0'};
+        r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, bad, sizeof(bad));
+        ZD_CHECK(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl) == ZH3_ERR_MESSAGE_ERROR);
+    }
+    /* a Huffman-coded header value is unsupported, not a protocol fault */
+    {
+        static const uint8_t huff[] = {0x00, 0x00, 0x5f, 0x0a, 0x81, 'a'};
+        r = zhttp3_frame_put(g_h3, sizeof(g_h3), ZH3_FRAME_HEADERS, huff, sizeof(huff));
+        ZD_CHECK_ERR(zdoh_h3_response(g_h3, (size_t)r, &st, body, sizeof(body), &bl), ZD_EINVAL);
+    }
+    ZD_CHECK_ERR(zdoh_h3_response(NULL, 0, &st, body, sizeof(body), &bl), ZD_EINVAL);
+}
+
 void zd_test_zdoh_suite(void) {
     zd_test_current = "zdoh";
     ZD_RUN(test_query_golden);
@@ -147,4 +236,6 @@ void zd_test_zdoh_suite(void) {
     ZD_RUN(test_truncation);
     ZD_RUN(test_response_negatives);
     ZD_RUN(test_nxdomain_and_aaaa);
+    ZD_RUN(test_h3_request);
+    ZD_RUN(test_h3_response);
 }

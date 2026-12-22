@@ -1,6 +1,7 @@
 /* DNS wire format for DoH.  See zdoh.h. */
 
 #include <zeroos/desktop/zdoh.h>
+#include <zeroos/desktop/zhttp3.h>
 
 static void put16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v >> 8);
@@ -151,5 +152,122 @@ int zdoh_parse_response(const uint8_t *msg, uint32_t len, struct zdoh_response *
         }
         off += rdlen;
     }
+    return 0;
+}
+
+
+static size_t zdoh_h3_decimal(char *out, uint32_t v) {
+    char tmp[12];
+    size_t n = 0, i;
+    do {
+        tmp[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v);
+    for (i = 0; i < n; ++i)
+        out[i] = tmp[n - 1 - i];
+    out[n] = '\0';
+    return n;
+}
+
+static struct zhttp3_field zdoh_field(const char *name, const char *value) {
+    struct zhttp3_field f;
+    f.name = name;
+    f.name_len = zd_str_length(name);
+    f.value = value;
+    f.value_len = zd_str_length(value);
+    return f;
+}
+
+int zdoh_h3_post_request(uint8_t *out, size_t cap, const char *host, const uint8_t *query,
+                         size_t qlen) {
+    static const char path[] = "/dns-query";
+    char clen[12];
+    struct zhttp3_field f[7];
+    uint8_t block[512];
+    size_t host_len;
+    int hl, n, m;
+    if (!host || (!out && cap) || !query || qlen == 0 || qlen > 65535u)
+        return -ZD_EINVAL;
+    host_len = zd_str_length(host);
+    if (host_len == 0 || host_len > ZDOH_MAX_NAME)
+        return -ZD_EINVAL;
+    zdoh_h3_decimal(clen, (uint32_t)qlen);
+    f[0] = zdoh_field(":method", "POST");
+    f[1] = zdoh_field(":scheme", "https");
+    f[2] = zdoh_field(":authority", host);
+    f[3] = zdoh_field(":path", path);
+    f[4] = zdoh_field("accept", "application/dns-message");
+    f[5] = zdoh_field("content-type", "application/dns-message");
+    f[6] = zdoh_field("content-length", clen);
+    hl = zhttp3_qpack_encode(block, sizeof(block), f, 7);
+    if (hl < 0)
+        return hl;
+    n = zhttp3_frame_put(out, cap, ZH3_FRAME_HEADERS, block, (size_t)hl);
+    if (n < 0)
+        return n;
+    m = zhttp3_frame_put(out + n, cap - (size_t)n, ZH3_FRAME_DATA, query, qlen);
+    if (m < 0)
+        return m;
+    return n + m;
+}
+
+int zdoh_h3_response(const uint8_t *in, size_t len, uint16_t *status, uint8_t *body, size_t cap,
+                     size_t *body_len) {
+    struct zhttp3_field fields[8];
+    uint8_t scratch[256];
+    size_t off = 0, blen = 0, count = 0, k;
+    int got_status = 0;
+    if (!in || !status || !body_len || (!body && cap))
+        return -ZD_EINVAL;
+    *status = 0;
+    *body_len = 0;
+    while (off < len) {
+        uint64_t type = 0, plen = 0;
+        int h = zhttp3_frame_get(in + off, len - off, &type, &plen);
+        int r;
+        if (h == -ZD_EAGAIN)
+            return ZH3_ERR_FRAME_ERROR;
+        if (h < 0)
+            return h;
+        off += (size_t)h;
+        if (plen > (uint64_t)(len - off))
+            return ZH3_ERR_FRAME_ERROR;
+        if (type == ZH3_FRAME_HEADERS && !got_status) {
+            r = zhttp3_qpack_decode(in + off, (size_t)plen, fields, 8, &count, scratch, sizeof(scratch));
+            if (r)
+                return r;
+            for (k = 0; k < count; ++k) {
+                if (fields[k].name_len == 7 && zd_memcmp(fields[k].name, ":status", 7) == 0) {
+                    uint32_t v = 0;
+                    size_t d;
+                    if (fields[k].value_len != 3)
+                        return ZH3_ERR_MESSAGE_ERROR;
+                    for (d = 0; d < 3; ++d) {
+                        char c = fields[k].value[d];
+                        if (c < '0' || c > '9')
+                            return ZH3_ERR_MESSAGE_ERROR;
+                        v = v * 10u + (uint32_t)(c - '0');
+                    }
+                    *status = (uint16_t)v;
+                    got_status = 1;
+                }
+            }
+            if (!got_status)
+                return ZH3_ERR_MESSAGE_ERROR;
+        } else if (type == ZH3_FRAME_DATA) {
+            if (!got_status)
+                return ZH3_ERR_FRAME_UNEXPECTED;
+            if (plen > (uint64_t)(cap - blen))
+                return -ZD_ENOSPC;
+            if (plen)
+                zd_memcpy(body + blen, in + off, (size_t)plen);
+            blen += (size_t)plen;
+        }
+        /* trailing HEADERS and unknown frame types are skipped */
+        off += (size_t)plen;
+    }
+    if (!got_status)
+        return ZH3_ERR_MESSAGE_ERROR;
+    *body_len = blen;
     return 0;
 }
