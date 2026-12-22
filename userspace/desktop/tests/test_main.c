@@ -74,6 +74,21 @@ void zd_test_zeme_suite(void);
 void zd_test_zwebcodecs_suite(void);
 void zd_test_zmediasource_suite(void);
 void zd_test_zwasm_suite(void);
+void zd_test_zsha_suite(void);
+void zd_test_zaes_suite(void);
+void zd_test_zrsa_suite(void);
+void zd_test_zx25519_suite(void);
+void zd_test_zecdsa_suite(void);
+void zd_test_zx509_suite(void);
+void zd_test_zct_suite(void);
+void zd_test_zocsp_suite(void);
+void zd_test_zcrlite_suite(void);
+void zd_test_zhpack_suite(void);
+void zd_test_zdoh_suite(void);
+void zd_test_zhttp2_suite(void);
+void zd_test_zh2conn_suite(void);
+void zd_test_ztls12_suite(void);
+void zd_test_ztls13_suite(void);
 
 int main(void) {
     printf("ZEROOS desktop platform core tests\n");
@@ -145,6 +160,21 @@ int main(void) {
     zd_test_zwebcodecs_suite();
     zd_test_zmediasource_suite();
     zd_test_zwasm_suite();
+    zd_test_zsha_suite();
+    zd_test_zaes_suite();
+    zd_test_zrsa_suite();
+    zd_test_zx25519_suite();
+    zd_test_zecdsa_suite();
+    zd_test_zx509_suite();
+    zd_test_zct_suite();
+    zd_test_zocsp_suite();
+    zd_test_zcrlite_suite();
+    zd_test_zhpack_suite();
+    zd_test_zdoh_suite();
+    zd_test_zhttp2_suite();
+    zd_test_zh2conn_suite();
+    zd_test_ztls12_suite();
+    zd_test_ztls13_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");
