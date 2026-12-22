@@ -9,14 +9,39 @@
  * at its centre.  The integer edge test is exact, so two triangles that share
  * an edge never double-draw or leave a gap on that edge.
  *
- * Not in this slice: vertex and fragment shaders (zwgsl only checks them), varyings,
- * textures, depth, blending, and the GL object model.  The caller owns the
- * framebuffer memory; nothing here allocates. */
+ * Per-pixel fixed-function stages, in GL order: depth test (caller-owned
+ * uint16 depth buffer, the GL comparison functions, depth mask), then blending
+ * of the fill colour onto the framebuffer with the GL factors.  Depth values
+ * are interpolated linearly across the triangle from pt.z (0..65535).
+ *
+ * Not in this slice: vertex and fragment shaders (zwgsl only checks them),
+ * varyings, textures, stencil, and the GL object model.  The caller owns the
+ * framebuffer and depth memory; nothing here allocates. */
 
 #include <zeroos/desktop/common.h>
 
 #define ZWGL2_MAX_DIM 4096u
 #define ZWGL2_SUB 16 /* sub-pixel units per pixel */
+
+enum zwgl2_func {
+    ZWGL2_NEVER = 0,
+    ZWGL2_LESS,
+    ZWGL2_EQUAL,
+    ZWGL2_LEQUAL,
+    ZWGL2_GREATER,
+    ZWGL2_NOTEQUAL,
+    ZWGL2_GEQUAL,
+    ZWGL2_ALWAYS
+};
+
+enum zwgl2_factor {
+    ZWGL2_ZERO = 0,
+    ZWGL2_ONE,
+    ZWGL2_SRC_ALPHA,
+    ZWGL2_ONE_MINUS_SRC_ALPHA,
+    ZWGL2_DST_ALPHA,
+    ZWGL2_ONE_MINUS_DST_ALPHA
+};
 
 struct zwgl2_ctx {
     uint8_t *rgba;     /* w * h * 4 bytes, row-major, top row first */
@@ -24,10 +49,17 @@ struct zwgl2_ctx {
     uint32_t x0, y0, x1, y1; /* scissor, half open, inside the framebuffer */
     uint8_t color[4];  /* fill colour */
     uint64_t pixels;   /* pixels written by fills (for tests and stats) */
+    uint16_t *depth;   /* w * h values, or NULL when no depth buffer is set */
+    int depth_test;    /* depth test enabled (needs depth) */
+    enum zwgl2_func depth_func;
+    int depth_mask;    /* depth writes enabled */
+    int blend;         /* blending enabled */
+    enum zwgl2_factor blend_src, blend_dst;
 };
 
 struct zwgl2_pt {
     int32_t x, y; /* 12.4 fixed point */
+    uint16_t z;   /* depth, 0..65535 */
 };
 
 /* buf must hold w * h * 4 bytes.  w and h are 1..ZWGL2_MAX_DIM. */
@@ -38,6 +70,19 @@ void zwgl2_set_color(struct zwgl2_ctx *c, const uint8_t rgba[4]);
 int zwgl2_scissor(struct zwgl2_ctx *c, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 /* Fills the triangle.  Degenerate triangles draw nothing; winding does not matter. */
 void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]);
+
+/* Sets the depth buffer (w * h uint16 values, buf_len in bytes must cover it).
+ * buf NULL detaches it and turns the depth test off.  -ZD_EOVERFLOW when short. */
+int zwgl2_set_depth(struct zwgl2_ctx *c, uint16_t *buf, size_t buf_len);
+/* Enables the depth test with a comparison.  -ZD_ESTATE without a depth buffer,
+ * -ZD_EINVAL for an unknown function. */
+int zwgl2_depth_test(struct zwgl2_ctx *c, int enable, enum zwgl2_func f);
+void zwgl2_depth_mask(struct zwgl2_ctx *c, int write);
+/* Clears depth inside the scissor.  No-op without a depth buffer. */
+void zwgl2_clear_depth(struct zwgl2_ctx *c, uint16_t value);
+/* Enables blending: result = src * sf + dst * df, per channel, divided by 255
+ * with rounding.  -ZD_EINVAL for an unknown factor. */
+int zwgl2_blend(struct zwgl2_ctx *c, int enable, enum zwgl2_factor sf, enum zwgl2_factor df);
 
 
 /* canvas.getContext() routing.  Maps a context type name to the backend that

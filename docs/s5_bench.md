@@ -14,8 +14,10 @@ target; that hardware has not been measured.
 
 ## Module status (as of this note)
 
-- zwebgl2: framebuffer, clear, scissor, solid triangle fill with top-left rule.
-  Shaders, textures, depth, blending: not implemented.
+- zwebgl2: framebuffer, clear, scissor, solid triangle fill with top-left rule,
+  depth buffer with the GL comparison functions and interpolated depth, and
+  blending with the GL factors.  Shaders (zwgsl codegen), textures, stencil and
+  the GL object model: not implemented.
 - zwgsl: GLSL ES 3.00 front end (lexer, parser, type checker). Code generation not started.
 - zquic: CRYPTO/TLS bridge, packet, ACK, loss, flow control and stream state
   (zquic_flow), packet-number spaces with handshake and 1-RTT keys taken from

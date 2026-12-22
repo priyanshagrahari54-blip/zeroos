@@ -38,9 +38,9 @@ static void test_init_and_clear(void) {
 
 static void test_shared_diagonal_covers_once(void) {
     /* a 4x4 pixel square (64 sub-pixel units) split along its diagonal */
-    static const struct zwgl2_pt a[3] = {{0, 0}, {64, 0}, {64, 64}};
-    static const struct zwgl2_pt b[3] = {{0, 0}, {64, 64}, {0, 64}};
-    static const struct zwgl2_pt a_rev[3] = {{0, 0}, {64, 64}, {64, 0}};
+    static const struct zwgl2_pt a[3] = {{0, 0, 0}, {64, 0, 0}, {64, 64, 0}};
+    static const struct zwgl2_pt b[3] = {{0, 0, 0}, {64, 64, 0}, {0, 64, 0}};
+    static const struct zwgl2_pt a_rev[3] = {{0, 0, 0}, {64, 64, 0}, {64, 0, 0}};
     static const uint8_t green[4] = {0, 255, 0, 255};
     static const uint8_t black[4] = {0, 0, 0, 255};
     ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
@@ -62,7 +62,7 @@ static void test_shared_diagonal_covers_once(void) {
 static void test_fill_rule_on_edge(void) {
     /* the hypotenuse of (0,0),(32,0),(0,32) runs through the centres of two
      * pixels, (1,0) and (0,1); the rule excludes them, so only (0,0) is drawn */
-    static const struct zwgl2_pt t[3] = {{0, 0}, {32, 0}, {0, 32}};
+    static const struct zwgl2_pt t[3] = {{0, 0, 0}, {32, 0, 0}, {0, 32, 0}};
     static const uint8_t white[4] = {255, 255, 255, 255};
     static const uint8_t black[4] = {0, 0, 0, 255};
     ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
@@ -73,12 +73,12 @@ static void test_fill_rule_on_edge(void) {
 }
 
 static void test_degenerate_and_clipping(void) {
-    static const struct zwgl2_pt flat[3] = {{0, 0}, {64, 0}, {128, 0}};
+    static const struct zwgl2_pt flat[3] = {{0, 0, 0}, {64, 0, 0}, {128, 0, 0}};
     /* a triangle far outside the buffer on the negative side, and one that
      * covers the whole 4x4 corner while reaching far past it */
-    static const struct zwgl2_pt off[3] = {{-100000, -100000}, {-90000, -100000}, {-100000, -90000}};
+    static const struct zwgl2_pt off[3] = {{-100000, -100000, 0}, {-90000, -100000, 0}, {-100000, -90000, 0}};
     /* region x >= -100, y >= -100, x + y <= 200 (pixels): contains all 8x8 centres */
-    static const struct zwgl2_pt big[3] = {{-1600, -1600}, {4800, -1600}, {-1600, 4800}};
+    static const struct zwgl2_pt big[3] = {{-1600, -1600, 0}, {4800, -1600, 0}, {-1600, 4800, 0}};
     static const uint8_t blue[4] = {0, 0, 255, 255};
     ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
     zwgl2_set_color(&g_c, blue);
@@ -92,8 +92,8 @@ static void test_degenerate_and_clipping(void) {
 }
 
 static void test_scissor(void) {
-    static const struct zwgl2_pt a[3] = {{0, 0}, {128, 0}, {128, 128}};
-    static const struct zwgl2_pt b[3] = {{0, 0}, {128, 128}, {0, 128}};
+    static const struct zwgl2_pt a[3] = {{0, 0, 0}, {128, 0, 0}, {128, 128, 0}};
+    static const struct zwgl2_pt b[3] = {{0, 0, 0}, {128, 128, 0}, {0, 128, 0}};
     static const uint8_t red[4] = {255, 0, 0, 255};
     static const uint8_t black[4] = {0, 0, 0, 255};
     ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
@@ -131,6 +131,104 @@ static void test_context_routing(void) {
     ZD_CHECK_ERR(zwgl_get_context_route("2d", 0, 0, &b), ZD_EINVAL);
 }
 
+/* Full 8x8 square as two triangles, every vertex at depth z. */
+static void fill_square(struct zwgl2_ctx *c, uint16_t z) {
+    struct zwgl2_pt t1[3] = {{0, 0, z}, {128, 0, z}, {0, 128, z}};
+    struct zwgl2_pt t2[3] = {{128, 0, z}, {128, 128, z}, {0, 128, z}};
+    zwgl2_fill_triangle(c, t1);
+    zwgl2_fill_triangle(c, t2);
+}
+
+static uint16_t g_depth[8 * 8];
+
+static void test_depth_test(void) {
+    static const uint8_t red[4] = {255, 0, 0, 255};
+    static const uint8_t blue[4] = {0, 0, 255, 255};
+    static const uint8_t green[4] = {0, 255, 0, 255};
+    static const uint8_t black[4] = {0, 0, 0, 255};
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    /* no depth buffer yet: the test cannot be enabled */
+    ZD_CHECK_ERR(zwgl2_depth_test(&g_c, 1, ZWGL2_LESS), ZD_ESTATE);
+    ZD_CHECK_ERR(zwgl2_set_depth(&g_c, g_depth, sizeof(g_depth) - 2), ZD_EOVERFLOW);
+    ZD_CHECK_OK(zwgl2_set_depth(&g_c, g_depth, sizeof(g_depth)));
+    zwgl2_clear_depth(&g_c, 65535);
+    ZD_CHECK_ERR(zwgl2_depth_test(&g_c, 1, (enum zwgl2_func)99), ZD_EINVAL);
+    ZD_CHECK_OK(zwgl2_depth_test(&g_c, 1, ZWGL2_LESS));
+    zwgl2_clear(&g_c, black);
+    zwgl2_set_color(&g_c, red);
+    fill_square(&g_c, 20000);
+    ZD_CHECK(count_color(red, 8, 8) == 64 && g_depth[0] == 20000 && g_depth[63] == 20000);
+    /* 30000 is not less than 20000: every pixel fails, nothing changes */
+    zwgl2_set_color(&g_c, blue);
+    fill_square(&g_c, 30000);
+    ZD_CHECK(count_color(red, 8, 8) == 64 && g_depth[10] == 20000);
+    /* 10000 is less: every pixel passes and the depth updates */
+    zwgl2_set_color(&g_c, green);
+    fill_square(&g_c, 10000);
+    ZD_CHECK(count_color(green, 8, 8) == 64 && g_depth[10] == 10000);
+    /* depth mask off: the test still runs, but depth is not written */
+    zwgl2_depth_mask(&g_c, 0);
+    zwgl2_set_color(&g_c, blue);
+    fill_square(&g_c, 5000);
+    ZD_CHECK(count_color(blue, 8, 8) == 64 && g_depth[10] == 10000);
+    /* ZWGL2_NEVER rejects everything, ALWAYS accepts */
+    ZD_CHECK_OK(zwgl2_depth_test(&g_c, 1, ZWGL2_NEVER));
+    zwgl2_set_color(&g_c, red);
+    fill_square(&g_c, 0);
+    ZD_CHECK(count_color(red, 8, 8) == 0);
+    ZD_CHECK_OK(zwgl2_depth_test(&g_c, 1, ZWGL2_ALWAYS));
+    fill_square(&g_c, 0);
+    ZD_CHECK(count_color(red, 8, 8) == 64);
+}
+
+static void test_depth_interpolation(void) {
+    /* vertex depths 0, 0, 65535 on the right triangle (0,0),(128,0),(0,128).
+     * Pixel (0,0) has centre (8,8); its barycentric weights are 14336/16384 for
+     * the vertex at (0,0), 1024/16384 for each of the other two, so depth is
+     * 1024 * 65535 / 16384 = 4095.9, stored as 4095. */
+    struct zwgl2_pt t[3] = {{0, 0, 0}, {128, 0, 0}, {0, 128, 65535}};
+    static const uint8_t green[4] = {0, 255, 0, 255};
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    ZD_CHECK_OK(zwgl2_set_depth(&g_c, g_depth, sizeof(g_depth)));
+    zwgl2_clear_depth(&g_c, 65535);
+    ZD_CHECK_OK(zwgl2_depth_test(&g_c, 1, ZWGL2_LESS));
+    zwgl2_set_color(&g_c, green);
+    zwgl2_fill_triangle(&g_c, t);
+    ZD_CHECK(g_depth[0] == 4095);
+    /* the depth at pixel (0,0) is the same whichever way the triangle is wound */
+    {
+        struct zwgl2_pt r[3] = {{0, 128, 65535}, {128, 0, 0}, {0, 0, 0}};
+        zwgl2_clear_depth(&g_c, 65535);
+        zwgl2_fill_triangle(&g_c, r);
+        ZD_CHECK(g_depth[0] == 4095);
+    }
+    /* clear is limited to the scissor and leaves depth outside it alone */
+    ZD_CHECK_OK(zwgl2_scissor(&g_c, 1, 1, 7, 7));
+    zwgl2_clear_depth(&g_c, 7);
+    ZD_CHECK(g_depth[0] == 4095 && g_depth[9] == 7);
+}
+
+static void test_blend(void) {
+    static const uint8_t blue[4] = {0, 0, 255, 255};
+    static const uint8_t src[4] = {255, 0, 0, 128};
+    static const uint8_t want[4] = {128, 0, 127, 191};
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    zwgl2_clear(&g_c, blue);
+    ZD_CHECK_ERR(zwgl2_blend(&g_c, 1, (enum zwgl2_factor)42, ZWGL2_ONE), ZD_EINVAL);
+    ZD_CHECK_OK(zwgl2_blend(&g_c, 1, ZWGL2_SRC_ALPHA, ZWGL2_ONE_MINUS_SRC_ALPHA));
+    zwgl2_set_color(&g_c, src);
+    fill_square(&g_c, 0);
+    /* per channel, (s * sf + d * df + 127) / 255 with sf = 128, df = 127:
+     * R (255*128 + 127) / 255 = 128, G 0, B (255*127 + 127) / 255 = 127,
+     * A (128*128 + 255*127 + 127) / 255 = 191 */
+    ZD_CHECK(count_color(want, 8, 8) == 64);
+    /* blending off: plain overwrite again */
+    ZD_CHECK_OK(zwgl2_blend(&g_c, 0, ZWGL2_ONE, ZWGL2_ZERO));
+    zwgl2_clear(&g_c, blue);
+    fill_square(&g_c, 0);
+    ZD_CHECK(count_color(src, 8, 8) == 64);
+}
+
 void zd_test_zwebgl2_suite(void) {
     ZD_RUN(test_context_routing);
     ZD_RUN(test_init_and_clear);
@@ -138,4 +236,7 @@ void zd_test_zwebgl2_suite(void) {
     ZD_RUN(test_fill_rule_on_edge);
     ZD_RUN(test_degenerate_and_clipping);
     ZD_RUN(test_scissor);
+    ZD_RUN(test_depth_test);
+    ZD_RUN(test_depth_interpolation);
+    ZD_RUN(test_blend);
 }
