@@ -120,6 +120,30 @@ host-test estimates (including the Android 1 MiB/512 KiB policy reserve) out of
 physical measurements. The sandbox has no connected G560, and tests in this
 spike cannot certify battery life, thermal behavior or app speed on it.
 
+## Comparison with existing translation projects (reference only)
+
+The comparison is about direction and maturity, not code reuse. The user's
+scratch-built decision remains in force.
+
+| Project | Translation direction / role | Compared with the ZEROOS POC |
+|---|---|---|
+| ZEROOS `arm64.c` | AArch64 instruction words interpreted in a small host-side reference engine; intended eventual target is arm64-v8a Android native code on the x86-64 G560 | Only NOP, MOVZ/MOVK, ADD/SUB-immediate, B/BL and RET; no load/store, floating point, exceptions, Android ABI, APK/DEX, JIT or benchmark. It is a semantics seed, not an emulator product. |
+| QEMU TCG / qemu-user | Multi-architecture dynamic translation; QEMU documents AArch64 for user and system emulation and translates guest instructions to host code. User-mode also translates Linux/BSD system calls. | Closest CPU-engine reference in capability/direction, but its user-mode host OS assumptions and syscall bridge are not a ZEROOS Android framework/runtime. Study architecture and test ideas only; do not reuse runtime code. |
+| FEX | x86/x86-64 Linux apps translated to ARM64, using a custom IR, binary recompiler, syscall translation and per-app tuning | Mature work, but the CPU direction is the reverse of ZEROOS's immediate Android requirement (ARM64 guest on x86-64 host). Useful design reference, not a drop-in solution. |
+| Box64 | x86-64 Linux apps translated for ARM64 and other non-x86 hosts, combining dynamic recompilation with host-library wrapping | Also the reverse direction; its Linux library/syscall environment differs from ZEROOS. Its techniques can inform research only. |
+
+**Bottom line:** this 8-instruction-class POC is nowhere near QEMU, FEX or
+Box64 in coverage, maturity or demonstrated speed. No benchmark was run, and
+there is no evidence ZEROOS is faster or uses less memory. A scratch translator
+would still need broad instruction semantics, memory/exception handling,
+translation blocks, x86-64 code generation, cache invalidation, W^X enforcement,
+threading/memory-order semantics and Android ABI/framework work. The potentially
+distinct work is the inverse ARM64-to-x86-64 target plus ZEROOS-specific policy
+and runtime integration—not the general idea of binary translation, which these
+projects already demonstrate.
+
+Reference pages reviewed (research only): QEMU [emulation overview](https://www.qemu.org/docs/master/about/emulation.html), [TCG internals](https://www.qemu.org/docs/master/devel/tcg.html), and [user-mode emulation](https://www.qemu.org/docs/master/user/main.html); [FEX project](https://github.com/FEX-Emu/FEX) and [FEXCore goals](https://github.com/FEX-Emu/FEX/blob/main/FEXCore/Readme.md); [Box64 project](https://github.com/ptitSeb/box64).
+
 ## Validation performed for this spike
 
 - `make compat-check`: PASS, `checks=336 failures=0`.
