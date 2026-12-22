@@ -100,9 +100,14 @@ beyond UNKNOWN:
 | Android arm64-v8a | Same API-34 sample built for arm64-v8a | Same checks plus proof of the ARM64 translation backend, ABI correctness and measured translation cost |
 | Gaming | Small reproducible open-source game/render workload first; GTA-V-class remains a later target workload | Exact binary/content/runtime/driver/hardware, fullscreen/frame-pacing/input/thermal/memory-pressure/soak measurements; never a universal claim |
 
-The reference candidates still need exact version selection and an executable
-runtime. The tests must distinguish host unit tests, ZEROOS/QEMU execution and
-physical-device/game certification.
+The user approved attempting every selected reference-workload class on the
+reported G560 (Pentium P6100 / 2 GB / Intel integrated HD / HDD), accepting
+slow or blocked/unsupported results. Record exact app/runtime/config and result;
+a blocked G560 row is valid evidence, not a failure to hide. This does not mean
+all Windows/Android apps in existence must run, nor does one G560 result
+transfer to other hardware. Exact versions, device identifiers and an executable
+runtime are still pending. Tests must distinguish host unit tests, ZEROOS/QEMU
+execution and physical-device/game certification.
 
 ## 8.1 Compatibility architecture
 Every compatibility runtime is a supervised user-space process tree with explicit CPU/RAM/I/O/GPU/network budgets, filesystem boundaries, permission mapping, crash isolation and suspend/resume semantics.

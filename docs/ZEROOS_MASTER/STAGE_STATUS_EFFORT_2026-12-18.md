@@ -119,11 +119,14 @@ user's optimization preference is high speed/capability plus lowest practical
 load, interpreted as adaptive: dormant/near-zero incremental background cost,
 fast foreground behavior, battery-first when unplugged and thermal safety. No
 literal zero resource use or unmeasured numeric target is promised. Resource
-caps should be recommended from measurements. Initial physical target: user's Lenovo G560, reported as Pentium P6100, 2 GB
-RAM, Intel integrated HD graphics and HDD; exact identifiers/condition and
-physical validation remain pending. The user wants coverage across
-Windows apps, APKs and gaming workloads, with exact tested rows rather than a
-universal claim; scratch-built ARM64 translation is the named new-tech priority.
+caps should be recommended from measurements. Initial physical target: the
+user's Lenovo G560, reported as Pentium P6100, 2 GB RAM, Intel integrated HD
+graphics and HDD; exact identifiers/condition and
+physical validation remain pending. The user wants coverage across Windows
+apps, APKs and gaming workloads, and approved attempting every selected reference
+workload class on this same G560, accepting slow or blocked results. This is not
+a promise for every app or other hardware. Exact tested rows remain required;
+scratch-built ARM64 translation is the named new-tech priority.
 
 Next planning gate: feasibility spikes for Windows PE-to-first-app; Android
 APK/DEX execution, framework API and native ABI requirements; and the ARM64
