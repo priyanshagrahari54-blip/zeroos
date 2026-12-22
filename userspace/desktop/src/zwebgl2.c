@@ -14,6 +14,10 @@ int zwgl2_init(struct zwgl2_ctx *c, uint8_t *buf, size_t buf_len, uint32_t w, ui
     c->x1 = w;
     c->y1 = h;
     c->depth_mask = 1; /* GL default: depth writes enabled */
+    c->pos_var = -1;
+    c->gl_pos_var = -1;
+    c->frag_var = -1;
+    c->color_var = -1;
     return 0;
 }
 
@@ -151,7 +155,38 @@ static int depth_pass(enum zwgl2_func f, uint16_t incoming, uint16_t stored) {
     }
 }
 
+/* Shared rasterizer.  shaded selects the fragment shader for colour; otherwise
+ * the fill colour is used. */
+static void raster(struct zwgl2_ctx *c, const struct zwgl2_pt v[3], int shaded);
+
 void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]) {
+    raster(c, v, 0);
+}
+
+static int shade_pixel(struct zwgl2_ctx *c, uint32_t px, uint32_t py, uint16_t z, uint8_t out[4]) {
+    float in[4], col[4];
+    int n = 0, i;
+    in[0] = (float)px + 0.5f;
+    in[1] = (float)py + 0.5f;
+    in[2] = (float)z / 65535.0f;
+    in[3] = 1.0f;
+    zwgsl_var_set(c->fs, c->frag_var, in, 4);
+    zwgsl_run(c->fs);
+    if (zwgsl_discarded(c->fs))
+        return 0;
+    zwgsl_var_get(c->fs, c->color_var, col, &n);
+    for (i = 0; i < 4; ++i) {
+        float x = col[i];
+        if (x < 0.0f)
+            x = 0.0f;
+        if (x > 1.0f)
+            x = 1.0f;
+        out[i] = (uint8_t)(x * 255.0f + 0.5f);
+    }
+    return 1;
+}
+
+static void raster(struct zwgl2_ctx *c, const struct zwgl2_pt v[3], int shaded) {
     struct zwgl2_pt p[3];
     int64_t area, minx, miny, maxx, maxy, px, py;
     int64_t bias[3];
@@ -212,8 +247,17 @@ void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]) {
             {
                 size_t off = (size_t)py * c->w + (size_t)px;
                 uint16_t zv = 0;
+                uint8_t src[4];
                 int64_t zn = e[1] * p[0].z + e[2] * p[1].z + e[0] * p[2].z;
                 zv = (uint16_t)(zn / area > 65535 ? 65535 : zn / area);
+                /* the fragment shader runs first: discard drops the pixel
+                 * before the depth test and blending */
+                if (shaded) {
+                    if (!shade_pixel(c, (uint32_t)px, (uint32_t)py, zv, src))
+                        continue;
+                } else {
+                    zd_memcpy(src, c->color, 4);
+                }
                 if (c->depth_test && c->depth) {
                     if (!depth_pass(c->depth_func, zv, c->depth[off]))
                         continue;
@@ -223,24 +267,118 @@ void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]) {
                 dst = c->rgba + off * 4u;
                 if (c->blend) {
                     uint8_t out[4];
-                    uint32_t sf = factor_value(c->blend_src, c->color, dst);
-                    uint32_t df = factor_value(c->blend_dst, c->color, dst);
+                    uint32_t sf = factor_value(c->blend_src, src, dst);
+                    uint32_t df = factor_value(c->blend_dst, src, dst);
                     for (i = 0; i < 4; ++i)
-                        out[i] = blend_channel(c->color[i], dst[i], sf, df);
+                        out[i] = blend_channel(src[i], dst[i], sf, df);
                     dst[0] = out[0];
                     dst[1] = out[1];
                     dst[2] = out[2];
                     dst[3] = out[3];
                 } else {
-                    dst[0] = c->color[0];
-                    dst[1] = c->color[1];
-                    dst[2] = c->color[2];
-                    dst[3] = c->color[3];
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                    dst[3] = src[3];
                 }
             }
             ++c->pixels;
         }
     }
+}
+
+/* Finds the first input (kind IN, not a built-in) of a stage, or -1. */
+static int32_t find_user_var(const struct zwgsl_prog *p, int kind) {
+    uint32_t i;
+    for (i = 0; i < p->nvar; ++i) {
+        const struct zwgsl_var *v = &p->vars[i];
+        if (v->kind == kind && !(v->nlen >= 3 && v->name[0] == 'g' && v->name[1] == 'l' && v->name[2] == '_'))
+            return (int32_t)i;
+    }
+    return -1;
+}
+
+/* vec4 is the only float vector with 4 components in the subset (no ints or
+ * matrices are used as shader outputs here). */
+static int is_vec4_var(const struct zwgsl_prog *p, int32_t var) {
+    return zwgsl_var_components(p, var) == 4;
+}
+
+int zwgl2_use_program(struct zwgl2_ctx *c, struct zwgsl_prog *vs, struct zwgsl_prog *fs) {
+    int32_t pos, color;
+    if (!vs && !fs) {
+        c->vs = NULL;
+        c->fs = NULL;
+        return 0;
+    }
+    if (!vs || !fs || vs->stage != ZWGSL_STAGE_VERTEX || fs->stage != ZWGSL_STAGE_FRAGMENT)
+        return -ZD_EINVAL;
+    pos = find_user_var(vs, ZWGSL_VAR_IN);
+    color = find_user_var(fs, ZWGSL_VAR_OUT);
+    if (pos >= 0 && !is_vec4_var(vs, pos))
+        return -ZD_EINVAL;
+    if (!is_vec4_var(fs, color))
+        return -ZD_EINVAL;
+    c->vs = vs;
+    c->fs = fs;
+    c->pos_var = pos;
+    c->color_var = color;
+    c->gl_pos_var = zwgsl_var_find(vs, "gl_Position", 11);
+    c->frag_var = zwgsl_var_find(fs, "gl_FragCoord", 12);
+    return 0;
+}
+
+/* Converts one 12.4 coordinate; clamps far outside the framebuffer. */
+static int32_t to_fixed(float s) {
+    float t = s * (float)ZWGL2_SUB;
+    if (t > 1.0e6f)
+        t = 1.0e6f;
+    if (t < -1.0e6f)
+        t = -1.0e6f;
+    return (int32_t)(t >= 0.0f ? t + 0.5f : t - 0.5f);
+}
+
+int zwgl2_draw_triangles(struct zwgl2_ctx *c, const float *pos, uint32_t nverts) {
+    uint32_t t;
+    if (!c->vs || !c->fs)
+        return -ZD_ESTATE;
+    if (!pos || nverts == 0 || nverts % 3 != 0)
+        return -ZD_EINVAL;
+    for (t = 0; t < nverts; t += 3) {
+        struct zwgl2_pt v[3];
+        int ok = 1, k;
+        for (k = 0; k < 3 && ok; ++k) {
+            const float *in = pos + (size_t)(t + (uint32_t)k) * 4u;
+            float cl[4], fw, ndc_x, ndc_y, ndc_z;
+            int n = 0;
+            if (c->pos_var >= 0)
+                zwgsl_var_set(c->vs, c->pos_var, in, 4);
+            zwgsl_run(c->vs);
+            zwgsl_var_get(c->vs, c->gl_pos_var, cl, &n);
+            fw = cl[3];
+            if (fw <= 0.0f) {
+                ok = 0;
+                break;
+            }
+            ndc_x = cl[0] / fw;
+            ndc_y = cl[1] / fw;
+            ndc_z = cl[2] / fw;
+            /* window: x to the right, y down (top row first) */
+            v[k].x = to_fixed((ndc_x * 0.5f + 0.5f) * (float)c->w);
+            v[k].y = to_fixed((0.5f - ndc_y * 0.5f) * (float)c->h);
+            {
+                float d = (ndc_z * 0.5f + 0.5f) * 65535.0f;
+                if (d < 0.0f)
+                    d = 0.0f;
+                if (d > 65535.0f)
+                    d = 65535.0f;
+                v[k].z = (uint16_t)(d + 0.5f > 65535.0f ? 65535.0f : d + 0.5f);
+            }
+        }
+        if (ok)
+            raster(c, v, 1);
+    }
+    return 0;
 }
 
 static int name_is(const char *type, uint32_t len, const char *want) {

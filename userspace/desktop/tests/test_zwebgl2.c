@@ -229,6 +229,88 @@ static void test_blend(void) {
     ZD_CHECK(count_color(src, 8, 8) == 64);
 }
 
+/* ---- shader draw path -------------------------------------------------- */
+
+static struct zwgsl_prog g_vs, g_fs;
+static struct zwgsl_error g_serr;
+
+static const char g_vs_src[] =
+    "#version 300 es\n"
+    "in vec4 pos;\n"
+    "void main() { gl_Position = pos; }\n";
+
+static const char g_fs_grad[] =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "uniform vec4 tint;\n"
+    "out vec4 color;\n"
+    "void main() { color = vec4(gl_FragCoord.x / 8.0, 0.0, 0.0, 1.0) * tint; }\n";
+
+static const char g_fs_cut[] =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "    if (gl_FragCoord.x > 4.0) discard;\n"
+    "    color = vec4(0.0, 1.0, 0.0, 1.0);\n"
+    "}\n";
+
+/* Two triangles covering the whole clip square. */
+static const float g_quad[6 * 4] = {
+    -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, -1.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f, 1.0f,
+    1.0f,  -1.0f, 0.0f, 1.0f, 1.0f, 1.0f,  0.0f, 1.0f, -1.0f, 1.0f, 0.0f, 1.0f};
+
+static int compile_stage(struct zwgsl_prog *p, const char *src, int stage) {
+    return zwgsl_compile(p, src, zd_str_length(src), stage, &g_serr);
+}
+
+static void test_shader_draw(void) {
+    static const uint8_t black[4] = {0, 0, 0, 255};
+    static const float tint[4] = {1.0f, 0.5f, 1.0f, 1.0f};
+    int tv;
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    zwgl2_clear(&g_c, black);
+    /* programs must match their stages; a fragment shader cannot be the vertex one */
+    ZD_CHECK_OK(compile_stage(&g_vs, g_vs_src, ZWGSL_STAGE_VERTEX));
+    ZD_CHECK_OK(compile_stage(&g_fs, g_fs_grad, ZWGSL_STAGE_FRAGMENT));
+    ZD_CHECK_ERR(zwgl2_use_program(&g_c, &g_fs, &g_vs), ZD_EINVAL);
+    ZD_CHECK_ERR(zwgl2_draw_triangles(&g_c, g_quad, 6), ZD_ESTATE);
+    ZD_CHECK_OK(zwgl2_use_program(&g_c, &g_vs, &g_fs));
+    ZD_CHECK_ERR(zwgl2_draw_triangles(&g_c, g_quad, 4), ZD_EINVAL);
+    tv = zwgsl_var_find(&g_fs, "tint", 4);
+    ZD_CHECK_OK(zwgsl_var_set(&g_fs, tv, tint, 4));
+    ZD_CHECK_OK(zwgl2_draw_triangles(&g_c, g_quad, 6));
+    /* red follows gl_FragCoord.x / 8: column 0 is (0.5/8)*255 = 16, column 7
+     * is (7.5/8)*255 = 239; green is 0 times tint, so 0 */
+    ZD_CHECK(g_fb[0] == 16 && g_fb[1] == 0 && g_fb[3] == 255);
+    ZD_CHECK(g_fb[(7 * 8 + 0) * 4] == 16 && g_fb[(3 * 8 + 7) * 4] == 239);
+    ZD_CHECK(g_c.pixels == 64);
+}
+
+static void test_shader_discard_and_depth(void) {
+    static const uint8_t black[4] = {0, 0, 0, 255};
+    static const uint8_t green[4] = {0, 255, 0, 255};
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    zwgl2_clear(&g_c, black);
+    ZD_CHECK_OK(compile_stage(&g_fs, g_fs_cut, ZWGSL_STAGE_FRAGMENT));
+    ZD_CHECK_OK(zwgl2_use_program(&g_c, &g_vs, &g_fs));
+    ZD_CHECK_OK(zwgl2_draw_triangles(&g_c, g_quad, 6));
+    /* gl_FragCoord.x is px + 0.5, so columns 0..3 pass (x <= 4) and 4..7 are
+     * discarded and keep the clear colour */
+    ZD_CHECK(count_color(green, 8, 8) == 4 * 8);
+    ZD_CHECK(px_is(3, 0, green) && px_is(4, 0, black) && px_is(7, 7, black));
+    /* a discarded fragment does not write depth either */
+    ZD_CHECK_OK(zwgl2_set_depth(&g_c, g_depth, sizeof(g_depth)));
+    zwgl2_clear_depth(&g_c, 65535);
+    ZD_CHECK_OK(zwgl2_depth_test(&g_c, 1, ZWGL2_LESS));
+    zwgl2_clear(&g_c, black);
+    ZD_CHECK_OK(zwgl2_draw_triangles(&g_c, g_quad, 6));
+    ZD_CHECK(g_depth[0] == 32768 && g_depth[7] == 65535);
+    /* detaching the program leaves the draw path unavailable */
+    ZD_CHECK_OK(zwgl2_use_program(&g_c, NULL, NULL));
+    ZD_CHECK_ERR(zwgl2_draw_triangles(&g_c, g_quad, 6), ZD_ESTATE);
+}
+
 void zd_test_zwebgl2_suite(void) {
     ZD_RUN(test_context_routing);
     ZD_RUN(test_init_and_clear);
@@ -239,4 +321,6 @@ void zd_test_zwebgl2_suite(void) {
     ZD_RUN(test_depth_test);
     ZD_RUN(test_depth_interpolation);
     ZD_RUN(test_blend);
+    ZD_RUN(test_shader_draw);
+    ZD_RUN(test_shader_discard_and_depth);
 }

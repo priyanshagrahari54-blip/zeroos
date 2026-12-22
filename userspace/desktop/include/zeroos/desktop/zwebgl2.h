@@ -19,6 +19,7 @@
  * framebuffer and depth memory; nothing here allocates. */
 
 #include <zeroos/desktop/common.h>
+#include <zeroos/desktop/zwgsl.h>
 
 #define ZWGL2_MAX_DIM 4096u
 #define ZWGL2_SUB 16 /* sub-pixel units per pixel */
@@ -55,6 +56,12 @@ struct zwgl2_ctx {
     int depth_mask;    /* depth writes enabled */
     int blend;         /* blending enabled */
     enum zwgl2_factor blend_src, blend_dst;
+    /* shader program (zwgl2_use_program); the programs are caller-owned */
+    struct zwgsl_prog *vs, *fs;
+    int32_t pos_var;    /* vertex input that receives each position, -1 none */
+    int32_t gl_pos_var; /* vertex gl_Position */
+    int32_t frag_var;   /* fragment gl_FragCoord */
+    int32_t color_var;  /* fragment output colour */
 };
 
 struct zwgl2_pt {
@@ -70,6 +77,19 @@ void zwgl2_set_color(struct zwgl2_ctx *c, const uint8_t rgba[4]);
 int zwgl2_scissor(struct zwgl2_ctx *c, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 /* Fills the triangle.  Degenerate triangles draw nothing; winding does not matter. */
 void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]);
+
+/* Shader draw path.  The vertex shader has at most one vec4 input (the
+ * attribute that receives each position); gl_Position is its output.  The
+ * fragment shader gets gl_FragCoord and has one vec4 output, the colour.  No
+ * varyings or textures yet.  vs and fs must come from zwgsl_compile with the
+ * matching stage; NULL, NULL detaches.  -ZD_EINVAL for a bad stage or type. */
+int zwgl2_use_program(struct zwgl2_ctx *c, struct zwgsl_prog *vs, struct zwgsl_prog *fs);
+/* Draws nverts triangles.  pos holds 4 floats per vertex (clip space), nverts
+ * is a multiple of 3.  Each vertex runs the vertex shader; each covered pixel
+ * runs the fragment shader (discard drops the pixel before depth and blend).
+ * Triangles with a vertex at w <= 0 are skipped (no near-plane clipping).
+ * -ZD_ESTATE without a program, -ZD_EINVAL for a bad count. */
+int zwgl2_draw_triangles(struct zwgl2_ctx *c, const float *pos, uint32_t nverts);
 
 /* Sets the depth buffer (w * h uint16 values, buf_len in bytes must cover it).
  * buf NULL detaches it and turns the depth test off.  -ZD_EOVERFLOW when short. */

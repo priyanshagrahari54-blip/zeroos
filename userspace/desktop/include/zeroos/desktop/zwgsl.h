@@ -130,6 +130,9 @@ int zwgsl_var_find(const struct zwgsl_prog *p, const char *name, size_t len);
 /* Sets an in or uniform variable.  n must equal its component count (1 for
  * scalars).  -ZD_EINVAL for an out variable or a wrong count. */
 int zwgsl_var_set(struct zwgsl_prog *p, int var, const float *v, int n);
+/* Component count of a variable (1 for scalars, 2..4 for vectors), or 0 for
+ * a bad index. */
+int zwgsl_var_components(const struct zwgsl_prog *p, int var);
 /* Reads any variable; *n receives its component count. */
 int zwgsl_var_get(const struct zwgsl_prog *p, int var, float *v, int *n);
 /* Runs global initialisers, then main().  -ZD_EINVAL without main. */

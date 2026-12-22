@@ -15,9 +15,11 @@ target; that hardware has not been measured.
 ## Module status (as of this note)
 
 - zwebgl2: framebuffer, clear, scissor, solid triangle fill with top-left rule,
-  depth buffer with the GL comparison functions and interpolated depth, and
-  blending with the GL factors.  Shaders (zwgsl codegen), textures, stencil and
-  the GL object model: not implemented.
+  depth buffer with the GL comparison functions and interpolated depth, blending
+  with the GL factors, and a shader draw path (zwgl2_use_program,
+  zwgl2_draw_triangles): one vec4 vertex attribute, gl_Position, gl_FragCoord,
+  one vec4 fragment output, discard.  Not yet: varyings, textures, stencil, the
+  GL object model (buffers, VAOs), and near-plane clipping.
 - zwgsl: GLSL ES 3.00 front end (lexer, parser, type checker) and an AST
   interpreter (zwgsl_compile / zwgsl_run): locals, globals, user functions,
   control flow, discard, swizzles, constructors, and the built-ins. Values are

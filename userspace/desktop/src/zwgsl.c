@@ -1842,6 +1842,12 @@ int zwgsl_var_set(struct zwgsl_prog *p, int var, const float *v, int n) {
     return 0;
 }
 
+int zwgsl_var_components(const struct zwgsl_prog *p, int var) {
+    if (!p || var < 0 || (uint32_t)var >= p->nvar)
+        return 0;
+    return vec_size(p->slots[p->vars[var].slot].ty);
+}
+
 int zwgsl_var_get(const struct zwgsl_prog *p, int var, float *v, int *n) {
     const struct zwgsl_val *s;
     int i, size;
