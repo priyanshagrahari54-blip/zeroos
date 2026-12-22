@@ -43,6 +43,57 @@ class CompletionMatrixFailClosedTests(unittest.TestCase):
         self.assertIn("--verify-qemu-attestation --qemu-repository", workflow)
         self.assertIn("Generate unattested pull-request completion matrix", workflow)
 
+    def test_completion_matrix_builds_every_host_binary_it_inspects(self):
+        """COMPLETION_MATRIX.md must be generated from the same inputs in every build order.
+
+        `make check` runs `completion-matrix` alongside the host-test targets.
+        If a compiled host-test binary is missing from its prerequisite list,
+        the matrix is written (and the tracked doc rewritten) before that binary
+        exists, producing a "host test binary missing" document that differs
+        from the post-build one. In CI that leaves the working tree dirty after
+        the kernel was compiled, which breaks the clean-revision binding of the
+        QEMU manifest (qemu_manifest.py create then exits non-zero after the
+        boots passed).
+        """
+        import re
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        lines = makefile.splitlines()
+        builders: dict[str, set[str]] = {}
+        current = None
+        for line in lines:
+            header = re.match(r"^([A-Za-z0-9_.-]+):", line)
+            if header and not line.startswith(("\t", " ")):
+                current = header.group(1)
+                continue
+            if line.startswith("\t") and current:
+                for binary in re.findall(r"\$\(BUILD\)/([A-Za-z0-9_.-]+)", line):
+                    builders.setdefault(binary, set()).add(current)
+        # The prerequisite list of the completion-matrix rule, joining
+        # backslash-continued lines (a continued line may start with a tab and
+        # is still part of the prerequisite list, not a recipe).
+        prereqs: list[str] = []
+        joined = makefile.replace("\\\n", " ")
+        for line in joined.splitlines():
+            if line.startswith("completion-matrix:"):
+                prereqs = line.split(":", 1)[1].split()
+                break
+        self.assertTrue(prereqs, "completion-matrix rule not found in Makefile")
+        inspected = set()
+        for spec in matrix.AREA:
+            inspected.update(spec["host"])
+        compiled = sorted(name for name in inspected if name in builders)
+        self.assertTrue(compiled, "expected at least one compiled host-test binary")
+        # A binary may be an output of a shared target (hardware-core-test
+        # builds many of them); require that at least one builder is a
+        # prerequisite of completion-matrix for every compiled binary.
+        unbuilt = [name for name in compiled
+                   if not (builders[name] & set(prereqs))]
+        self.assertEqual(
+            unbuilt, [],
+            "completion-matrix must depend on the targets that build the "
+            f"compiled host-test binaries it inspects; missing: {unbuilt}",
+        )
+
     def test_bluetooth_host_policy_tests_do_not_claim_real_a2dp_audio(self):
         spec = next(item for item in matrix.AREA if item["area"] == "Bluetooth")
         status, evidence, _qemu_state = matrix.classify(

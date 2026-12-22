@@ -751,7 +751,15 @@ network-offline-check: offline-check
 # linkage and executes its named host suites, but it must not borrow static
 # milestone declarations as QEMU evidence. CI runs a stricter, attested matrix
 # after its real QEMU boot gate.
-completion-matrix: elf hardware-core-test desktop-check aslr-core-test
+# Every host-test binary the matrix inspects must be built first: the matrix
+# writes COMPLETION_MATRIX.md, and generating it before its inputs exist
+# produces a "host test binary missing" document that differs from the
+# post-build one, dirtying the tree after the kernel was compiled (which then
+# breaks the QEMU manifest's clean-revision binding). Keep this prerequisite
+# list in lockstep with the `host=[...]` entries in tools/completion_matrix.py.
+completion-matrix: elf hardware-core-test desktop-check aslr-core-test \
+	abi-policy-test block-health-test deferred-work-test ipc-fuzz-test \
+	lock-core-test shutdown-activity-test
 	python3 tools/completion_matrix.py --build-dir $(BUILD) --write \
 		--strict Boot=IMPLEMENTED \
 		--strict Memory=IMPLEMENTED \
