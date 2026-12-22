@@ -112,7 +112,10 @@ not adopt Wine/Proton/Waydroid/AOSP/ART runtime code. Compiler/toolchain and
 applicable standard libraries are allowed; public specs and existing projects
 may be studied as behavioral references. Additional runtime dependencies need
 explicit review. This is not a commitment to recreate all of Windows or Android:
-start with narrow, measured app/API slices and exact tested matrix rows.
+start with narrow, measured app/API slices and exact tested matrix rows. After
+comparison, the user chose the existing C approach with Rust only as a possible
+isolated-module evaluation; no new general-purpose language or custom IR. This
+sandbox has GCC but no Rust toolchain, so Rust feasibility is untested.
 
 The prior Stage 8 effort estimate of 40–80+ person-weeks is no longer valid.
 A full-project sum that included it is likewise invalid until re-estimated. The

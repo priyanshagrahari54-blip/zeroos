@@ -67,10 +67,20 @@ measurement.
 ### 1. ARM64 translation prototype — first new-tech spike
 
 The G560 is x86-64; arm64-v8a machine code cannot execute natively on it. The
-scratch-built backend therefore needs (a) a bounded AArch64 decoder, (b) a
-canonical internal representation, (c) a correctness-first interpreter used
-as a reference oracle, and then (d) a small x86-64 code generator/JIT for the
-hot subset. This is a staged architecture proposal, not a final optimization choice.
+scratch-built backend will retain a bounded AArch64 decoder and the current
+correctness-first interpreter as a test oracle. Per the user's choice, do not
+add a custom IR or general-purpose language. If a JIT is later approved, the
+proposal is direct decoder-to-x86-64 code emission for a small hot subset. The
+single-instruction decoded struct in the POC is an implementation detail, not a
+general or multi-instruction IR. Direct lowering may reduce architecture layers
+but could make optimization and maintenance harder; measure and review before
+widening the design. The JIT remains proposed, not implemented.
+
+The existing kernel/runtime remains C. Rust may be evaluated for isolated new
+modules only after its build/link/test path is available; no broad kernel rewrite
+is planned. This sandbox has GCC but no `rustc`, `cargo` or `rustup`, so Rust
+integration, binary size and performance are not measured. No new general-purpose
+ZEROOS language is planned.
 
 **The first decoder/interpreter POC is now implemented** in
 `userspace/compat/src/arm64.c` and `userspace/compat/include/zeroos/compat/arm64.h`.
@@ -142,7 +152,27 @@ distinct work is the inverse ARM64-to-x86-64 target plus ZEROOS-specific policy
 and runtime integration—not the general idea of binary translation, which these
 projects already demonstrate.
 
-Reference pages reviewed (research only): QEMU [emulation overview](https://www.qemu.org/docs/master/about/emulation.html), [TCG internals](https://www.qemu.org/docs/master/devel/tcg.html), and [user-mode emulation](https://www.qemu.org/docs/master/user/main.html); [FEX project](https://github.com/FEX-Emu/FEX) and [FEXCore goals](https://github.com/FEX-Emu/FEX/blob/main/FEXCore/Readme.md); [Box64 project](https://github.com/ptitSeb/box64).
+## Language and operating-system comparison
+
+| Choice / OS pattern | Strength | Limitation for ZEROOS |
+|---|---|---|
+| Existing C toolchain | Already integrated with the freestanding kernel/runtime build and host tests; makes the next runtime prototype testable now. | More manual memory/concurrency safety work; correctness depends on explicit bounds, tests and review. |
+| Rust for selected modules | Ownership/type checks can prevent some memory/concurrency bug classes at compile time; its design aims for low-overhead abstractions. | Does not implement Windows/Android APIs or make translation free. `rustc`/`cargo` are absent in this sandbox, so build integration and binary/performance cost are unmeasured. User selected evaluation only, not a rewrite. |
+| New general-purpose ZEROOS language | Could give future ZEROOS apps a custom safe API and programming model. | Adds compiler, runtime/library, linker/debugger and ecosystem work; does not run existing PE/APK binaries. Not selected for this stage. |
+| Windows | Native Win32 execution avoids compatibility translation for Windows apps. | Does not provide the ZEROOS-designed Android/permission/runtime model. |
+| ChromeOS | ARCVM isolates Android in a VM; ChromeOS also integrates Linux development environments via VMs/containers, a strong reference for a unified shell around separate app environments. | It relies on existing Android/Linux environments rather than the scratch-built runtimes selected for ZEROOS; VM isolation also has resource cost to measure on low-end devices. |
+| Linux desktop | Can combine separate Windows compatibility (Wine/Proton) and Android container approaches such as Waydroid. | These depend on Linux kernel/userspace facilities and do not directly port to ZEROOS's custom syscall ABI. |
+| macOS on Apple silicon | Rosetta 2 demonstrates JIT and ahead-of-time x86-64-to-ARM64 translation. | It translates CPU code for its platform; it is not a Windows or Android API/runtime layer, and its direction differs from the first ZEROOS Android target. |
+
+**Decision:** keep C as the current implementation language. Rust is only a
+future isolated-module feasibility option once a toolchain can be tested. Do not
+add a custom IR or general-purpose language. The current AArch64 interpreter is
+C test infrastructure. If a translator JIT is pursued, first evaluate direct
+instruction-to-x86-64 emission with explicit unsupported-instruction traps;
+compare correctness and code size, not just throughput. Keep CPU translation,
+Windows APIs and Android framework execution as separate measurable problems.
+
+Reference pages reviewed (research only): QEMU [emulation overview](https://www.qemu.org/docs/master/about/emulation.html), [TCG internals](https://www.qemu.org/docs/master/devel/tcg.html), and [user-mode emulation](https://www.qemu.org/docs/master/user/main.html); [FEX project](https://github.com/FEX-Emu/FEX) and [FEXCore goals](https://github.com/FEX-Emu/FEX/blob/main/FEXCore/Readme.md); [Box64 project](https://github.com/ptitSeb/box64); [Rust book](https://doc.rust-lang.org/book/ch00-00-introduction.html); [ChromeOS ARCVM](https://chromeos.dev/en/posts/making-android-runtime-on-chromeos-more-secure-and-easier-to-upgrade-with-arcvm) and [ChromeOS container/VM model](https://www.chromium.org/chromium-os/developer-library/guides/containers/containers-and-vms/); [Apple Rosetta 2](https://support.apple.com/guide/security/rosetta-2-on-a-mac-with-apple-silicon-secebb113be1/web); [Waydroid docs](https://docs.waydro.id/).
 
 ## Validation performed for this spike
 

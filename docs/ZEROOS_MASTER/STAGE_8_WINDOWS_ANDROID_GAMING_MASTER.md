@@ -43,6 +43,12 @@ The user selected the following directions for this Stage 8 work:
   means building a staged, deliberately limited app/API slice—not recreating
   all of Windows or Android or promising universal compatibility. The previous
   reuse-first direction is superseded.
+- **Implementation language (confirmed 2026-12-18):** keep the current kernel and
+  runtime implementation in C; Rust may be evaluated for isolated new modules
+  after toolchain/build feasibility. Do not start a new general-purpose language
+  or a custom multi-instruction IR. The ARM64 POC's per-instruction decode fields
+  are only an implementation detail. Any future translator/JIT needs an explicit
+  design review and measured benefit before expansion.
 - **Per-app controls:** expose app-specific performance/resource profiles,
   graphics/fullscreen preferences where the backend supports them, notification
   controls, storage/network permission controls and reset-to-defaults. Policy
