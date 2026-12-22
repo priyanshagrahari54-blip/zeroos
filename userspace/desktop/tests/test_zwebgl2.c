@@ -117,7 +117,22 @@ static void test_scissor(void) {
     ZD_CHECK(px_is(1, 2, black) && px_is(2, 7, black));
 }
 
+static void test_context_routing(void) {
+    enum zwgl_backend b = 0;
+    ZD_CHECK_OK(zwgl_get_context_route("2d", 2, 0, &b)); ZD_CHECK(b == ZWGL_BACKEND_2D);
+    ZD_CHECK_OK(zwgl_get_context_route("webgl2", 6, 1, &b)); ZD_CHECK(b == ZWGL_BACKEND_GL_HW);
+    ZD_CHECK_OK(zwgl_get_context_route("webgl2", 6, 0, &b)); ZD_CHECK(b == ZWGL_BACKEND_GL_SOFT);
+    /* a prefix or longer name is not a match */
+    ZD_CHECK_ERR(zwgl_get_context_route("webgl2x", 7, 0, &b), ZD_EINVAL);
+    ZD_CHECK_ERR(zwgl_get_context_route("webgl", 5, 0, &b), ZD_EINVAL);
+    ZD_CHECK_ERR(zwgl_get_context_route("webgl2", 5, 0, &b), ZD_EINVAL);
+    ZD_CHECK_ERR(zwgl_get_context_route("webgpu", 6, 1, &b), ZD_ENODEV);
+    ZD_CHECK_ERR(zwgl_get_context_route(NULL, 2, 0, &b), ZD_EINVAL);
+    ZD_CHECK_ERR(zwgl_get_context_route("2d", 0, 0, &b), ZD_EINVAL);
+}
+
 void zd_test_zwebgl2_suite(void) {
+    ZD_RUN(test_context_routing);
     ZD_RUN(test_init_and_clear);
     ZD_RUN(test_shared_diagonal_covers_once);
     ZD_RUN(test_fill_rule_on_edge);

@@ -39,4 +39,20 @@ int zwgl2_scissor(struct zwgl2_ctx *c, uint32_t x, uint32_t y, uint32_t w, uint3
 /* Fills the triangle.  Degenerate triangles draw nothing; winding does not matter. */
 void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]);
 
+
+/* canvas.getContext() routing.  Maps a context type name to the backend that
+ * serves it.  "webgl2" uses the hardware GL ES 3.0 path when the device has it,
+ * otherwise this software raster (G560 has no ES 3.0 hardware).  "webgpu" is
+ * not implemented yet (Sprint 5 section 6), so it returns -ZD_ENODEV, which
+ * the caller reports as getContext() returning null.  "webgl" (WebGL1) and
+ * unknown names are not served either: -ZD_EINVAL. */
+enum zwgl_backend {
+    ZWGL_BACKEND_2D = 1,
+    ZWGL_BACKEND_GL_HW,
+    ZWGL_BACKEND_GL_SOFT
+};
+
+int zwgl_get_context_route(const char *type, uint32_t len, uint8_t hw_gl_es3,
+                           enum zwgl_backend *out);
+
 #endif

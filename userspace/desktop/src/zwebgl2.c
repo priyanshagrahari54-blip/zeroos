@@ -131,3 +131,27 @@ void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]) {
         }
     }
 }
+
+static int name_is(const char *type, uint32_t len, const char *want) {
+    uint32_t i = 0;
+    while (want[i] && i < len && type[i] == want[i])
+        ++i;
+    return i == len && want[i] == 0;
+}
+
+int zwgl_get_context_route(const char *type, uint32_t len, uint8_t hw_gl_es3,
+                           enum zwgl_backend *out) {
+    if (!type || !out || len == 0)
+        return -ZD_EINVAL;
+    if (name_is(type, len, "2d")) {
+        *out = ZWGL_BACKEND_2D;
+        return 0;
+    }
+    if (name_is(type, len, "webgl2")) {
+        *out = hw_gl_es3 ? ZWGL_BACKEND_GL_HW : ZWGL_BACKEND_GL_SOFT;
+        return 0;
+    }
+    if (name_is(type, len, "webgpu"))
+        return -ZD_ENODEV;
+    return -ZD_EINVAL;
+}
