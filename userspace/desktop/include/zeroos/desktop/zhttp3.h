@@ -42,6 +42,15 @@
 #define ZH3_ERR_MISSING_SETTINGS 0x010au
 #define ZH3_ERR_MESSAGE_ERROR 0x010eu
 #define ZH3_ERR_CLOSED_CRITICAL 0x0104u
+#define ZH3_ERR_INTERNAL 0x0102u
+#define ZH3_ERR_STREAM_CREATION 0x0103u
+#define ZH3_ERR_EXCESSIVE_LOAD 0x0107u
+#define ZH3_ERR_ID 0x0108u
+#define ZH3_ERR_REQUEST_REJECTED 0x010bu
+#define ZH3_ERR_REQUEST_CANCELLED 0x010cu
+#define ZH3_ERR_REQUEST_INCOMPLETE 0x010du
+#define ZH3_ERR_CONNECT 0x010fu
+#define ZH3_ERR_VERSION_FALLBACK 0x0110u
 #define ZH3_ERR_QPACK_DECOMPRESSION_FAILED 0x0200u
 
 /* RFC 9114 section 7.2.4 setting identifiers used here */
@@ -87,6 +96,11 @@ int zhttp3_settings_parse(const uint8_t *payload, size_t len, struct zhttp3_sett
  * Other frame types, including unknown ones, are accepted. */
 void zhttp3_ctrl_init(struct zhttp3_ctrl *c);
 int zhttp3_ctrl_frame(struct zhttp3_ctrl *c, uint64_t type);
+
+/* Frame types 0x02, 0x06, 0x08, 0x09 are HTTP/2 frames that HTTP/3 does not
+ * have (RFC 9114 7.2.8, A.2.5).  Returns 1 for them.  Receipt of one is
+ * H3_FRAME_UNEXPECTED on every stream, so request streams call this too. */
+int zhttp3_frame_reserved_h2(uint64_t type);
 
 /* Field section with Required Insert Count 0 and static references only.
  * Field names must be lowercase (RFC 9114 section 4.2): -ZD_EINVAL otherwise. */

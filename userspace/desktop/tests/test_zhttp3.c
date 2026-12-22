@@ -98,6 +98,18 @@ static void test_control_stream(void) {
     ZD_CHECK(zhttp3_ctrl_frame(&c, ZH3_FRAME_HEADERS) == ZH3_ERR_FRAME_UNEXPECTED);
     ZD_CHECK(zhttp3_ctrl_frame(&c, ZH3_FRAME_DATA) == ZH3_ERR_FRAME_UNEXPECTED);
     ZD_CHECK(zhttp3_ctrl_frame(&c, ZH3_FRAME_PUSH_PROMISE) == ZH3_ERR_FRAME_UNEXPECTED);
+    /* HTTP/2-only frame types have no HTTP/3 meaning (RFC 9114 7.2.8, A.2.5) */
+    ZD_CHECK(zhttp3_frame_reserved_h2(0x02u) && zhttp3_frame_reserved_h2(0x06u));
+    ZD_CHECK(zhttp3_frame_reserved_h2(0x08u) && zhttp3_frame_reserved_h2(0x09u));
+    ZD_CHECK(!zhttp3_frame_reserved_h2(0x03u) && !zhttp3_frame_reserved_h2(0x0du));
+    ZD_CHECK(zhttp3_ctrl_frame(&c, 0x02u) == ZH3_ERR_FRAME_UNEXPECTED);
+    ZD_CHECK(zhttp3_ctrl_frame(&c, 0x09u) == ZH3_ERR_FRAME_UNEXPECTED);
+    /* the error code values of RFC 9114 section 8.1 */
+    ZD_CHECK(ZH3_ERR_INTERNAL == 0x0102u && ZH3_ERR_STREAM_CREATION == 0x0103u);
+    ZD_CHECK(ZH3_ERR_EXCESSIVE_LOAD == 0x0107u && ZH3_ERR_ID == 0x0108u);
+    ZD_CHECK(ZH3_ERR_REQUEST_REJECTED == 0x010bu && ZH3_ERR_REQUEST_CANCELLED == 0x010cu);
+    ZD_CHECK(ZH3_ERR_REQUEST_INCOMPLETE == 0x010du && ZH3_ERR_CONNECT == 0x010fu);
+    ZD_CHECK(ZH3_ERR_VERSION_FALLBACK == 0x0110u);
     ZD_CHECK_ERR(zhttp3_ctrl_frame(NULL, ZH3_FRAME_SETTINGS), ZD_EINVAL);
 }
 

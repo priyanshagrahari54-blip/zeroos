@@ -314,9 +314,15 @@ void zhttp3_ctrl_init(struct zhttp3_ctrl *c) {
     c->got_settings = 0;
 }
 
+int zhttp3_frame_reserved_h2(uint64_t type) {
+    return type == 0x02u || type == 0x06u || type == 0x08u || type == 0x09u;
+}
+
 int zhttp3_ctrl_frame(struct zhttp3_ctrl *c, uint64_t type) {
     if (!c)
         return -ZD_EINVAL;
+    if (zhttp3_frame_reserved_h2(type))
+        return ZH3_ERR_FRAME_UNEXPECTED;
     if (!c->got_settings) {
         if (type != ZH3_FRAME_SETTINGS)
             return ZH3_ERR_MISSING_SETTINGS;
