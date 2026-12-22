@@ -96,8 +96,8 @@ beyond UNKNOWN:
 | Runtime | Candidate reference workload | Required evidence before any claim |
 |---|---|---|
 | Windows x86_64 | 7-Zip x64; Notepad++ x64 | Exact version/hash, installer and portable flows as applicable, launch/UI/input, file open/save, uninstall, crash containment, API diagnostics and resource capture |
-| Android x86_64 | Minimal API-34 AOSP sample APK without Play Services | Exact source revision/APK hash, install/permission/launch/lifecycle/storage/notification checks and runtime/resource capture |
-| Android arm64-v8a | Same API-34 sample built for arm64-v8a | Same checks plus proof of the ARM64 translation backend, ABI correctness and measured translation cost |
+| Android arm64-v8a | Minimal API-34 sample APK without Play Services | FIRST Android execution path: exact source revision/APK hash, install/permission/launch/lifecycle/storage/notification checks, proof of the scratch-built ARM64 translation backend, ABI correctness and measured translation cost |
+| Android x86_64 | Same API-34 sample APK built for x86_64 | SECOND Android ABI path after ARM64 translation feasibility; exact hash and the same lifecycle/permission/resource checks, with native x86_64 execution evidence |
 | Gaming | Small reproducible open-source game/render workload first; GTA-V-class remains a later target workload | Exact binary/content/runtime/driver/hardware, fullscreen/frame-pacing/input/thermal/memory-pressure/soak measurements; never a universal claim |
 
 The user approved attempting every selected reference-workload class on the
@@ -121,7 +121,7 @@ Unsupported APIs must return deterministic errors. No fake success.
 Evaluate a translation architecture suitable for the target hardware and supported APIs. Use measured compatibility tests. Do not copy third-party implementations blindly. GPU reset/crash must not take down the native desktop.
 
 ## 8.4 Android
-Target behavior: isolated Android app compatibility at AOSP 14 / API 34, with arm64-v8a retained as primary, x86_64 as the planned native-host ABI, and a separate ARM64 translation backend required for dual-ABI execution. Under the scratch-built decision, ZEROOS implements its own staged package/DEX/runtime and framework-API slice; it does not embed AOSP/ART runtime code. First run a feasibility spike for APK parsing, DEX execution/runtime requirements, native ABI needs and security boundaries before estimating the complete track. This is a target direction, not evidence of runtime availability. Define lifecycle, package/APK management, permission mapping, storage boundary, graphics/audio/input/network bridges, launcher integration and service isolation.
+Target behavior: isolated Android app compatibility at AOSP 14 / API 34, with arm64-v8a retained as primary, x86_64 as the planned native-host ABI, and a separate ARM64 translation backend required for dual-ABI execution. Under the scratch-built decision, ZEROOS implements its own staged package/DEX/runtime and framework-API slice; it does not embed AOSP/ART runtime code. First run feasibility spikes for APK parsing, DEX execution/runtime requirements, native ABI needs and security boundaries before estimating the complete track. A tiny host-tested AArch64 reference interpreter now exists, but it is not a translator/JIT and cannot run APKs. This remains a target direction, not evidence of Android runtime availability. Define lifecycle, package/APK management, permission mapping, storage boundary, graphics/audio/input/network bridges, launcher integration and service isolation.
 
 ## 8.5 Android resource governance
 Android runtime remains dormant when unused. Enforce quotas, background limits, wakeup accounting, memory pressure handling and thermal adaptation. Android failure must not crash the native shell.

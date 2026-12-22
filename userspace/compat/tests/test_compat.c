@@ -4,6 +4,7 @@
 #include <string.h>
 #include <zeroos/compat/compat.h>
 #include <zeroos/compat/pe.h>
+#include <zeroos/compat/arm64.h>
 
 static int checks, failures;
 static const char *current = "";
@@ -29,6 +30,79 @@ static const char *current = "";
         current = #fn;                                                       \
         fn();                                                                \
     } while (0)
+
+static void test_arm64_reference_interpreter(void) {
+    static const uint32_t arithmetic[] = {
+        0xd2824680U, /* MOVZ X0,#0x1234 */
+        0xf2aacf00U, /* MOVK X0,#0x5678,LSL #16 */
+        0x91000400U, /* ADD X0,X0,#1 */
+        0xd1001401U, /* SUB X1,X0,#5 */
+        0xd65f03c0U  /* RET X30 */
+    };
+    static const uint32_t branch[] = {
+        0x14000002U, /* B +8 */
+        0xd503201fU,
+        0x94000002U, /* BL +8 */
+        0xd65f03c0U
+    };
+    static const uint32_t w32[] = {
+        0x529fffe0U, /* MOVZ W0,#0xffff */
+        0x11000400U, /* ADD W0,W0,#1 */
+        0xd65f03c0U
+    };
+    static const uint32_t sp_add[] = { 0x910043ffU }; /* ADD SP,SP,#16 */
+    static const uint32_t bad[] = { 0xf9400020U }; /* LDR: not implemented */
+    static const uint32_t loop[] = { 0x14000000U }; /* B to self */
+    static const uint32_t negative_branch[] = { 0x17ffffffU }; /* B -4 */
+    static const uint32_t bad_w_shift[] = { 0x52c00000U }; /* MOVZ W0,LSL #32 */
+    static const uint32_t flag_add[] = { 0xb1000400U }; /* ADDS X0,X0,#1 */
+    struct zarm64_state state;
+    uint32_t steps=0;
+
+    memset(&state,0,sizeof(state));
+    state.x[30]=0xfeedU;
+    CHECK(zarm64_run(arithmetic,5,&state,8,&steps)==ZARM64_OK);
+    CHECK(steps==5);
+    CHECK(state.x[0]==0x56781235ULL);
+    CHECK(state.x[1]==0x56781230ULL);
+    CHECK(state.pc==0xfeedU);
+
+    memset(&state,0,sizeof(state));
+    CHECK(zarm64_step(branch,4,&state)==ZARM64_OK);
+    CHECK(state.pc==8);
+    state.pc=8;
+    CHECK(zarm64_step(branch,4,&state)==ZARM64_OK);
+    CHECK(state.x[30]==12);
+    CHECK(state.pc==16);
+
+    memset(&state,0,sizeof(state));
+    CHECK(zarm64_run(w32,3,&state,4,&steps)==ZARM64_OK);
+    CHECK(state.x[0]==0x10000ULL);
+    CHECK(steps==3);
+
+    memset(&state,0,sizeof(state));
+    state.sp=100;
+    CHECK(zarm64_step(sp_add,1,&state)==ZARM64_OK);
+    CHECK(state.sp==116);
+
+    memset(&state,0,sizeof(state));
+    CHECK(zarm64_step(bad,1,&state)==ZARM64_UNSUPPORTED);
+    CHECK(zarm64_step(bad_w_shift,1,&state)==ZARM64_UNSUPPORTED);
+    CHECK(zarm64_step(flag_add,1,&state)==ZARM64_UNSUPPORTED);
+    state.x[30]=0x1234;
+    CHECK(zarm64_step(negative_branch,1,&state)==ZARM64_PC_RANGE);
+    CHECK(state.pc==0 && state.x[30]==0x1234);
+    CHECK(zarm64_step(loop,1,&state)==ZARM64_OK);
+    CHECK(zarm64_run(loop,1,&state,3,&steps)==ZARM64_STEP_LIMIT);
+    CHECK(steps==3);
+
+    memset(&state,0,sizeof(state));
+    state.pc=2;
+    CHECK(zarm64_step(loop,1,&state)==ZARM64_PC_RANGE);
+    state.pc=4;
+    CHECK(zarm64_step(loop,1,&state)==ZARM64_PC_RANGE);
+    CHECK(zarm64_step(NULL,1,&state)==ZARM64_BADARG);
+}
 
 static void test_lifecycle(void) {
     struct zcompat c;
@@ -351,6 +425,7 @@ static void test_pe(void) {
 extern void test_android_suite(int *p_checks, int *p_failures);
 
 int main(void) {
+    RUN(test_arm64_reference_interpreter);
     RUN(test_lifecycle);
     RUN(test_resource_budgets);
     RUN(test_capacity);
