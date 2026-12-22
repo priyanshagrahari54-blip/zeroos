@@ -1,3 +1,13 @@
+## 2026-12-22 — current main evidence and engineering queue
+
+- Reviewed main `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) are exact-head SUCCESS. Build job steps include native x86-64, reproducible release, kernel/ISO verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication.
+- No QEMU milestone count or stable ISO digest was available in the returned job summary; no values are inferred.
+- First code queue item: rebase and validate PR #103 (SYS_WAIT wrap-safe finite timeout, audit D-47). It is stale-base/non-mergeable and must not be merged before exact-head checks. Main currently retains the vulnerable signed deadline-delta path.
+- Next: validate storage-integrity PR #101 and PR #105's read-ahead/mmap/stack work on exact-head QEMU; review remaining D-05, D-34 and D-41; then scheduler soak and physical G560/device/recovery/desktop gates.
+- Keep branch protection, installer/recovery, ACPI S5, power-loss recovery, physical display/input, Stage 2 IPC lifecycle and all Stage 0–10 product requirements visible. Do not change UI or claim completion from CI/docs.
+
+---
+
 ## 2026-12-21 — El Torito boot-image extent validation merged; post-merge gates pending
 
 - Main includes squash merge `e9f52c9bc517fc5582932b43b5c898967d7dbe2b` (PR #102), based on `2a6b3cc84573605b0c3ea88c284513fb11e16a5e`. The fix makes ISO creation reject El Torito load counts outside 1..65535 and any requested load extent larger than the supplied boot image. ISO verification rejects zero load counts, catalog locations outside the declared volume, and boot-image extents outside either the declared volume or actual ISO bytes; it checks the complete 512-byte virtual-sector extent.
