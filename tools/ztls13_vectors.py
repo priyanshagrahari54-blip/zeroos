@@ -40,8 +40,8 @@ def seal(key, iv, seq, inner_type, plain):
     aad = bytes([0x17, 3, 3]) + struct.pack(">H", len(inner) + 16)
     return rec(0x17, AESGCM(key).encrypt(nonce_for(iv, seq), inner, aad))
 
-QTP_CLIENT = bytes.fromhex("04040010 0000".replace(" ",""))  # initial_max_data = 1 MiB
-QTP_SERVER = bytes.fromhex("04040020 0000".replace(" ",""))  # initial_max_data = 2 MiB
+QTP_CLIENT = bytes.fromhex("04048010 0000".replace(" ",""))  # initial_max_data = 1 MiB (varint, RFC 9000 16)
+QTP_SERVER = bytes.fromhex("04048020 0000".replace(" ",""))  # initial_max_data = 2 MiB (varint, RFC 9000 16)
 
 def build_client_hello(random, x_pub, host, qtp=None):
     sni_list = bytes([0]) + struct.pack(">H", len(host)) + host   # one host_name entry
