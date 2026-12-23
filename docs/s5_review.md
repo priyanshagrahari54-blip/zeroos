@@ -119,7 +119,64 @@ zocsp, zcrlite, zhpack, zdoh, zhttp2, zh2conn, ztls13, ztls12) merge clean.
 ## S5 completeness vs the handoff DoD
 
 S5 as delivered covers handoff modules 1–3 (ztls/zx509-family/zhttp2) plus web
-layers and the re-built zjs/zwasm/zdemux/webdom stack. **Handoff modules 4–6
-are not started**: `zquic` + `zhttp3` (§7), `zwebgl2` + `zwgsl` (§8),
-`zwebgpu` + `zgpu_proc` (§9). The continuation prompt for those is
-`docs/s5b_handoff_prompt.md`.
+layers and the re-built zjs/zwasm/zdemux/webdom stack. Handoff modules 4–6
+were continued on `arena/950ab28f-zeroos` (S5B) and are **delivered** — see
+the addendum below. (`docs/s5b_handoff_prompt.md` is the S5B spec.)
+
+---
+
+# ADDENDUM — final state at the formal S5 merge
+
+This addendum closes the review: it records what landed after the original
+review was written and the formal-merge decision.
+
+## A. Modules 4–6 delivered on `arena/950ab28f-zeroos` (S5B)
+
+| spec | delivered in | commits |
+|---|---|---|
+| §3.1–3.2 zquic (RFC 9000/9001/9002) + zhttp3 (RFC 9114) + QPACK | zquic/zhttp3/zhpack, RFC 9001 App. A KATs (aioquic-derived vectors, `tools/zquic_vectors.py`) | `316edb5`, `44f621d` |
+| §3.3 zdoh over webhttp (RFC 8484 GET, base64url, dns-message) | `zd_webhttp_doh_resolve`, binary-safe test transport | `b4284e5` |
+| §4.3 rasterizer pipeline | zwgsl flat IR + zwebgl2 software raster (top-left rule, perspective-correct, depth/cull/discard) | `84c1aae` |
+| §5.1 hybrid GPU process | zgpu_proc + zgpu_ipc: 64×256KB TLV rings, 64B doorbells, handles+offsets, 10k-check bogus-offset battery | `9500b35` |
+| §5.2 WebGPU subset | zwebgpu surface (adapter/device/buffers/textures/pipelines/render-pass/drawIndexed/present) + zgpu render TLVs | `20d421f` |
+| §5.4/§7 tests + perf | quic 24.6k pps, gl_fill 5234 Mpx/s, tri50k 9.5 Mvert/s — all targets met (`docs/s5_bench.md`) | `90ce2e2` |
+| §6 integration | webhttp h3/DoH caps + Alt-Svc, browser getContext(2d/webgl2/webgpu), stage7 cert markers | `49018ed`, `c59099d` |
+
+Sprint 6 (M6: cookie manager, incognito, reader, speed dial, session
+restore, passkeys+vault, auto-update notify, G560 profiling) landed as
+`8330e72..c7ff5f6`; every path projects < 25 µs on the G560
+(`docs/s6_g560_profile.md`).
+
+## B. Outstanding S5B depth items (NOT in this repository)
+
+Per user direction (2026-12-23) the remaining S5B depth was assigned to a
+parallel builder to avoid duplication. As of this merge those items are
+**not present in any branch of this repository** (checked: this branch,
+`origin/main`, `arena/60b81923-zeroos`):
+
+- §4.1 zwebgl2 API surface completion (the "implement for real" list)
+- §4.2 GLSL ES 3.00 subset compiler + executor (front end over zwgsl IR)
+- §4.4 shader goldens + perf battery for the GLSL path
+- §5.3 WGSL-subset extension goldens (zwgsl reuse of the IR backend)
+
+They must land as a follow-up PR when the parallel builder pushes; this
+merge deliberately does not block on them. The zero-heap / time-parameter
+/ negative-battery house rules apply to that work as written in
+`docs/s5b_handoff_prompt.md` §1.
+
+## C. Formal merge
+
+`arena/950ab28f-zeroos` (PR #104) carries S4 media, the 25-module S5
+stack (this review), S5B modules 4–6, and Sprint 6. Pre-merge gates on
+the combined tree (this branch merged with `origin/main` incl. the
+Dec-23 integrity snapshot):
+
+- `make desktop-check` — PASS (146k+ checks, 0 failures)
+- `make hardware-core-test` — 22/0
+- `bash tools/stage7_gpu_media_browser_apps_cert.sh build` — PASS
+- `python3 tools/test_iso_boot_extent.py` — OK
+- `bash tools/storage/host_selftest.sh` — PASS
+
+Merge decision: **merge** (the original verdict, now covering the full
+branch). S5 is closed by this merge; the S5B depth items in section B
+are the only open follow-up.

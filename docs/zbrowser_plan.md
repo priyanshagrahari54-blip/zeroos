@@ -76,6 +76,11 @@ Exit: benchmark-class JIT; WASM apps run.
   Windows 7 demo .exe port: not buildable in this sandbox (no Windows
   toolchain); code paths certified instead.
 
+### S5 FORMAL MERGE — closed at PR #104
+- S5 review (`docs/s5_review.md`, incl. final-state addendum) + combined
+  gates green; merged to main. S5B depth (4.1/4.2/4.4/5.3) pending from
+  the parallel builder as a follow-up PR.
+
 ### Sprint 6 — UI + polish + ports
 - DONE webcookie (RFC 6265 jar + manager), incognito (engine/cache/
   jar private mode), reader (zreader extract + clean DOM), speed dial
