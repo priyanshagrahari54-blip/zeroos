@@ -43,6 +43,11 @@ void zd_test_wifi_suite(void) {
     ZD_CHECK(zd_wifi_apply_dhcp(&ws, 0xc0a80132U, 0xffffff00U, 0xc0a80101U) == 0);
     ZD_CHECK(ws.ip_address == 0xc0a80132U);
 
+    /* Win11-style Wi-Fi 802.11n speed-boost telemetry */
+    ZD_CHECK(zd_wifi_update_speed_profile(&ws, 722U, 7U, 32U, 1, 0) == 0);
+    ZD_CHECK(ws.link_mbps_x10 == 722U && ws.mcs_index == 7U);
+    ZD_CHECK(ws.ampdu_frames == 32U && ws.cam_low_latency == 1U);
+
     /* Disconnect returns to dormant state */
     ZD_CHECK(zd_wifi_disconnect(&ws) == 0);
     ZD_CHECK(ws.state == ZD_WIFI_STATE_DORMANT);

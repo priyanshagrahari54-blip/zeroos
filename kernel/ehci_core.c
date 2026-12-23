@@ -63,3 +63,18 @@ enum ehci_port_route ehci_port_classify(uint32_t portsc) {
         return EHCI_ROUTE_UHCI_COMPANION;
     return EHCI_ROUTE_EHCI_HS;
 }
+
+int ehci_build_get_desc_setup(uint8_t desc_type, uint8_t desc_idx,
+                              uint16_t max_len, uint8_t out_setup[8]) {
+    if (!out_setup || !desc_type || !max_len)
+        return -1;
+    out_setup[0] = 0x80U; /* Device-to-Host | Standard | Device */
+    out_setup[1] = 0x06U; /* GET_DESCRIPTOR */
+    out_setup[2] = desc_idx;
+    out_setup[3] = desc_type;
+    out_setup[4] = 0x00U; /* wIndex = 0 */
+    out_setup[5] = 0x00U;
+    out_setup[6] = (uint8_t)(max_len & 0xFFU);
+    out_setup[7] = (uint8_t)((max_len >> 8) & 0xFFU);
+    return 8;
+}

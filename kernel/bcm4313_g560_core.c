@@ -63,3 +63,80 @@ int bcm4313_validate_fw_blob(const struct bcm4313_fw_header *hdr,
         chip_io->fw_loaded = 1U;
     return 0;
 }
+
+/* --- 802.11n Speed-Boost & Low-Latency Engine --- */
+
+/* Exact IEEE 802.11n 1-stream MCS0..MCS7 PHY rates in Mbps x 10. */
+static const uint16_t g_ht20_lgi_x10[8] = { 65, 130, 195, 260, 390, 520, 585, 650 };
+static const uint16_t g_ht20_sgi_x10[8] = { 72, 144, 217, 289, 433, 578, 650, 722 };
+static const uint16_t g_ht40_sgi_x10[8] = { 150, 300, 450, 600, 900, 1200, 1350, 1500 };
+
+uint8_t bcm4313_plan_ampdu(uint32_t queued_frames, uint8_t loss_pct) {
+    if (queued_frames <= 1U || loss_pct >= 35U)
+        return 1U;
+    uint8_t cap = (loss_pct >= 15U) ? 8U : ((loss_pct >= 5U) ? 16U : 32U);
+    return (queued_frames < cap) ? (uint8_t)queued_frames : cap;
+}
+
+int bcm4313_select_mcs_rate(int8_t rssi_dbm, uint8_t loss_pct,
+                            int allow_ht40, struct bcm4313_rate_plan *out) {
+    if (!out)
+        return -1;
+    uint8_t mcs;
+    if (rssi_dbm >= -55)      mcs = 7U;
+    else if (rssi_dbm >= -62) mcs = 6U;
+    else if (rssi_dbm >= -68) mcs = 5U;
+    else if (rssi_dbm >= -73) mcs = 4U;
+    else if (rssi_dbm >= -78) mcs = 3U;
+    else if (rssi_dbm >= -83) mcs = 2U;
+    else if (rssi_dbm >= -88) mcs = 1U;
+    else                      mcs = 0U;
+
+    /* Step down on elevated loss to avoid retry storms. */
+    if (loss_pct >= 30U && mcs >= 3U)      mcs = (uint8_t)(mcs - 3U);
+    else if (loss_pct >= 15U && mcs >= 2U) mcs = (uint8_t)(mcs - 2U);
+    else if (loss_pct >= 8U && mcs >= 1U)  mcs = (uint8_t)(mcs - 1U);
+
+    uint8_t sgi = (loss_pct < 10U && rssi_dbm >= -75) ? 1U : 0U;
+    uint8_t ht40 = (allow_ht40 && sgi && rssi_dbm >= -65 && loss_pct < 5U) ? 1U : 0U;
+
+    out->mcs_index = mcs;
+    out->short_gi = sgi;
+    out->ht40 = ht40;
+    out->ampdu_max_mpdus = bcm4313_plan_ampdu(32U, loss_pct);
+    out->phy_mbps_x10 = ht40 ? g_ht40_sgi_x10[mcs]
+                             : (sgi ? g_ht20_sgi_x10[mcs] : g_ht20_lgi_x10[mcs]);
+    out->reserved = 0U;
+    return 0;
+}
+
+uint8_t bcm4313_pick_clean_channel(uint8_t score_ch1, uint8_t score_ch6,
+                                   uint8_t score_ch11) {
+    /* Lower interference score wins; ties prefer 1 -> 6 -> 11. */
+    uint8_t best_ch = 1U;
+    uint8_t best_sc = score_ch1;
+    if (score_ch6 < best_sc) {
+        best_ch = 6U;
+        best_sc = score_ch6;
+    }
+    if (score_ch11 < best_sc)
+        best_ch = 11U;
+    return best_ch;
+}
+
+uint8_t bcm4313_power_mode(int streaming_active, int gaming_active,
+                           uint32_t queued_tx) {
+    if (streaming_active || gaming_active || queued_tx > 0U)
+        return BCM4313_PM_CAM_ACTIVE;
+    return BCM4313_PM_POWER_SAVE;
+}
+
+uint8_t bcm4313_wmm_ac_for_dscp(uint8_t dscp) {
+    if (dscp >= 46U || dscp == 40U) /* EF / CS5 voice & real-time audio */
+        return BCM4313_WMM_AC_VO;
+    if (dscp >= 32U || dscp == 26U || dscp == 28U) /* AF3x/AF4x video */
+        return BCM4313_WMM_AC_VI;
+    if (dscp == 8U) /* CS1 background bulk */
+        return BCM4313_WMM_AC_BK;
+    return BCM4313_WMM_AC_BE;
+}

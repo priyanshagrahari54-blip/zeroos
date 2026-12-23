@@ -219,3 +219,17 @@ const struct zd_wifi_ap *zd_wifi_find_ap(const struct zd_wifi_service *ws, const
     }
     return 0;
 }
+
+int zd_wifi_update_speed_profile(struct zd_wifi_service *ws,
+                                 uint16_t link_mbps_x10, uint8_t mcs_index,
+                                 uint8_t ampdu_frames, int cam_low_latency,
+                                 int ht40_active) {
+    if (!ws || mcs_index > 7U)
+        return -22;
+    ws->link_mbps_x10 = link_mbps_x10;
+    ws->mcs_index = mcs_index;
+    ws->ampdu_frames = ampdu_frames ? ampdu_frames : 1U;
+    ws->cam_low_latency = cam_low_latency ? 1U : 0U;
+    ws->ht40_active = ht40_active ? 1U : 0U;
+    return 0;
+}

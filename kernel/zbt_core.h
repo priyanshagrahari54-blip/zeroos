@@ -264,4 +264,11 @@ int zbt_sbc_quantize_pcm(const int16_t *pcm_stereo, uint32_t frames,
                          uint8_t scale_factors[16], uint8_t *out_bytes,
                          uint32_t out_len);
 
+/* Unified one-call zero-config USB BT auto-bind (desc -> eps -> xport -> FSM). */
+int zbt_auto_bind_usb_bt(const uint8_t dev_desc[18], uint32_t dev_len,
+                         const uint8_t *cfg_desc, uint32_t cfg_len,
+                         struct zbt_usb_bt_endpoints *eps_out,
+                         struct zbt_hci_transport *xt_out,
+                         struct zbt_init_fsm *fsm_out);
+
 #endif

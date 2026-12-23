@@ -166,6 +166,12 @@ int main(void) {
     assert(zbt_sbc_quantize_pcm(pcm, 128U, sfs, qout, sizeof(qout)) == 115);
     assert(sfs[0] > 0U && qout[0] == ((sfs[0] << 4) | (sfs[1] & 0x0FU)));
 
+    /* 12. Unified one-call zero-config USB BT auto-bind. */
+    assert(zbt_auto_bind_usb_bt(bcm_usb_desc, sizeof(bcm_usb_desc),
+                                cfg_desc, sizeof(cfg_desc),
+                                &eps, &xt, &fsm) == 0);
+    assert(eps.valid == 1U && fsm.state == ZBT_FSM_RESET);
+
     puts("zbt-core-test: PASS");
     return 0;
 }

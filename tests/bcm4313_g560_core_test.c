@@ -40,6 +40,25 @@ int main(void) {
     hdr.fnv1a_hash ^= 1U;
     assert(bcm4313_validate_fw_blob(&hdr, fw_data, sizeof(fw_data), &info) == -1);
 
+    /* 5. Wi-Fi 802.11n speed-boost: MCS rate control, A-MPDU, channel, CAM, WMM. */
+    struct bcm4313_rate_plan rp;
+    assert(bcm4313_select_mcs_rate(-50, 0U, 0, &rp) == 0);
+    assert(rp.mcs_index == 7U && rp.short_gi == 1U && rp.phy_mbps_x10 == 722U);
+    assert(rp.ampdu_max_mpdus == 32U);
+    assert(bcm4313_select_mcs_rate(-50, 0U, 1, &rp) == 0);
+    assert(rp.ht40 == 1U && rp.phy_mbps_x10 == 1500U); /* 150 Mbps HT40-SGI! */
+    assert(bcm4313_select_mcs_rate(-70, 20U, 1, &rp) == 0);
+    assert(rp.ht40 == 0U && rp.mcs_index <= 3U); /* loss protection steps down */
+    assert(bcm4313_plan_ampdu(10U, 2U) == 10U);
+    assert(bcm4313_plan_ampdu(32U, 40U) == 1U);
+    assert(bcm4313_pick_clean_channel(80U, 25U, 60U) == 6U);
+    assert(bcm4313_power_mode(1, 0, 0U) == BCM4313_PM_CAM_ACTIVE);
+    assert(bcm4313_power_mode(0, 0, 0U) == BCM4313_PM_POWER_SAVE);
+    assert(bcm4313_wmm_ac_for_dscp(46U) == BCM4313_WMM_AC_VO);
+    assert(bcm4313_wmm_ac_for_dscp(34U) == BCM4313_WMM_AC_VI);
+    assert(bcm4313_wmm_ac_for_dscp(8U) == BCM4313_WMM_AC_BK);
+    assert(bcm4313_wmm_ac_for_dscp(0U) == BCM4313_WMM_AC_BE);
+
     puts("bcm4313-g560-core-test: PASS");
     return 0;
 }

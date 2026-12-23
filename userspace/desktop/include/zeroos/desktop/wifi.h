@@ -58,6 +58,12 @@ struct zd_wifi_service {
     uint32_t ip_address;        /* IPv4 in network byte order */
     uint32_t netmask;
     uint32_t gateway;
+    /* Win11-style Wi-Fi speed & low-latency telemetry */
+    uint16_t link_mbps_x10;     /* e.g. 722 = 72.2 Mbps, 1500 = 150.0 Mbps */
+    uint8_t mcs_index;          /* 0..7 (802.11n) */
+    uint8_t ampdu_frames;       /* active A-MPDU burst size */
+    uint8_t cam_low_latency;    /* 1 = Power-Save disabled for streaming/gaming */
+    uint8_t ht40_active;        /* 1 = 40 MHz bonded channel */
     struct {
         uint32_t scans;
         uint32_t connections_ok;
@@ -90,5 +96,11 @@ int zd_wifi_apply_dhcp(struct zd_wifi_service *ws, uint32_t ip, uint32_t mask, u
 
 /* Lookup */
 const struct zd_wifi_ap *zd_wifi_find_ap(const struct zd_wifi_service *ws, const char *ssid);
+
+/* Update active Wi-Fi 802.11n speed-boost telemetry (Win11 Properties panel). */
+int zd_wifi_update_speed_profile(struct zd_wifi_service *ws,
+                                 uint16_t link_mbps_x10, uint8_t mcs_index,
+                                 uint8_t ampdu_frames, int cam_low_latency,
+                                 int ht40_active);
 
 #endif /* ZEROOS_DESKTOP_WIFI_H */

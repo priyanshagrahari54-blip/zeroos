@@ -57,4 +57,8 @@ int ehci_qtd_build(struct ehci_qtd *qtd, uint32_t next_phys, uint8_t pid,
 /* Classify a PORTSC snapshot for High-Speed vs companion UHCI ownership. */
 enum ehci_port_route ehci_port_classify(uint32_t portsc);
 
+/* Build standard 8-byte USB 2.0 GET_DESCRIPTOR SETUP packet (1=DEVICE, 2=CONFIG). */
+int ehci_build_get_desc_setup(uint8_t desc_type, uint8_t desc_idx,
+                              uint16_t max_len, uint8_t out_setup[8]);
+
 #endif

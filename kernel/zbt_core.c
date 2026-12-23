@@ -598,3 +598,20 @@ int zbt_sbc_quantize_pcm(const int16_t *pcm_stereo, uint32_t frames,
     }
     return (int)out_len;
 }
+
+int zbt_auto_bind_usb_bt(const uint8_t dev_desc[18], uint32_t dev_len,
+                         const uint8_t *cfg_desc, uint32_t cfg_len,
+                         struct zbt_usb_bt_endpoints *eps_out,
+                         struct zbt_hci_transport *xt_out,
+                         struct zbt_init_fsm *fsm_out) {
+    struct zbt_usb_dev_info uinfo;
+    if (!eps_out || !xt_out || !fsm_out)
+        return -1;
+    if (zbt_usb_parse_dev_desc(dev_desc, dev_len, &uinfo) != 0)
+        return -1;
+    if (zbt_usb_parse_bt_endpoints(cfg_desc, cfg_len, uinfo.vendor_id, eps_out) != 0)
+        return -1;
+    zbt_xport_init(xt_out);
+    zbt_init_fsm_start(fsm_out);
+    return 0;
+}

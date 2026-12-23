@@ -76,4 +76,40 @@ int bcm4313_validate_fw_blob(const struct bcm4313_fw_header *hdr,
                              const uint8_t *payload, uint32_t len,
                              struct bcm4313_chip_info *chip_io);
 
+/* --- Wi-Fi 802.11n Speed-Boost & Low-Latency Engine (BCM4313 1x1) --- */
+#define BCM4313_PM_POWER_SAVE 0U /* beacon sleep (idle battery save) */
+#define BCM4313_PM_CAM_ACTIVE 1U /* Constantly Awake Mode (zero lag!) */
+
+#define BCM4313_WMM_AC_BK 0U /* Background */
+#define BCM4313_WMM_AC_BE 1U /* Best Effort */
+#define BCM4313_WMM_AC_VI 2U /* Video (YouTube/stream) */
+#define BCM4313_WMM_AC_VO 3U /* Voice (earbuds/calls) */
+
+struct bcm4313_rate_plan {
+    uint8_t mcs_index;       /* 0..7 (802.11n 1x1) */
+    uint8_t short_gi;        /* 1 = 400 ns Short Guard Interval */
+    uint8_t ht40;            /* 1 = 40 MHz bonded channel when clean */
+    uint8_t ampdu_max_mpdus; /* 1..32 aggregated TCP frames per burst */
+    uint16_t phy_mbps_x10;   /* e.g. 722 = 72.2 Mbps, 1500 = 150.0 Mbps */
+    uint16_t reserved;
+};
+
+/* Dynamic minstrel-style MCS0..MCS7 rate selector from RSSI & loss%. */
+int bcm4313_select_mcs_rate(int8_t rssi_dbm, uint8_t loss_pct,
+                            int allow_ht40, struct bcm4313_rate_plan *out);
+
+/* A-MPDU aggregation planner (slashes CSMA/CA airtime overhead). */
+uint8_t bcm4313_plan_ampdu(uint32_t queued_frames, uint8_t loss_pct);
+
+/* Pick cleanest non-overlapping 2.4 GHz channel (1, 6, or 11). */
+uint8_t bcm4313_pick_clean_channel(uint8_t score_ch1, uint8_t score_ch6,
+                                   uint8_t score_ch11);
+
+/* CAM power mode selector (disables beacon sleep during media/gaming). */
+uint8_t bcm4313_power_mode(int streaming_active, int gaming_active,
+                           uint32_t queued_tx);
+
+/* WMM QoS Access Category classifier from IPv4 DSCP (0..63). */
+uint8_t bcm4313_wmm_ac_for_dscp(uint8_t dscp);
+
 #endif

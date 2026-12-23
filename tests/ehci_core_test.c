@@ -41,6 +41,13 @@ int main(void) {
     assert(ehci_port_classify(EHCI_PORTSC_POWER | EHCI_PORTSC_CONNECT) ==
            EHCI_ROUTE_EHCI_HS);
 
+    /* 4. Standard USB 2.0 GET_DESCRIPTOR SETUP packet (for BT auto-probe). */
+    uint8_t setup[8];
+    assert(ehci_build_get_desc_setup(0x01U, 0U, 18U, setup) == 8);
+    assert(setup[0] == 0x80U && setup[1] == 0x06U && setup[3] == 0x01U && setup[6] == 18U);
+    assert(ehci_build_get_desc_setup(0x02U, 0U, 255U, setup) == 8);
+    assert(setup[3] == 0x02U && setup[6] == 255U);
+
     puts("ehci-core-test: PASS");
     return 0;
 }
