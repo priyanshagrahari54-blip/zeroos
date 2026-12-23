@@ -503,6 +503,68 @@ static void zt_h3_doh_flags(void) {
     ZD_CHECK(zd_webhttp_alt_svc_h3(NULL) == 0);
 }
 
+static void zt_policy_transport(void) {
+    struct fake_io f;
+    struct zd_webhttp h;
+    struct zd_webhttp_request req;
+    struct zd_webpolicy pol;
+    char body[64];
+    uint64_t now;
+    int i;
+
+    memset(&f, 0, sizeof(f));
+    for (i = 0; i < 4; ++i) {
+        fake_add(&f, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                     "\r\nok");
+    }
+    zd_webhttp_init(&h, fake_connect, fake_read, fake_write, fake_close,
+                    fake_resolve, &f);
+    zd_webpolicy_init(&pol);
+    ZD_CHECK(h.prefer_h3 == 0 && h.use_doh == 0);
+    zd_webhttp_set_policy(&h, &pol);
+    /* policy off: plain http request latches no flags */
+    memset(&req, 0, sizeof(req));
+    req.url = "http://example.com/";
+    req.sink = (uint8_t *)body;
+    req.sink_cap = sizeof(body);
+    now = 1000;
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK(h.prefer_h3 == 0 && h.use_doh == 0);
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    f.cur_resp++;
+    /* enable both knobs; https request latches h3 + DoH */
+    pol.use_http3 = 1;
+    memcpy(pol.doh_endpoint, "https://dns.example/dns-query", 29);
+    pol.doh_endpoint[29] = 0;
+    memset(&req, 0, sizeof(req));
+    req.url = "https://example.com/";
+    req.sink = (uint8_t *)body;
+    req.sink_cap = sizeof(body);
+    now = 2000;
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK(h.prefer_h3 == 1 && h.use_doh == 1);
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    f.cur_resp++;
+    /* h3 gating is https-only */
+    memset(&req, 0, sizeof(req));
+    req.url = "http://example.com/";
+    req.sink = (uint8_t *)body;
+    req.sink_cap = sizeof(body);
+    now = 3000;
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK(h.prefer_h3 == 0 && h.use_doh == 1);
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    f.cur_resp++;
+    /* caller flags OR in */
+    req.url = "http://example.com/";
+    req.prefer_h3 = 1;
+    now = 4000;
+    ZD_CHECK_OK(zd_webhttp_begin(&h, &req, now));
+    ZD_CHECK(h.prefer_h3 == 1);
+    ZD_CHECK_EQ(pump_until_done(&h, &now), ZD_WEBHTTP_P_DONE);
+    f.cur_resp++;
+}
+
 static void zt_get_context(void) {
     struct zd_browser b;
     uint32_t id = 0;
@@ -538,5 +600,6 @@ void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_policy);
     ZD_RUN(zt_engine);
     ZD_RUN(zt_h3_doh_flags);
+    ZD_RUN(zt_policy_transport);
     ZD_RUN(zt_get_context);
 }

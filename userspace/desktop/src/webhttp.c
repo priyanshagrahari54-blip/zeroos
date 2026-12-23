@@ -1,5 +1,6 @@
 /* ZBrowser HTTP/1.1 fetch engine.  See webhttp.h. */
 #include <zeroos/desktop/webhttp.h>
+#include <zeroos/desktop/webpolicy.h>
 #include <zeroos/desktop/url.h>
 
 /* ---- small helpers (freestanding: no libc) ---- */
@@ -694,6 +695,22 @@ int zd_webhttp_begin(struct zd_webhttp *h,
     if (h->state != ZD_WEBHTTP_IDLE && h->state != ZD_WEBHTTP_DONE &&
         h->state != ZD_WEBHTTP_FAILED)
         return -ZD_EBUSY;
+    /* latch transport selection: request flags OR policy gating */
+    {
+        int is_https = req->url[0] == 'h' && req->url[1] == 't' &&
+                       req->url[2] == 't' && req->url[3] == 'p' &&
+                       req->url[4] == 's' && req->url[5] == ':' &&
+                       req->url[6] == '/' && req->url[7] == '/';
+        h->prefer_h3 = req->prefer_h3;
+        h->use_doh = req->use_doh;
+        if (h->policy) {
+            if (is_https && h->policy->use_http3 &&
+                (zd_webhttp_caps() & ZD_WEBHTTP_CAP_H3))
+                h->prefer_h3 = 1;
+            if (h->policy->doh_endpoint[0] != 0)
+                h->use_doh = 1;
+        }
+    }
     if (req->hops >= ZD_WEBHTTP_MAX_REDIRECTS)
         return -ZD_ENOSPC;
 
@@ -1111,4 +1128,11 @@ int zd_webhttp_alt_svc_h3(const char *value) {
             ++p;
     }
     return 0;
+}
+
+void zd_webhttp_set_policy(struct zd_webhttp *h,
+                           const struct zd_webpolicy *policy) {
+    if (!h)
+        return;
+    h->policy = policy;
 }

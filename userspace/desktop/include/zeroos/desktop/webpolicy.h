@@ -50,6 +50,9 @@ struct zd_webpolicy {
     struct zd_webpolicy_rule rules[ZD_WEBPOLICY_RULES];
     uint8_t private_mode;
     uint8_t allow_mixed;          /* 1 = permit http subresources on https */
+    /* transport selection knobs (S5B integration) */
+    uint8_t use_http3;            /* 1 = prefer h3 (zquic/zhttp3) on https */
+    char doh_endpoint[96];        /* DoH resolver URL; empty = classic DNS */
     struct {
         uint32_t blocked, allowed, grants, denies, rules_hit,
                  mixed_blocked, private_blocks;

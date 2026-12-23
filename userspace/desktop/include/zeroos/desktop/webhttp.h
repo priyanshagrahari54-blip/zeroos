@@ -108,6 +108,11 @@ struct zd_webhttp {
     zd_webhttp_resolve_fn resolve;
     void *io_ctx;
 
+    /* transport selection (latched at begin from request flags + policy) */
+    const struct zd_webpolicy *policy;
+    uint8_t prefer_h3;
+    uint8_t use_doh;
+
     /* active exchange */
     int state;                 /* enum zd_webhttp_state */
     int method;                /* enum zd_webhttp_method */
@@ -177,6 +182,14 @@ uint32_t zd_webhttp_caps(void);
 /* Scan an Alt-Svc header value ("h3=\":443\"; ma=86400", "h2, h3").
  * Returns 1 when an h3 alternative is advertised, 0 otherwise. */
 int zd_webhttp_alt_svc_h3(const char *value);
+
+/* Bind a policy block (may be NULL to unbind).  zd_webhttp_begin latches
+ * transport selection from it: prefer_h3 when policy->use_http3 is set
+ * and the h3 capability is linked, use_doh when policy->doh_endpoint is
+ * non-empty.  Caller-set request flags are OR'd in. */
+struct zd_webpolicy;
+void zd_webhttp_set_policy(struct zd_webhttp *h,
+                           const struct zd_webpolicy *policy);
 
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,
