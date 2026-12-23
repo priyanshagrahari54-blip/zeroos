@@ -57,6 +57,8 @@
 #define ZD_BP_POPUP_WINDOW_TICKS 100U
 #define ZD_BP_BG_MAX_PER_ORIGIN 2U
 #define ZD_BP_BG_MAX_TOTAL 8U
+#define ZD_BP_BG_MAX_INFLIGHT 8U
+#define ZD_BP_BG_MAX_STEPS 64U
 #define ZD_BP_BG_TIMER_INTERVAL 10U
 #define ZD_BP_FG_TIMER_INTERVAL 1U
 #define ZD_BP_RENDERER_MAX 8U
@@ -282,12 +284,36 @@ struct zd_bp_bg_state {
     char origin[ZD_BP_ORIGIN_CAP];
     uint32_t count;
 };
+enum zd_bp_bg_work_state {
+    ZD_BP_BG_WORK_RUNNING = 1,
+    ZD_BP_BG_WORK_SUSPENDED = 2
+};
+
+/* One in-flight background work item (Stage 7): cooperative stepped
+ * execution between begin and a terminal transition (complete /
+ * cancelled / timed out). Tokens are unique per item (never 0). */
+struct zd_bp_bg_work {
+    uint32_t token;
+    uint32_t state;         /* enum zd_bp_bg_work_state */
+    uint32_t cancelled;     /* cancel latch */
+    uint32_t steps_done;
+    uint32_t steps_total;
+    uint64_t deadline;      /* 0 = no budget */
+    char origin[ZD_BP_ORIGIN_CAP];
+};
+
 struct zd_bp_background {
     struct zd_bp_bg_state origins[ZD_BP_POPUP_SLOTS];
     uint32_t total;
     uint32_t max_per_origin;
     uint32_t max_total;
-    struct { uint32_t registered, unregistered, denied; } stats;
+    struct {
+        uint32_t registered, unregistered, denied;
+        uint32_t begun, completed, cancelled, timed_out;
+        uint32_t suspended, resumed;
+    } stats;
+    struct zd_bp_bg_work work[ZD_BP_BG_MAX_INFLIGHT];
+    uint32_t next_token;
 };
 void zd_bp_background_init(struct zd_bp_background *bg);
 /* Register/unregister a background tab for an origin. Over the per-origin
@@ -299,6 +325,38 @@ int zd_bp_background_unregister(struct zd_bp_background *bg,
 /* Timer throttling: foreground tabs run at the base interval, background
  * tabs are throttled to at least ZD_BP_BG_TIMER_INTERVAL ticks. */
 uint32_t zd_bp_timer_interval(uint32_t background);
+
+/* In-flight background work: cancellable and suspendable.
+ *
+ * begin_work() binds a bounded stepped item (1..ZD_BP_BG_MAX_STEPS
+ * steps, optional tick budget) to a currently registered origin;
+ * returns 0 with a fresh token, BP_EINVAL (bad args), BP_ENOENT
+ * (origin not registered), BP_ENOSPC (steps over bound is EINVAL;
+ * slot table full is BP_EBUSY).
+ * work_step() advances one step: 1 = progressed (more remain),
+ * 0 = completed (terminal, slot freed), BP_EAGAIN (-11) while
+ * suspended (no progress), BP_ECANCELED (-125) when cancelled,
+ * BP_ETIMEDOUT (-110) past the budget deadline (both terminal,
+ * slot freed), BP_ENOENT for unknown/finished tokens.
+ * suspend()/resume() flip RUNNING<->SUSPENDED (wrong-state calls
+ * return BP_EAGAIN). cancel() latches cancellation; the next step
+ * observes it terminally (cooperative model, like automation).
+ * Unregistering an origin down to zero registrations cancels its
+ * in-flight items immediately. */
+int zd_bp_background_begin_work(struct zd_bp_background *bg,
+                                const struct zd_bp_origin *origin,
+                                uint32_t steps_total,
+                                uint64_t budget_ticks, uint64_t now_tick,
+                                uint32_t *token_out);
+int zd_bp_background_work_step(struct zd_bp_background *bg,
+                               uint32_t token, uint64_t now_tick);
+int zd_bp_background_suspend(struct zd_bp_background *bg, uint32_t token);
+int zd_bp_background_resume(struct zd_bp_background *bg, uint32_t token);
+int zd_bp_background_cancel(struct zd_bp_background *bg, uint32_t token);
+/* 0 with state/steps filled (either output may be 0), else BP_ENOENT. */
+int zd_bp_background_work_query(const struct zd_bp_background *bg,
+                                uint32_t token, uint32_t *state_out,
+                                uint32_t *steps_done_out);
 
 /* ---- renderer memory limits ---- */
 struct zd_bp_renderer {

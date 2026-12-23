@@ -1250,6 +1250,55 @@ int session_main(void) {
         say("ZEROOS: browser untrusted content policy passed.");
     }
 
+    /* 6e2. Stage 7: in-flight background work is cancellable and
+     * suspendable, exercised in-guest against the real policy core:
+     * stepped progress, suspend blocks progress, resume continues,
+     * cancel terminates with the slot freed. Negative codes are the
+     * browser-policy errno values (-2 ENOENT, -11 EAGAIN suspended,
+     * -125 ECANCELED). */
+    {
+        static struct zd_bp_background bg;
+        struct zd_bp_origin origin;
+        uint32_t token = 0, state = 0, done_steps = 0;
+
+        zd_bp_background_init(&bg);
+        if (zd_bp_origin_parse("https://news.example/", &origin) != 0)
+            return fail("bg work origin parse", 0);
+        if (zd_bp_background_begin_work(&bg, &origin, 3, 0, 10, &token) != -2)
+            return fail("bg work needs registration", 0);
+        if (zd_bp_background_register(&bg, &origin) != 0)
+            return fail("bg work register", 0);
+        if (zd_bp_background_begin_work(&bg, &origin, 3, 0, 10, &token) != 0 ||
+            token == 0)
+            return fail("bg work begin", 0);
+        if (zd_bp_background_work_step(&bg, token, 10) != 1)
+            return fail("bg work step one", 0);
+        if (zd_bp_background_suspend(&bg, token) != 0)
+            return fail("bg work suspend", 0);
+        if (zd_bp_background_work_step(&bg, token, 11) != -11)
+            return fail("bg work suspended step", 0);
+        if (zd_bp_background_work_query(&bg, token, &state, &done_steps) != 0 ||
+            state != ZD_BP_BG_WORK_SUSPENDED || done_steps != 1)
+            return fail("bg work suspended progress", (int64_t)done_steps);
+        if (zd_bp_background_resume(&bg, token) != 0)
+            return fail("bg work resume", 0);
+        if (zd_bp_background_work_step(&bg, token, 12) != 1)
+            return fail("bg work step two", 0);
+        if (zd_bp_background_cancel(&bg, token) != 0)
+            return fail("bg work cancel", 0);
+        if (zd_bp_background_work_step(&bg, token, 13) != -125)
+            return fail("bg work cancelled step", 0);
+        if (zd_bp_background_work_query(&bg, token, 0, 0) != -2)
+            return fail("bg work slot freed", 0);
+        if (bg.stats.cancelled != 1 || bg.stats.completed != 0)
+            return fail("bg work stats", (int64_t)bg.stats.cancelled);
+        if (zd_bp_background_begin_work(&bg, &origin, 1, 0, 20, &token) != 0 ||
+            zd_bp_background_work_step(&bg, token, 20) != 0 ||
+            bg.stats.completed != 1)
+            return fail("bg work completion", 0);
+        say("ZEROOS: session background work cancellable passed.");
+    }
+
     /* 6f. Windows / Android runtime operational policy (Section U), exercised
      * from Ring 3 over the freestanding core: startup cost budgets, dormancy,
      * process isolation, W^X foreign-code permissions, syscall translation

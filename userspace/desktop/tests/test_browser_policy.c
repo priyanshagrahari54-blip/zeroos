@@ -702,6 +702,86 @@ static void test_bp_renderer_sandbox(void) {
     }
 }
 
+static void test_bp_background_work(void) {
+    zd_test_current = "bp_background_work";
+    {
+        struct zd_bp_background bg;
+        struct zd_bp_origin a, b;
+        uint32_t token = 0, state = 0, done_steps = 0, i;
+
+        zd_bp_background_init(&bg);
+        ZD_CHECK_OK(zd_bp_origin_parse("https://news.example/", &a));
+        ZD_CHECK_OK(zd_bp_origin_parse("https://ads.example/", &b));
+
+        /* Work requires a live registration and sane bounds. */
+        ZD_CHECK_EQ(zd_bp_background_begin_work(&bg, &a, 3, 0, 100, &token), -2);
+        ZD_CHECK_OK(zd_bp_background_register(&bg, &a));
+        ZD_CHECK_EQ(zd_bp_background_begin_work(&bg, &a, 0, 0, 100, &token), -22);
+        ZD_CHECK_EQ(zd_bp_background_begin_work(&bg, &a, 65, 0, 100, &token), -22);
+        ZD_CHECK_EQ(zd_bp_background_begin_work(&bg, &a, 3, 0, 100, 0), -22);
+        ZD_CHECK_EQ(zd_bp_background_begin_work(&bg, &b, 3, 0, 100, &token), -2);
+
+        /* Step, suspend (no progress), resume, cancel mid-flight. */
+        ZD_CHECK_OK(zd_bp_background_begin_work(&bg, &a, 3, 0, 100, &token));
+        ZD_CHECK(token != 0);
+        ZD_CHECK_EQ(bg.stats.begun, 1U);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 100), 1);
+        ZD_CHECK_OK(zd_bp_background_work_query(&bg, token, &state, &done_steps));
+        ZD_CHECK_EQ(state, ZD_BP_BG_WORK_RUNNING);
+        ZD_CHECK_EQ(done_steps, 1U);
+        ZD_CHECK_OK(zd_bp_background_suspend(&bg, token));
+        ZD_CHECK_EQ(bg.stats.suspended, 1U);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 101), -11);
+        ZD_CHECK_OK(zd_bp_background_work_query(&bg, token, &state, &done_steps));
+        ZD_CHECK_EQ(state, ZD_BP_BG_WORK_SUSPENDED);
+        ZD_CHECK_EQ(done_steps, 1U);
+        ZD_CHECK_EQ(zd_bp_background_suspend(&bg, token), -11);
+        ZD_CHECK_OK(zd_bp_background_resume(&bg, token));
+        ZD_CHECK_EQ(bg.stats.resumed, 1U);
+        ZD_CHECK_EQ(zd_bp_background_resume(&bg, token), -11);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 102), 1);
+        ZD_CHECK_OK(zd_bp_background_cancel(&bg, token));
+        ZD_CHECK_OK(zd_bp_background_cancel(&bg, token));
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 103), -125);
+        ZD_CHECK_EQ(bg.stats.cancelled, 1U);
+        ZD_CHECK_EQ(bg.stats.completed, 0U);
+        ZD_CHECK_EQ(zd_bp_background_work_query(&bg, token, &state, &done_steps), -2);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 104), -2);
+        ZD_CHECK_EQ(zd_bp_background_cancel(&bg, token), -2);
+        ZD_CHECK_EQ(zd_bp_background_suspend(&bg, token), -2);
+        ZD_CHECK_EQ(zd_bp_background_resume(&bg, token), -2);
+
+        /* Budget deadline: a step past it times out and frees the slot. */
+        ZD_CHECK_OK(zd_bp_background_begin_work(&bg, &a, 2, 5, 200, &token));
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 200), 1);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 206), -110);
+        ZD_CHECK_EQ(bg.stats.timed_out, 1U);
+        ZD_CHECK_EQ(zd_bp_background_work_query(&bg, token, 0, 0), -2);
+
+        /* Completion path frees the slot and counts once. */
+        ZD_CHECK_OK(zd_bp_background_begin_work(&bg, &a, 2, 0, 300, &token));
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 300), 1);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 301), 0);
+        ZD_CHECK_EQ(bg.stats.completed, 1U);
+
+        /* In-flight slots are bounded. */
+        uint32_t tokens[ZD_BP_BG_MAX_INFLIGHT];
+        for (i = 0; i < ZD_BP_BG_MAX_INFLIGHT; ++i)
+            ZD_CHECK_OK(zd_bp_background_begin_work(&bg, &a, 1, 0, 400, &tokens[i]));
+        ZD_CHECK_EQ(zd_bp_background_begin_work(&bg, &a, 1, 0, 400, &token), -16);
+        /* Unregistering to zero cancels in-flight items immediately. */
+        uint32_t cancelled_before = bg.stats.cancelled;
+        ZD_CHECK_OK(zd_bp_background_unregister(&bg, &a));
+        ZD_CHECK_EQ(bg.stats.cancelled, cancelled_before + ZD_BP_BG_MAX_INFLIGHT);
+        ZD_CHECK_EQ(zd_bp_background_work_query(&bg, tokens[0], 0, 0), -2);
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, tokens[0], 401), -2);
+        /* Slots are free again after re-registration. */
+        ZD_CHECK_OK(zd_bp_background_register(&bg, &a));
+        ZD_CHECK_OK(zd_bp_background_begin_work(&bg, &a, 1, 0, 500, &token));
+        ZD_CHECK_EQ(zd_bp_background_work_step(&bg, token, 500), 0);
+    }
+}
+
 void zd_test_browser_policy_suite(void) {
     printf(" suite: browser-untrusted-content-policy\n");
     ZD_RUN(test_bp_origin);
@@ -709,6 +789,7 @@ void zd_test_browser_policy_suite(void) {
     ZD_RUN(test_bp_permissions);
     ZD_RUN(test_bp_downloads);
     ZD_RUN(test_bp_popups_background);
+    ZD_RUN(test_bp_background_work);
     ZD_RUN(test_bp_renderer_memory);
     ZD_RUN(test_bp_crash_loop);
     ZD_RUN(test_bp_update_rollback);

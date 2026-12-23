@@ -116,7 +116,7 @@ on initialized subsystems. No scheduler probe chain, storage manager, network st
 - [x] browser engine is isolated from kernel and desktop services
 - [x] browser crash/reload recovery is guest-tested
 - [x] native app lifecycle/permission/storage contracts are enforced
-- [ ] background work is cancellable and suspendable — open: background registration/unregistration, per-origin and total caps, and timer throttling (`zd_bp_background_*`, `zd_bp_timer_interval`) are host-tested, but there is no cancel/suspend primitive for in-flight background work and no guest exercise.
+- [x] background work is cancellable and suspendable — guest evidence: in-flight work items on `zd_bp_background` (`zd_bp_background_begin_work/work_step/suspend/resume/cancel/work_query` in `userspace/desktop/src/browser_policy.c`) execute cooperatively in bounded steps (`1..ZD_BP_BG_MAX_STEPS`, optional tick-budget deadline) against a live origin registration: suspend blocks progress (`BP_EAGAIN`), resume continues, cancel terminates at the next step with the slot freed, budget expiry times out terminally, and unregistering an origin down to zero registrations cancels its in-flight items immediately. Host tests (`test_browser_policy.c::test_bp_background_work`) pin every transition plus the in-flight slot bound; the in-guest session block emits `ZEROOS: session background work cancellable passed.` (boot milestone) against the same core linked into the session image. Registration caps and timer throttling are unchanged.
 
 ## Stage 8 — Windows / Android / gaming
 
@@ -173,15 +173,14 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-70 of 93 items are ticked. 23 remain open, each annotated inline with its
+71 of 93 items are ticked. 22 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), Wi-Fi adapter support and link measurement
 (Stage 10), thermal sensor
 hardware support (Stage 10), graphics translation on a real
 GPU, the real-workload Android matrix, gaming measurement, controller/gamepad
-scope, in-flight cancellation for background work (Stage 7),
-and the
+scope, and the
 release-gate statements (Stage 10).
 
 ### Per-stage recorded evidence
@@ -301,7 +300,7 @@ certification` CI gate boots `make iso-recovery` (grub-recovery.cfg selects the
 recovery entry) and requires the guest to power itself off with the ordered
 `ZEROOS: recovery ...` markers and no desktop bring-up milestone.
 
-**Stage 7 — GPU / media / browser / native apps (5 of 9 ticked; host + QEMU).**
+**Stage 7 — GPU / media / browser / native apps (6 of 9 ticked; host + QEMU).**
 `stage7-gpu-media-browser-apps-cert` checks the desktop markers
 (`zd_compositor_*`, `zd_browser_*`, `zd_media_init`, `zd_perf_center_assess`,
 `zd_term_write`, `zd_fm_init`, `zd_notes_init`, `zd_pdf_open`, `zd_study_init`,

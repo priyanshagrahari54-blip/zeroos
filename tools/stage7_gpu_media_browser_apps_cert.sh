@@ -23,6 +23,12 @@ required_patterns=(
   "zd_study_init"
   "zd_capsule_post"
   "zd_cc_select_section"
+  "zd_bp_background_begin_work"
+  "zd_bp_background_work_step"
+  "zd_bp_background_suspend"
+  "zd_bp_background_resume"
+  "zd_bp_background_cancel"
+  "zd_bp_background_work_query"
 )
 
 for pattern in "${required_patterns[@]}"; do
@@ -40,5 +46,17 @@ require_symbols "stage7-gpu-media-cert" "$desktop_tests" "${required_patterns[@]
 
 # Run desktop display / audio / input core test binaries
 require_binary "stage7-gpu-media-cert" "$build_dir" display-core-test audio-core-test input-core-test
+
+# Guest proof for cancellable/suspendable background work: the
+# in-guest session self-test and its boot milestone must exist (the
+# CI boot gate asserts the milestone in QEMU).
+grep -F "session background work cancellable passed" "$repo_root/userspace/session/session.c" >/dev/null || {
+  echo "stage7-gpu-media-cert: session guest test missing: background work cancellable" >&2
+  exit 1
+}
+grep -F "session background work cancellable passed" "$repo_root/tools/boot_milestones.txt" >/dev/null || {
+  echo "stage7-gpu-media-cert: boot milestone missing: background work cancellable" >&2
+  exit 1
+}
 
 echo "stage7-gpu-media-browser-apps-cert: source/host checks PASS (GPU/media/browser hardware certification not awarded)"

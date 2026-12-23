@@ -7,6 +7,8 @@
 #define BP_EAGAIN (-11)
 #define BP_EBUSY (-16)
 #define BP_ENOSPC (-28)
+#define BP_ECANCELED (-125)
+#define BP_ETIMEDOUT (-110)
 
 static uint32_t bp_len(const char *s) {
     uint32_t n = 0;
@@ -813,6 +815,22 @@ void zd_bp_background_init(struct zd_bp_background *bg) {
     bg->stats.registered = 0;
     bg->stats.unregistered = 0;
     bg->stats.denied = 0;
+    bg->stats.begun = 0;
+    bg->stats.completed = 0;
+    bg->stats.cancelled = 0;
+    bg->stats.timed_out = 0;
+    bg->stats.suspended = 0;
+    bg->stats.resumed = 0;
+    for (i = 0; i < ZD_BP_BG_MAX_INFLIGHT; ++i) {
+        bg->work[i].token = 0;
+        bg->work[i].state = 0;
+        bg->work[i].cancelled = 0;
+        bg->work[i].steps_done = 0;
+        bg->work[i].steps_total = 0;
+        bg->work[i].deadline = 0;
+        bg->work[i].origin[0] = 0;
+    }
+    bg->next_token = 1;
 }
 
 int zd_bp_background_register(struct zd_bp_background *bg,
@@ -864,6 +882,19 @@ int zd_bp_background_unregister(struct zd_bp_background *bg,
             if (bg->total > 0)
                 --bg->total;
             ++bg->stats.unregistered;
+            if (bg->origins[i].count == 0) {
+                /* Last registration gone: its in-flight work items are
+                 * cancelled immediately (slots freed, counted). */
+                uint32_t w;
+                for (w = 0; w < ZD_BP_BG_MAX_INFLIGHT; ++w) {
+                    if (bg->work[w].token &&
+                        bp_eq(bg->work[w].origin, origin->canonical)) {
+                        bg->work[w].token = 0;
+                        bg->work[w].state = 0;
+                        ++bg->stats.cancelled;
+                    }
+                }
+            }
             return 0;
         }
     }
@@ -872,6 +903,144 @@ int zd_bp_background_unregister(struct zd_bp_background *bg,
 
 uint32_t zd_bp_timer_interval(uint32_t background) {
     return background ? ZD_BP_BG_TIMER_INTERVAL : ZD_BP_FG_TIMER_INTERVAL;
+}
+
+static struct zd_bp_bg_work *bp_bg_find_work(struct zd_bp_background *bg,
+                                             uint32_t token) {
+    uint32_t i;
+    if (!bg || !token)
+        return 0;
+    for (i = 0; i < ZD_BP_BG_MAX_INFLIGHT; ++i)
+        if (bg->work[i].token == token)
+            return &bg->work[i];
+    return 0;
+}
+
+static void bp_bg_finish_work(struct zd_bp_bg_work *work) {
+    work->token = 0;
+    work->state = 0;
+    work->cancelled = 0;
+    work->steps_done = 0;
+    work->steps_total = 0;
+    work->deadline = 0;
+    work->origin[0] = 0;
+}
+
+int zd_bp_background_begin_work(struct zd_bp_background *bg,
+                                const struct zd_bp_origin *origin,
+                                uint32_t steps_total,
+                                uint64_t budget_ticks, uint64_t now_tick,
+                                uint32_t *token_out) {
+    uint32_t i, slot = ZD_BP_BG_MAX_INFLIGHT;
+    struct zd_bp_bg_work *work;
+    if (!bg || !zd_bp_origin_valid(origin) || origin->opaque ||
+        !token_out || steps_total == 0 ||
+        steps_total > ZD_BP_BG_MAX_STEPS)
+        return BP_EINVAL;
+    *token_out = 0;
+    /* Work requires a live background registration for the origin. */
+    for (i = 0; i < ZD_BP_POPUP_SLOTS; ++i) {
+        if (bg->origins[i].in_use && bg->origins[i].count > 0 &&
+            bp_eq(bg->origins[i].origin, origin->canonical))
+            break;
+    }
+    if (i == ZD_BP_POPUP_SLOTS)
+        return BP_ENOENT;
+    for (i = 0; i < ZD_BP_BG_MAX_INFLIGHT; ++i) {
+        if (!bg->work[i].token) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == ZD_BP_BG_MAX_INFLIGHT)
+        return BP_EBUSY;
+    work = &bg->work[slot];
+    if (bg->next_token == 0)
+        bg->next_token = 1;
+    work->token = bg->next_token++;
+    work->state = ZD_BP_BG_WORK_RUNNING;
+    work->cancelled = 0;
+    work->steps_done = 0;
+    work->steps_total = steps_total;
+    work->deadline = budget_ticks ? now_tick + budget_ticks : 0;
+    bp_copy(work->origin, ZD_BP_ORIGIN_CAP, origin->canonical);
+    ++bg->stats.begun;
+    *token_out = work->token;
+    return 0;
+}
+
+int zd_bp_background_work_step(struct zd_bp_background *bg,
+                               uint32_t token, uint64_t now_tick) {
+    struct zd_bp_bg_work *work = bp_bg_find_work(bg, token);
+    if (!work)
+        return BP_ENOENT;
+    if (work->cancelled) {
+        ++bg->stats.cancelled;
+        bp_bg_finish_work(work);
+        return BP_ECANCELED;
+    }
+    if (work->state == ZD_BP_BG_WORK_SUSPENDED)
+        return BP_EAGAIN;
+    if (work->deadline && now_tick > work->deadline) {
+        ++bg->stats.timed_out;
+        bp_bg_finish_work(work);
+        return BP_ETIMEDOUT;
+    }
+    ++work->steps_done;
+    if (work->steps_done >= work->steps_total) {
+        ++bg->stats.completed;
+        bp_bg_finish_work(work);
+        return 0;
+    }
+    return 1;
+}
+
+int zd_bp_background_suspend(struct zd_bp_background *bg, uint32_t token) {
+    struct zd_bp_bg_work *work = bp_bg_find_work(bg, token);
+    if (!work)
+        return BP_ENOENT;
+    if (work->state != ZD_BP_BG_WORK_RUNNING)
+        return BP_EAGAIN;
+    work->state = ZD_BP_BG_WORK_SUSPENDED;
+    ++bg->stats.suspended;
+    return 0;
+}
+
+int zd_bp_background_resume(struct zd_bp_background *bg, uint32_t token) {
+    struct zd_bp_bg_work *work = bp_bg_find_work(bg, token);
+    if (!work)
+        return BP_ENOENT;
+    if (work->state != ZD_BP_BG_WORK_SUSPENDED)
+        return BP_EAGAIN;
+    work->state = ZD_BP_BG_WORK_RUNNING;
+    ++bg->stats.resumed;
+    return 0;
+}
+
+int zd_bp_background_cancel(struct zd_bp_background *bg, uint32_t token) {
+    struct zd_bp_bg_work *work = bp_bg_find_work(bg, token);
+    if (!work)
+        return BP_ENOENT;
+    work->cancelled = 1;
+    return 0;
+}
+
+int zd_bp_background_work_query(const struct zd_bp_background *bg,
+                                uint32_t token, uint32_t *state_out,
+                                uint32_t *steps_done_out) {
+    uint32_t i;
+    if (!bg || !token)
+        return BP_ENOENT;
+    for (i = 0; i < ZD_BP_BG_MAX_INFLIGHT; ++i) {
+        if (bg->work[i].token == token) {
+            if (state_out)
+                *state_out = bg->work[i].state;
+            if (steps_done_out)
+                *steps_done_out = bg->work[i].steps_done;
+            return 0;
+        }
+    }
+    return BP_ENOENT;
 }
 
 /* ---- renderers ---- */

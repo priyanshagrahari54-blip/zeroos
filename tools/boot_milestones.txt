@@ -162,6 +162,7 @@ ZEROOS: session display and input UX policy passed.
 ZEROOS: session desktop reliability policy passed.
 ZEROOS: session package and sandbox policy passed.
 ZEROOS: browser untrusted content policy passed.
+ZEROOS: session background work cancellable passed.
 ZEROOS: runtime operational policy passed.
 ZEROOS: gaming and performance policy passed.
 ZEROOS: privacy policy passed.
