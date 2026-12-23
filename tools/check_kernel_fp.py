@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Reject compiler-generated FP/SIMD while allowing the audited FXSAVE boundary."""
+"""Reject compiler-generated FP/SIMD while allowing the audited FXSAVE boundary.
+
+Coverage: instructions are only inspected inside sized FUNC symbol
+ranges (readelf). Compiler-generated functions always carry a size;
+hand-written asm without .size (the 32-bit _start stub, ISR entries)
+is skipped because a 64-bit linear-sweep disassembly of mixed-mode
+hand asm decodes embedded bytes as layout-dependent garbage
+instructions (observed: `fadds (%rbx)` decoded from the _start extent
+under gcc-13/binutils-2.42 while the same tree passed under gcc-12).
+Objdump resyncs at symbol labels, so garbage windows stay confined
+to the containing hand-asm extent and never enter a sized C range.
+"""
 from __future__ import annotations
 
 import argparse
@@ -40,25 +51,82 @@ def probe_instruction_allowed(mnemonic: str) -> bool:
     return mnemonic.lower() in PROBE_ALLOWED_MNEMONICS
 
 
-def inspect_disassembly(text: str) -> list[str]:
-    """Return forbidden instruction descriptions from `objdump -d` output."""
+SYMBOL_TABLE_RE = re.compile(
+    r"^\s*\d+:\s+([0-9a-fA-F]+)\s+(\d+)\s+FUNC\s+\S+\s+\S+\s+\S+\s+(\S+)\s*$"
+)
+INSTRUCTION_ADDR_RE = re.compile(r"^\s*([0-9a-fA-F]+):\s+")
+
+
+def canonical_function(name: str) -> str:
+    # GCC IPA clones/splits (".cold", ".part.0", ".constprop.0",
+    # ".isra.0") keep the audited asm under derived symbol names;
+    # canonicalise to the base function so the audited boundary
+    # is recognised under any clone, while unrelated functions
+    # (cloned or not) stay rejected. C identifiers contain no
+    # dots, so only compiler-generated suffixes are stripped.
+    return name.split("+", 1)[0].split(".", 1)[0]
+
+
+def func_ranges(readelf_text: str) -> list[tuple[int, int, str]]:
+    """Sized FUNC symbol ranges (start, end, canonical name), sorted."""
+    ranges = []
+    for line in readelf_text.splitlines():
+        match = SYMBOL_TABLE_RE.match(line)
+        if not match:
+            continue
+        start = int(match.group(1), 16)
+        size = int(match.group(2))
+        if size == 0:
+            continue
+        ranges.append((start, start + size,
+                       canonical_function(match.group(3))))
+    ranges.sort()
+    return ranges
+
+
+def containing_function(ranges, addr):
+    """Canonical name of the innermost sized-FUNC range holding addr."""
+    lo, hi = 0, len(ranges)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ranges[mid][0] <= addr:
+            lo = mid + 1
+        else:
+            hi = mid
+    idx = lo - 1
+    while idx >= 0 and ranges[idx][0] <= addr:
+        if addr < ranges[idx][1]:
+            return ranges[idx][2]
+        idx -= 1
+    return None
+
+
+def inspect_disassembly(text: str, ranges=None) -> list[str]:
+    """Return forbidden instruction descriptions from `objdump -d` output.
+
+    With ranges (from func_ranges), only instructions inside a sized
+    FUNC range are inspected and attributed to the containing
+    function; bytes in padding/hand-asm extents between ranges are
+    ignored. Without ranges, fall back to objdump label tracking
+    (unit-test mode)."""
     function = "<unknown>"
     failures: list[str] = []
     for line in text.splitlines():
         symbol_match = SYMBOL_RE.match(line)
         if symbol_match:
-            function = symbol_match.group(1).split("+", 1)[0]
-            # GCC IPA clones/splits (".cold", ".part.0", ".constprop.0",
-            # ".isra.0") keep the audited asm under derived symbol names;
-            # canonicalise to the base function so the audited boundary
-            # is recognised under any clone, while unrelated functions
-            # (cloned or not) stay rejected. C identifiers contain no
-            # dots, so only compiler-generated suffixes are stripped.
-            function = function.split(".", 1)[0]
+            function = canonical_function(symbol_match.group(1))
             continue
         instruction_match = INSTRUCTION_RE.match(line)
         if not instruction_match:
             continue
+        if ranges is not None:
+            addr_match = INSTRUCTION_ADDR_RE.match(line)
+            owner = (containing_function(ranges,
+                                         int(addr_match.group(1), 16))
+                     if addr_match else None)
+            if owner is None:
+                continue
+            function = owner
         mnemonic, operands = instruction_match.groups()
         if not fp_instruction(mnemonic, operands):
             continue
@@ -93,7 +161,16 @@ def main() -> int:
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"kernel-fp-check: objdump failed: {exc}", file=sys.stderr)
         return 2
-    failures = inspect_disassembly(result.stdout)
+    try:
+        symbols = subprocess.run(
+            ["readelf", "-sW", str(args.kernel)],
+            check=True, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"kernel-fp-check: readelf failed: {exc}", file=sys.stderr)
+        return 2
+    failures = inspect_disassembly(result.stdout,
+                                   func_ranges(symbols.stdout))
     if failures:
         print("kernel-fp-check: unexpected FP/SIMD instructions in kernel image:",
               file=sys.stderr)

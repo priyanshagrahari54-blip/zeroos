@@ -76,6 +76,31 @@ def main() -> None:
     check("reject ordinary SSE, x87, MXCSR, AVX and non-whitelisted probe ops",
           len(failures)==9)
 
+    # Range mode (the mode main() uses): only instructions inside sized
+    # FUNC ranges are inspected, attributed to the containing function.
+    # Garbage decoded from padding/hand-asm extents between ranges (the
+    # _start window) must not flag; the same op inside a real function
+    # must. Audited asm inside a clone range stays permitted.
+    ranged = """
+0000000000100000 <fpu_task_switch.cold>:
+  100000:  fxsave64 (%rdi)
+  100010:  fadds (%rbx)
+0000000000100020 <scheduler_yield>:
+  100020:  movaps %xmm0,%xmm1
+  100024:  fadds (%rbx)
+"""
+    from check_kernel_fp import func_ranges
+    ranges = func_ranges("""
+     10: 0000000000100000        16 FUNC    GLOBAL DEFAULT    2 fpu_task_switch.cold
+     11: 0000000000100020        16 FUNC    GLOBAL DEFAULT    2 scheduler_yield
+     12: 0000000000100347         0 FUNC    GLOBAL DEFAULT    2 _start
+""")
+    check("sized FUNC ranges only (zero-size _start excluded)",
+          [name for _, _, name in ranges] == ["fpu_task_switch", "scheduler_yield"])
+    ranged_failures = inspect_disassembly(ranged, ranges)
+    check("range mode ignores padding garbage, flags real functions, "
+          "permits audited clone asm", len(ranged_failures) == 2)
+
     check("kernel C flags preserve general-register-only invariant",
           "CFLAGS := -m64 -mno-red-zone -mgeneral-regs-only" in MAKE)
     check("only explicit FPU boundary is linked into kernel",

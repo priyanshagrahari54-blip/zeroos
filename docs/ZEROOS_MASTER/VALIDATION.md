@@ -1,4 +1,11 @@
 
+## 2026-12-23 — Fix: kernel FP gate inspects sized function ranges only (no _start garbage decode)
+
+- Follow-up to the clone-tolerance fix: the next exact-head Build still failed `kernel-simd-check`, and the improved annotation named the culprit — `_start: fadds (%rbx)`. That is not executed code: `_start` is the hand-written 32-bit boot stub (`boot/boot.S`, no `.size`), and a 64-bit `objdump -d` linear sweep decodes its bytes (including the 64-bit-invalid `ljmp` encoding region) as layout-dependent garbage. Locally (gcc-12/binutils-2.40) the same bytes decode as harmless GP `add`s, so the gate passed; under CI (gcc-13/binutils-2.42) and shifted code layout the garbage window landed on an x87 mnemonic.
+- Fix in `tools/check_kernel_fp.py`: `main()` now collects sized FUNC ranges via `readelf -sW` and inspects only instructions inside them, attributed to the containing function (IPA-clone canonicalisation retained). Compiler-generated functions always carry a size, so C codegen coverage is unchanged; unsized hand asm (the `_start` stub, ISR entries) is out of scope for a *compiler-codegen* gate and is audited in source. Objdump resyncs at symbol labels, keeping garbage windows inside the hand-asm extent. Pinned by range-mode cases in `tools/test_kernel_fp_policy.py` (padding garbage ignored, real-function violations still flagged, audited clone asm permitted).
+- No kernel source, claim, or `-mgeneral-regs-only` invariant changes; exact-head Build re-run is the arbiter.
+
+---
 ## 2026-12-23 — Fix: kernel FP/SIMD gate tolerates GCC IPA clones; release-gate annotation surfaces culprits
 
 - The exact-head Build after the shutdown-supersede fix failed at `Run reproducible local release gate`: `kernel-simd-check` (`tools/check_kernel_fp.py`) reported unexpected FP/SIMD instructions in the freshly built kernel under the CI (gcc-13) toolchain, while the same clean build passes locally (gcc-12). The gate annotation only captured make `Error` lines, not the checker's instruction list, so the culprit was not visible from CI annotations.
