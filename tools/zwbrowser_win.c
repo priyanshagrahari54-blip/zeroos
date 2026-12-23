@@ -831,6 +831,45 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* ---- install / uninstall support (used by ZeroBrowserSetup) ---- */
+
+static void zwb_install_dir(char *out, size_t cap) {
+    char base[MAX_PATH];
+    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
+    if (n == 0 || n >= sizeof(base))
+        n = GetEnvironmentVariableA("APPDATA", base, sizeof(base));
+    snprintf(out, cap, "%s\\ZeroBrowser", n ? base : ".");
+}
+
+static int zwb_do_uninstall(void) {
+    char dir[MAX_PATH], path[MAX_PATH], desk[MAX_PATH], start[MAX_PATH];
+    HKEY key;
+    DWORD n;
+    zwb_install_dir(dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe", dir);
+    DeleteFileA(path);
+    snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe.manifest", dir);
+    DeleteFileA(path);
+    snprintf(path, sizeof(path), "%s\\ZeroBrowserSetup.exe", dir);
+    DeleteFileA(path);
+    RemoveDirectoryA(dir);
+    n = GetEnvironmentVariableA("USERPROFILE", desk, sizeof(desk));
+    snprintf(path, sizeof(path), "%s\\Desktop\\ZeroBrowser.lnk",
+             n ? desk : ".");
+    DeleteFileA(path);
+    n = GetEnvironmentVariableA("APPDATA", start, sizeof(start));
+    snprintf(path, sizeof(path),
+             "%s\\Microsoft\\Windows\\Start Menu\\Programs\\ZeroBrowser.lnk",
+             n ? start : ".");
+    DeleteFileA(path);
+    (void)key;
+    RegDeleteKeyA(HKEY_CURRENT_USER,
+                  "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZeroBrowser");
+    MessageBoxA(NULL, "ZeroBrowser uninstall ho gaya. Dhanyavaad!",
+                "ZeroBrowser", MB_OK | MB_ICONINFORMATION);
+    return 0;
+}
+
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     WNDCLASSA wc;
     HWND hwnd;
@@ -839,6 +878,9 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     static char start_url[1024];
     (void)hp;
     (void)show;
+
+    if (cmdline && strstr(cmdline, "--uninstall"))
+        return zwb_do_uninstall();
 
     g_theme = zd_theme_make(ZD_THEME_LIGHT);
     g_wtheme.bg = 0x00ffffff;
@@ -909,8 +951,14 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     hwnd = CreateWindowA("ZeroBrowserWnd", "ZeroBrowser",
                          WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT,
                          CW_USEDEFAULT, 1064, 800, NULL, NULL, hi, NULL);
-    if (!hwnd)
+    if (!hwnd) {
+        char err[128];
+        snprintf(err, sizeof(err),
+                 "Window ban nahi paya (error %lu). Koi antivirus rok raha "
+                 "hai?", (unsigned long)GetLastError());
+        MessageBoxA(NULL, err, "ZeroBrowser", MB_OK | MB_ICONERROR);
         return 1;
+    }
     zwb_resize(1024, 730);
 
     if (!g_tabs[0].used)
