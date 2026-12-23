@@ -44,6 +44,10 @@ struct zd_cookiejar {
 
 void zd_cookiejar_init(struct zd_cookiejar *j, uint8_t private_mode);
 
+/* Runtime private toggle: while private the jar stores nothing and the
+ * header builder emits nothing; enabling wipes all stored cookies. */
+void zd_cookiejar_set_private(struct zd_cookiejar *j, uint8_t on);
+
 /* Parse one Set-Cookie value received from `host` (request host) while
  * fetching `req_path` (used for the default Path).  `now_ms` is the
  * current time.  Returns 0 when stored or updated, 1 when deliberately

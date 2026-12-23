@@ -115,6 +115,12 @@ void zd_webengine_renderer_crash(struct zd_webengine *e, uint64_t now_ms);
 int zd_webengine_recover(struct zd_webengine *e, uint64_t now_ms);
 
 int zd_webengine_stage(const struct zd_webengine *e, uint32_t slot);
+
+/* Incognito: runtime private-browsing toggle. Enabling wipes per-tab
+ * history, turns policy private and disables the HTTP cache (existing
+ * entries dropped); disabling re-enables recording — history stays empty
+ * until the next navigation. */
+void zd_webengine_set_private(struct zd_webengine *e, uint8_t on);
 const char *zd_webengine_title(const struct zd_webengine *e, uint32_t slot);
 
 #endif /* ZEROOS_DESKTOP_WEBENGINE_H */

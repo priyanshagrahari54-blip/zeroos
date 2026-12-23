@@ -129,6 +129,15 @@ static void ck_private(void) {
     ZD_CHECK(j.private_blocks == 1);
     ZD_CHECK(zd_cookiejar_header(&j, "h.test", "/", 0, 0, hdr, sizeof(hdr)) == 0);
     ZD_CHECK(hdr[0] == 0);
+    /* runtime toggle: private wipes the jar and goes dark */
+    zd_cookiejar_set_private(&j, 0);
+    ZD_CHECK_OK(zd_cookiejar_set(&j, "h.test", "/", "b=2", 0));
+    ZD_CHECK(zd_cookiejar_count(&j) == 1);
+    ZD_CHECK(zd_cookiejar_header(&j, "h.test", "/", 0, 0, hdr, sizeof(hdr)) == 3);
+    zd_cookiejar_set_private(&j, 1);
+    ZD_CHECK(zd_cookiejar_count(&j) == 0);
+    ZD_CHECK(zd_cookiejar_set(&j, "h.test", "/", "c=3", 0) == 1);
+    ZD_CHECK(zd_cookiejar_header(&j, "h.test", "/", 0, 0, hdr, sizeof(hdr)) == 0);
 }
 
 static void ck_neg(void) {

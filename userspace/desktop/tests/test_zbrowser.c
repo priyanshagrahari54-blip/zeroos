@@ -658,6 +658,77 @@ static void zt_get_context(void) {
     }
 }
 
+static void zt_incognito(void) {
+    struct fake_io f;
+    struct zd_webengine e;
+    struct zd_webengine_config cfg;
+    uint32_t slot = 0;
+    uint64_t now = 20000;
+    uint32_t guard = 0, i, cached = 0;
+
+    memset(&f, 0, sizeof(f));
+    {
+        static const char *b =
+            "<html><title>Sec</title><body>shh</body></html>";
+        char r[256];
+        sprintf(r,
+                "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\n"
+                "Content-Length: %u\r\n\r\n%s",
+                (unsigned)strlen(b), b);
+        fake_add(&f, r);
+        fake_add(&f, r);
+        fake_add(&f, r);
+    }
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.connect = fake_connect;
+    cfg.read = fake_read;
+    cfg.write = fake_write;
+    cfg.close = fake_close;
+    cfg.resolve = fake_resolve;
+    cfg.io_ctx = &f;
+    cfg.private_mode = 1;
+    zd_webengine_init(&e, &cfg);
+    ZD_CHECK_OK(zd_webengine_new_tab(&e, &slot));
+
+    /* private navigate: fetch works, but nothing is remembered */
+    ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://site.test/secret",
+                                      now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_READY);
+    ZD_CHECK(e.pages[slot].hist_count == 0);
+    ZD_CHECK_ERR(zd_webengine_back(&e, now), ZD_ESTATE);
+    for (i = 0; i < ZD_WEBCACHE_ENTRIES; ++i)
+        cached += e.cache.entries[i].used;
+    ZD_CHECK(cached == 0); /* no-store forced while private */
+
+    /* leaving incognito re-enables history + cache */
+    zd_webengine_set_private(&e, 0);
+    f.cur_resp = 1;
+    ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://site.test/pub",
+                                      now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    ZD_CHECK_EQ(zd_webengine_stage(&e, slot), ZD_WE_READY);
+    ZD_CHECK(e.pages[slot].hist_count == 1);
+    cached = 0;
+    for (i = 0; i < ZD_WEBCACHE_ENTRIES; ++i)
+        cached += e.cache.entries[i].used;
+    ZD_CHECK(cached == 1);
+
+    /* re-entering incognito wipes every trace */
+    zd_webengine_set_private(&e, 1);
+    ZD_CHECK(e.pages[slot].hist_count == 0);
+    ZD_CHECK(e.pages[slot].hist[0][0] == 0);
+    cached = 0;
+    for (i = 0; i < ZD_WEBCACHE_ENTRIES; ++i)
+        cached += e.cache.entries[i].used;
+    ZD_CHECK(cached == 0);
+    ZD_CHECK(e.policy.private_mode == 1);
+}
+
 void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_http_basics);
     ZD_RUN(zt_http_chunked_and_redirect);
@@ -666,6 +737,7 @@ void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_layout);
     ZD_RUN(zt_policy);
     ZD_RUN(zt_engine);
+    ZD_RUN(zt_incognito);
     ZD_RUN(zt_h3_doh_flags);
     ZD_RUN(zt_policy_transport);
     ZD_RUN(zt_doh_resolve);

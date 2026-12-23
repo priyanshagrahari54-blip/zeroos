@@ -423,6 +423,8 @@ uint32_t zd_cookiejar_header(const struct zd_cookiejar *j, const char *host,
     if (!j || !host || !path || !out || cap == 0)
         return 0;
     out[0] = 0;
+    if (j->private_mode)
+        return 0; /* incognito: jar is dark */
     /* candidates: longest path first (RFC 6265 §5.4), stable by slot */
     for (i = 0; i < ZD_COOKIE_MAX; ++i) {
         const struct zd_cookie *c = &j->cookies[i];
@@ -528,4 +530,16 @@ uint32_t zd_cookiejar_sweep(struct zd_cookiejar *j, uint64_t now_ms) {
 
 uint32_t zd_cookiejar_count(const struct zd_cookiejar *j) {
     return j ? j->used : 0;
+}
+
+void zd_cookiejar_set_private(struct zd_cookiejar *j, uint8_t on) {
+    uint32_t i;
+    if (!j)
+        return;
+    j->private_mode = on ? 1 : 0;
+    if (j->private_mode) {
+        for (i = 0; i < ZD_COOKIE_MAX; ++i)
+            j->cookies[i].used = 0;
+        j->used = 0;
+    }
 }

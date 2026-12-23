@@ -189,7 +189,8 @@ int zd_webengine_navigate(struct zd_webengine *e, uint32_t slot,
         return -ZD_EPERM;
     }
 
-    /* push history */
+    /* push history (never in private browsing) */
+    if (!e->cfg.private_mode) {
     if (p->hist_count == 0 ||
         p->hist[p->hist_pos][0] == 0 ||
         e_len(url) >= ZD_WEBENGINE_URL) {
@@ -209,6 +210,7 @@ int zd_webengine_navigate(struct zd_webengine *e, uint32_t slot,
         p->hist_pos = next;
         if (p->hist_count <= next)
             p->hist_count = next + 1;
+    }
     }
 
     e_copy(p->url, ZD_WEBENGINE_URL, url);
@@ -510,4 +512,23 @@ const char *zd_webengine_title(const struct zd_webengine *e, uint32_t slot) {
         return "";
     p = &e->pages[slot];
     return p->title;
+}
+
+void zd_webengine_set_private(struct zd_webengine *e, uint8_t on) {
+    uint32_t i, k;
+    if (!e)
+        return;
+    e->cfg.private_mode = on ? 1 : 0;
+    zd_webpolicy_set_private(&e->policy, e->cfg.private_mode);
+    zd_webcache_set_disabled(&e->cache, e->cfg.private_mode);
+    if (e->cfg.private_mode) {
+        /* entering incognito: no traces left behind */
+        for (i = 0; i < ZD_WEBENGINE_TABS; ++i) {
+            struct zd_webengine_page *p = &e->pages[i];
+            for (k = 0; k < ZD_WEBENGINE_HIST; ++k)
+                p->hist[k][0] = 0;
+            p->hist_count = 0;
+            p->hist_pos = 0;
+        }
+    }
 }
