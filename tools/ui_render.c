@@ -3391,6 +3391,318 @@ static void screen_canvas(const char *dir) {
     free(bm.pixels);
 }
 
+
+static void screen_notification_center(const char *dir) {
+    struct zd_bitmap bm = make_bm(W, H);
+    struct zd_theme t = zd_theme_make(ZD_THEME_DARK);
+    struct zd_rect panel = { 796, 18, 462, 684 };
+    char path[512];
+    int i;
+
+    zd_paint_wallpaper(&bm, &t, 33);
+    bloom(&bm, 300, 260, 320, ZD_COLOR_SKY, 60);
+    bloom(&bm, 520, 520, 280, ZD_COLOR_VIOLET, 55);
+    bloom(&bm, 240, 620, 220, ZD_COLOR_MINT, 45);
+
+    /* glass panel with green-tinted top glow */
+    card_glow(&bm, panel, 26, ZD_COLOR_MINT);
+    glass_deep(&bm, panel, 26, ZD_XRGB(0x14, 0x1E, 0x2C), 0);
+    zd_draw_gradient_round_rect(&bm, (struct zd_rect){ panel.x + 20,
+        panel.y + 8, panel.w - 40, 90 }, 20, ZD_COLOR_MINT,
+        ZD_XRGB(0x14, 0x1E, 0x2C), 0, 60);
+
+    /* header */
+    dtext(&bm, panel.x + 30, panel.y + 26, "Today", ZD_COLOR_WHITE, 4);
+    dtext(&bm, panel.x + 30, panel.y + 66, "Thu, April 24",
+          t.text_secondary, 1);
+    zd_paint_chip(&bm, (struct zd_rect){ panel.x + panel.w - 130,
+        panel.y + 30, 100, 28 }, &t, "Clear all", 0);
+    dtext(&bm, panel.x + panel.w - 62, panel.y + 70, "18\u00B0",
+          t.text_muted, 1);
+
+    /* week strip */
+    {
+        static const char *days[7] = {
+            "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"
+        };
+        for (i = 0; i < 7; ++i) {
+            int32_t cx = panel.x + 62 + i * 58;
+            dtext(&bm, cx - 11, panel.y + 106, days[i], t.text_muted, 1);
+            {
+                char num[8];
+                int day = 21 + i;
+                snprintf(num, sizeof(num), "%d", day);
+                if (day == 24) {
+                    zd_draw_blend_circle(&bm, cx, panel.y + 148, 17,
+                                         ZD_COLOR_MINT, 200);
+                    zd_draw_fill_circle(&bm, cx, panel.y + 148, 14,
+                                        ZD_COLOR_MINT);
+                    dtext(&bm, cx - 8, panel.y + 141, num,
+                          ZD_COLOR_WHITE, 1);
+                } else if (day == 25) {
+                    zd_draw_blend_circle(&bm, cx, panel.y + 148, 15,
+                                         ZD_COLOR_MINT, 120);
+                    zd_draw_fill_circle(&bm, cx, panel.y + 148, 12,
+                        ZD_XRGB(0x14, 0x1E, 0x2C));
+                    dtext(&bm, cx - 8, panel.y + 141, num,
+                          ZD_COLOR_MINT, 1);
+                } else {
+                    dtext(&bm, cx - 8, panel.y + 141, num,
+                          t.text_secondary, 1);
+                }
+            }
+        }
+    }
+
+    /* notification cards */
+    {
+        static const char *titles[5] = {
+            "Music", "Messages", "Calendar", "Downloads", "System"
+        };
+        static const char *subs[5] = {
+            "Aurora Skies - playing", "Maya: design review at 5?",
+            "Design review starts in 5 minutes", "build-1042.img - done",
+            "Battery healthy - 87%"
+        };
+        static const char *acts[5] = {
+            "", "Reply", "Join", "status bar", ""
+        };
+        static const uint32_t cols[5] = {
+            ZD_COLOR_VIOLET, ZD_COLOR_ELECTRIC_BLUE, ZD_XRGB(0xFB, 0xBF, 0x73),
+            ZD_COLOR_MINT, ZD_XRGB(0x94, 0xA3, 0xB8)
+        };
+        static const enum zd_draw_icon ico[5] = {
+            ZD_ICON_MUSIC, ZD_ICON_ENVELOPE, ZD_ICON_CALENDAR,
+            ZD_ICON_DOWNLOAD, ZD_ICON_BATTERY
+        };
+        for (i = 0; i < 5; ++i) {
+            struct zd_rect nc = { panel.x + 24, panel.y + 186 + i * 66,
+                                  panel.w - 48, 58 };
+            card_glow(&bm, nc, 14, cols[i]);
+            glass_deep(&bm, nc, 14, ZD_XRGB(0x1A, 0x24, 0x34), 0);
+            zd_paint_app_tile_icon(&bm, (struct zd_rect){ nc.x + 10,
+                nc.y + 11, 36, 36 }, cols[i],
+                zd_color_lerp(cols[i], 0xFFFFFF, 62), ico[i]);
+            dtext(&bm, nc.x + 58, nc.y + 10, titles[i], ZD_COLOR_WHITE, 1);
+            dtext(&bm, nc.x + 58, nc.y + 32, subs[i], t.text_secondary, 1);
+            if (i == 0) {
+                waveform(&bm, nc.x + nc.w - 150, nc.y + 16, 130, 26,
+                         ZD_COLOR_SKY);
+            } else if (acts[i][0]) {
+                zd_paint_chip(&bm, (struct zd_rect){ nc.x + nc.w - 96,
+                    nc.y + 16, 82, 26 }, &t, acts[i], 0);
+            } else if (i == 4) {
+                zd_icon_draw(&bm, nc.x + nc.w - 28, nc.y + 29, 14,
+                             ZD_ICON_BATTERY, t.text_muted);
+            }
+        }
+    }
+
+    /* focus row */
+    {
+        int32_t fy = panel.y + 526;
+        dtext(&bm, panel.x + 30, fy, "Focus", ZD_COLOR_WHITE, 2);
+        dtext(&bm, panel.x + 30, fy + 24, "Until 6:00 PM",
+              t.text_secondary, 1);
+        zd_draw_blend_circle(&bm, panel.x + panel.w - 62, fy + 18, 22,
+                             ZD_COLOR_MINT, 70);
+        zd_paint_toggle(&bm, panel.x + panel.w - 84, fy + 6, &t, 1,
+                        ZD_COLOR_MINT);
+    }
+
+    /* widget row: weather + cpu */
+    {
+        struct zd_rect wth = { panel.x + 24, panel.y + 576, 200, 66 };
+        struct zd_rect cpu = { panel.x + 236, panel.y + 576, 202, 66 };
+        glass_deep(&bm, wth, 14, ZD_XRGB(0x1A, 0x24, 0x34), 0);
+        dtext(&bm, wth.x + 12, wth.y + 8, "Weather", t.text_muted, 1);
+        zd_icon_draw(&bm, wth.x + 26, wth.y + 42, 16, ZD_ICON_CLOUD_SUN,
+                     t.text_secondary);
+        dtext(&bm, wth.x + 48, wth.y + 34, "18\u00B0", ZD_COLOR_WHITE, 2);
+        dtext(&bm, wth.x + 82, wth.y + 38, "Partly cloudy",
+              t.text_secondary, 1);
+        glass_deep(&bm, cpu, 14, ZD_XRGB(0x1A, 0x24, 0x34), 0);
+        dtext(&bm, cpu.x + 12, cpu.y + 8, "CPU", t.text_muted, 1);
+        dtext(&bm, cpu.x + 12, cpu.y + 32, "18%", ZD_COLOR_WHITE, 2);
+        zd_paint_sparkline(&bm, (struct zd_rect){ cpu.x + 66, cpu.y + 26,
+            122, 30 }, ZD_COLOR_MINT, 5);
+    }
+
+    /* action buttons */
+    {
+        static const char *lab[3] = { "Screenshot", "Lock", "Settings" };
+        static const enum zd_draw_icon ico[3] = {
+            ZD_ICON_IMAGE, ZD_ICON_LOCK, ZD_ICON_GEAR
+        };
+        for (i = 0; i < 3; ++i) {
+            struct zd_rect b = { panel.x + 24 + i * 142, panel.y + 642,
+                                 132, 38 };
+            glass_deep(&bm, b, 14, ZD_XRGB(0x1A, 0x24, 0x34), 0);
+            zd_icon_draw(&bm, b.x + 22, b.y + 20, 13, ico[i],
+                         t.text_secondary);
+            dtext(&bm, b.x + 40, b.y + 14, lab[i], t.text_secondary, 1);
+        }
+    }
+
+    snprintf(path, sizeof(path), "%s/19-notification-center.ppm", dir);
+    write_ppm(path, &bm);
+    free(bm.pixels);
+}
+
+static void screen_security_center(const char *dir) {
+    struct zd_bitmap bm = make_bm(W, H);
+    struct zd_theme t = zd_theme_make(ZD_THEME_DARK);
+    struct zd_rect win = { 70, 42, 1140, 636 };
+    char path[512];
+    int i;
+
+    zd_paint_wallpaper(&bm, &t, 47);
+    zd_draw_blend_round_rect(&bm, (struct zd_rect){ 0, 0, W, H }, 0,
+                             ZD_XRGB(0x06, 0x0A, 0x14), 170);
+    bloom(&bm, 1080, 260, 300, ZD_COLOR_MINT, 60);
+    bloom(&bm, 220, 420, 280, ZD_COLOR_VIOLET, 55);
+
+    card_glow(&bm, win, 26, ZD_COLOR_ELECTRIC_BLUE);
+    glass_deep(&bm, win, 24, ZD_XRGB(0x11, 0x18, 0x26), 0);
+
+    /* header: shield facet + title + chip */
+    {
+        struct zd_rect sh = { win.x + 28, win.y + 22, 44, 48 };
+        zd_draw_gradient_round_rect(&bm, sh, 12, ZD_COLOR_SKY,
+            ZD_COLOR_VIOLET, 1, 255);
+        zd_draw_fill_triangle(&bm, sh.x + 8, sh.y + 10, sh.x + 36,
+            sh.y + 10, sh.x + 22, sh.y + 42, ZD_COLOR_WHITE);
+        dtext(&bm, win.x + 88, win.y + 28, "Security & Privacy",
+              ZD_COLOR_WHITE, 4);
+        {
+            struct zd_rect cl = { win.x + 420, win.y + 34, 92, 28 };
+            zd_draw_fill_round_rect(&bm, cl, 14,
+                zd_color_lerp(ZD_COLOR_MINT, 0x0B2018, 35));
+            dtext(&bm, cl.x + 16, cl.y + 8, "All Clear", ZD_COLOR_MINT, 1);
+        }
+    }
+
+    /* left: protection score */
+    {
+        struct zd_rect lc = { win.x + 28, win.y + 92, 330, 484 };
+        card_glow(&bm, lc, 18, ZD_COLOR_SKY);
+        glass_deep(&bm, lc, 18, ZD_XRGB(0x16, 0x1F, 0x30), 0);
+        bloom(&bm, lc.x + lc.w / 2, lc.y + 110, 90, ZD_COLOR_SKY, 60);
+        zd_paint_ring(&bm, lc.x + lc.w / 2, lc.y + 110, 62, 13, 236,
+                      ZD_COLOR_WHITE, ZD_XRGB(0x27, 0x33, 0x48));
+        dtext(&bm, lc.x + lc.w / 2 - 30, lc.y + 88, "92", ZD_COLOR_WHITE,
+              4);
+        dtext(&bm, lc.x + 96, lc.y + 196, "Protection score",
+              t.text_secondary, 1);
+        {
+            static const char *rows[3] = {
+                "Firewall active", "Encryption on", "Biometrics enrolled"
+            };
+            for (i = 0; i < 3; ++i) {
+                int32_t ry = lc.y + 240 + i * 62;
+                if (i)
+                    zd_draw_fill_round_rect(&bm, (struct zd_rect){ lc.x + 16,
+                        ry - 12, lc.w - 32, 1 }, 0, t.hairline);
+                dtext(&bm, lc.x + 22, ry + 8, rows[i], t.text_secondary, 1);
+                zd_draw_fill_circle(&bm, lc.x + lc.w - 36, ry + 13, 11,
+                                    ZD_COLOR_MINT);
+                zd_icon_draw(&bm, lc.x + lc.w - 36, ry + 13, 8,
+                             ZD_ICON_CHECK, ZD_COLOR_WHITE);
+            }
+        }
+    }
+
+    /* middle: 2x2 permission cards */
+    {
+        static const char *names[4] = {
+            "Camera", "Microphone", "Location", "Files"
+        };
+        static const uint32_t cols[4] = {
+            ZD_COLOR_MINT, ZD_COLOR_CORAL, ZD_COLOR_ELECTRIC_BLUE,
+            ZD_COLOR_VIOLET
+        };
+        static const enum zd_draw_icon ico[4] = {
+            ZD_ICON_IMAGE, ZD_ICON_CHIP, ZD_ICON_CHART, ZD_ICON_FOLDER
+        };
+        for (i = 0; i < 4; ++i) {
+            struct zd_rect c = { win.x + 382 + (i % 2) * 182,
+                win.y + 92 + (i / 2) * 216, 168, 204 };
+            card_glow(&bm, c, 16, cols[i]);
+            glass_deep(&bm, c, 16, ZD_XRGB(0x16, 0x1F, 0x30), 0);
+            zd_paint_app_tile_icon(&bm, (struct zd_rect){ c.x + 16,
+                c.y + 16, 38, 38 }, cols[i],
+                zd_color_lerp(cols[i], 0xFFFFFF, 62), ico[i]);
+            dtext(&bm, c.x + 16, c.y + 70, names[i], ZD_COLOR_WHITE, 2);
+            dtext(&bm, c.x + 16, c.y + 98, "App count", t.text_muted, 1);
+            zd_paint_toggle(&bm, c.x + 16, c.y + 150, &t, 1, cols[i]);
+        }
+    }
+
+    /* right: on-device activity */
+    {
+        struct zd_rect rc = { win.x + 748, win.y + 92, 352, 484 };
+        card_glow(&bm, rc, 18, ZD_COLOR_MINT);
+        glass_deep(&bm, rc, 18, ZD_XRGB(0x16, 0x1F, 0x30), 0);
+        dtext(&bm, rc.x + 22, rc.y + 20, "On-device activity",
+              ZD_COLOR_WHITE, 2);
+        zd_paint_sparkline(&bm, (struct zd_rect){ rc.x + 22, rc.y + 60,
+            308, 130 }, ZD_COLOR_MINT, 11);
+        dtext(&bm, rc.x + 22, rc.y + 214, "0 bytes", ZD_COLOR_MINT, 2);
+        dtext(&bm, rc.x + 92, rc.y + 218, "uploaded today",
+              t.text_secondary, 1);
+        dtext(&bm, rc.x + 22, rc.y + 252, "3 apps", ZD_COLOR_MINT, 2);
+        dtext(&bm, rc.x + 82, rc.y + 256, "blocked from tracking",
+              t.text_secondary, 1);
+        {
+            struct zd_rect vault = { rc.x + 22, rc.y + 292, 308, 52 };
+            zd_draw_fill_round_rect(&bm, vault, 26,
+                ZD_XRGB(0x07, 0x0B, 0x14));
+            zd_draw_stroke_round_rect(&bm, vault, 26, 1, t.hairline);
+            zd_icon_draw(&bm, vault.x + 34, vault.y + 26, 14,
+                         ZD_ICON_LOCK, t.text_secondary);
+            dtext(&bm, vault.x + 58, vault.y + 19, "Vault - locked",
+                  ZD_COLOR_WHITE, 1);
+            zd_icon_draw(&bm, vault.x + vault.w - 32, vault.y + 26, 13,
+                         ZD_ICON_LOCK, t.text_muted);
+        }
+        {
+            struct zd_rect btn = { rc.x + 22, rc.y + 362, 308, 48 };
+            glass_deep(&bm, btn, 16, ZD_XRGB(0x22, 0x2C, 0x40), 0);
+            dtext(&bm, btn.x + 78, btn.y + 16, "Unlock with fingerprint",
+                  ZD_COLOR_WHITE, 1);
+        }
+    }
+
+    /* bottom timeline */
+    {
+        struct zd_rect tl = { win.x + 28, win.y + 530, 1072, 78 };
+        glass_deep(&bm, tl, 16, ZD_XRGB(0x16, 0x1F, 0x30), 0);
+        zd_draw_fill_round_rect(&bm, (struct zd_rect){ tl.x + 40,
+            tl.y + 22, tl.w - 80, 2 }, 1, t.hairline);
+        {
+            static const char *labs[4] = {
+                "Firewall updated", "Vault locked",
+                "Permission blocked", "Scan complete"
+            };
+            for (i = 0; i < 4; ++i) {
+                int32_t cx = tl.x + 70 + i * 310;
+                zd_draw_blend_circle(&bm, cx, tl.y + 23, 10,
+                                     i == 3 ? ZD_XRGB(0x94, 0xA3, 0xB8) :
+                                     ZD_COLOR_MINT, 80);
+                zd_draw_fill_circle(&bm, cx, tl.y + 23, 5,
+                                    i == 3 ? ZD_XRGB(0x94, 0xA3, 0xB8) :
+                                    ZD_COLOR_SKY);
+                dtext(&bm, cx - 12, tl.y + 44, labs[i],
+                      t.text_secondary, 1);
+            }
+        }
+    }
+
+    snprintf(path, sizeof(path), "%s/20-security-center.ppm", dir);
+    write_ppm(path, &bm);
+    free(bm.pixels);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "design/ui/rendered";
     screen_desktop(dir);
@@ -3411,6 +3723,8 @@ int main(int argc, char **argv) {
     screen_session_boot(dir);
     screen_command_deck(dir);
     screen_canvas(dir);
-    printf("ui_render: wrote 18 frames to %s\n", dir);
+    screen_notification_center(dir);
+    screen_security_center(dir);
+    printf("ui_render: wrote 20 frames to %s\n", dir);
     return 0;
 }

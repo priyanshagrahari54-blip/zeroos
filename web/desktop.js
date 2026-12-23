@@ -463,6 +463,70 @@ const APPS = {
       };
     }
   },
+
+  security: {
+    title: "Security & Privacy", icon: "di-spark",
+    render(b) {
+      b.innerHTML = `
+        <div class="row" style="margin:8px 0 16px">
+          <div class="la-icon" style="width:46px;height:46px;border-radius:14px;
+            background:linear-gradient(135deg,#60A5FA,#8B5CF6)">◈</div>
+          <h2 style="font-size:22px">Security & Privacy</h2>
+          <div class="grow"></div>
+          <span class="chip active" style="background:#10B981">All Clear</span>
+        </div>
+        <div class="row" style="gap:14px;align-items:stretch">
+          <div class="pane" style="width:260px;text-align:center">
+            <div style="width:130px;height:130px;border-radius:50%;margin:14px auto;
+              border:10px solid #fff;box-shadow:0 0 40px #60A5FA88;display:grid;place-items:center">
+              <b style="font-size:34px">92</b></div>
+            <div class="muted">Protection score</div>
+            ${["Firewall active","Encryption on","Biometrics enrolled"].map(r => `
+              <div class="row" style="margin-top:12px"><span style="font-size:13px">${r}</span>
+                <div class="grow"></div><span style="color:#10B981">✓</span></div>`).join("")}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:1">
+            ${[["Camera","5 apps","#10B981",1],["Microphone","3 apps","#EF4444",1],
+               ["Location","2 apps","#3B82F6",1],["Files","7 apps","#8B5CF6",1]]
+              .map(([t, s2, c, on]) => `
+              <div class="tile" style="background:${c}1c;display:flex;flex-direction:column">
+                <div class="la-icon" style="width:36px;height:36px;background:${c}"></div>
+                <b style="margin-top:8px;font-size:14px">${t}</b>
+                <div class="muted">${s2}</div>
+                <div class="grow"></div>
+                <div style="width:44px;height:25px;border-radius:99px;background:${on ? c : "#ffffff33"};position:relative">
+                  <div style="width:19px;height:19px;border-radius:50%;background:#fff;position:absolute;top:3px;right:3px"></div></div>
+              </div>`).join("")}
+          </div>
+          <div class="pane" style="width:280px">
+            <b style="font-size:14px">On-device activity</b>
+            <canvas id="sec-graph" width="240" height="90" style="width:100%;margin:10px 0"></canvas>
+            <div><b style="color:#10B981">0 bytes</b> <span class="muted">uploaded today</span></div>
+            <div style="margin-top:6px"><b style="color:#10B981">3 apps</b> <span class="muted">blocked from tracking</span></div>
+            <div class="row" style="background:#070B14;border-radius:99px;padding:12px 18px;margin-top:12px">
+              <span>🔒</span><b style="font-size:13px">Vault - locked</b><div class="grow"></div><span>🔒</span></div>
+            <button class="btn ghost" style="width:100%;margin-top:10px" id="sec-unlock">Unlock with fingerprint</button>
+          </div>
+        </div>
+        <div class="pane" style="margin-top:12px">
+          <div class="row" style="justify-content:space-between">
+            ${["Firewall updated","Vault locked","Permission blocked","Scan complete"].map((l, i) => `
+              <div style="text-align:center;font-size:11px">
+                <div style="width:10px;height:10px;border-radius:50%;margin:0 auto 6px;
+                  background:${i === 3 ? "#94A3B8" : "#10B981"};box-shadow:0 0 10px ${i === 3 ? "#94A3B8" : "#10B981"}"></div>
+                <span class="muted">${l}</span></div>`).join("")}
+          </div>
+        </div>`;
+      const c = $("#sec-graph"), g = c.getContext("2d");
+      g.strokeStyle = "#10B981"; g.lineWidth = 3; g.beginPath();
+      for (let x = 0; x <= 240; x += 6) {
+        const y = 60 - Math.sin(x / 24) * 22 - Math.sin(x / 9) * 10 - x / 8;
+        x ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+      g.stroke();
+      $("#sec-unlock", b).onclick = () => toast("Vault unlocked · on-device biometrics");
+    }
+  },
   game: {
     title: "Game Mode", icon: "di-spark",
     render(b) {
@@ -647,6 +711,7 @@ const COMMANDS = [
   ["Open Theme Studio", "TS", () => openApp("theme")],
   ["Game Mode", "G", toggleGame],
   ["Tablet Mode", "TB", toggleTablet],
+  ["Security & Privacy", "SE", () => openApp("security")],
 ];
 function openCmdk() {
   const K = $("#cmdk");
@@ -684,6 +749,62 @@ function openCmdk() {
     K.classList.add("hidden");
     COMMANDS[+r.dataset.i][2]();
   });
+}
+
+
+/* ---------------- notification center (screen 19) ---------------- */
+function openNotif() {
+  const N = $("#control");
+  N.style.cssText = "right:28px;top:80px;width:420px;max-height:82vh;overflow:auto;padding:18px";
+  N.innerHTML = `
+    <div class="row"><h2 style="font-size:26px">Today</h2>
+      <div class="grow"></div>
+      <button class="chip" id="na-clear">Clear all</button></div>
+    <div class="muted">Thu, April 24</div>
+    <div class="row" style="justify-content:space-between;margin:14px 0">
+      ${["Mon|21","Tue|22","Wed|23","Thu|24","Fri|25","Sat|26","Sun|27"].map(d => {
+        const [dd, n] = d.split("|");
+        const today = n === "24", sel = n === "25";
+        return `<div style="text-align:center;font-size:11px">
+          <div class="muted">${dd}</div>
+          <div style="width:30px;height:30px;line-height:30px;border-radius:50%;margin-top:4px;
+            font-weight:700;font-size:13px;${today ? "background:#10B981;color:#fff;box-shadow:0 0 14px #10B98188"
+            : sel ? "border:2px solid #10B981;color:#10B981" : "color:var(--txt-2)"}">${n}</div>
+        </div>`;}).join("")}
+    </div>
+    ${[["Music","Aurora Skies - playing","#8B5CF6","♫",""],
+       ["Messages","Maya: design review at 5?","#60A5FA","✉","Reply"],
+       ["Calendar","Design review starts in 5 minutes","#FBBF73","▦","Join"],
+       ["Downloads","build-1042.img - done","#10B981","↓","status bar"],
+       ["System","Battery healthy - 87%","#94A3B8","▣",""]]
+      .map(([t, s2, c, ic, a]) => `
+      <div class="tile" style="background:${c}22;display:flex;gap:12px;align-items:center;margin-bottom:10px">
+        <div class="la-icon" style="width:36px;height:36px;background:${c}">${ic}</div>
+        <div><b style="font-size:13px">${t}</b><div class="muted">${s2}</div></div>
+        <div class="grow"></div>
+        ${a ? `<button class="chip">${a}</button>` : ""}
+      </div>`).join("")}
+    <div class="row" style="margin:14px 4px">
+      <div><b>Focus</b><div class="muted">Until 6:00 PM</div></div>
+      <div class="grow"></div>
+      <div style="width:48px;height:27px;border-radius:99px;background:#10B981;position:relative">
+        <div style="width:21px;height:21px;border-radius:50%;background:#fff;position:absolute;top:3px;right:3px"></div></div>
+    </div>
+    <div class="row" style="gap:10px">
+      <div class="pane grow"><div class="muted">Weather</div>
+        <b style="font-size:18px">18°</b> <span class="muted">Partly cloudy</span></div>
+      <div class="pane grow"><div class="muted">CPU</div>
+        <b style="font-size:18px;color:#10B981">18%</b> <span class="muted">CPU</span></div>
+    </div>
+    <div class="row" style="gap:8px;margin-top:12px">
+      <button class="btn ghost grow">Screenshot</button>
+      <button class="btn ghost grow">Lock</button>
+      <button class="btn ghost grow" id="na-set">Settings</button>
+    </div>`;
+  N.classList.remove("hidden");
+  $("#na-clear").onclick = () => { N.classList.add("hidden"); toast("Notifications cleared"); };
+  $("#na-set").onclick = () => { N.classList.add("hidden"); openApp("settings"); };
+  $$(".tile .chip", N).forEach(b => b.onclick = () => toast("Action: " + b.textContent));
 }
 
 /* ---------------- toggles / theming ---------------- */
@@ -744,6 +865,14 @@ function setAccent(c, scope) {
 
 /* ---------------- wiring ---------------- */
 $("#btn-launcher").onclick = openLauncher;
+$("#tb-clock").onclick = () => {
+  const C = $("#control");
+  if (!C.classList.contains("hidden") && C.dataset.mode === "notif") {
+    C.classList.add("hidden"); return;
+  }
+  C.dataset.mode = "notif";
+  openNotif();
+};
 $("#btn-search").onclick = openLauncher;
 $("#btn-control").onclick = () => {
   const C = $("#control");
