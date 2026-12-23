@@ -140,3 +140,4 @@ ZEROOS: invalid block priority rejected before queue indexing.
 ZEROOS: partition API rejects null GUIDs and clears output.
 ZEROOS: GPT rejects zero and duplicate partition unique GUIDs.
 ZEROOS: GPT primary/backup disk GUID consistency passed.
+ZEROOS: GPT primary/backup entry-array consistency passed.
