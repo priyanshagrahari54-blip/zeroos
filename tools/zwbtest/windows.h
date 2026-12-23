@@ -15,6 +15,8 @@ typedef long LONG, LRESULT, LPARAM;
 typedef unsigned long WPARAM, DWORD_PTR;
 typedef unsigned short WORD, WCHAR;
 typedef unsigned char BYTE, *LPBYTE;
+#define LOWORD(l) ((WORD)((uint32_t)(l) & 0xffffu))
+#define HIWORD(l) ((WORD)(((uint32_t)(l) >> 16) & 0xffffu))
 typedef struct { int32_t x, y, w, h; } RECT, zd_rect;
 typedef struct { LONG left, top, right, bottom; } RECTSTUB;
 #define WINAPI
@@ -31,6 +33,12 @@ typedef struct { LONG left, top, right, bottom; } RECTSTUB;
 #define WM_MBUTTONDOWN 520
 #define WM_KEYDOWN 256
 #define WM_CHAR 258
+#define WM_TIMER 275
+#define CF_TEXT 1
+#define VK_OEM_PLUS 0xBB
+#define VK_OEM_MINUS 0xBD
+#define VK_ADD 0x6B
+#define VK_SUBTRACT 0x6D
 #define VK_BACK 8
 #define VK_RETURN 13
 #define VK_ESCAPE 27
@@ -150,6 +158,13 @@ LONG RegCloseKey(HKEY key);
 LONG RegDeleteKeyA(HKEY key, LPCSTR sub);
 int MessageBoxA(HWND w, LPCSTR text, LPCSTR cap, UINT type);
 uint32_t GetLastError(void);
+BOOL OpenClipboard(HWND w);
+HANDLE GetClipboardData(UINT fmt);
+BOOL CloseClipboard(void);
+void *GlobalLock(HANDLE h);
+BOOL GlobalUnlock(HANDLE h);
+UINT_PTR SetTimer(HWND w, UINT_PTR id, UINT elapse, void *fn);
+BOOL KillTimer(HWND w, UINT_PTR id);
 void ExitProcess(UINT code);
 HINSTANCE GetModuleHandleA(LPCSTR name);
 LPSTR GetCommandLineA(void);

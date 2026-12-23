@@ -1,11 +1,17 @@
 /* zwbrowser_test.c — Linux regression test for the REAL ZeroBrowser
  * source (tools/zwbrowser_win.c compiled with ZWB_TEST_SIM against the
- * Win32 stubs in tools/zwbtest/).  These checks pin the bugs users hit:
+ * Win32 stubs in tools/zwbtest/).  These checks pin the bugs users hit
+ * AND the Chrome-like + JavaScript behaviour we now ship:
  *   A: page content must paint INSIDE the content rect, never over the
  *      tab strip / omnibox
  *   B: typing "github.com" must navigate (https:// auto-prepended)
  *   C: closing a tab must keep chrome tabs and page tabs in sync
  *   D: the first keystroke in the omnibox must REPLACE the URL
+ *   E: pages run real JavaScript (zjs + DOM bridge): scripts mutate the
+ *      DOM, the mutation is laid out and painted, clicks dispatch
+ *      onclick handlers, setTimeout fires, location.href navigates
+ *   F: bookmarks persist and about:bookmarks lists them
+ *   G: zoom re-lays-out at the new scale
  */
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +27,41 @@ static uint32_t px_at(int x, int y) {
     if (x < 0 || y < 0 || x >= g_w || y >= g_h || !g_pixels)
         return 0;
     return g_pixels[(size_t)y * (size_t)g_w + (size_t)x];
+}
+
+/* 1 when any layout text op of the active tab contains `needle` */
+static int layout_has_text(const char *needle) {
+    struct zwb_tab *t = &g_tabs[g_active];
+    uint32_t i;
+    size_t nl = strlen(needle);
+    for (i = 0; i < t->lo.op_count; ++i) {
+        if (t->lo.ops[i].kind == ZD_WL_OP_TEXT) {
+            const char *s = t->lo.text + t->lo.ops[i].text_off;
+            if (strlen(s) >= nl) {
+                size_t k;
+                for (k = 0; s[k]; ++k)
+                    if (!strncmp(s + k, needle, nl))
+                        return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void load_html(int idx, const char *html) {
+    struct zwb_tab *t = &g_tabs[idx];
+    int done = 0, rc;
+    zd_webdom_init(&t->dom);
+    while (!done) {
+        rc = zd_webdom_parse(&t->dom, html, (uint32_t)strlen(html), 65536);
+        if (rc < 0)
+            break;
+        done = rc;
+    }
+    t->loaded = 1;
+    t->scroll = 0;
+    zwb_layout_content(t);
+    zwb_run_scripts(idx);
 }
 
 int main(void) {
@@ -49,6 +90,15 @@ int main(void) {
     CK(zwb_search_url("a&b", out, sizeof(out)) == 0);
     CK(!strcmp(out, "https://duckduckgo.com/html/?q=a%26b"));
     CK(zwb_search_url("", out, sizeof(out)) == -1);
+    /* omnibox input (Enter key path): domain -> https, words -> lite DDG */
+    zwb_omnibox_url("google.com", out, sizeof(out));
+    CK(!strcmp(out, "https://google.com"));
+    zwb_omnibox_url("https://x.com/a", out, sizeof(out));
+    CK(!strcmp(out, "https://x.com/a"));
+    zwb_omnibox_url("ubuntu download", out, sizeof(out));
+    CK(!strcmp(out, "https://lite.duckduckgo.com/lite/?q=ubuntu+download"));
+    zwb_omnibox_url("   ", out, sizeof(out));
+    CK(out[0] == 0);
     /* relative link resolution */
     zwb_resolve("https://a.com/x/y", "z", out, sizeof(out));
     CK(!strcmp(out, "https://a.com/x/z"));
@@ -128,19 +178,145 @@ int main(void) {
         CK(dark_inside > 500); /* home page text painted in content area */
     }
 
-    /* ---- D: first keystroke in a fresh omnibox replaces the URL ---- */
+    /* ---- D: first keystroke in a selected omnibox replaces the URL -- */
     zd_chrome_set_url(&g_chrome, "https://old.example/page");
     g_chrome.editing = 1;
     g_chrome.cursor = g_chrome.url_len;
-    g_omnibox_fresh = 1;
+    g_selall = 1;
     zwb_wndproc((HWND)(intptr_t)0x1234, WM_CHAR, 'g', 0);
     CK(!strcmp(g_chrome.url, "g")); /* replaced, not appended */
     zwb_wndproc((HWND)(intptr_t)0x1234, WM_CHAR, 'i', 0);
     CK(!strcmp(g_chrome.url, "gi")); /* then appends normally */
     g_chrome.editing = 0;
-    g_omnibox_fresh = 0;
+    g_selall = 0;
 
-    /* ---- history: navigate home -> back/forward stacks ---- */
+    /* ---- E: real JavaScript on pages ---- */
+    /* E1: script mutates the DOM, mutation is laid out + painted */
+    load_html(0,
+              "<html><body><p id='msg'>old</p>"
+              "<script>var e = document.getElementById('msg');"
+              "e.textContent = 'js ne likha';</script></body></html>");
+    CK(layout_has_text("js ne likha"));
+    CK(!layout_has_text("old"));
+    zwb_paint_all(); /* paint still sane after JS relayout */
+    CK(1);
+    /* E2: loops + arithmetic + string concat (real engine) */
+    load_html(0,
+              "<html><body><p id='out'>-</p>"
+              "<script>var s = 0; var i;"
+              "for (i = 1; i <= 10; i++) { s = s + i; }"
+              "document.getElementById('out').textContent = 'sum=' + s;"
+              "</script></body></html>");
+    CK(layout_has_text("sum=55"));
+    /* E3: innerHTML injection is parsed and laid out */
+    load_html(0,
+              "<html><body><div id='box'>x</div>"
+              "<script>document.getElementById('box').innerHTML ="
+              "'<b>bold</b> tail';</script></body></html>");
+    CK(layout_has_text("bold"));
+    CK(layout_has_text("tail"));
+    /* E4: document.title changes the tab label */
+    load_html(0,
+              "<html><body><p>t</p>"
+              "<script>document.title = 'JS Title';</script></body></html>");
+    CK(!strcmp(g_tabs[0].label, "JS Title"));
+    CK(!strcmp(g_chrome.tabs[0].label, "JS Title"));
+    /* E5: setTimeout fires when the timer message pumps */
+    load_html(0,
+              "<html><body><p id='tm'>wait</p>"
+              "<script>function tick(){"
+              "document.getElementById('tm').textContent = 'fired'; }"
+              "setTimeout(tick, 10);</script></body></html>");
+    CK(layout_has_text("wait"));
+    zwb_wndproc((HWND)(intptr_t)0x1234, WM_TIMER, 1, 0);
+    CK(layout_has_text("fired"));
+    /* E6: onclick handler consumes the click, DOM updates */
+    load_html(0,
+              "<html><body><a id='lk' href='https://example.com/x'>go</a>"
+              "<script>var a = document.getElementById('lk');"
+              "a.onclick = function(){ a.textContent = 'clicked'; };"
+              "</script></body></html>");
+    {
+        /* find the link node, click it through the real wndproc path */
+        int32_t ln = -1;
+        uint16_t i;
+        for (i = 0; i < g_tabs[0].dom.node_count; ++i) {
+            const char *v = NULL;
+            if (g_tabs[0].dom.nodes[i].kind == ZD_WEBDOM_ELEMENT &&
+                zd_webdom_attr_get(&g_tabs[0].dom, i, "id", &v) == 0 && v &&
+                !strcmp(v, "lk"))
+                ln = (int32_t)i;
+        }
+        CK(ln >= 0);
+        /* locate the link's painted op to click its real screen coords */
+        {
+            struct zd_rect c = g_chrome.content;
+            int32_t ox = -1, oy = -1;
+            uint32_t k;
+            for (k = 0; k < g_tabs[0].lo.op_count; ++k)
+                if (g_tabs[0].lo.ops[k].link == ln) {
+                    ox = c.x + g_tabs[0].lo.ops[k].x + 2;
+                    oy = c.y + g_tabs[0].lo.ops[k].y + 2;
+                    break;
+                }
+            CK(ox >= 0);
+            {
+                LPARAM lp = (LPARAM)((ox & 0xffff) | ((oy & 0xffff) << 16));
+                zwb_wndproc((HWND)(intptr_t)0x1234, WM_LBUTTONDOWN, 1, lp);
+            }
+            CK(layout_has_text("clicked"));
+            CK(!strcmp(g_tabs[0].url, "about:home")); /* handler ate nav */
+        }
+    }
+    /* E7: document.write appends into the body */
+    load_html(0,
+              "<html><body><p>start</p>"
+              "<script>document.write('<p>likha</p>');</script>"
+              "</body></html>");
+    CK(layout_has_text("likha"));
+    /* E8: location.href assignment navigates (about:home here, offline) */
+    load_html(0,
+              "<html><body><p>nav</p>"
+              "<script>location.href = 'about:home';</script>"
+              "</body></html>");
+    CK(!strcmp(g_tabs[0].url, "about:home"));
+    CK(g_tabs[0].loaded == 1);
+    /* E9: broken script must not kill the page */
+    load_html(0,
+              "<html><body><p id='ok'>zinda</p>"
+              "<script>this is not valid js !!! (</script></body></html>");
+    CK(layout_has_text("zinda"));
+    CK(g_tabs[0].loaded == 1);
+
+    /* ---- F: bookmarks ---- */
+    remove("./ZeroBrowser_bookmarks.txt");
+    zwb_bookmark_add("https://example.com/a");
+    zwb_bookmark_add("not a url"); /* rejected */
+    {
+        const char *h = zwb_bookmarks_html();
+        CK(strstr(h, "https://example.com/a") != NULL);
+        CK(strstr(h, "not a url") == NULL);
+    }
+    zwb_navigate(0, "about:bookmarks", 1);
+    CK(!strcmp(g_tabs[0].url, "about:bookmarks"));
+    CK(layout_has_text("Bookmarks"));
+    CK(layout_has_text("https://example.com/a"));
+    remove("./ZeroBrowser_bookmarks.txt");
+
+    /* ---- G: zoom re-lays-out ---- */
+    load_html(0, "<html><body><p>zoom test page</p></body></html>");
+    {
+        int32_t h0 = zd_weblayout_content_height(&g_tabs[0].lo);
+        int z0 = g_zoom;
+        g_zoom = 3;
+        zwb_layout_content(&g_tabs[0]);
+        CK(zd_weblayout_content_height(&g_tabs[0].lo) >= h0);
+        CK(g_tabs[0].lo.op_count > 0);
+        g_zoom = z0;
+        zwb_layout_content(&g_tabs[0]);
+    }
+
+    /* ---- history still intact ---- */
     CK(g_tabs[0].back_n >= 0);
     zwb_new_tab("about:home");
     CK(g_ntabs == 2);

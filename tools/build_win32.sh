@@ -114,7 +114,9 @@ userspace/desktop/src/zsha.c userspace/desktop/src/zaes.c \
 userspace/desktop/src/draw.c userspace/desktop/src/common.c \
 userspace/desktop/src/theme.c userspace/desktop/src/font_atlas_data.c \
 userspace/desktop/src/font.c userspace/desktop/src/paint.c \
-userspace/desktop/src/webcookie.c"
+userspace/desktop/src/webcookie.c userspace/desktop/src/zjs.c \
+userspace/desktop/src/zjs_vm.c userspace/desktop/src/zjs_jit.c \
+tools/zwjs_bridge.c"
 
 for tgt in x86 x86_64; do
   if [ "$tgt" = x86 ]; then
@@ -126,6 +128,7 @@ for tgt in x86 x86_64; do
     -nostdlib -nodefaultlibs --rtlib=compiler-rt \
     -isystem "$INC/any-windows-any" \
     -Iuserspace/include -Iuserspace/desktop/include -Itools \
+    -DZD_WEBDOM_NODES=4096 -DZD_WEBDOM_TEXT_CAP=131072u -DZD_WEBDOM_ATTRS=3072 -DZD_WEBLAYOUT_OPS=12288 -DZD_WEBLAYOUT_TEXT_CAP=131072u \
     tools/zwbrowser_win.c $CORE -o "$out" -Wl,--subsystem=windows \
     -Lbuild/crtlibs $crt -lkernel32 -luser32 -lgdi32 -lws2_32 -ladvapi32
   echo "built $out"

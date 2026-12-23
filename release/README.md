@@ -1,4 +1,4 @@
-# ZeroBrowser for Windows — v0.2.2 (tested rebuild)
+# ZeroBrowser for Windows — v0.3.0 (real JavaScript engine)
 
 Windows 7 (32-bit / 64-bit) · Windows 10/11 · no VC++ redist needed.
 
@@ -7,52 +7,64 @@ Windows 7 (32-bit / 64-bit) · Windows 10/11 · no VC++ redist needed.
 1. Download the one matching your Windows:
    - **ZeroBrowserSetup32.exe** — Windows 7 32-bit (your 2010 Lenovo G560)
    - **ZeroBrowserSetup64.exe** — 64-bit Windows
-2. Double-click it. That's it — it installs to your user folder (no admin
-   password needed), creates a Desktop shortcut and a Start-menu entry,
-   and opens the browser. Hinglish messages guide you.
+2. Double-click it. That's it — installs to your user folder (no admin
+   password), creates Desktop + Start-menu shortcuts, opens the
+   browser. Hinglish messages guide you.
 
-Portable: ZeroBrowser32.exe / ZeroBrowser64.exe also run standalone
-(double-click, no install).
-
-Uninstall: Control Panel / Programs → ZeroBrowser, or run
+Portable: ZeroBrowser32.exe / ZeroBrowser64.exe run standalone.
+Uninstall: Control Panel / Programs → ZeroBrowser, or
 `ZeroBrowser32.exe --uninstall`.
 
-## What was broken in v0.2.1 and is fixed in v0.2.2
+## NEW in v0.3.0 — a real JavaScript engine inside
 
-This build was rebuilt after real user testing found the previous
-version unusable. Fixed, each with an automated regression test that
-runs the exact shipped source (tools/zwbrowser_test.c, 56 checks):
+This is no longer an HTML-only viewer. The browser now embeds ZeroOS's
+own JavaScript engine (zjs: lexer → parser → bytecode → VM, written
+from scratch in this repo) wired to the page DOM, so web pages
+genuinely RUN their scripts:
 
-1. **Pages painted over the toolbar** — content now renders inside its
-   own area below the tabs and address bar (was: drawn at the top-left,
-   covering everything).
-2. **"github.com" didn't open** — the address bar now accepts bare
-   domains and adds https:// automatically, exactly like Chrome.
-3. **Closing a tab scrambled the others** — tab bookkeeping rebuilt;
-   closing any tab keeps the remaining tabs showing the right pages.
-4. **Typing in the address bar appended garbage** — the first keystroke
-   now replaces the current URL, like Chrome; Ctrl+L selects the bar.
+- document.getElementById("x").textContent = "new" — works
+- element.innerHTML = "<b>bold</b>" — parsed and re-rendered
+- document.querySelector("#x" / "tag" / ".class")
+- document.title = "..." — changes the tab label
+- document.write("<p>more</p>")
+- console.log(...) and alert(...) — shown in the status bar
+- location.href = "..." — navigates
+- element.onclick = function(){...} — link clicks run the handler
+- setTimeout(fn, ms) — fires from the message loop
+- window.onload = function(){...}
+- Full language: functions (declarations AND expressions), objects,
+  arrays, if/else, while, for, recursion, strings, numbers
 
-Plus new: typing a non-address (e.g. "ubuntu download") now searches the
-web with DuckDuckGo, like Chrome's omnibox.
+Also new (requested): bookmarks (Ctrl+D add, Ctrl+B list,
+about:bookmarks page), zoom (Ctrl +/-), paste (Ctrl+V), middle-click
+closes a tab, larger page budgets so big pages render further.
 
-## What works (tested end-to-end)
+## Chrome-like address bar
 
-- https and http sites, verified live against github.com, wikipedia.org,
-  example.com, expired.badssl.com (correctly rejected)
-- redirects, chunked pages, gzip/deflate compression, DNS-over-HTTPS
-  fallback when the ISP blocks DNS
-- real certificate validation against 113 built-in roots
-- tabs (8 per window), back/forward/reload/stop, mouse wheel,
-  clickable links, hover URL preview, error pages, about:home
+- "github.com" → https://github.com automatically
+- "ubuntu download" → DuckDuckGo search
+- first keystroke replaces the whole URL (Ctrl+L / click selects all)
+- Ctrl+T new tab, Ctrl+W close, Ctrl+Tab switch, Alt+Left/Right,
+  F5 reload, error pages on failures
 
-## Honest limits (be aware)
+## How it was tested (v0.2.1 shipped untested — never again)
 
-- No JavaScript / no cookies — this is a clean-room, dependency-free
-  browser core. JavaScript-heavy sites (YouTube, Facebook, modern web
-  apps) will not work. Simple document sites work.
-- Some modern certificate setups (RSA-PSS / P-384) may be refused with a
-  clear error page.
-- Very large pages render partially (fixed memory pools).
+The exact shipped source runs on Linux against a Win32 stub:
+- tools/zwbrowser_test.c — 86 checks: URL handling, tab sync, pixel
+  level paint placement, omnibox replace, JS DOM mutation visible in
+  layout AND pixels, onclick through the real click path, timers,
+  bookmarks, zoom — all green
+- tools/zwjs_bridge checks — 25 more covering the JS/DOM bridge alone
+- every binary verified: correct PE arch, GUI subsystem, zero
+  api-ms-win-crt imports (Windows 7 safe)
+
+## Honest limits (seedhi baat)
+
+- No addEventListener, fetch/XHR, cookies, external (src=) scripts,
+  CSS styling engine or images — so YouTube/Facebook/modern web apps
+  still will not fully work. Document-style sites and pages using the
+  supported JS patterns work.
+- The JS engine has fixed pools and no closures/prototypes.
+- Sites using RSA-PSS or P-384 certificates may refuse the handshake.
 
 Releases: https://github.com/priyanshagrahari54-blip/zeroos/releases

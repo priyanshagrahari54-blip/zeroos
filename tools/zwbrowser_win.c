@@ -1,13 +1,18 @@
 /* zwbrowser_win.c — ZeroBrowser: a full Win32 web browser built on the
- * ZeroOS engine stack.  Tabs, address bar, back/forward/reload history,
- * live HTTP/1.1 + TLS 1.3 (in-tree ztls13, real CA roots) fetch, real
- * HTML -> DOM -> layout -> paint rendering, link navigation, new-tab
- * clicks, built-in home page and error pages.  No JavaScript, no
- * external dependencies beyond user32/gdi32/ws2_32.
+ * ZeroOS engine stack.  Tabs, address bar (Chrome-style: bare domains,
+ * DuckDuckGo search, select-all first keystroke, paste), back/forward/
+ * reload history, bookmarks, zoom, live HTTP/1.1 + TLS 1.3 (in-tree
+ * ztls13, real CA roots) fetch, real HTML -> DOM -> layout -> paint
+ * rendering, AND REAL JAVASCRIPT via the in-tree zjs engine with a DOM
+ * bridge (document.getElementById/textContent/innerHTML, querySelector,
+ * document.title/write, console.log, alert, location.href, onclick,
+ * setTimeout, window.onload).  No external dependencies beyond
+ * user32/gdi32/ws2_32.
  *
- * The core (URL handling, tabs, history, painting) is plain C and is
- * exercised by tools/zwbrowser_test.c on Linux against a Win32 stub, so
- * the exact shipped code paths are regression-tested before release.
+ * The core (URL handling, tabs, history, painting, JS wiring) is plain
+ * C and is exercised by tools/zwbrowser_test.c on Linux against a Win32
+ * stub, so the exact shipped code paths are regression-tested before
+ * release.
  *
  * Build: tools/build_win32.sh   Run: ZeroBrowser.exe [page.html]
  */
@@ -18,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "zwbrowser_net.h"
+#include "zwjs_bridge.h"
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
 #include "zeroos/desktop/webhttp.h"
@@ -64,7 +70,9 @@ static uint8_t g_body[ZWB_BODY];
 static char g_err_html[8192];
 static char g_status[300] = "Ready";
 static char g_hover_url[300];
-static int g_omnibox_fresh; /* first keystroke replaces the URL, like Chrome */
+static HWND g_hwnd;
+static int g_selall;     /* address bar text is selected */
+static int g_zoom = 2;   /* layout font scale, 1..4 */
 static int g_loading;
 static char g_title[600] = "ZeroBrowser";
 
@@ -82,15 +90,21 @@ static const char g_home_html[] =
     "<li><a href=\"https://registry.npmjs.org\">registry.npmjs.org</a></li>"
     "</ul>"
     "<h2>Controls:</h2>"
-    "<p>Ctrl+L = address bar, Enter = go, Ctrl+T = new tab, Ctrl+W = close "
-    "tab, Ctrl+Tab = next tab, Alt+Left/Right = back/forward, F5 = reload, "
-    "wheel or PgUp/PgDn/Home/End = scroll, middle-click a link = open in "
-    "new tab.</p>"
+    "<p>Keys: Ctrl+L address/search, Ctrl+T/W tabs, Ctrl+D bookmark, "
+    "Ctrl+B bookmarks, Ctrl +/- zoom, Ctrl+V paste. Enter = go, "
+    "Ctrl+Tab = next tab, Alt+Left/Right = back/forward, F5 = reload, "
+    "wheel or PgUp/PgDn/Home/End = scroll, middle-click a link = open "
+    "in new tab, middle-click a tab = close it.</p>"
     "<h2>Status of this build:</h2>"
     "<p>HTTP/1.1 + TLS 1.3 with real CA roots. HTML rendering, links, "
-    "tabs and history. No JavaScript and no cookies yet. Sites using "
-    "RSA-PSS or P-384 certificates may refuse the handshake; some large "
-    "pages render partially (fixed memory pools by design).</p>"
+    "tabs, history, bookmarks and zoom. JavaScript is ON: pages run on "
+    "the built-in zjs engine (document.getElementById, textContent, "
+    "innerHTML, querySelector, document.title, document.write, "
+    "console.log, alert, location.href, onclick, setTimeout, "
+    "window.onload). Not yet: addEventListener, fetch/XHR, cookies, "
+    "external (src=) scripts. Sites using RSA-PSS or P-384 certificates "
+    "may refuse the handshake; very large pages may render partially "
+    "(fixed memory pools by design).</p>"
     "</body></html>";
 
 static uint64_t now_ms(void) {
@@ -103,7 +117,9 @@ static uint64_t now_ms(void) {
 }
 
 static void zwb_paint_all(void);
+static void zwb_fix_chrome(void);
 static void zwb_navigate(int idx, const char *url, int push_history);
+static void zwb_layout_content(struct zwb_tab *t);
 
 static void pump_ui(void) {
 #ifdef ZWB_TEST_SIM
@@ -125,9 +141,8 @@ static void zwb_invalidate(void) {
 #ifdef ZWB_TEST_SIM
     return;
 #else
-    HWND w = GetActiveWindow();
-    if (w)
-        InvalidateRect(w, NULL, FALSE);
+    if (g_hwnd)
+        InvalidateRect(g_hwnd, NULL, FALSE);
 #endif
 }
 
@@ -221,6 +236,43 @@ static int zwb_search_url(const char *in, char *out, size_t cap) {
     return 0;
 }
 
+/* "google.com" -> https://google.com, "two words" -> web search (lite
+ * DuckDuckGo works without JavaScript).  Used for omnibox input. */
+static void zwb_omnibox_url(const char *in, char *out, size_t cap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o;
+    while (*in == ' ')
+        in++;
+    if (!in[0]) {
+        out[0] = 0;
+        return;
+    }
+    if (zwb_is_abs(in)) {
+        snprintf(out, cap, "%s", in);
+        return;
+    }
+    if (!strchr(in, ' ') && (strchr(in, '.') || !strncmp(in, "localhost", 9))) {
+        snprintf(out, cap, "https://%s", in);
+        return;
+    }
+    snprintf(out, cap, "https://lite.duckduckgo.com/lite/?q=");
+    o = strlen(out);
+    for (; *in && o + 4 < cap; ++in) {
+        unsigned char c = (unsigned char)*in;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')
+            out[o++] = (char)c;
+        else if (c == ' ')
+            out[o++] = '+';
+        else {
+            out[o++] = '%';
+            out[o++] = hex[c >> 4];
+            out[o++] = hex[c & 15];
+        }
+    }
+    out[o] = 0;
+}
+
 /* resolve `rel` against `base` into out (absolute URL). */
 static void zwb_resolve(const char *base, const char *rel, char *out,
                         size_t cap) {
@@ -292,6 +344,68 @@ static void zwb_host_of(const char *url, char *out, size_t cap) {
     out[i] = 0;
 }
 
+/* ---- bookmarks ------------------------------------------------------- */
+
+static void zwb_bookmark_path(char *out, size_t cap) {
+    char base[MAX_PATH];
+#ifdef ZWB_TEST_SIM
+    snprintf(out, cap, "./ZeroBrowser_bookmarks.txt");
+#else
+    DWORD n = GetEnvironmentVariableA("APPDATA", base, sizeof(base));
+    snprintf(out, cap, "%s\\ZeroBrowser_bookmarks.txt",
+             n && n < sizeof(base) ? base : ".");
+#endif
+}
+
+static void zwb_bookmark_add(const char *url) {
+    char path[MAX_PATH];
+    FILE *f;
+    if (strncmp(url, "http", 4) || strchr(url, '<') || strchr(url, '"') ||
+        strchr(url, ' '))
+        return;
+    zwb_bookmark_path(path, sizeof(path));
+    f = fopen(path, "ab");
+    if (!f) {
+        zwb_status("Bookmark could not be saved");
+        return;
+    }
+    fputs(url, f);
+    fputs("\n", f);
+    fclose(f);
+    zwb_status("Bookmarked (Ctrl+B to see all)");
+}
+
+static const char *zwb_bookmarks_html(void) {
+    static char html[8192], raw[4096];
+    char path[MAX_PATH], *line = raw, *end;
+    size_t n = 0, o;
+    FILE *f;
+    zwb_bookmark_path(path, sizeof(path));
+    f = fopen(path, "rb");
+    if (f) {
+        n = fread(raw, 1, sizeof(raw) - 1, f);
+        fclose(f);
+    }
+    raw[n] = 0;
+    snprintf(html, sizeof(html),
+             "<html><body><h1>Bookmarks</h1><p>Press Ctrl+D on a page "
+             "to add one.</p><ul>");
+    while ((end = strchr(line, '\n')) != NULL) {
+        *end = 0;
+        if (line[0]) {
+            o = strlen(html);
+            if (o + 2 * strlen(line) + 64 >= sizeof(html))
+                break;
+            snprintf(html + o, sizeof(html) - o,
+                     "<li><a href=\"%s\">%s</a></li>", line, line);
+        }
+        line = end + 1;
+    }
+    o = strlen(html);
+    snprintf(html + o, sizeof(html) - o, "</ul></body></html>");
+    return html;
+}
+
 /* ---- tab model: g_tabs is COMPACT and chrome mirrors it 1:1 -------- */
 
 static void zwb_sync_chrome(void) {
@@ -312,6 +426,58 @@ static void zwb_sync_chrome(void) {
     g_chrome.active = (uint32_t)g_active;
 }
 
+/* ---- JavaScript (in-tree zjs engine + DOM bridge) ------------------- */
+
+static void zwb_js_status_cb(const char *msg, void *ud) {
+    (void)ud;
+    zwb_status(msg);
+}
+
+static uint64_t zwb_js_now_cb(void *ud) {
+    (void)ud;
+    return now_ms();
+}
+
+/* Apply pending JS side effects (title / navigation / DOM changes) to
+ * tab `idx`.  `allow_nav` guards against JS redirect loops. */
+static void zwb_js_apply(int idx, int allow_nav) {
+    struct zwb_tab *t = &g_tabs[idx];
+    char nav[1024], title[128];
+    if (!t->used || t->loaded != 1)
+        return;
+    if (zwjs_take_title(title, sizeof(title)) && title[0]) {
+        snprintf(t->label, sizeof(t->label), "%.63s", title);
+        zwb_sync_chrome();
+        zwb_invalidate();
+    }
+    if (zwjs_take_dirty()) {
+        zwb_layout_content(t);
+        zwb_invalidate();
+    }
+    if (allow_nav && zwjs_take_nav(nav, sizeof(nav)) && nav[0] &&
+        strcmp(nav, t->url))
+        zwb_navigate(idx, nav, 1);
+}
+
+/* Run the page's <script>s on the freshly parsed DOM of tab `idx`. */
+static void zwb_run_scripts(int idx) {
+    struct zwb_tab *t = &g_tabs[idx];
+    struct zwjs_host host;
+    int n;
+    if (!t->used || t->loaded != 1)
+        return;
+    host.status = zwb_js_status_cb;
+    host.now_ms = zwb_js_now_cb;
+    host.ud = NULL;
+    n = zwjs_run_page(&t->dom, t->url, t->label, &host);
+    if (n > 0) {
+        char st[160];
+        snprintf(st, sizeof(st), "JS: %d script%s ran", n, n == 1 ? "" : "s");
+        zwb_status(st);
+    }
+    zwb_js_apply(idx, 1);
+}
+
 /* ---- pages ---------------------------------------------------------- */
 
 static void zwb_error_page(struct zwb_tab *t, const char *url,
@@ -319,9 +485,9 @@ static void zwb_error_page(struct zwb_tab *t, const char *url,
     snprintf(g_err_html, sizeof(g_err_html),
              "<html><body><h1>Cannot open this page</h1><p><b>%s</b></p>"
              "<p>%s</p><p>Check the address, the network cable / Wi-Fi, or "
-             "try again later. Note: this build has no JavaScript and "
-             "some sites use certificates it does not support.</p></body>"
-             "</html>",
+             "try again later. Sites using certificates this build does "
+             "not support, or that need heavy JavaScript, may still "
+             "fail.</p></body></html>",
              url, why);
     {
         int done = 0, rc;
@@ -342,7 +508,7 @@ static void zwb_layout_content(struct zwb_tab *t) {
     struct zd_rect c = g_chrome.content;
     vp.width = c.w > 40 ? c.w : 200;
     vp.height = c.h > 40 ? c.h : 200;
-    vp.base_scale = 2;
+    vp.base_scale = (uint8_t)g_zoom;
     zd_weblayout_init(&t->lo);
     zd_weblayout_run(&t->lo, &t->dom, &vp);
     if (t->scroll > zd_weblayout_content_height(&t->lo) - vp.height)
@@ -492,6 +658,8 @@ static void zwb_fetch_and_show(int idx, const char *url) {
         zwb_status(st);
     }
     g_loading = 0;
+    /* run the page's JavaScript (may mutate the DOM -> re-layout) */
+    zwb_run_scripts(idx);
 }
 
 static void zwb_navigate(int idx, const char *url, int push_history) {
@@ -525,26 +693,32 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         }
         t->fwd_n = 0;
     }
-    if (!strncmp(resolved, "about:home", 10)) {
+    if (!strncmp(resolved, "about:home", 10) ||
+        !strcmp(resolved, "about:bookmarks")) {
         int done = 0, rc;
-        snprintf(t->url, sizeof(t->url), "about:home");
+        int bm = !strcmp(resolved, "about:bookmarks");
+        const char *html = bm ? zwb_bookmarks_html() : g_home_html;
+        snprintf(t->url, sizeof(t->url), "%s",
+                 bm ? "about:bookmarks" : "about:home");
         zd_webdom_init(&t->dom);
         while (!done) {
-            rc = zd_webdom_parse(&t->dom, g_home_html,
-                                 (uint32_t)strlen(g_home_html), 65536);
+            rc = zd_webdom_parse(&t->dom, html,
+                                 (uint32_t)strlen(html), 65536);
             if (rc < 0)
                 break;
             done = rc;
         }
         t->loaded = 1;
         t->scroll = 0;
-        snprintf(t->label, sizeof(t->label), "Home");
+        snprintf(t->label, sizeof(t->label), "%s",
+                 bm ? "Bookmarks" : "Home");
         zwb_set_tab_label(t);
         zwb_layout_content(t);
-        zd_chrome_set_url(&g_chrome, "about:home");
-        g_omnibox_fresh = 0;
-        zwb_status("Home page");
+        zd_chrome_set_url(&g_chrome, t->url);
+        g_selall = 0;
+        zwb_status(bm ? "Bookmarks" : "Home page");
         zwb_invalidate();
+        zwb_run_scripts(idx);
         return;
     }
     if (!strncmp(resolved, "file://", 7)) {
@@ -555,13 +729,19 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
     }
     if (!strncmp(resolved, "http://", 7) || !strncmp(resolved, "https://", 8)) {
         zwb_fetch_and_show(idx, resolved);
+        if (t->loaded == 2) { /* show the error page for the new URL */
+            snprintf(t->url, sizeof(t->url), "%s", resolved);
+            t->scroll = 0;
+            zwb_set_tab_label(t);
+            zwb_layout_content(t);
+        }
         zd_chrome_set_url(&g_chrome, g_tabs[idx].url);
-        g_omnibox_fresh = 0;
+        g_selall = 0;
         zwb_invalidate();
         return;
     }
-    zwb_error_page(t, resolved, "only http, https and about:home are "
-                                "supported");
+    zwb_error_page(t, resolved, "only http, https, about:home and "
+                                "about:bookmarks are supported");
     zwb_layout_content(t);
     zwb_invalidate();
 }
@@ -590,6 +770,14 @@ static void zwb_go_fwd(void) {
 
 /* ---- tabs ----------------------------------------------------------- */
 
+static void zwb_select_tab(int i) {
+    g_active = i;
+    zd_chrome_select(&g_chrome, (uint32_t)i);
+    zd_chrome_set_url(&g_chrome, g_tabs[i].url);
+    g_selall = 0;
+    zwb_invalidate();
+}
+
 static int zwb_new_tab(const char *url) {
     int i;
     if (g_ntabs >= ZWB_TABS)
@@ -599,6 +787,8 @@ static int zwb_new_tab(const char *url) {
     g_tabs[i].used = 1;
     g_active = i;
     zwb_sync_chrome();
+    zwb_fix_chrome();
+    zd_chrome_select(&g_chrome, (uint32_t)i);
     zwb_navigate(i, url && url[0] ? url : "about:home", 1);
     return i;
 }
@@ -624,6 +814,8 @@ static void zwb_close_tab(int idx) {
         return;
     }
     zwb_sync_chrome();
+    zwb_fix_chrome();
+    zd_chrome_select(&g_chrome, (uint32_t)g_active);
     zd_chrome_set_url(&g_chrome, g_tabs[g_active].url);
     zwb_invalidate();
 }
@@ -633,7 +825,6 @@ static void zwb_close_tab(int idx) {
 static void zwb_paint_all(void) {
     struct zwb_tab *t;
     struct zd_rect c, full;
-    int32_t ch;
 
     if (!g_pixels)
         return;
@@ -687,16 +878,13 @@ static void zwb_paint_all(void) {
                      g_hover_url[0] ? g_hover_url : g_status,
                      0x00303030, 1);
     }
-    (void)ch;
 }
 
 /* ---- chrome geometry ------------------------------------------------ */
 
-static void zwb_layout_chrome(void) {
-    struct zd_rect win;
-    win.x = 0; win.y = 0; win.w = g_w; win.h = g_h;
-    zd_chrome_init(&g_chrome, win);
-    zwb_sync_chrome();
+/* zd_chrome_layout() resets these rects, so re-apply after every call
+ * (including the ones inside add_tab / close_tab). */
+static void zwb_fix_chrome(void) {
     zd_chrome_layout(&g_chrome);
     /* nav buttons in front of the omnibox */
     g_chrome.omnibox.x += (ZWB_BTN_W + 4) * 3 + 8;
@@ -707,6 +895,34 @@ static void zwb_layout_chrome(void) {
     g_btn_reload = g_btn_back; g_btn_reload.x += (ZWB_BTN_W + 4) * 2;
     /* reserve status bar */
     g_chrome.content.h -= ZWB_STATUS_H;
+}
+
+static void zwb_layout_chrome(void) {
+    struct zd_rect win;
+    win.x = 0; win.y = 0; win.w = g_w; win.h = g_h;
+    {
+        static int inited;
+        if (!inited) {
+            zd_chrome_init(&g_chrome, win);
+            inited = 1;
+        } else {
+            /* resize: preserve tabs, active tab and typed URL (this
+             * used to wipe the address bar on every window resize) */
+            char url[512];
+            uint32_t i;
+            int editing = g_chrome.editing;
+            snprintf(url, sizeof(url), "%s", g_chrome.url);
+            zd_chrome_init(&g_chrome, win);
+            for (i = 0; i < (uint32_t)g_ntabs; ++i)
+                zd_chrome_add_tab(&g_chrome, g_tabs[i].label);
+            g_chrome.active = (uint32_t)g_active;
+            zd_chrome_select(&g_chrome, (uint32_t)g_active);
+            zd_chrome_set_url(&g_chrome, url);
+            g_chrome.editing = editing;
+        }
+    }
+    zwb_sync_chrome();
+    zwb_fix_chrome();
 }
 
 static void zwb_resize(int w, int h) {
@@ -751,6 +967,11 @@ static int32_t zwb_link_at(int x, int y, const char **href) {
 
 static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                                     LPARAM lp) {
+    /* a load is running inside pump_ui(): re-entering would corrupt the
+     * shared HTTP engine and body buffer, so ignore input until done */
+    if (g_loading && (msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN ||
+                      msg == WM_KEYDOWN || msg == WM_CHAR))
+        return 0;
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -769,6 +990,18 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_TIMER:
+        /* pump page JavaScript timers (setTimeout) */
+        if (!g_loading && zwjs_active() && g_tabs[g_active].used &&
+            g_tabs[g_active].loaded == 1) {
+            struct zwb_tab *t = &g_tabs[g_active];
+            int fired = zwjs_pump_timers(&t->dom);
+            if (fired > 0) {
+                zwb_js_apply(g_active, 1);
+                zwb_invalidate();
+            }
+        }
+        return 0;
     case WM_SIZE:
         if (LOWORD(lp) > 0 && HIWORD(lp) > 0)
             zwb_resize(LOWORD(lp), HIWORD(lp));
@@ -822,12 +1055,8 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         {
             enum zd_chrome_hit h = zd_chrome_hit_test(&g_chrome, x, y, &hidx);
             if (h == ZCHROME_HIT_TAB) {
-                if ((int)hidx < g_ntabs) {
-                    g_active = (int)hidx;
-                    zwb_sync_chrome();
-                    zd_chrome_set_url(&g_chrome, g_tabs[hidx].url);
-                    zwb_invalidate();
-                }
+                if ((int)hidx < g_ntabs)
+                    zwb_select_tab((int)hidx);
                 return 0;
             }
             if (h == ZCHROME_HIT_NEW_TAB) {
@@ -837,17 +1066,26 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             if (h == ZCHROME_HIT_OMNIBOX) {
                 g_chrome.editing = 1;
                 g_chrome.cursor = g_chrome.url_len;
-                g_omnibox_fresh = 1; /* next keystroke replaces the URL */
+                g_selall = 1; /* first keystroke replaces the URL (Chrome) */
+                zwb_status("Type address or search, then press Enter");
                 zwb_invalidate();
                 return 0;
             }
             if (h == ZCHROME_HIT_CONTENT) {
                 const char *href = NULL;
-                if (zwb_link_at(x, y, &href) >= 0 && href && href[0])
+                int32_t lnode = zwb_link_at(x, y, &href);
+                /* JS onclick handlers get the click first */
+                if (lnode >= 0 && zwjs_active() &&
+                    zwjs_click(&g_tabs[g_active].dom, lnode)) {
+                    zwb_js_apply(g_active, 1);
+                    zwb_invalidate();
+                    return 0;
+                }
+                if (lnode >= 0 && href && href[0])
                     zwb_navigate(g_active, href, 1);
                 else if (g_chrome.editing) {
                     g_chrome.editing = 0;
-                    g_omnibox_fresh = 0;
+                    g_selall = 0;
                     zd_chrome_set_url(&g_chrome, g_tabs[g_active].url);
                     zwb_invalidate();
                 }
@@ -859,8 +1097,17 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     case WM_MBUTTONDOWN: {
         int x = (int)(short)LOWORD(lp), y = (int)(short)HIWORD(lp);
         const char *href = NULL;
-        if (zwb_link_at(x, y, &href) >= 0 && href && href[0])
-            zwb_new_tab(href);
+        uint32_t hidx = 0;
+        if (zd_chrome_hit_test(&g_chrome, x, y, &hidx) == ZCHROME_HIT_TAB) {
+            if ((int)hidx < g_ntabs)
+                zwb_close_tab((int)hidx); /* middle-click closes a tab */
+            return 0;
+        }
+        if (zwb_link_at(x, y, &href) >= 0 && href && href[0]) {
+            static char abs[1024];
+            zwb_resolve(g_tabs[g_active].url, href, abs, sizeof(abs));
+            zwb_new_tab(abs);
+        }
         return 0;
     }
     case WM_KEYDOWN: {
@@ -868,11 +1115,36 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         int ctrl = GetKeyState(VK_CONTROL) < 0;
         int alt = GetKeyState(VK_MENU) < 0;
         if (g_chrome.editing) {
+            if (ctrl && (wp == 'A' || wp == 'L')) {
+                g_selall = 1;
+                zwb_status("Address selected");
+                zwb_invalidate();
+                return 0;
+            }
+#ifndef ZWB_TEST_SIM
+            if (ctrl && wp == 'V' && OpenClipboard(hwnd)) {
+                HANDLE h = GetClipboardData(CF_TEXT);
+                const char *p = h ? (const char *)GlobalLock(h) : NULL;
+                if (p) {
+                    if (g_selall)
+                        zd_chrome_set_url(&g_chrome, "");
+                    g_selall = 0;
+                    g_chrome.editing = 1;
+                    for (; *p && *p != '\r' && *p != '\n'; ++p)
+                        if (*p >= 32 && *p < 127)
+                            zd_chrome_omnibox_char(&g_chrome, *p);
+                    GlobalUnlock(h);
+                }
+                CloseClipboard();
+                zwb_invalidate();
+                return 0;
+            }
+#endif
             if (wp == VK_RETURN) {
-                char u[512];
-                snprintf(u, sizeof(u), "%s", g_chrome.url);
+                char u[1024];
+                zwb_omnibox_url(g_chrome.url, u, sizeof(u));
                 g_chrome.editing = 0;
-                g_omnibox_fresh = 0;
+                g_selall = 0;
                 if (u[0])
                     zwb_navigate(g_active, u, 1);
                 else
@@ -881,24 +1153,41 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             }
             if (wp == VK_ESCAPE) {
                 g_chrome.editing = 0;
-                g_omnibox_fresh = 0;
+                g_selall = 0;
                 zd_chrome_set_url(&g_chrome, t->url);
                 zwb_invalidate();
                 return 0;
             }
-            if (wp == VK_BACK) {
-                zd_chrome_omnibox_backspace(&g_chrome);
-                g_omnibox_fresh = 0;
-                zwb_invalidate();
-                return 0;
-            }
+            /* backspace is handled in WM_CHAR (8) only: doing it in
+             * both places deleted two characters per keypress */
             return 0;
         }
         if (ctrl && wp == 'L') {
             g_chrome.editing = 1;
             g_chrome.cursor = g_chrome.url_len;
-            g_omnibox_fresh = 1;
+            g_selall = 1;
+            zwb_status("Type address or search, then press Enter");
             zwb_invalidate();
+            return 0;
+        }
+        if (ctrl && wp == 'D') {
+            zwb_bookmark_add(t->url);
+            return 0;
+        }
+        if (ctrl && wp == 'B') {
+            zwb_navigate(g_active, "about:bookmarks", 1);
+            return 0;
+        }
+        if (ctrl && (wp == VK_OEM_PLUS || wp == VK_ADD ||
+                     wp == VK_OEM_MINUS || wp == VK_SUBTRACT)) {
+            int i, d = (wp == VK_OEM_PLUS || wp == VK_ADD) ? 1 : -1;
+            if (g_zoom + d >= 1 && g_zoom + d <= 4) {
+                g_zoom += d;
+                for (i = 0; i < g_ntabs; ++i)
+                    if (g_tabs[i].used && g_tabs[i].loaded)
+                        zwb_layout_content(&g_tabs[i]);
+                zwb_invalidate();
+            }
             return 0;
         }
         if (ctrl && wp == 'T') {
@@ -914,10 +1203,7 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             for (i = 1; i <= g_ntabs; ++i) {
                 int n = (g_active + i) % g_ntabs;
                 if (g_tabs[n].used) {
-                    g_active = n;
-                    zwb_sync_chrome();
-                    zd_chrome_set_url(&g_chrome, g_tabs[n].url);
-                    zwb_invalidate();
+                    zwb_select_tab(n);
                     break;
                 }
             }
@@ -955,18 +1241,16 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     case WM_CHAR: {
         if (g_chrome.editing) {
             char ch = (char)wp;
+            if (g_selall && (ch == 8 || (ch >= 32 && ch < 127))) {
+                /* first keystroke replaces the whole URL (Chrome) */
+                zd_chrome_set_url(&g_chrome, "");
+                g_chrome.editing = 1;
+                g_selall = 0;
+            }
             if (ch == 8) {
                 zd_chrome_omnibox_backspace(&g_chrome);
-                g_omnibox_fresh = 0;
                 zwb_invalidate();
             } else if (ch >= 32 && ch < 127) {
-                if (g_omnibox_fresh) {
-                    /* first keystroke replaces the whole URL (Chrome) */
-                    g_chrome.url[0] = 0;
-                    g_chrome.url_len = 0;
-                    g_chrome.cursor = 0;
-                    g_omnibox_fresh = 0;
-                }
                 zd_chrome_omnibox_char(&g_chrome, ch);
                 zwb_invalidate();
             }
@@ -974,6 +1258,9 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         return 0;
     }
     case WM_DESTROY:
+#ifndef ZWB_TEST_SIM
+        KillTimer(hwnd, 1);
+#endif
         PostQuitMessage(0);
         return 0;
     }
@@ -983,10 +1270,10 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
 /* ---- install / uninstall support (used by ZeroBrowserSetup) -------- */
 
 static void zwb_install_dir(char *out, size_t cap) {
-    char base[MAX_PATH];
 #ifdef ZWB_TEST_SIM
     snprintf(out, cap, ".\\ZeroBrowser");
 #else
+    char base[MAX_PATH];
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
     if (n == 0 || n >= sizeof(base))
         n = GetEnvironmentVariableA("APPDATA", base, sizeof(base));
@@ -1111,6 +1398,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     hwnd = CreateWindowA("ZeroBrowserWnd", "ZeroBrowser",
                          WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT,
                          CW_USEDEFAULT, 1064, 800, NULL, NULL, hi, NULL);
+    g_hwnd = hwnd;
     if (!hwnd) {
         char err[128];
         snprintf(err, sizeof(err),
@@ -1120,6 +1408,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
         return 1;
     }
     zwb_resize(1024, 730);
+    SetTimer(hwnd, 1, 120, NULL); /* page JavaScript timers */
 
     if (g_ntabs == 0)
         zwb_new_tab(start ? start : "about:home");

@@ -85,6 +85,15 @@ int MessageBoxA(HWND w, LPCSTR text, LPCSTR cap, UINT type) {
     return IDYES;
 }
 uint32_t GetLastError(void) { return 0; }
+BOOL OpenClipboard(HWND w) { (void)w; return 0; }
+HANDLE GetClipboardData(UINT fmt) { (void)fmt; return NULL; }
+BOOL CloseClipboard(void) { return 1; }
+void *GlobalLock(HANDLE h) { (void)h; return NULL; }
+BOOL GlobalUnlock(HANDLE h) { (void)h; return 1; }
+UINT_PTR SetTimer(HWND w, UINT_PTR id, UINT elapse, void *fn) {
+    (void)w; (void)elapse; (void)fn; return id ? id : 1;
+}
+BOOL KillTimer(HWND w, UINT_PTR id) { (void)w; (void)id; return 1; }
 void ExitProcess(UINT code) { (void)code; }
 HINSTANCE GetModuleHandleA(LPCSTR name) { (void)name; return (HINSTANCE)1; }
 LPSTR GetCommandLineA(void) { return (LPSTR)""; }

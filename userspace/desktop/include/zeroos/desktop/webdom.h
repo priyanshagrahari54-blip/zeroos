@@ -22,9 +22,15 @@
 /* Real-page budget (tools/realweb fixtures): a stripped GitHub repo
  * page is ~1.3k elements / ~1.4k attrs / depth ~36; pools carry 2x that
  * so live pages lay out past the fold.  Fixed caps, no growth. */
+#ifndef ZD_WEBDOM_NODES
 #define ZD_WEBDOM_NODES      2048
+#endif
+#ifndef ZD_WEBDOM_TEXT_CAP
 #define ZD_WEBDOM_TEXT_CAP   32768u
+#endif
+#ifndef ZD_WEBDOM_ATTRS
 #define ZD_WEBDOM_ATTRS      1536
+#endif
 #define ZD_WEBDOM_ATTR_NAME  16
 #define ZD_WEBDOM_ATTR_VALUE 96
 #define ZD_WEBDOM_DEPTH      48

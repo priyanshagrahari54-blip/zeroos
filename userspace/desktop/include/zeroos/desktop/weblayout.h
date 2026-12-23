@@ -18,8 +18,12 @@
 
 struct zd_bitmap;
 
+#ifndef ZD_WEBLAYOUT_OPS
 #define ZD_WEBLAYOUT_OPS      1024
+#endif
+#ifndef ZD_WEBLAYOUT_TEXT_CAP
 #define ZD_WEBLAYOUT_TEXT_CAP 8192u
+#endif
 #define ZD_WEBLAYOUT_FIND_MAX 16
 
 enum zd_weblayout_op_kind {

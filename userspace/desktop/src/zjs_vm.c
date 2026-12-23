@@ -518,6 +518,8 @@ static void parse_args(struct zjs_c *c, uint32_t *argc_out) {
     *argc_out = argc;
 }
 
+static void compile_function(struct zjs_c *c, uint32_t name, int is_method);
+
 static void parse_atom_postfix(struct zjs_c *c, struct tgt *g,
                             int allow_calls) {
     g->kind = TGT_NONE;
@@ -546,6 +548,16 @@ static void parse_atom_postfix(struct zjs_c *c, struct tgt *g,
             g->kind = TGT_GLOBAL;
             g->a = name;
         }
+        break;
+    }
+    case ZJS_TOK_KW_FUNCTION: {
+        /* function EXPRESSION: function [name](args){...} — compiles to a
+         * function value left on the stack (declarations are handled in
+         * parse_stmt).  Real pages lean on these heavily (callbacks). */
+        advance(c);
+        if (c->t.kind == ZJS_TOK_IDENT)
+            advance(c); /* optional name: parsed, not bound (documented) */
+        compile_function(c, 0, 0);
         break;
     }
     case ZJS_TOK_KW_THIS:
@@ -972,7 +984,10 @@ static void compile_function(struct zjs_c *c, uint32_t name,
     }
     expect(c, ZJS_TOK_RP);
     c->arity = argc;
-    c->scratch = (uint32_t)local_add(c, (uint32_t)zjs_intern(j, "__post", 6));
+    /* scratch local for postfix ++/-- : the name contains \x01 so no
+     * source identifier can ever collide with it (a plain "__post" used
+     * to shadow globals called __post from inside every function). */
+    c->scratch = (uint32_t)local_add(c, (uint32_t)zjs_intern(j, "\x01pst", 4));
     parse_block(c);
     emit(c, ZJS_OP_PUSH_UNDEF);
     emit(c, ZJS_OP_RET);
@@ -2281,7 +2296,7 @@ int zjs_eval(struct zjs *j, const char *src, uint32_t len,
     /* compiler state (parser runs over j->src) */
     zd_memset(&c, 0, sizeof(c));
     c.j = j;
-    c.scratch = (uint32_t)local_add(&c, (uint32_t)zjs_intern(j, "__post", 6));
+    c.scratch = (uint32_t)local_add(&c, (uint32_t)zjs_intern(j, "\x01pst", 4));
 
     advance(&c);
     {
