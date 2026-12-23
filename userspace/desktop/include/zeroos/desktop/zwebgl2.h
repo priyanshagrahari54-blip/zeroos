@@ -71,6 +71,8 @@ struct zgl_ctx {
     int depth_test;
     int cull;
     int vp_x, vp_y;
+    int idx_buf;  /* bound element array buffer, -1 = none */
+    int err;      /* sticky GL error flag */
 };
 
 void zgl_init(struct zgl_ctx *c);         /* clears fb+state */
@@ -106,8 +108,26 @@ int zgl_enable_cull(struct zgl_ctx *c, int on);
 /* GL_TRIANGLES only: first/count vertices from the bound attributes. */
 int zgl_draw_arrays(struct zgl_ctx *c, uint32_t first, uint32_t count);
 
+/* Index-buffer drawing.  Bind a buffer of u16/u32 indices, then draw
+ * `count` indices starting at byte `offset` inside it. */
+#define ZGL_UNSIGNED_SHORT 5123u
+#define ZGL_UNSIGNED_INT   5125u
+int zgl_bind_index_buffer(struct zgl_ctx *c, int buf);
+int zgl_draw_elements(struct zgl_ctx *c, uint32_t count, uint32_t type,
+                      uint32_t offset);
+
+/* Sticky GL-style error flag: returns the first error since the last
+ * read (0 = none) and clears it. */
+int zgl_get_error(struct zgl_ctx *c);
+
 /* readPixels with GL-origin (bottom-left) rows, RGBA8. */
 int zgl_read_pixels(struct zgl_ctx *c, int x, int y, uint32_t w, uint32_t h,
                     uint8_t *out);
+
+/* Upload a sub-rectangle of a texture (texImage2D partial update). */
+int zgl_tex_sub_image2d(struct zgl_ctx *c, int tex, uint32_t x, uint32_t y,
+                        uint32_t w, uint32_t h, const uint8_t *rgba);
+/* Read back a texture's full rgba8 data (cap >= w*h*4). */
+int zgl_get_tex_image(struct zgl_ctx *c, int tex, uint8_t *out, uint32_t cap);
 
 #endif

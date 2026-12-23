@@ -17,6 +17,8 @@ void zgl_init(struct zgl_ctx *c) {
     c->h = ZGL_H;
     c->cur_prog = -1;
     c->tex0 = -1;
+    c->idx_buf = -1;
+    c->err = 0;
     zwgsl_ir_reset(&c->ir);
     {
         uint32_t i;
@@ -298,6 +300,16 @@ static float edge(float ax, float ay, float bx, float by, float px, float py) {
     return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 }
 
+static int gl_err(struct zgl_ctx *c, int code) {
+    if (c && c->err == 0)
+        c->err = code;
+    return code;
+}
+
+static int shade_tri(struct zgl_ctx *c, struct zgl_prog *gp,
+                     struct zwgsl_vctx *vc, uint32_t i0, uint32_t i1,
+                     uint32_t i2);
+
 static int edge_topleft(float ax, float ay, float bx, float by) {
     float dx = bx - ax, dy = by - ay;
     return (dy < 0) || (dy == 0 && dx > 0);
@@ -432,20 +444,20 @@ static int zgl_raster_triangle(struct zgl_ctx *c, struct zgl_prog *gp,
 int zgl_draw_arrays(struct zgl_ctx *c, uint32_t first, uint32_t count) {
     struct zgl_prog *gp;
     struct zwgsl_vctx vc;
-    uint32_t t, i, v;
+    uint32_t t, i;
     if (!c || c->cur_prog < 0 || count < 3)
-        return -ZD_EINVAL;
+        return gl_err(c, -ZD_EINVAL);
     gp = &c->progs[c->cur_prog];
     if (!gp->p.vs_len || !gp->p.fs_len)
-        return -ZD_ESTATE;
+        return gl_err(c, -ZD_ESTATE);
     if (count % 3 != 0)
-        return -ZD_EINVAL;
+        return gl_err(c, -ZD_EINVAL);
     /* every attribute the program reads must be bound */
     for (i = 0; i < gp->p.attr_count; ++i) {
         if (!(c->attr_live & (1u << i)) || !c->attr_ptr[i])
-            return -ZD_ESTATE;
+            return gl_err(c, -ZD_ESTATE);
         if (c->attr_size[i] != gp->p.attr_size[i])
-            return -ZD_EINVAL;
+            return gl_err(c, -ZD_EINVAL);
     }
     /* per-draw constant interpreter state (uniforms + texture unit) */
     zd_memset(&vc, 0, sizeof(vc));
@@ -456,52 +468,171 @@ int zgl_draw_arrays(struct zgl_ctx *c, uint32_t first, uint32_t count) {
         vc.tex_h = c->tex[c->tex0].h;
     }
     for (t = 0; t + 2 < count; t += 3) {
-        struct tri_v tv[3];
-        for (v = 0; v < 3; ++v) {
-            uint32_t vi = first + t + v;
-            float pos[4];
-            uint32_t rn = gp->p.reg_n;
-            if (rn == 0 || rn > ZWGSL_REGS)
-                rn = ZWGSL_REGS;
-            zd_memset(vc.regs, 0, rn * sizeof(vc.regs[0]));
-            vc.pos[0] = 0.0f;
-            vc.pos[1] = 0.0f;
-            vc.pos[2] = 0.0f;
-            vc.pos[3] = 0.0f;
-            for (i = 0; i < gp->p.attr_count; ++i) {
-                vc.attrs[i] = (const float *)(c->attr_ptr[i] +
-                    vi * c->attr_stride[i] * 4);
-            }
-            if (zwgsl_run(&c->ir, gp->p.vs_start, gp->p.vs_len, &vc) != 0)
-                return -ZD_EINVAL;
-            pos[0] = vc.pos[0];
-            pos[1] = vc.pos[1];
-            pos[2] = vc.pos[2];
-            pos[3] = vc.pos[3];
-            if (pos[3] == 0)
-                return -ZD_EINVAL;
-            tv[v].invw = 1.0f / pos[3];
-            {
-                float ndcx = pos[0] * tv[v].invw;
-                float ndcy = pos[1] * tv[v].invw;
-                float ndcz = pos[2] * tv[v].invw;
-                tv[v].sx = (float)c->vp_x + (ndcx * 0.5f + 0.5f) * (float)c->w;
-                tv[v].sy = (float)c->vp_y + (0.5f - ndcy * 0.5f) * (float)c->h;
-                tv[v].z = ndcz * 0.5f + 0.5f;
-            }
-            for (i = 0; i < gp->p.vary_count; ++i) {
-                int k;
-                for (k = 0; k < 4; ++k) {
-                    tv[v].vary[i][k] = vc.varyings[i][k];
-                    vc.varyings[i][k] = 0.0f;
-                }
-            }
+        int r = shade_tri(c, gp, &vc, first + t, first + t + 1, first + t + 2);
+        if (r != 0)
+            return gl_err(c, r);
+    }
+    return 0;
+}
+
+/* shade + rasterize one triangle whose vertex indices are i0,i1,i2 */
+static int shade_tri(struct zgl_ctx *c, struct zgl_prog *gp,
+                     struct zwgsl_vctx *vc, uint32_t i0, uint32_t i1,
+                     uint32_t i2) {
+    struct tri_v tv[3];
+    uint32_t idx[3];
+    uint32_t v, i;
+    idx[0] = i0;
+    idx[1] = i1;
+    idx[2] = i2;
+    for (v = 0; v < 3; ++v) {
+        uint32_t vi = idx[v];
+        float pos[4];
+        uint32_t rn = gp->p.reg_n;
+        if (rn == 0 || rn > ZWGSL_REGS)
+            rn = ZWGSL_REGS;
+        zd_memset(vc->regs, 0, rn * sizeof(vc->regs[0]));
+        vc->pos[0] = 0.0f;
+        vc->pos[1] = 0.0f;
+        vc->pos[2] = 0.0f;
+        vc->pos[3] = 0.0f;
+        for (i = 0; i < gp->p.attr_count; ++i) {
+            vc->attrs[i] = (const float *)(c->attr_ptr[i] +
+                vi * c->attr_stride[i] * 4);
         }
+        if (zwgsl_run(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
+            return -ZD_EINVAL;
+        pos[0] = vc->pos[0];
+        pos[1] = vc->pos[1];
+        pos[2] = vc->pos[2];
+        pos[3] = vc->pos[3];
+        if (pos[3] == 0)
+            return -ZD_EINVAL;
+        tv[v].invw = 1.0f / pos[3];
         {
-            int r = zgl_raster_triangle(c, gp, &vc, tv);
-            if (r != 0)
-                return r;
+            float ndcx = pos[0] * tv[v].invw;
+            float ndcy = pos[1] * tv[v].invw;
+            float ndcz = pos[2] * tv[v].invw;
+            tv[v].sx = (float)c->vp_x + (ndcx * 0.5f + 0.5f) * (float)c->w;
+            tv[v].sy = (float)c->vp_y + (0.5f - ndcy * 0.5f) * (float)c->h;
+            tv[v].z = ndcz * 0.5f + 0.5f;
         }
+        for (i = 0; i < gp->p.vary_count; ++i) {
+            int k;
+            for (k = 0; k < 4; ++k) {
+                tv[v].vary[i][k] = vc->varyings[i][k];
+                vc->varyings[i][k] = 0.0f;
+            }
+        }
+    }
+    return zgl_raster_triangle(c, gp, vc, tv);
+}
+
+int zgl_bind_index_buffer(struct zgl_ctx *c, int buf) {
+    if (!c)
+        return -ZD_EINVAL;
+    if (buf < 1 || buf > ZGL_MAX_BUFS || !c->bufs[buf - 1].bound)
+        return gl_err(c, -ZD_EINVAL);
+    c->idx_buf = buf - 1;
+    return 0;
+}
+
+int zgl_draw_elements(struct zgl_ctx *c, uint32_t count, uint32_t type,
+                      uint32_t offset) {
+    struct zgl_prog *gp;
+    struct zwgsl_vctx vc;
+    struct zgl_buf *ib;
+    uint32_t t, i, isz, icount;
+    if (!c || c->cur_prog < 0 || count < 3)
+        return gl_err(c, -ZD_EINVAL);
+    if (count % 3 != 0)
+        return gl_err(c, -ZD_EINVAL);
+    if (type != ZGL_UNSIGNED_SHORT && type != ZGL_UNSIGNED_INT)
+        return gl_err(c, -ZD_EINVAL);
+    isz = (type == ZGL_UNSIGNED_SHORT) ? 2 : 4;
+    if (c->idx_buf < 0 || !c->bufs[c->idx_buf].bound)
+        return gl_err(c, -ZD_ESTATE);
+    ib = &c->bufs[c->idx_buf];
+    if (offset > ib->used || (uint64_t)count * isz + offset > ib->used)
+        return gl_err(c, -ZD_EINVAL);
+    icount = ib->used / isz;
+    gp = &c->progs[c->cur_prog];
+    if (!gp->p.vs_len || !gp->p.fs_len)
+        return gl_err(c, -ZD_ESTATE);
+    for (i = 0; i < gp->p.attr_count; ++i) {
+        if (!(c->attr_live & (1u << i)) || !c->attr_ptr[i])
+            return gl_err(c, -ZD_ESTATE);
+        if (c->attr_size[i] != gp->p.attr_size[i])
+            return gl_err(c, -ZD_EINVAL);
+    }
+    zd_memset(&vc, 0, sizeof(vc));
+    zd_memcpy(vc.uniforms, gp->uniforms, sizeof(gp->uniforms));
+    if (c->tex0 >= 0) {
+        vc.tex = g_texmem + c->tex[c->tex0].off;
+        vc.tex_w = c->tex[c->tex0].w;
+        vc.tex_h = c->tex[c->tex0].h;
+    }
+    for (t = 0; t + 2 < count; t += 3) {
+        uint32_t tri[3];
+        int r;
+        for (i = 0; i < 3; ++i) {
+            uint32_t k = offset / isz + t + i;
+            if (k >= icount)
+                return gl_err(c, -ZD_EINVAL);
+            if (isz == 2)
+                tri[i] = (uint32_t)ib->data[k * 2] |
+                         ((uint32_t)ib->data[k * 2 + 1] << 8);
+            else
+                tri[i] = (uint32_t)ib->data[k * 4] |
+                         ((uint32_t)ib->data[k * 4 + 1] << 8) |
+                         ((uint32_t)ib->data[k * 4 + 2] << 16) |
+                         ((uint32_t)ib->data[k * 4 + 3] << 24);
+        }
+        r = shade_tri(c, gp, &vc, tri[0], tri[1], tri[2]);
+        if (r != 0)
+            return gl_err(c, r);
+    }
+    return 0;
+}
+
+int zgl_get_tex_image(struct zgl_ctx *c, int tex, uint8_t *out, uint32_t cap) {
+    struct zgl_tex *t;
+    uint32_t bytes;
+    if (!c || !out || tex < 1 || tex > ZGL_MAX_TEXTURES)
+        return gl_err(c, -ZD_EINVAL);
+    t = &c->tex[tex - 1];
+    if (!t->used || t->w == 0 || t->h == 0)
+        return gl_err(c, -ZD_ESTATE);
+    bytes = t->w * t->h * 4;
+    if (cap < bytes)
+        return gl_err(c, -ZD_EOVERFLOW);
+    zd_memcpy(out, g_texmem + t->off, bytes);
+    return 0;
+}
+
+int zgl_get_error(struct zgl_ctx *c) {
+    int e;
+    if (!c)
+        return -ZD_EINVAL;
+    e = c->err;
+    c->err = 0;
+    return e;
+}
+
+int zgl_tex_sub_image2d(struct zgl_ctx *c, int tex, uint32_t x, uint32_t y,
+                        uint32_t w, uint32_t h, const uint8_t *rgba) {
+    struct zgl_tex *t;
+    uint32_t row;
+    if (!c || !rgba || tex < 0 || tex >= ZGL_MAX_TEXTURES)
+        return gl_err(c, -ZD_EINVAL);
+    t = &c->tex[tex];
+    if (!t->used)
+        return gl_err(c, -ZD_EINVAL);
+    if (x + w > t->w || y + h > t->h || w == 0 || h == 0)
+        return gl_err(c, -ZD_EINVAL);
+    for (row = 0; row < h; ++row) {
+        zd_memcpy(g_texmem + t->off + ((y + row) * t->w + x) * 4,
+                  rgba + row * w * 4, w * 4);
     }
     return 0;
 }

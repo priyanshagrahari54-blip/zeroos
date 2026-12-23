@@ -18,6 +18,58 @@ void zgpu_dev_reset(struct zgpu_dev *d) {
     if (!d)
         return;
     zd_memset(d, 0, sizeof(*d));
+    zgl_init(&d->gl);
+    d->cur_pipe = 0;
+    d->cur_vbuf = 0;
+    d->cur_ibuf = 0;
+    d->cur_tex = -1;
+    d->vstage = zgl_create_buffer(&d->gl);
+    d->istage = zgl_create_buffer(&d->gl);
+}
+
+int zgpu_dev_create_pipeline(struct zgpu_dev *d, const char *wgsl,
+                             uint32_t len) {
+    int i, r, prog;
+    if (!d || !wgsl || len == 0)
+        return -ZD_EINVAL;
+    for (i = 0; i < ZGPU_PIPES; ++i) {
+        if (!d->pipes[i].used)
+            break;
+    }
+    if (i == ZGPU_PIPES)
+        return -ZD_EOVERFLOW;
+    prog = zgl_create_program(&d->gl);
+    if (prog < 0)
+        return prog;
+    r = zgl_compile_program(&d->gl, prog, wgsl, len);
+    if (r != 0)
+        return r;
+    d->pipes[i].used = 1;
+    d->pipes[i].prog = prog;
+    d->pipes[i].attr_count =
+        d->gl.progs[prog - 1].p.attr_count;
+    {
+        uint32_t a, off = 0;
+        for (a = 0; a < d->pipes[i].attr_count; ++a) {
+            d->pipes[i].attr_size[a] = d->gl.progs[prog - 1].p.attr_size[a];
+            d->pipes[i].attr_off[a] = off;
+            off += (uint32_t)d->pipes[i].attr_size[a] * 4u;
+        }
+    }
+    return i + 1;
+}
+
+int zgpu_dev_create_texture(struct zgpu_dev *d, uint32_t w, uint32_t h,
+                            const uint8_t *rgba) {
+    int t;
+    if (!d || !rgba || w == 0 || h == 0)
+        return -ZD_EINVAL;
+    t = zgl_create_texture(&d->gl);
+    if (t < 0)
+        return t;
+    if (zgl_tex_image2d(&d->gl, t, w, h, rgba) != 0)
+        return -ZD_EINVAL;
+    return t;
 }
 
 int zgpu_dev_create_buffer(struct zgpu_dev *d, uint32_t init_bytes) {
@@ -172,6 +224,163 @@ int zgpu_cmd_dispatch(struct zgpu_dev *d, uint32_t type, const uint8_t *val,
             return -ZD_EINVAL;
         d->fence = (uint64_t)get32(val) | ((uint64_t)get32(val + 4) << 32);
         return 0;
+    case ZGPU_CMD_SET_PIPELINE: {
+        uint32_t h;
+        if (len != 4)
+            return -ZD_EINVAL;
+        h = get32(val);
+        if (h == 0 || h > ZGPU_PIPES || !d->pipes[h - 1].used)
+            return -ZD_EINVAL;
+        d->cur_pipe = (int)h;
+        return 0;
+    }
+    case ZGPU_CMD_SET_VBUF: {
+        uint32_t h, off, stride;
+        if (len != 12)
+            return -ZD_EINVAL;
+        h = get32(val);
+        off = get32(val + 4);
+        stride = get32(val + 8);
+        if (!buf_ok(d, h, off, 4) || stride == 0 || stride > ZGL_BUF_BYTES ||
+            stride % 4 != 0)
+            return -ZD_EINVAL;
+        d->cur_vbuf = (int)h;
+        d->vbuf_off = off;
+        d->vbuf_stride = stride;
+        return 0;
+    }
+    case ZGPU_CMD_SET_IBUF: {
+        uint32_t h, off;
+        if (len != 8)
+            return -ZD_EINVAL;
+        h = get32(val);
+        off = get32(val + 4);
+        if (!buf_ok(d, h, off, 2))
+            return -ZD_EINVAL;
+        d->cur_ibuf = (int)h;
+        d->ibuf_off = off;
+        return 0;
+    }
+    case ZGPU_CMD_SET_TEXTURE: {
+        uint32_t h;
+        if (len != 4)
+            return -ZD_EINVAL;
+        h = get32(val);
+        if (h == 0 || h > ZGL_MAX_TEXTURES || !d->gl.tex[h - 1].used)
+            return -ZD_EINVAL;
+        if (zgl_bind_texture(&d->gl, (int)h) != 0)
+            return -ZD_EINVAL;
+        d->cur_tex = (int)h;
+        return 0;
+    }
+    case ZGPU_CMD_PASS_BEGIN: {
+        float rgba[4];
+        if (len != 20)
+            return -ZD_EINVAL;
+        zd_memcpy(rgba, val + 4, 16);
+        if (get32(val) == 0)
+            zgl_clear_color(&d->gl, rgba[0], rgba[1], rgba[2], rgba[3]);
+        return 0;
+    }
+    case ZGPU_CMD_PASS_END:
+        return len == 0 ? 0 : -ZD_EINVAL;
+    case ZGPU_CMD_PRESENT:
+        if (len != 0)
+            return -ZD_EINVAL;
+        d->presents++;
+        return 0;
+    case ZGPU_CMD_DRAW: {
+        uint32_t first, count, start, end, i;
+        struct zgpu_pipe *pp;
+        if (len != 8)
+            return -ZD_EINVAL;
+        first = get32(val);
+        count = get32(val + 4);
+        if (d->cur_pipe == 0 || d->cur_vbuf == 0)
+            return -ZD_ESTATE;
+        if (count < 3 || count % 3 != 0)
+            return -ZD_EINVAL;
+        pp = &d->pipes[d->cur_pipe - 1];
+        start = d->vbuf_off + first * d->vbuf_stride;
+        end = d->vbuf_off + (first + count) * d->vbuf_stride;
+        if (first + count < first || !buf_ok(d, (uint32_t)d->cur_vbuf,
+                                             start, end - start))
+            return -ZD_EINVAL;
+        if (end - start > ZGL_BUF_BYTES)
+            return -ZD_EOVERFLOW;
+        /* stage the vertex range, then draw through the raster core */
+        if (zgl_bind_buffer(&d->gl, d->vstage) != 0)
+            return -ZD_ESTATE;
+        if (zgl_buffer_data(&d->gl, d->mem[d->cur_vbuf - 1] + start,
+                            end - start) != 0)
+            return -ZD_EINVAL;
+        for (i = 0; i < pp->attr_count; ++i) {
+            if (zgl_vertex_attrib_pointer(&d->gl, (int)i, pp->attr_size[i],
+                                          d->vbuf_stride,
+                                          pp->attr_off[i]) != 0)
+                return -ZD_EINVAL;
+        }
+        if (zgl_use_program(&d->gl, pp->prog) != 0)
+            return -ZD_ESTATE;
+        return zgl_draw_arrays(&d->gl, 0, count);
+    }
+    case ZGPU_CMD_DRAW_INDEXED: {
+        uint32_t count, type, ioff, isz, i, start, end, nverts, k;
+        struct zgpu_pipe *pp;
+        if (len != 12)
+            return -ZD_EINVAL;
+        count = get32(val);
+        type = get32(val + 4);
+        ioff = get32(val + 8);
+        if (d->cur_pipe == 0 || d->cur_vbuf == 0 || d->cur_ibuf == 0)
+            return -ZD_ESTATE;
+        if (count < 3 || count % 3 != 0)
+            return -ZD_EINVAL;
+        if (type != ZGL_UNSIGNED_SHORT && type != ZGL_UNSIGNED_INT)
+            return -ZD_EINVAL;
+        isz = (type == ZGL_UNSIGNED_SHORT) ? 2 : 4;
+        if (!buf_ok(d, (uint32_t)d->cur_ibuf, ioff, count * isz))
+            return -ZD_EINVAL;
+        pp = &d->pipes[d->cur_pipe - 1];
+        /* every referenced vertex must lie inside the vertex buffer */
+        for (k = 0; k < count; ++k) {
+            uint32_t idx;
+            const uint8_t *ip = d->mem[d->cur_ibuf - 1] + ioff + k * isz;
+            if (isz == 2)
+                idx = (uint32_t)ip[0] | ((uint32_t)ip[1] << 8);
+            else
+                idx = get32(ip);
+            if (!buf_ok(d, (uint32_t)d->cur_vbuf,
+                        d->vbuf_off + idx * d->vbuf_stride, d->vbuf_stride))
+                return -ZD_EINVAL;
+        }
+        nverts = (d->size[d->cur_vbuf - 1] - d->vbuf_off) / d->vbuf_stride;
+        start = d->vbuf_off;
+        end = d->vbuf_off + nverts * d->vbuf_stride;
+        if (end - start > ZGL_BUF_BYTES || count * isz > ZGL_BUF_BYTES)
+            return -ZD_EOVERFLOW;
+        if (zgl_bind_buffer(&d->gl, d->vstage) != 0)
+            return -ZD_ESTATE;
+        if (zgl_buffer_data(&d->gl, d->mem[d->cur_vbuf - 1] + start,
+                            end - start) != 0)
+            return -ZD_EINVAL;
+        for (i = 0; i < pp->attr_count; ++i) {
+            if (zgl_vertex_attrib_pointer(&d->gl, (int)i, pp->attr_size[i],
+                                          d->vbuf_stride,
+                                          pp->attr_off[i]) != 0)
+                return -ZD_EINVAL;
+        }
+        if (zgl_bind_buffer(&d->gl, d->istage) != 0)
+            return -ZD_ESTATE;
+        if (zgl_buffer_data(&d->gl, d->mem[d->cur_ibuf - 1] + ioff,
+                            count * isz) != 0)
+            return -ZD_EINVAL;
+        if (zgl_bind_index_buffer(&d->gl, d->istage) != 0)
+            return -ZD_ESTATE;
+        if (zgl_use_program(&d->gl, pp->prog) != 0)
+            return -ZD_ESTATE;
+        return zgl_draw_elements(&d->gl, count, type, 0);
+    }
     default:
         return -ZD_EINVAL; /* unknown command */
     }

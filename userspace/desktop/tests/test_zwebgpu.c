@@ -268,6 +268,217 @@ static void gpu_pools(void) {
     }
 }
 
+/* ---- WebGPU subset surface (section 5.2/5.4) ---- */
+
+static struct zwebgpu_device GD;
+
+static const char WVS[] =
+"@vertex fn vs(@location(0) p : vec3<f32>) -> @builtin(position) vec4<f32> {\n"
+"  return vec4<f32>(p, 1.0);\n"
+"}\n";
+static const char WFS_RED[] =
+"@fragment fn fs() -> @location(0) vec4<f32> {\n"
+"  return vec4<f32>(1.0, 0.0, 0.0, 1.0);\n"
+"}\n";
+static const char WVS_UV[] =
+"struct VO { @builtin(position) pos : vec4<f32>, @location(0) vuv : vec2<f32> };\n"
+"@vertex fn vs(@location(0) p : vec3<f32>, @location(1) u : vec2<f32>) -> VO {\n"
+"  return VO(vec4<f32>(p, 1.0), u);\n"
+"}\n";
+static const char WFS_TEX[] =
+"var tex : texture_2d<f32>;\n"
+"var smp : sampler;\n"
+"@fragment fn fs(@location(0) vuv : vec2<f32>) -> @location(0) vec4<f32> {\n"
+"  return textureSample(tex, smp, vuv);\n"
+"}\n";
+static const char WFS_GREEN[] =
+"@fragment fn fs() -> @location(0) vec4<f32> {\n"
+"  return vec4<f32>(0.0, 1.0, 0.0, 1.0);\n"
+"}\n";
+
+static void gpu_render_clear(void) {
+    int mod_vs, mod_fs, pipe;
+    ZD_CHECK_OK(zwebgpu_request_adapter(&GD));
+    ZD_CHECK_OK(zwebgpu_request_device(&GD));
+    mod_vs = zwebgpu_create_shader_module(&GD, WVS, (uint32_t)strlen(WVS));
+    mod_fs = zwebgpu_create_shader_module(&GD, WFS_RED,
+                                          (uint32_t)strlen(WFS_RED));
+    ZD_CHECK(mod_vs == 1 && mod_fs == 2);
+    pipe = zwebgpu_create_render_pipeline(&GD, mod_vs, mod_fs);
+    ZD_CHECK(pipe == 1);
+    ZD_CHECK_OK(zwebgpu_begin_render_pass(&GD, 0, 1.0f, 0.0f, 0.0f, 1.0f));
+    ZD_CHECK_OK(zwebgpu_present(&GD));
+    ZD_CHECK(zwebgpu_submit(&GD.q) == 2);
+    ZD_CHECK(zwebgpu_get_error(&GD) == 0);
+    ZD_CHECK(GD.q.dev.presents == 1);
+    {
+        static uint8_t px[ZGL_W * 4];
+        int i, bad = 0;
+        zgl_read_pixels(&GD.q.dev.gl, 0, 0, ZGL_W, 1, px);
+        for (i = 0; i < ZGL_W; ++i) {
+            if (px[i * 4] != 255 || px[i * 4 + 1] != 0 ||
+                px[i * 4 + 3] != 255)
+                bad++;
+        }
+        ZD_CHECK(bad == 0); /* whole top row red from the clear */
+    }
+}
+
+static void gpu_render_textured(void) {
+    int mod_vs, mod_fs, pipe, tex, buf;
+    uint8_t img[16] = { 255, 0, 0, 255,   0, 255, 0, 255,
+                        0, 0, 255, 255,   255, 255, 255, 255 };
+    float verts[15] = { -1.0f, -1.0f, 0.0f, 0.25f, 0.25f,
+                         3.0f, -1.0f, 0.0f, 0.25f, 0.25f,
+                        -1.0f,  3.0f, 0.0f, 0.25f, 0.25f };
+    ZD_CHECK_OK(zwebgpu_request_device(&GD));
+    mod_vs = zwebgpu_create_shader_module(&GD, WVS_UV, (uint32_t)strlen(WVS_UV));
+    mod_fs = zwebgpu_create_shader_module(&GD, WFS_TEX,
+                                          (uint32_t)strlen(WFS_TEX));
+    pipe = zwebgpu_create_render_pipeline(&GD, mod_vs, mod_fs);
+    ZD_CHECK(pipe == 1);
+    tex = zwebgpu_create_texture(&GD, 2, 2);
+    ZD_CHECK(tex == 1);
+    ZD_CHECK_OK(zwebgpu_queue_write_texture(&GD, tex, 2, 2, img));
+    ZD_CHECK_OK(zwebgpu_create_sampler(&GD, 0));
+    buf = zwebgpu_dev_create_buffer(&GD, 4096, 1);
+    ZD_CHECK(buf == 1);
+    {
+        void *m = zwebgpu_buffer_map(&GD, buf);
+        ZD_CHECK(m != NULL);
+        memcpy(m, verts, sizeof(verts));
+        ZD_CHECK_OK(zwebgpu_buffer_unmap(&GD, buf));
+    }
+    ZD_CHECK_OK(zwebgpu_begin_render_pass(&GD, 0, 0.0f, 0.0f, 0.0f, 1.0f));
+    ZD_CHECK_OK(zwebgpu_set_pipeline(&GD, pipe));
+    ZD_CHECK_OK(zwebgpu_set_texture(&GD, tex));
+    ZD_CHECK_OK(zwebgpu_set_vertex_buffer(&GD, buf, 0, 20));
+    ZD_CHECK_OK(zwebgpu_draw(&GD, 0, 3));
+    ZD_CHECK_OK(zwebgpu_present(&GD));
+    ZD_CHECK(zwebgpu_submit(&GD.q) == 6);
+    ZD_CHECK(zwebgpu_get_error(&GD) == 0);
+    {
+        static uint8_t px[ZGL_W * 4];
+        zgl_read_pixels(&GD.q.dev.gl, 0, 0, ZGL_W, 1, px);
+        /* sample (0.25, 0.25) -> texel (0,0) = red */
+        ZD_CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0 && px[3] == 255);
+    }
+    /* copyTextureToBuffer: the texture's pixels land in a buffer */
+    {
+        int b2 = zwebgpu_dev_create_buffer(&GD, 4096, 0);
+        uint8_t out[16];
+        ZD_CHECK(b2 == 2);
+        ZD_CHECK_OK(zwebgpu_copy_texture_to_buffer(&GD, tex, b2, 0));
+        ZD_CHECK_OK(zwebgpu_buffer_read(&GD.q, b2, 0, out, 16));
+        ZD_CHECK(memcmp(out, img, 16) == 0);
+    }
+}
+
+static void gpu_draw_indexed(void) {
+    int mod_vs, mod_fs, pipe, vb, ib;
+    float verts[12] = { -1.0f, -1.0f, 0.0f,   0.0f, -1.0f, 0.0f,
+                        -1.0f,  1.0f, 0.0f,   0.0f,  1.0f, 0.0f };
+    uint16_t idx[6] = { 0, 1, 2,  1, 3, 2 };
+    ZD_CHECK_OK(zwebgpu_request_device(&GD));
+    mod_vs = zwebgpu_create_shader_module(&GD, WVS, (uint32_t)strlen(WVS));
+    mod_fs = zwebgpu_create_shader_module(&GD, WFS_GREEN,
+                                          (uint32_t)strlen(WFS_GREEN));
+    pipe = zwebgpu_create_render_pipeline(&GD, mod_vs, mod_fs);
+    ZD_CHECK(pipe == 1);
+    vb = zwebgpu_dev_create_buffer(&GD, 4096, 1);
+    ib = zwebgpu_dev_create_buffer(&GD, 4096, 1);
+    memcpy(zwebgpu_buffer_map(&GD, vb), verts, sizeof(verts));
+    zwebgpu_buffer_unmap(&GD, vb);
+    memcpy(zwebgpu_buffer_map(&GD, ib), idx, sizeof(idx));
+    zwebgpu_buffer_unmap(&GD, ib);
+    ZD_CHECK_OK(zwebgpu_begin_render_pass(&GD, 0, 0.0f, 0.0f, 0.0f, 1.0f));
+    ZD_CHECK_OK(zwebgpu_set_pipeline(&GD, pipe));
+    ZD_CHECK_OK(zwebgpu_set_vertex_buffer(&GD, vb, 0, 12));
+    ZD_CHECK_OK(zwebgpu_set_index_buffer(&GD, ib, 0));
+    ZD_CHECK_OK(zwebgpu_draw_indexed(&GD, 6, ZGL_UNSIGNED_SHORT, 0));
+    ZD_CHECK(zwebgpu_submit(&GD.q) == 5);
+    ZD_CHECK(zwebgpu_get_error(&GD) == 0);
+    {
+        static uint8_t row[ZGL_W * 4];
+        int col, green = 0, other = 0;
+        zgl_read_pixels(&GD.q.dev.gl, 0, 0, ZGL_W, 1, row);
+        for (col = 0; col < ZGL_W; ++col) {
+            if (row[col * 4 + 1] == 255 && row[col * 4] == 0)
+                green++;
+            else
+                other++;
+        }
+        /* left half (x in [-1,0]) = cols 0..959 */
+        ZD_CHECK(green == 960 && other == 960);
+    }
+}
+
+static void gpu_render_validation(void) {
+    int pipe;
+    ZD_CHECK_OK(zwebgpu_request_device(&GD));
+    {
+        int mod_vs = zwebgpu_create_shader_module(&GD, WVS,
+                                                  (uint32_t)strlen(WVS));
+        int mod_fs = zwebgpu_create_shader_module(&GD, WFS_RED,
+                                                  (uint32_t)strlen(WFS_RED));
+        pipe = zwebgpu_create_render_pipeline(&GD, mod_vs, mod_fs);
+        ZD_CHECK(pipe == 1);
+    }
+    /* draw without pipeline -> execution error, no crash */
+    ZD_CHECK_OK(zwebgpu_begin_render_pass(&GD, 1, 0, 0, 0, 1));
+    ZD_CHECK_OK(zwebgpu_draw(&GD, 0, 3));
+    ZD_CHECK(zwebgpu_submit(&GD.q) < 0);
+    ZD_CHECK(zwebgpu_get_error(&GD) != 0);
+    /* fresh device: bogus offsets never touch memory */
+    ZD_CHECK_OK(zwebgpu_request_device(&GD));
+    {
+        int b = zwebgpu_dev_create_buffer(&GD, 64, 1);
+        int mod_vs, mod_fs;
+        memset(zwebgpu_buffer_map(&GD, b), 0xa5, 64);
+        zwebgpu_buffer_unmap(&GD, b);
+        mod_vs = zwebgpu_create_shader_module(&GD, WVS, (uint32_t)strlen(WVS));
+        mod_fs = zwebgpu_create_shader_module(&GD, WFS_RED,
+                                              (uint32_t)strlen(WFS_RED));
+        pipe = zwebgpu_create_render_pipeline(&GD, mod_vs, mod_fs);
+        ZD_CHECK_OK(zwebgpu_begin_render_pass(&GD, 1, 0, 0, 0, 1));
+        ZD_CHECK_OK(zwebgpu_set_pipeline(&GD, pipe));
+        /* vertex range overruns the 64-byte buffer (3 verts x 12B from
+         * vertex 2 = 24+36 > 64) */
+        ZD_CHECK_OK(zwebgpu_set_vertex_buffer(&GD, b, 0, 12));
+        ZD_CHECK_OK(zwebgpu_draw(&GD, 2, 3));
+        ZD_CHECK(zwebgpu_submit(&GD.q) < 0);
+        /* index buffer offset past the end */
+        ZD_CHECK_OK(zwebgpu_set_index_buffer(&GD, b, 60));
+        ZD_CHECK_OK(zwebgpu_draw_indexed(&GD, 6, ZGL_UNSIGNED_SHORT, 0));
+        ZD_CHECK(zwebgpu_submit(&GD.q) < 0);
+        /* index references a vertex past the end */
+        {
+            uint8_t bad_idx[6] = { 9, 0, 0, 0, 0, 0 };
+            memcpy(zwebgpu_buffer_map(&GD, b), bad_idx, 6);
+            zwebgpu_buffer_unmap(&GD, b);
+        }
+        ZD_CHECK_OK(zwebgpu_set_vertex_buffer(&GD, b, 0, 12));
+        ZD_CHECK_OK(zwebgpu_set_index_buffer(&GD, b, 0));
+        ZD_CHECK_OK(zwebgpu_draw_indexed(&GD, 6, ZGL_UNSIGNED_SHORT, 0));
+        ZD_CHECK(zwebgpu_submit(&GD.q) < 0);
+        /* bogus texture handle */
+        ZD_CHECK_OK(zwebgpu_set_texture(&GD, 99));
+        ZD_CHECK_OK(zwebgpu_draw(&GD, 0, 3));
+        ZD_CHECK(zwebgpu_submit(&GD.q) < 0);
+        /* the 64-byte buffer was never touched by the bogus draws */
+        {
+            uint8_t out[64], same = 1;
+            int i;
+            ZD_CHECK_OK(zwebgpu_buffer_read(&GD.q, b, 0, out, 64));
+            for (i = 0; i < 64; ++i) {
+                if (out[i] != 0xa5 && i >= 6)
+                    same = 0;
+            }
+            ZD_CHECK(same);
+        }
+    }
+}
+
 void zd_test_zwebgpu_suite(void) {
     ZD_RUN(gpu_ring_basic);
     ZD_RUN(gpu_ring_neg);
@@ -276,4 +487,8 @@ void zd_test_zwebgpu_suite(void) {
     ZD_RUN(gpu_bogus_offsets);
     ZD_RUN(gpu_malformed);
     ZD_RUN(gpu_pools);
+    ZD_RUN(gpu_render_clear);
+    ZD_RUN(gpu_render_textured);
+    ZD_RUN(gpu_draw_indexed);
+    ZD_RUN(gpu_render_validation);
 }

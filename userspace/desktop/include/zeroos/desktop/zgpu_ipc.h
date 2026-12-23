@@ -37,6 +37,17 @@
 #define ZGPU_RESP_OK      0x80u
 #define ZGPU_RESP_ERR     0x81u
 
+/* render command types (WebGPU-shaped, executed on the zwebgl2 core) */
+#define ZGPU_CMD_SET_PIPELINE 0x10u /* u32 pipe handle */
+#define ZGPU_CMD_SET_VBUF     0x11u /* u32 buf, u32 offset, u32 stride */
+#define ZGPU_CMD_SET_IBUF     0x12u /* u32 buf, u32 offset */
+#define ZGPU_CMD_SET_TEXTURE  0x13u /* u32 tex handle */
+#define ZGPU_CMD_PASS_BEGIN   0x14u /* u32 load_op (0 clear/1 load), 4 f32 */
+#define ZGPU_CMD_PASS_END     0x15u /* empty */
+#define ZGPU_CMD_DRAW         0x16u /* u32 first, u32 count */
+#define ZGPU_CMD_DRAW_INDEXED 0x17u /* u32 count, u32 type, u32 index_off */
+#define ZGPU_CMD_PRESENT      0x18u /* empty */
+
 #define ZGPU_TLV_MAX 4096
 
 struct zgpu_ring {

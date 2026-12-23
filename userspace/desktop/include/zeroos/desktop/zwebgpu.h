@@ -47,3 +47,76 @@ int zwebgpu_buffer_read(struct zwebgpu *g, int handle, uint32_t offset,
                         void *out, uint32_t len);
 
 #endif
+
+/* ---- WebGPU subset surface (docs/s5b_handoff_prompt.md section 5.2) ----
+ *
+ * requestAdapter/requestDevice (single software adapter), createBuffer
+ * (mapped-at-creation + map), createTexture (rgba8unorm 2d), createSampler,
+ * createShaderModule, createRenderPipeline (vertex+fragment), beginRenderPass
+ * (color clear/load), setPipeline/setVertexBuffer/setIndexBuffer/draw/
+ * drawIndexed, copyTextureToBuffer, queue writeBuffer/writeTexture/submit,
+ * present.  Validation errors latch in an error scope readable with
+ * zwebgpu_get_error() and never crash.  Every queue* call encodes TLV
+ * commands that execute only at zwebgpu_submit(); buffer references are
+ * handles + offsets on both sides of the channel. */
+
+#define ZWEBGPU_MAX_MODULES 8
+#define ZWEBGPU_MODULE_SRC  4096
+
+struct zwebgpu_module {
+    uint8_t used;
+    char src[ZWEBGPU_MODULE_SRC];
+    uint32_t len;
+};
+
+struct zwebgpu_ext {
+    struct zwebgpu_module modules[ZWEBGPU_MAX_MODULES];
+    uint8_t buf_mapped[ZGPU_BUF_COUNT];
+    uint32_t err_first;    /* first validation/device error */
+    int sampler;           /* 0 = nearest, 1 = linear */
+    uint32_t passes;
+};
+
+/* the full host state = queue core + object pools */
+struct zwebgpu_device {
+    struct zwebgpu q;      /* rings + dev + queue */
+    struct zwebgpu_ext e;
+};
+
+int zwebgpu_request_adapter(struct zwebgpu_device *g);
+int zwebgpu_request_device(struct zwebgpu_device *g);
+
+/* createBuffer: mapped=1 models mapped-at-creation (memory is directly
+ * writable through zwebgpu_buffer_map). */
+int zwebgpu_dev_create_buffer(struct zwebgpu_device *g, uint32_t size,
+                              int mapped);
+void *zwebgpu_buffer_map(struct zwebgpu_device *g, int handle);
+int zwebgpu_buffer_unmap(struct zwebgpu_device *g, int handle);
+
+int zwebgpu_create_texture(struct zwebgpu_device *g, uint32_t w, uint32_t h);
+int zwebgpu_queue_write_texture(struct zwebgpu_device *g, int tex,
+                                uint32_t w, uint32_t h, const uint8_t *rgba);
+int zwebgpu_create_sampler(struct zwebgpu_device *g, int filter);
+
+int zwebgpu_create_shader_module(struct zwebgpu_device *g, const char *src,
+                                 uint32_t len);
+int zwebgpu_create_render_pipeline(struct zwebgpu_device *g, int vs_module,
+                                   int fs_module);
+
+int zwebgpu_begin_render_pass(struct zwebgpu_device *g, int load_op,
+                              float r, float gr, float b, float a);
+int zwebgpu_set_pipeline(struct zwebgpu_device *g, int pipe);
+int zwebgpu_set_vertex_buffer(struct zwebgpu_device *g, int buf,
+                              uint32_t offset, uint32_t stride);
+int zwebgpu_set_index_buffer(struct zwebgpu_device *g, int buf,
+                             uint32_t offset);
+int zwebgpu_set_texture(struct zwebgpu_device *g, int tex);
+int zwebgpu_draw(struct zwebgpu_device *g, uint32_t first, uint32_t count);
+int zwebgpu_draw_indexed(struct zwebgpu_device *g, uint32_t count,
+                         uint32_t type, uint32_t index_offset);
+int zwebgpu_copy_texture_to_buffer(struct zwebgpu_device *g, int tex,
+                                   int buf, uint32_t offset);
+int zwebgpu_present(struct zwebgpu_device *g);
+
+/* first-error latch (validation errors included); 0 = none */
+uint32_t zwebgpu_get_error(struct zwebgpu_device *g);

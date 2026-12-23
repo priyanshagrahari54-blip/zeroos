@@ -24,6 +24,7 @@
 
 #include <zeroos/desktop/common.h>
 #include <zeroos/desktop/zgpu_ipc.h>
+#include <zeroos/desktop/zwebgl2.h>
 
 #define ZGPU_BUF_COUNT 64
 #define ZGPU_BUF_BYTES (64u * 1024u)
@@ -34,6 +35,18 @@
 #define ZGPU_K_XOR  2 /* u32 xor-fold words -> out[0]                     */
 #define ZGPU_K_DOT  3 /* u32 dot(a,b) -> out[0]: a=src, b=dst as second   */
 
+#define ZGPU_PIPES 16
+
+/* render pipeline: a compiled WGSL program + tight-packed vertex layout
+ * (attr i occupies bytes sum(attr_size[0..i-1])*4 .. within each vertex) */
+struct zgpu_pipe {
+    uint8_t used;
+    int prog;                   /* zgl program handle */
+    uint8_t attr_count;
+    uint8_t attr_size[ZWGSL_MAX_ATTRS];
+    uint32_t attr_off[ZWGSL_MAX_ATTRS]; /* bytes within the vertex */
+};
+
 struct zgpu_dev {
     uint8_t mem[ZGPU_BUF_COUNT][ZGPU_BUF_BYTES];
     uint32_t size[ZGPU_BUF_COUNT]; /* 0 = free; else allocated bytes */
@@ -41,6 +54,15 @@ struct zgpu_dev {
     uint32_t err_code;  /* latched first error */
     uint32_t err_cmd;
     uint32_t submitted, executed;
+    /* render service (reuses the zwebgl2 raster core) */
+    struct zgl_ctx gl;
+    struct zgpu_pipe pipes[ZGPU_PIPES];
+    int cur_pipe;               /* pipe handle 1..16, 0 = none */
+    int cur_vbuf, cur_ibuf;     /* buffer handles, 0 = none */
+    uint32_t vbuf_off, vbuf_stride, ibuf_off;
+    int cur_tex;                /* zgl texture handle, -1 = none */
+    int vstage, istage;         /* zgl staging buffers for draw data */
+    uint32_t presents;
 };
 
 void zgpu_dev_reset(struct zgpu_dev *d);
@@ -56,6 +78,14 @@ int zgpu_dev_write(struct zgpu_dev *d, int handle, uint32_t offset,
                    const void *data, uint32_t len); /* direct host path */
 int zgpu_dev_read(struct zgpu_dev *d, int handle, uint32_t offset,
                   void *out, uint32_t len);
+
+/* Render service: compile a VS+FS WGSL pair (one source, both entries)
+ * into a pipeline; returns pipe handle 1..ZGPU_PIPES or -err. */
+int zgpu_dev_create_pipeline(struct zgpu_dev *d, const char *wgsl,
+                             uint32_t len);
+/* Create a texture in the raster core; returns zgl texture handle or -err. */
+int zgpu_dev_create_texture(struct zgpu_dev *d, uint32_t w, uint32_t h,
+                            const uint8_t *rgba);
 
 /* Execute every complete TLV currently pending on the channel's cmd ring.
  * Returns the number of commands executed or negative on a malformed
