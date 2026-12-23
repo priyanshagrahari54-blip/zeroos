@@ -269,3 +269,36 @@ int zd_media_plan_playback(struct zd_media *m, uint32_t item_id,
         return -22;
     return 0;
 }
+
+int zd_media_plan_hd_stream(struct zd_media *m, uint32_t item_id,
+                            uint16_t src_w, uint16_t src_h,
+                            uint8_t src_fps, uint8_t codec,
+                            uint8_t hw_class,
+                            struct zdec_hd_stream_plan *out) {
+    struct zd_media_item *it;
+    struct zdec_hd_stream_req req;
+
+    if (!m || !out)
+        return -22;
+    it = m_item(m, item_id);
+    if (!it)
+        return -2;
+    /* Hard DRM/rights gate FIRST — never bypass protected playback. */
+    if (m_gate(m, it, ZD_MEDIA_RIGHT_PLAY, 1) < 0) {
+        out->mode = ZDEC_HD_MODE_REFUSED_DRM;
+        out->target_fps = 0U;
+        return -1;
+    }
+
+    req.src_w = src_w;
+    req.src_h = src_h;
+    req.src_fps = src_fps;
+    req.codec = codec;
+    req.has_drm = 0U; /* already verified lawful non-DRM by m_gate */
+    req.hw_class = hw_class;
+    req.panel_w = (hw_class == ZDEC_HD_HW_MODERN_4K60) ? 3840U : 1366U;
+    req.panel_h = (hw_class == ZDEC_HD_HW_MODERN_4K60) ? 2160U : 768U;
+    req.avail_ram_mb = (hw_class == ZDEC_HD_HW_MODERN_4K60) ? 8192U : 1915U;
+    req.reserved = 0U;
+    return zdec_hd_plan_stream(&req, out);
+}

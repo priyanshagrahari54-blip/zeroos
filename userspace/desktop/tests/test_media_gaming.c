@@ -239,6 +239,30 @@ static void test_media_zvideo_policy(void) {
     /* Null / missing item validation. */
     ZD_CHECK_EQ(zd_media_plan_playback(&m, 99U, &g560, 1280U, 720U, &plan), -2);
     ZD_CHECK_EQ(zd_media_plan_playback(&m, 1U, NULL, 1280U, 720U, &plan), -22);
+
+    /* ZeroDecode-HD planner wired through strict DRM/rights gate. */
+    {
+        struct zdec_hd_stream_plan hdp;
+        /* Open 4K60 H.264 on G560 -> zero-OOM box downscale to 1366x768. */
+        ZD_CHECK_EQ(zd_media_plan_hd_stream(&m, 1U, 3840U, 2160U, 60U,
+                                            ZDEC_HD_CODEC_H264,
+                                            ZDEC_HD_HW_G560_IRONLAKE, &hdp), 0);
+        ZD_CHECK_EQ(hdp.mode, ZDEC_HD_MODE_NATIVE_DOWNSCALE);
+        ZD_CHECK_EQ(hdp.use_box_downscale, 1U);
+        ZD_CHECK_EQ(hdp.out_w, 1366U);
+        ZD_CHECK_EQ(hdp.out_h, 768U);
+        /* Open 1080p60 H.264 on G560 -> 2-core tiled best-effort mode. */
+        ZD_CHECK_EQ(zd_media_plan_hd_stream(&m, 1U, 1920U, 1080U, 60U,
+                                            ZDEC_HD_CODEC_H264,
+                                            ZDEC_HD_HW_G560_IRONLAKE, &hdp), 0);
+        ZD_CHECK_EQ(hdp.mode, ZDEC_HD_MODE_BEST_EFFORT_TILE);
+        ZD_CHECK_EQ(hdp.tile_cores, 2U);
+        /* DRM movie (Netflix-class) MUST remain refused — zero bypass. */
+        ZD_CHECK_EQ(zd_media_plan_hd_stream(&m, 2U, 3840U, 2160U, 60U,
+                                            ZDEC_HD_CODEC_H264,
+                                            ZDEC_HD_HW_MODERN_4K60, &hdp), -1);
+        ZD_CHECK_EQ(hdp.mode, ZDEC_HD_MODE_REFUSED_DRM);
+    }
 }
 
 void zd_test_media_gaming_suite(void) {

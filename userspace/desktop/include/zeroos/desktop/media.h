@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include "zvideo_fps_core.h"
+#include "zdecode_hd_core.h"
 
 #define ZD_MEDIA_SOURCES 8
 #define ZD_MEDIA_ITEMS 16
@@ -97,5 +98,14 @@ int zd_media_plan_playback(struct zd_media *m, uint32_t item_id,
                            const struct zvideo_select_input *hw_in,
                            uint16_t src_w, uint16_t src_h,
                            struct zd_media_playback_plan *out);
+
+/* Plan ZeroDecode-HD 1080p60 / 4K execution mode ONLY after passing the
+ * origin + rights + DRM gate. Protected items (e.g. Netflix DRM) ALWAYS
+ * return -1 with refusals_drm++ — never bypassed. */
+int zd_media_plan_hd_stream(struct zd_media *m, uint32_t item_id,
+                            uint16_t src_w, uint16_t src_h,
+                            uint8_t src_fps, uint8_t codec,
+                            uint8_t hw_class,
+                            struct zdec_hd_stream_plan *out);
 
 #endif /* ZEROOS_DESKTOP_MEDIA_H */

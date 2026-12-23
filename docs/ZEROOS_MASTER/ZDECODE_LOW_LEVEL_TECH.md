@@ -35,6 +35,18 @@ Designed to complement PR #104's userspace `zdemux`/`zavc` H.264 decoder with ze
 - `zmem_hash_tile32()`: FNV-1a dirty-tile hash (0 VRAM write on unchanged desktop tiles).
 - `zmem_rdtsc_read()` / `zmem_cycles_*()`: `x86_64` `rdtsc` min/max/avg cycle profiler.
 
+## Companion ZeroDecode-HD Engine (`kernel/zdecode_hd_core.{h,c}`)
+Extends `zdecode_ll_core` for smooth **1080p60** & zero-OOM **4K** open-codec playback while staying 100% honest about Lenovo G560 (`20042`) silicon and legal DRM boundaries:
+- **`zdec_hd_dequant4x4()` + `zdec_hd_zigzag_4x4[16]`**: Exact ITU-T H.264 Table 8-13 zig-zag scan & §8.5.12.1 pure-integer dequantization feeding `zdec_h264_idct4x4_add()`.
+- **`zdec_hd_yuv420_to_xrgb_box()`**: Single-pass anti-aliased **box-filter** `YUV420 → XRGB8888` downscaler (`4K → 1366×768`, `4K → 1080p`, `1080p → 720p`) with **zero intermediate 33 MB 4K RGB buffer**.
+- **`zdec_hd_budget_memory()`**: Zero-OOM arena & DPB slot budgeter (`3 → 2 → 1` ref frames inside G560's `128 MB` media cap; saves `>25 MB` per 4K frame vs full RGB staging).
+- **`zdec_hd_split_tiles()`**: Lock-free horizontal macroblock-row strip partitioner across `2` P6100 cores (68 MB rows at 1080p, 135 MB rows at 4K).
+- **`zdec_hd_pace_init()` / `zdec_hd_pace_step()`**: Audio-safe adaptive frame pacer with hysteresis (`FULL → SKIP_DEBLOCK → FAST_CHROMA → DROP_B → DOWNSCALE_NATIVE → KEYFRAME_ONLY`; keyframes never dropped).
+- **`zdec_hd_plan_stream()`** (wired into userspace `zd_media_plan_hd_stream()` behind `m_gate()`):
+  - **DRM (Netflix Widevine L1 / PlayReady / HDCP):** ALWAYS refused (`ZDEC_HD_MODE_REFUSED_DRM`, `-1`, `refusals_drm++` — zero bypass).
+  - **Modern HW-decode x86-64:** Full native `1080p60` & `4K60` (`ZDEC_HD_MODE_HW_SMOOTH`).
+  - **Lenovo G560 (`20042`):** `720p60`/`1080p30` H.264 = smooth HW; `1080p60` H.264 = 2-core tiled best-effort; open `4K` = zero-OOM box downscale to `1366×768` (honestly marked `full_rate_honest=0`); `VP9`/`AV1` = SW adaptive with `recommend_h264=1`.
+
 ## Integration Note
 - `origin/main` already contains `userspace/desktop/src/{zdemux,zavc,zmediasource}.c` (PR #104, merged after this branch's base `99910bb`).
 - `zdecode_ll_core` stays conflict-free inside `kernel/` so it links straight into both the freestanding kernel and userspace `zavc`/`media` pipelines without duplicating `zavc`'s DPB/CAVLC state machine.
