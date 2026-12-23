@@ -332,6 +332,50 @@ static uint64_t session_ticks(void *context) {
     return 0;
 }
 
+/* Real kernel-backed display primitives (G560-LOCKED: software pipeline, no
+ * hardware overlay/decode). The display service is NULL-safe and synthesises
+ * any capability the kernel cannot provide, so failures here degrade cleanly. */
+static int session_display_edid(void *context, uint8_t connector,
+                                uint8_t *buffer, uint32_t capacity,
+                                uint32_t *len_out) {
+    (void)context;
+    return (int)zeroos_display_edid(connector, buffer, capacity, len_out);
+}
+
+static int session_display_set_dpms(void *context, uint8_t connector,
+                                    uint8_t state) {
+    (void)context;
+    return (int)zeroos_display_dpms(connector, state);
+}
+
+static int session_display_set_gamma(void *context, const uint16_t *lut,
+                                     uint32_t entries) {
+    (void)context;
+    return (int)zeroos_display_gamma(lut, entries);
+}
+
+static uint64_t session_display_flip_count(void *context) {
+    (void)context;
+    return zeroos_display_flip_count();
+}
+
+static uint64_t session_display_vblank_count(void *context) {
+    (void)context;
+    return zeroos_display_vblank_count();
+}
+
+static int64_t session_display_wait_vblank(void *context, uint64_t after,
+                                           uint64_t timeout_ticks) {
+    (void)context;
+    return zeroos_display_wait_vblank(after,timeout_ticks);
+}
+
+static int64_t session_display_hardware_state(
+    void *context, struct zeroos_display_hw_state *out) {
+    (void)context;
+    return zeroos_display_hw_state(out);
+}
+
 static const uint32_t *session_pixel_source(void *context,
                                             zd_window_id id, int32_t *width,
                                             int32_t *height,
@@ -558,6 +602,13 @@ int session_main(void) {
     display_ops.present = session_present;
     display_ops.ticks = session_ticks;
     display_ops.now = 0;
+    display_ops.edid = session_display_edid;
+    display_ops.set_dpms = session_display_set_dpms;
+    display_ops.set_gamma = session_display_set_gamma;
+    display_ops.flip_count = session_display_flip_count;
+    display_ops.vblank_count = session_display_vblank_count;
+    display_ops.wait_vblank = session_display_wait_vblank;
+    display_ops.hardware_state = session_display_hardware_state;
     display_ops.context = 0;
     if (zd_display_service_init(&display, &display_ops, 0) != 0)
         return fail("display service init", 0);
@@ -568,6 +619,58 @@ int session_main(void) {
         return fail("live display not adopted", display.state);
     if (!live && display.state != ZD_DISPLAY_DEGRADED)
         return fail("degraded display not gated", display.state);
+
+    /* Real connector + EDID discovery through the kernel backend. On the G560
+     * the built-in eDP is always present; HDMI appears only when the firmware
+     * reports an EDID. This exercises fb_edid / scan_connectors at boot. */
+    {
+        int n = zd_display_service_scan_connectors(&display);
+        uint8_t k;
+        char line[96];
+        uint64_t ll;
+        if (n > 0) {
+            for (k = 0; (int)k < n && k < ZD_DISPLAY_MAX_CONNECTORS; ++k) {
+                struct zd_display_connector_info ci;
+                ll = 0;
+                if (zd_display_service_connector_info(&display, k, &ci) != 0)
+                    continue;
+                ll = append_str(line, sizeof(line), ll, "ZEROOS: connector ");
+                ll = append_uint(line, sizeof(line), ll, (uint32_t)k);
+                ll = append_str(line, sizeof(line), ll,
+                                ci.type == ZD_DISPLAY_CONN_HDMI ? " HDMI "
+                                                               : " eDP ");
+                ll = append_str(line, sizeof(line), ll,
+                                ci.connected ? "connected " : "disconnected ");
+                {
+                    uint32_t mi, pw = 0, ph = 0, pz = 0;
+                    for (mi = 0; mi < ci.mode_count; ++mi) {
+                        if (ci.modes[mi].preferred) {
+                            pw = ci.modes[mi].width;
+                            ph = ci.modes[mi].height;
+                            pz = ci.modes[mi].hz;
+                            break;
+                        }
+                    }
+                    if (pw || ph) {
+                        ll = append_str(line, sizeof(line), ll, "pref=");
+                        ll = append_uint(line, sizeof(line), ll, pw);
+                        ll = append_str(line, sizeof(line), ll, "x");
+                        ll = append_uint(line, sizeof(line), ll, ph);
+                        ll = append_str(line, sizeof(line), ll, "@");
+                        ll = append_uint(line, sizeof(line), ll, pz);
+                        ll = append_str(line, sizeof(line), ll, " ");
+                    }
+                }
+                ll = append_str(line, sizeof(line), ll, "modes=");
+                ll = append_uint(line, sizeof(line), ll, ci.mode_count);
+                ll = append_str(line, sizeof(line), ll, "\n");
+                line[ll] = 0;
+                say(line);
+            }
+        } else {
+            say("ZEROOS: no display connectors discovered.\n");
+        }
+    }
 
     /* Paint first: the desktop must appear before any contract can stall.
      * Contracts below still run and certify in certification builds. */

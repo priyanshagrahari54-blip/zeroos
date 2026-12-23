@@ -15,6 +15,14 @@ struct fake_display {
     uint32_t query_calls;
     uint32_t present_calls;
     uint32_t last_x, last_y, last_w, last_h, last_stride;
+    uint64_t vblank_count_value;
+    int64_t vblank_wait_result;
+    uint64_t vblank_wait_after;
+    uint64_t vblank_wait_timeout;
+    uint32_t vblank_wait_calls;
+    struct zeroos_display_hw_state hw_state;
+    int64_t hw_state_result;
+    uint32_t hw_state_calls;
     const uint8_t *last_pixels;
 };
 
@@ -42,6 +50,30 @@ static uint64_t counting_ticks(void *context) {
     return ticks_value;
 }
 
+static uint64_t fake_vblank_count(void *context) {
+    struct fake_display *fake=context;
+    return fake->vblank_count_value;
+}
+
+static int64_t fake_wait_vblank(void *context, uint64_t after,
+                                uint64_t timeout_ticks) {
+    struct fake_display *fake=context;
+    fake->vblank_wait_calls++;
+    fake->vblank_wait_after=after;
+    fake->vblank_wait_timeout=timeout_ticks;
+    return fake->vblank_wait_result;
+}
+
+static int64_t fake_hardware_state(void *context,
+                                   struct zeroos_display_hw_state *out) {
+    struct fake_display *fake=context;
+    fake->hw_state_calls++;
+    if (fake->hw_state_result!=0)
+        return fake->hw_state_result;
+    *out=fake->hw_state;
+    return 0;
+}
+
 static void fill_valid_info(struct fake_display *fake) {
     memset(fake, 0, sizeof(*fake));
     fake->info.width = 1024;
@@ -60,6 +92,13 @@ static struct zd_display_ops make_ops(struct fake_display *fake) {
     ops.present = fake_present;
     ops.ticks = counting_ticks;
     ops.now = 0;
+    ops.edid = 0;
+    ops.set_dpms = 0;
+    ops.set_gamma = 0;
+    ops.flip_count = 0;
+    ops.vblank_count = fake_vblank_count;
+    ops.wait_vblank = fake_wait_vblank;
+    ops.hardware_state = fake_hardware_state;
     ops.context = fake;
     return ops;
 }
@@ -250,10 +289,14 @@ static void test_present_contract(void) {
     struct fake_display fake;
     uint8_t fb[1024 * 768 * 4];
     fill_valid_info(&fake);
+    fake.vblank_count_value=10;
+    fake.vblank_wait_result=11;
     zd_display_service_init(&service, make_ops_p(&fake), 0);
     zd_display_service_probe(&service);
     zd_display_service_set_mode(&service, 1024, 768, 32);
-    zd_display_service_set_opts(&service, ZD_DISPLAY_OPT_PAGE_FLIP);
+    zd_display_service_set_tick_rate(&service, 600);
+    zd_display_service_set_opts(&service, ZD_DISPLAY_OPT_PAGE_FLIP|
+                                          ZD_DISPLAY_OPT_VBLANK_ALIGN);
     zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 8, 8});
     ZD_CHECK_OK(zd_display_service_present(&service, fb, 1024 * 4, 0));
     ZD_CHECK_EQ(fake.present_calls, 1u);
@@ -262,11 +305,23 @@ static void test_present_contract(void) {
     ZD_CHECK_EQ(fake.last_w, 8u);
     ZD_CHECK_EQ(fake.last_h, 8u);
     ZD_CHECK_EQ(fake.last_stride, 1024u * 4u);
-    /* page-flip: a full frame of re-upload is saved, 0 bytes moved */
-    ZD_CHECK_EQ(service.stats.bytes_saved_pageflip, 1024u * 768u * 4u);
-    ZD_CHECK_EQ(service.stats.bytes_moved, 0u);
+    /* Legacy PAGE_FLIP is intentionally not faked: this path copies damage. */
+    ZD_CHECK_EQ(service.stats.bytes_moved, 8u * 8u * 4u);
+    ZD_CHECK_EQ(service.stats.vblank_aligned_presents, 1u);
+    ZD_CHECK_EQ(service.stats.vblank_wait_fallbacks, 0u);
+    ZD_CHECK_EQ(fake.vblank_wait_calls, 1u);
+    ZD_CHECK_EQ(fake.vblank_wait_after, 10u);
+    ZD_CHECK_EQ(fake.vblank_wait_timeout, 20u);
     ZD_CHECK_EQ(service.stats.frames_presented, 1u);
     ZD_CHECK_EQ(service.pending_valid, 0u);
+
+    /* Timed-out alignment falls back to the bounded software copy. */
+    fake.vblank_wait_result=-110;
+    zd_display_service_mark_dirty(&service,(struct zd_rect){0,0,8,8});
+    ZD_CHECK_OK(zd_display_service_present_urgent(&service,fb,1024*4,1));
+    ZD_CHECK_EQ(fake.present_calls,2u);
+    ZD_CHECK_EQ(service.stats.vblank_wait_fallbacks,1u);
+    ZD_CHECK_EQ(service.stats.bytes_moved,2u*8u*8u*4u);
 }
 
 static void test_pacing(void) {
@@ -647,6 +702,490 @@ static void test_reset_recovery_stress(void) {
     }
 }
 
+/* ---------------- broad driver: EDID / connectors / planes / color / DPMS ---------------- */
+
+/* Replicated G560 EDID builder so the parser can be exercised on a known,
+ * independently-constructed blob (not just the driver's own synthesis path). */
+static void test_make_edid(uint8_t *b) {
+    uint32_t i, sum = 0;
+    static const uint8_t hdr[8] = {0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x00};
+    for (i = 0; i < 128; ++i) b[i] = 0;
+    for (i = 0; i < 8; ++i) b[i] = hdr[i];
+    b[8]=0x30; b[9]=0xAE; b[10]=0x26; b[11]=0x40;
+    b[12]=0; b[13]=0; b[14]=0; b[15]=0;
+    b[16]=1; b[17]=20; b[18]=1; b[19]=4;
+    b[20]=0x80; b[21]=34; b[22]=19; b[23]=0x78; b[24]=0x02;
+    b[25]=0xEE; b[26]=0x91; b[27]=0xA3; b[28]=0x54; b[29]=0x4C;
+    b[30]=0x99; b[31]=0x26; b[32]=0x0F; b[33]=0x50; b[34]=0x54;
+    b[35]=0x21; b[36]=0x08; b[37]=0x00;
+    for (i = 38; i < 54; ++i) b[i] = 0x01;
+    b[54]=0x00; b[55]=0x1B; b[56]=0x56; b[57]=0x4A; b[58]=0x50; b[59]=0x00;
+    b[60]=0x20; b[61]=0x30; b[62]=0x10; b[63]=0x10; b[64]=0x11; b[65]=0x00;
+    b[66]=0x58; b[67]=0x01; b[68]=0xC2; b[69]=0x00; b[70]=0x00; b[71]=0x00;
+    b[72]=0x00; b[73]=0x00; b[74]=0x00; b[75]=0xFC;
+    b[76]=0x00; b[77]='G'; b[78]='5'; b[79]='6'; b[80]='0';
+    b[81]=0x00; b[82]=0x00; b[83]=0x00; b[84]=0x00; b[85]=0x00;
+    b[86]=0x00; b[87]=0x00; b[88]=0x00; b[89]=0x0A;
+    for (i = 90; i < 126; ++i) b[i] = 0x00;
+    b[126] = 0x00;
+    for (i = 0; i < 127; ++i) sum += b[i];
+    b[127] = (uint8_t)((256u - (sum & 0xFFu)) & 0xFFu);
+}
+
+static void test_edid_parse(void) {
+    uint8_t blob[128];
+    struct zd_display_edid e;
+    uint32_t i;
+    test_make_edid(blob);
+    ZD_CHECK_OK(zd_display_edid_parse(blob, sizeof(blob), &e));
+    ZD_CHECK(e.valid == 1u);
+    ZD_CHECK_EQ(e.vendor[0], 'L');
+    ZD_CHECK_EQ(e.vendor[1], 'E');
+    ZD_CHECK_EQ(e.vendor[2], 'N');
+    ZD_CHECK_EQ(e.year, 2010u);
+    ZD_CHECK_EQ(e.native_w, 1366u);
+    ZD_CHECK_EQ(e.native_h, 768u);
+    ZD_CHECK(e.timing_count >= 1u);
+    /* a 1366x768@60 timing must be present and 60Hz-capped */
+    for (i = 0; i < e.timing_count; ++i) {
+        ZD_CHECK(e.timings[i].hz <= 60u);
+        ZD_CHECK(e.timings[i].width <= 1366u);
+    }
+    /* bad header must be rejected */
+    blob[0] = 0xFF;
+    ZD_CHECK_EQ(zd_display_edid_parse(blob, sizeof(blob), &e), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_display_edid_parse(blob, 16, &e), -ZD_EINVAL);
+}
+
+static void test_connector_enumeration(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_connector_info c;
+    uint32_t i, found_pref = 0;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    ZD_CHECK_EQ(zd_display_service_scan_connectors(&service), 1);  /* built-in only */
+    ZD_CHECK_EQ(zd_display_service_connector_count(&service), 1);
+    ZD_CHECK_OK(zd_display_service_connector_info(&service, 0, &c));
+    ZD_CHECK_EQ(c.connected, 1u);
+    ZD_CHECK(c.mode_count > 0u);
+    for (i = 0; i < c.mode_count; ++i) {
+        ZD_CHECK(c.modes[i].width <= 1366u);
+        ZD_CHECK(c.modes[i].height <= 768u);
+        ZD_CHECK(c.modes[i].hz <= 60u);
+        if (c.modes[i].preferred) {
+            ZD_CHECK_EQ(c.modes[i].width, 1366u);
+            ZD_CHECK_EQ(c.modes[i].height, 768u);
+            found_pref = 1u;
+        }
+    }
+    ZD_CHECK(found_pref == 1u);
+    /* HDMI stays disconnected without a backend EDID */
+    ZD_CHECK_EQ(service.connectors[1].connected, 0u);
+}
+
+static int fake_edid_present(void *context, uint8_t connector, uint8_t *buf,
+                             uint32_t cap, uint32_t *len) {
+    (void)context; (void)connector;
+    if (cap < 128u || !buf || !len) return -ZD_EINVAL;
+    test_make_edid(buf);
+    *len = 128u;
+    return 0;
+}
+
+static void test_ops_edid_ingestion(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops = make_ops(&fake);
+    ops.edid = fake_edid_present;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, &ops, 0);
+    zd_display_service_probe(&service);
+    /* both connectors report the (same) real EDID now */
+    ZD_CHECK_EQ(zd_display_service_scan_connectors(&service), 2);
+    ZD_CHECK_EQ(service.connectors[0].connected, 1u);
+    ZD_CHECK_EQ(service.connectors[1].connected, 1u);
+    /* HDMI is clipped to its 1080p cap (blob is 1366x768, so unchanged) */
+    ZD_CHECK_EQ(service.connectors[1].max_w, 1920u);
+    ZD_CHECK_EQ(service.connectors[0].max_w, 1366u);
+}
+
+static void test_plane_compositor(void) {
+    struct zd_display_plane planes[4];
+    uint32_t out[4 * 4];
+    uint32_t src[4 * 4];
+    uint32_t i;
+    for (i = 0; i < 16; ++i) src[i] = 0x00FFFFFFu;   /* white */
+    memset(planes, 0, sizeof(planes));
+    planes[0].type = ZD_PLANE_PRIMARY;
+    planes[0].enabled = 1;
+    planes[0].dst_x = 0; planes[0].dst_y = 0; planes[0].dst_w = 4; planes[0].dst_h = 4;
+    planes[0].src_w = 4; planes[0].src_h = 4; planes[0].stride_bytes = 16;
+    planes[0].pixels = src; planes[0].alpha = 255; planes[0].transform = ZD_TRANSFORM_NONE;
+    ZD_CHECK_OK(zd_display_compose(planes, 1, 4, 4, 0, 0, out));
+    for (i = 0; i < 16; ++i) ZD_CHECK_EQ(out[i], 0xFFFFFFFFu);
+
+    /* rotation 180: single white pixel at (0,0) -> appears at (3,3) */
+    for (i = 0; i < 16; ++i) src[i] = 0x00000000u;
+    src[0] = 0x00FFFFFFu;
+    planes[0].transform = ZD_TRANSFORM_ROT_180;
+    ZD_CHECK_OK(zd_display_compose(planes, 1, 4, 4, 0, 0, out));
+    ZD_CHECK_EQ(out[0], 0xFF000000u);
+    ZD_CHECK_EQ(out[3 * 4 + 3], 0xFFFFFFFFu);
+
+    /* scale 2x: a 2x2 source mapped into a 4x4 plane */
+    {
+        uint32_t small[4] = {0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00FFFFFFu};
+        planes[0].transform = ZD_TRANSFORM_NONE;
+        planes[0].scale = 2; planes[0].src_w = 2; planes[0].src_h = 2;
+        planes[0].dst_w = 4; planes[0].dst_h = 4; planes[0].stride_bytes = 8;
+        planes[0].pixels = small;
+        ZD_CHECK_OK(zd_display_compose(planes, 1, 4, 4, 0, 0, out));
+        ZD_CHECK_EQ(out[0], 0xFFFF0000u);            /* src (0,0) */
+        ZD_CHECK_EQ(out[2 * 4 + 2], 0xFFFFFFFFu);     /* src (1,1) */
+    }
+
+    /* Full-screen opaque primary seeds output directly; overlay still blends
+     * over it in z-order and leaves unaffected primary pixels intact. */
+    {
+        uint32_t background[16], overlay_src[4];
+        for (i = 0; i < 16; ++i) background[i] = 0xFF204060u;
+        for (i = 0; i < 4; ++i) overlay_src[i] = 0xFFFF0000u;
+        memset(planes, 0, sizeof(planes));
+        planes[0].type = ZD_PLANE_PRIMARY; planes[0].enabled = 1;
+        planes[0].dst_w = 4; planes[0].dst_h = 4;
+        planes[0].src_w = 4; planes[0].src_h = 4;
+        planes[0].stride_bytes = 16; planes[0].pixels = background;
+        planes[0].alpha = 255; planes[0].scale = 1;
+        planes[1].type = ZD_PLANE_OVERLAY; planes[1].enabled = 1;
+        planes[1].dst_x = 1; planes[1].dst_y = 1;
+        planes[1].dst_w = 2; planes[1].dst_h = 2;
+        planes[1].src_w = 2; planes[1].src_h = 2;
+        planes[1].stride_bytes = 8; planes[1].pixels = overlay_src;
+        planes[1].alpha = 128; planes[1].scale = 1;
+        ZD_CHECK_OK(zd_display_compose(planes, 2, 4, 4, 0, 0, out));
+        ZD_CHECK_EQ(out[0], 0xFF204060u);
+        ZD_CHECK_EQ(out[1 * 4 + 1], 0xFF8F1F2Fu);
+        ZD_CHECK_EQ(out[3 * 4 + 3], 0xFF204060u);
+    }
+}
+
+static void test_plane_present_path(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_plane plane;
+    uint32_t src[4 * 4];
+    static uint32_t frame[1024 * 768];   /* caller-owned scanout buffer */
+    uint32_t i;
+    for (i = 0; i < 16; ++i) src[i] = 0x0000FF00u;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    memset(&plane, 0, sizeof(plane));
+    plane.type = ZD_PLANE_PRIMARY; plane.enabled = 1;
+    plane.dst_x = 0; plane.dst_y = 0; plane.dst_w = 4; plane.dst_h = 4;
+    plane.src_w = 4; plane.src_h = 4; plane.stride_bytes = 16;
+    plane.pixels = src; plane.alpha = 255; plane.transform = ZD_TRANSFORM_NONE;
+    ZD_CHECK_OK(zd_display_service_plane_set(&service, &plane));
+    ZD_CHECK_OK(zd_display_service_present_planes(&service, frame, 1024u * 4u, 0));
+    ZD_CHECK_EQ(fake.present_calls, 1u);
+    ZD_CHECK_EQ(fake.last_x, 0u);
+    ZD_CHECK_EQ(fake.last_y, 0u);
+    ZD_CHECK_EQ(fake.last_w, 1024u);   /* full scanout submitted */
+    ZD_CHECK_EQ(fake.last_h, 768u);
+    ZD_CHECK_EQ(service.stats.frames_composited, 1u);
+}
+
+static void test_alpha_blend_div255_exhaustive(void) {
+    static uint32_t base[256u * 256u];
+    static uint32_t over[256u * 256u];
+    static uint32_t out[256u * 256u];
+    struct zd_display_plane planes[2];
+    const uint32_t n = 256u * 256u;
+    uint32_t i, alpha;
+    for (i = 0; i < n; ++i) {
+        uint32_t dst = i >> 8;
+        uint32_t src = i & 255u;
+        base[i] = 0xFF000000u | (dst << 16) | (dst << 8) | dst;
+        over[i] = 0xFF000000u | (src << 16) | (src << 8) | src;
+    }
+    memset(planes, 0, sizeof(planes));
+    planes[0].type = ZD_PLANE_PRIMARY; planes[0].enabled = 1;
+    planes[0].dst_w = (int32_t)n; planes[0].dst_h = 1;
+    planes[0].src_w = n; planes[0].src_h = 1;
+    planes[0].stride_bytes = n * 4u; planes[0].pixels = base;
+    planes[0].alpha = 255; planes[0].scale = 1;
+    planes[1].type = ZD_PLANE_OVERLAY; planes[1].enabled = 1;
+    planes[1].dst_w = (int32_t)n; planes[1].dst_h = 1;
+    planes[1].src_w = n; planes[1].src_h = 1;
+    planes[1].stride_bytes = n * 4u; planes[1].pixels = over;
+    planes[1].scale = 1;
+    /* Exhaust every 8-bit source/destination pair at every global alpha. */
+    for (alpha = 0; alpha < 256u; ++alpha) {
+        uint32_t bad = 0;
+        planes[1].alpha = (uint8_t)alpha;
+        ZD_CHECK_OK(zd_display_compose(planes, 2, n, 1, 0, 0, out));
+        for (i = 0; i < n; ++i) {
+            uint32_t dst = i >> 8, src = i & 255u;
+            uint32_t expected = (src * alpha + dst * (255u - alpha)) / 255u;
+            if ((out[i] & 255u) != expected ||
+                ((out[i] >> 8) & 255u) != expected ||
+                ((out[i] >> 16) & 255u) != expected ||
+                (out[i] >> 24) != 255u)
+                ++bad;
+        }
+        ZD_CHECK_EQ(bad, 0u);
+    }
+}
+
+static int fake_gamma_hardware(void *context, const uint16_t *lut,
+                               uint32_t entries) {
+    (void)context; (void)lut;
+    return entries == ZD_DISPLAY_GAMMA_ENTRIES ? 1 : 0;
+}
+
+static void test_hardware_gamma_bypasses_software_lut(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zd_display_ops ops;
+    struct zd_display_plane plane;
+    static uint32_t frame[1024u * 768u];
+    uint32_t source[4] = {0xFF123456u,0xFF123456u,0xFF123456u,0xFF123456u};
+    uint16_t lut[ZD_DISPLAY_GAMMA_ENTRIES];
+    uint32_t i;
+    fill_valid_info(&fake);
+    ops=make_ops(&fake); ops.set_gamma=fake_gamma_hardware;
+    zd_display_service_init(&service,&ops,0);
+    zd_display_service_probe(&service);
+    for (i=0; i<ZD_DISPLAY_GAMMA_ENTRIES; ++i) lut[i]=0;
+    ZD_CHECK_OK(zd_display_service_set_gamma(&service,lut,
+                                             ZD_DISPLAY_GAMMA_ENTRIES));
+    ZD_CHECK_EQ(service.gamma_hardware,1u);
+    memset(&plane,0,sizeof(plane));
+    plane.type=ZD_PLANE_PRIMARY; plane.enabled=1;
+    plane.dst_w=2; plane.dst_h=2; plane.src_w=2; plane.src_h=2;
+    plane.stride_bytes=8; plane.pixels=source;
+    plane.alpha=255; plane.scale=1;
+    ZD_CHECK_OK(zd_display_service_plane_set(&service,&plane));
+    ZD_CHECK_OK(zd_display_service_present_planes(&service,frame,1024u*4u,0));
+    /* Hardware callback owns gamma; software output remains the unmodified XRGB
+     * frame so the same LUT is not applied twice. */
+    ZD_CHECK_EQ(frame[0],source[0]);
+}
+
+static void test_gamma_application(void) {
+    struct zd_display_plane plane;
+    uint32_t out[4 * 4];
+    uint32_t src[4 * 4];
+    uint16_t lut[256];
+    uint32_t i;
+    for (i = 0; i < 16; ++i) src[i] = 0x00FFFFFFu;   /* white */
+    for (i = 0; i < 256; ++i) lut[i] = (uint16_t)(i / 2u);  /* darken to ~half */
+    memset(&plane, 0, sizeof(plane));
+    plane.type = ZD_PLANE_PRIMARY; plane.enabled = 1;
+    plane.dst_x = 0; plane.dst_y = 0; plane.dst_w = 4; plane.dst_h = 4;
+    plane.src_w = 4; plane.src_h = 4; plane.stride_bytes = 16;
+    plane.pixels = src; plane.alpha = 255; plane.transform = ZD_TRANSFORM_NONE;
+    ZD_CHECK_OK(zd_display_compose(&plane, 1, 4, 4, lut, 256, out));
+    /* white (255) -> gamma[255] = 127 */
+    ZD_CHECK_EQ(out[0], 0xFF7F7F7Fu);
+}
+
+static void test_dpms_states(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    ZD_CHECK_EQ(zd_display_service_scan_connectors(&service), 1);
+    ZD_CHECK_OK(zd_display_service_set_dpms(&service, ZD_DISPLAY_CONN_BUILTIN, ZD_DPMS_STANDBY));
+    ZD_CHECK_EQ(service.connectors[0].dpms, ZD_DPMS_STANDBY);
+    ZD_CHECK_OK(zd_display_service_set_dpms(&service, ZD_DISPLAY_CONN_BUILTIN, ZD_DPMS_OFF));
+    ZD_CHECK_EQ(service.connectors[0].dpms, ZD_DPMS_OFF);
+    /* HDMI is disconnected: powering it is rejected */
+    ZD_CHECK_EQ(zd_display_service_set_dpms(&service, ZD_DISPLAY_CONN_HDMI, ZD_DPMS_OFF),
+                -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_display_service_set_dpms(&service, ZD_DISPLAY_CONN_BUILTIN, 9), -ZD_EINVAL);
+}
+
+static void test_vsync_flip_count(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    struct zeroos_display_hw_state hw_state;
+    uint8_t frame[4 * 4 * 4];
+    uint32_t i;
+    for (i = 0; i < sizeof(frame); ++i) frame[i] = 0x10;
+    fill_valid_info(&fake);
+    fake.vblank_count_value=123;
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    for (i = 0; i < 5; ++i) {
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4});
+        zd_display_service_present(&service, frame, 16, (uint64_t)i);
+    }
+    ZD_CHECK(service.flip_count >= 1u);
+    ZD_CHECK_EQ(zd_display_service_flip_count(&service), service.flip_count);
+    ZD_CHECK_EQ(service.stats.flips, service.flip_count);
+    ZD_CHECK_EQ(zd_display_service_vblank_count(&service), 123u);
+    fake.vblank_wait_result=124;
+    ZD_CHECK_EQ(zd_display_service_wait_vblank(&service,123,20),124);
+    ZD_CHECK_EQ(fake.vblank_wait_calls,1u);
+    ZD_CHECK_EQ(fake.vblank_wait_after,123u);
+    ZD_CHECK_EQ(fake.vblank_wait_timeout,20u);
+    fake.vblank_wait_result=-110;
+    ZD_CHECK_EQ(zd_display_service_wait_vblank(&service,124,4),-110);
+    service.ops.wait_vblank=0;
+    ZD_CHECK_EQ(zd_display_service_wait_vblank(&service,124,0),-ZD_ENODEV);
+    fake.hw_state.version=ZEROOS_DISPLAY_HW_STATE_VERSION;
+    fake.hw_state.size=sizeof(fake.hw_state);
+    fake.hw_state.flags=ZEROOS_DISPLAY_HW_FLAG_MATCHED|
+                        ZEROOS_DISPLAY_HW_FLAG_TARGET_VARIANT|
+                        ZEROOS_DISPLAY_HW_FLAG_GGTT_MAPPED|
+                        ZEROOS_DISPLAY_HW_FLAG_SURFACE_A_VALID;
+    fake.hw_state.ggtt_bytes=512U*1024U;
+    fake.hw_state.plane_a_gtt_pages=1025U;
+    fake.hw_state.plane_a_gtt_valid_pages=1025U;
+    fake.hw_state.plane_a_surface_phys=0x12345000ULL;
+    fake.hw_state.pipe_a_width=1024;
+    fake.hw_state.pipe_a_height=768;
+    ZD_CHECK_EQ(zd_display_service_hardware_state(&service,&hw_state),0);
+    ZD_CHECK_EQ(fake.hw_state_calls,1u);
+    ZD_CHECK_EQ(hw_state.pipe_a_width,1024u);
+    ZD_CHECK_EQ(hw_state.pipe_a_height,768u);
+    ZD_CHECK_EQ(hw_state.flags,fake.hw_state.flags);
+    ZD_CHECK_EQ(hw_state.ggtt_bytes,512U*1024U);
+    ZD_CHECK_EQ(hw_state.plane_a_gtt_pages,1025U);
+    ZD_CHECK_EQ(hw_state.plane_a_gtt_valid_pages,1025U);
+    ZD_CHECK_EQ(hw_state.plane_a_surface_phys,0x12345000ULL);
+    fake.hw_state_result=-19;
+    ZD_CHECK_EQ(zd_display_service_hardware_state(&service,&hw_state),-19);
+    ZD_CHECK_EQ(zd_display_service_hardware_state(&service,0),-ZD_EINVAL);
+    service.ops.hardware_state=0;
+    ZD_CHECK_EQ(zd_display_service_hardware_state(&service,&hw_state),-ZD_ENODEV);
+}
+
+static void test_hotplug_detection(void) {
+    struct zd_display_service s1, s2;
+    struct fake_display f1, f2;
+    struct zd_display_ops ops2 = make_ops(&f2);
+    ops2.edid = fake_edid_present;
+    fill_valid_info(&f1); fill_valid_info(&f2);
+    zd_display_service_init(&s1, make_ops_p(&f1), 0);
+    zd_display_service_init(&s2, &ops2, 0);
+    zd_display_service_probe(&s1); zd_display_service_probe(&s2);
+    ZD_CHECK_EQ(zd_display_service_scan_connectors(&s1), 1);  /* no HDMI */
+    ZD_CHECK_EQ(zd_display_service_scan_connectors(&s2), 2);  /* HDMI present */
+    ZD_CHECK_EQ(zd_display_service_hotplug_scan(&s1), 0);     /* stable */
+    /* s2 loses HDMI -> 1 change detected */
+    ops2.edid = 0;
+    zd_display_service_init(&s2, &ops2, 0);
+    zd_display_service_probe(&s2);
+    zd_display_service_scan_connectors(&s2);  /* baseline with HDMI */
+    ops2.edid = fake_edid_present;
+    zd_display_service_init(&s2, &ops2, 0);
+    zd_display_service_probe(&s2);
+    /* now rescan with no edid -> HDMI drops */
+    ops2.edid = 0;
+    ZD_CHECK(zd_display_service_hotplug_scan(&s2) >= 1);
+}
+
+static void test_compositor_fast_path(void) {
+    struct zd_display_plane plane;
+    uint32_t out[4 * 4];
+    uint32_t src[4 * 4];
+    uint32_t i;
+    for (i = 0; i < 16; ++i) src[i] = (i * 0x01010101u) | 0xFF000000u;
+    memset(&plane, 0, sizeof(plane));
+    plane.type = ZD_PLANE_PRIMARY; plane.enabled = 1;
+    plane.dst_x = 0; plane.dst_y = 0; plane.dst_w = 4; plane.dst_h = 4;
+    plane.src_w = 4; plane.src_h = 4; plane.stride_bytes = 16;
+    plane.pixels = src; plane.alpha = 255; plane.transform = ZD_TRANSFORM_NONE;
+    plane.scale = 1;
+    /* Single opaque full-frame primary: fast path must copy the source verbatim. */
+    ZD_CHECK_OK(zd_display_compose(&plane, 1, 4, 4, 0, 0, out));
+    for (i = 0; i < 16; ++i) ZD_CHECK_EQ(out[i], src[i]);
+
+    /* Opaque row-copy path: padded source stride + negative x clipping. */
+    {
+        struct zd_display_plane clipped;
+        uint32_t padded[4][6]; /* four pixels plus two padding words per row */
+        uint32_t y, x;
+        for (y = 0; y < 4; ++y)
+            for (x = 0; x < 6; ++x)
+                padded[y][x] = 0xFF000000u | (y << 8) | x;
+        memset(&clipped, 0, sizeof(clipped));
+        clipped.type = ZD_PLANE_PRIMARY; clipped.enabled = 1;
+        clipped.dst_x = -1; clipped.dst_y = 1;
+        clipped.dst_w = 4; clipped.dst_h = 3;
+        clipped.src_w = 4; clipped.src_h = 3;
+        clipped.stride_bytes = sizeof(padded[0]);
+        clipped.pixels = padded; clipped.alpha = 255;
+        clipped.transform = ZD_TRANSFORM_NONE; clipped.scale = 1;
+        ZD_CHECK_OK(zd_display_compose(&clipped, 1, 4, 4, 0, 0, out));
+        for (x = 0; x < 4; ++x) ZD_CHECK_EQ(out[x], 0xFF000000u);
+        for (y = 0; y < 3; ++y) {
+            for (x = 0; x < 3; ++x)
+                ZD_CHECK_EQ(out[(y + 1) * 4 + x], padded[y][x + 1]);
+            ZD_CHECK_EQ(out[(y + 1) * 4 + 3], 0xFF000000u);
+        }
+        /* Full-frame padded stride still qualifies for the direct row-copy. */
+        clipped.dst_x = 0; clipped.dst_y = 0;
+        clipped.dst_w = 4; clipped.dst_h = 4;
+        clipped.src_h = 4;
+        ZD_CHECK_OK(zd_display_compose(&clipped, 1, 4, 4, 0, 0, out));
+        for (y = 0; y < 4; ++y)
+            for (x = 0; x < 4; ++x)
+                ZD_CHECK_EQ(out[y * 4 + x], padded[y][x] | 0xFF000000u);
+    }
+}
+
+static void test_performance_profile_max(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    ZD_CHECK_EQ(service.low_latency, 0u);
+    ZD_CHECK_OK(zd_display_service_set_performance_profile(&service,
+                                                          ZD_DISPLAY_PERF_MAX));
+    ZD_CHECK_EQ(service.low_latency, 1u);
+    ZD_CHECK_EQ(service.power_mode, 1u);          /* full power, no eco */
+    ZD_CHECK_EQ(service.clock_tier, 0u);          /* no false CPU clock claim */
+    ZD_CHECK_EQ(service.render_ahead_max, 1u);     /* bound queued latency */
+    ZD_CHECK((service.opt_flags & ZD_DISPLAY_OPT_LOW_LATENCY) != 0);
+    /* G560-LOCKED still holds: 60Hz cap, no 4K. */
+    ZD_CHECK(service.target_hz <= ZD_DISPLAY_MAX_HZ);
+    ZD_CHECK_EQ(zd_display_service_set_performance_profile(&service, 9),
+                -ZD_EINVAL);
+    /* BALANCED clears the low-latency path. */
+    ZD_CHECK_OK(zd_display_service_set_performance_profile(&service,
+                                                          ZD_DISPLAY_PERF_BALANCED));
+    ZD_CHECK_EQ(service.low_latency, 0u);
+    ZD_CHECK_EQ(service.render_ahead_max, 1u);
+    ZD_CHECK((service.opt_flags & ZD_DISPLAY_OPT_RENDER_AHEAD) == 0);
+}
+
+static void test_low_latency_present(void) {
+    struct zd_display_service service;
+    struct fake_display fake;
+    uint8_t frame[4 * 4 * 4];
+    uint32_t i;
+    fill_valid_info(&fake);
+    zd_display_service_init(&service, make_ops_p(&fake), 0);
+    zd_display_service_probe(&service);
+    zd_display_service_set_low_latency(&service, 1);
+    /* 60000 ticks/s, 60Hz target => 1000 ticks/vsync; three submits in one
+     * slot coalesce to one newest-frame mailbox submit, avoiding redundant
+     * framebuffer work while staying paced to the actual refresh ceiling. */
+    zd_display_service_set_tick_rate(&service, 60000);
+    for (i = 0; i < 3; ++i) {
+        zd_display_service_mark_dirty(&service, (struct zd_rect){0, 0, 4, 4});
+        zd_display_service_present(&service, frame, 16, (uint64_t)i);
+    }
+    ZD_CHECK_EQ(fake.present_calls, 1u);
+    ZD_CHECK_EQ(service.stats.frames_mailbox_presented, 1u);
+}
+
 /* ---------------- suite ---------------- */
 
 void zd_test_display_suite(void) {
@@ -681,5 +1220,19 @@ void zd_test_display_suite(void) {
     test_latency_sampler();
     test_malformed_inputs_and_bounds();
     test_reset_recovery_stress();
+    test_edid_parse();
+    test_connector_enumeration();
+    test_ops_edid_ingestion();
+    test_plane_compositor();
+    test_plane_present_path();
+    test_alpha_blend_div255_exhaustive();
+    test_gamma_application();
+    test_hardware_gamma_bypasses_software_lut();
+    test_dpms_states();
+    test_vsync_flip_count();
+    test_hotplug_detection();
+    test_compositor_fast_path();
+    test_performance_profile_max();
+    test_low_latency_present();
     zd_test_current = "main";
 }

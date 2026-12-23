@@ -69,7 +69,14 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
-    ZEROOS_SYS_MAX
+    ZEROOS_SYS_DISPLAY_EDID = 56,
+    ZEROOS_SYS_DISPLAY_DPMS = 57,
+    ZEROOS_SYS_DISPLAY_GAMMA = 58,
+    ZEROOS_SYS_DISPLAY_FLIP = 59,
+    ZEROOS_SYS_DISPLAY_VBLANK = 60,
+    ZEROOS_SYS_DISPLAY_VBLANK_WAIT = 61,
+    ZEROOS_SYS_DISPLAY_HW_STATE = 62,
+    ZEROOS_SYS_MAX = 63
 };
 
 #define ZEROOS_WAIT_VALID_FLAGS ZEROOS_WAIT_FLAG_NONBLOCK
@@ -150,7 +157,8 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_DISPLAY (1ULL << 8)
 #define ZEROOS_ABI_FEATURE_PRESENT (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
-#define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_PCI      (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_DISPLAY_HW (1ULL << 12)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -171,6 +179,55 @@ struct zeroos_display_info {
     uint32_t bpp;
     uint32_t format;
     uint32_t flags;
+};
+
+#define ZEROOS_DISPLAY_HW_STATE_VERSION 1U
+#define ZEROOS_DISPLAY_HW_FLAG_MATCHED       (1U << 0)
+#define ZEROOS_DISPLAY_HW_FLAG_MMIO_MAPPED   (1U << 1)
+#define ZEROOS_DISPLAY_HW_FLAG_TARGET_VARIANT (1U << 2)
+#define ZEROOS_DISPLAY_HW_FLAG_VBLANK_IRQ    (1U << 3)
+#define ZEROOS_DISPLAY_HW_FLAG_PIPE_A_ACTIVE (1U << 4)
+#define ZEROOS_DISPLAY_HW_FLAG_PIPE_B_ACTIVE (1U << 5)
+#define ZEROOS_DISPLAY_HW_FLAG_GGTT_ENABLED  (1U << 6)
+#define ZEROOS_DISPLAY_HW_FLAG_GGTT_MAPPED   (1U << 7)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_A_VALID (1U << 8)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_B_VALID (1U << 9)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_A_MAPPED (1U << 10)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_B_MAPPED (1U << 11)
+/* *_surface_phys is the first GGTT page only; it does not promise contiguity. */
+struct zeroos_display_hw_state {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t reserved;
+    uint32_t pgetbl_ctl;
+    uint32_t ggtt_bytes;
+    uint32_t plane_a_surface_pte;
+    uint32_t plane_b_surface_pte;
+    uint32_t plane_a_gtt_pages;
+    uint32_t plane_b_gtt_pages;
+    uint32_t plane_a_gtt_valid_pages;
+    uint32_t plane_b_gtt_valid_pages;
+    uint64_t plane_a_surface_phys;
+    uint64_t plane_b_surface_phys;
+    uint32_t pipe_a_conf;
+    uint32_t pipe_a_src;
+    uint32_t pipe_a_width;
+    uint32_t pipe_a_height;
+    uint32_t pipe_a_htotal;
+    uint32_t pipe_a_vtotal;
+    uint32_t plane_a_ctrl;
+    uint32_t plane_a_stride;
+    uint32_t plane_a_surface;
+    uint32_t pipe_b_conf;
+    uint32_t pipe_b_src;
+    uint32_t pipe_b_width;
+    uint32_t pipe_b_height;
+    uint32_t pipe_b_htotal;
+    uint32_t pipe_b_vtotal;
+    uint32_t plane_b_ctrl;
+    uint32_t plane_b_stride;
+    uint32_t plane_b_surface;
 };
 
 /* File/VFS ABI (feature ZEROOS_ABI_FEATURE_FILES, additive to ABI v1).
@@ -534,6 +591,69 @@ static inline int64_t zeroos_display_present(uint32_t x, uint32_t y,
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_DISPLAY_PRESENT,(uint64_t)x,(uint64_t)y,(uint64_t)width,
         (uint64_t)height,(uint64_t)stride,(uint64_t)(uintptr_t)pixels));
+}
+
+/* Read a connector's 128-byte EDID blob. connector is ZEROOS_DISPLAY_CONN_*;
+ * buffer receives up to capacity bytes and len_out receives the actual length
+ * (128). Returns 0 on success or a negative error code. On the G560 the blob
+ * is derived from the real Multiboot2 framebuffer geometry the bootloader
+ * handed the kernel (no DDC is available), so it reflects the actual panel. */
+static inline int64_t zeroos_display_edid(uint8_t connector,
+                                          uint8_t *buffer, uint32_t capacity,
+                                          uint32_t *len_out) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_DISPLAY_EDID, (uint64_t)connector,
+        (uint64_t)(uintptr_t)buffer, (uint64_t)capacity,
+        (uint64_t)(uintptr_t)len_out, 0, 0));
+}
+
+/* Set a connector's DPMS power state (ZEROOS_DISPLAY_DPMS_*). The built-in
+ * panel leaving ON disables scanout (no-op for the always-off HDMI on G560). */
+static inline int64_t zeroos_display_dpms(uint8_t connector, uint8_t state) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_DISPLAY_DPMS, (uint64_t)connector, (uint64_t)state,
+        0, 0, 0, 0));
+}
+
+/* Upload a 256-entry colour LUT (uint16 per channel, 0..65535). Returns 1 if
+ * the matched Intel Ironlake driver programmed an active 8-bit hardware LUT;
+ * returns 0 when the caller must apply it in software; negative values are
+ * errors. Other devices currently use the software fallback. */
+static inline int64_t zeroos_display_gamma(const uint16_t *lut,
+                                           uint32_t entries) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_DISPLAY_GAMMA, (uint64_t)(uintptr_t)lut,
+        (uint64_t)entries, 0, 0, 0, 0));
+}
+
+/* Read the kernel's successful framebuffer-present syscall counter. This is
+ * not a hardware vblank or page-flip completion counter. */
+static inline uint64_t zeroos_display_flip_count(void) {
+    return zeroos_syscall6(ZEROOS_SYS_DISPLAY_FLIP, 0, 0, 0, 0, 0, 0);
+}
+
+/* Hardware display vblank events since the supported GPU IRQ path was armed;
+ * zero means no real vblank source is currently available. */
+static inline uint64_t zeroos_display_vblank_count(void) {
+    return zeroos_syscall6(ZEROOS_SYS_DISPLAY_VBLANK, 0, 0, 0, 0, 0, 0);
+}
+
+/* Block until the hardware event count differs from `after`. timeout_ticks is
+ * in scheduler ticks; zero waits indefinitely. Returns the new count or a
+ * negative errno (including -ENODEV when no supported IRQ source is armed). */
+static inline int64_t zeroos_display_wait_vblank(uint64_t after,
+                                                 uint64_t timeout_ticks) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_DISPLAY_VBLANK_WAIT,after,timeout_ticks,0,0,0,0));
+}
+
+/* Read-only Intel pipe/plane snapshot. Returns -ENODEV if no 8086:0046 GPU
+ * was discovered; a matched device with MMIO unavailable is reported in flags. */
+static inline int64_t zeroos_display_hw_state(
+    struct zeroos_display_hw_state *state) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_DISPLAY_HW_STATE,(uint64_t)(uintptr_t)state,
+        sizeof(*state),0,0,0,0));
 }
 
 /* Input: nonblocking drain (0 with event, -EAGAIN when empty) and

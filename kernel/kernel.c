@@ -21,6 +21,7 @@
 #include "net_nic.h"
 #include "fb.h"
 #include "input.h"
+#include "g560_diagnostic.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1498,6 +1499,15 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
                             "LAPIC detected, IOAPIC activation pending.\n" :
                             "legacy PIC fallback.\n");
     }
+
+#ifdef ZEROOS_G560_DIAGNOSTIC
+    /* Dedicated image path: stop after read-only platform/PCI/display
+     * inventory. It intentionally does not start storage, input, networking,
+     * the scheduler, or the interactive desktop. */
+    g560_diagnostic_run();
+    serial_write_public("ZEROOS: diagnostic image halted safely; capture the serial/framebuffer log externally.\n");
+    for (;;) __asm__ volatile ("cli; hlt");
+#endif
 
     sync_self_test();
 

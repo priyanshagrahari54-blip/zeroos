@@ -13,6 +13,10 @@ All existing ZEROOS documentation files are kept here together under one directo
 - Resolve conflicts deliberately and update the master plus the affected source document.
 - Implementation status is determined by code, tests and evidence, not documentation alone.
 
+## Evidence-based engineering audit
+- [`DETAILED_IMPLEMENTATION_AUDIT.md`](./DETAILED_IMPLEMENTATION_AUDIT.md) inventories Stage 1–10 evidence, hardware/driver coverage, known G560 data, explicit unsupported areas, audit caveats, and the recommended implementation sequence. It distinguishes source presence, host tests, QEMU tests, and physical validation; it is not a claim that planned work is complete.
+- [`G560_HARDWARE_CAPTURE.md`](./G560_HARDWARE_CAPTURE.md) explains the one-run, read-only physical inventory and exact output location. Collector: [`tools/collect_g560_hardware_profile.sh`](../../tools/collect_g560_hardware_profile.sh).
+
 
 ---
 

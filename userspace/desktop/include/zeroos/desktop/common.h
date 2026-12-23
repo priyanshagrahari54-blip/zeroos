@@ -26,7 +26,8 @@ enum zd_error {
     ZD_ECANCELED = 7,
     ZD_ENODEV = 8,
     ZD_ESTATE = 9,
-    ZD_EOVERFLOW = 10
+    ZD_EOVERFLOW = 10,
+    ZD_ENOMEM = 11
 };
 
 struct zd_rect {

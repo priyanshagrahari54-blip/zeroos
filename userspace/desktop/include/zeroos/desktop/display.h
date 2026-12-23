@@ -1,31 +1,22 @@
 #ifndef ZEROOS_DESKTOP_DISPLAY_H
 #define ZEROOS_DESKTOP_DISPLAY_H
 
-/* G560 display driver (software).
+/* ZEROOS userspace display service and compositor policy.
  *
- * This module is the Lenovo G560 display driver. The G560 is the ONLY target:
- * a fixed 1366x768 WLED panel @ 60Hz (built-in), VGA + HDMI connectors, Intel
- * integrated graphics (GMA 4500M) with NO hardware video decode. It is a purely
- * SOFTWARE display pipeline — there is no Vulkan, OpenGL, hardware overlay, or
- * hardware video-decode backend, and it never claims 4K or high-refresh
- * (the G560 panel is 60Hz). See docs/ZEROOS_MASTER/DISPLAY_G560_LOCKED.md.
+ * Hardware target: Lenovo G560 with reported Intel PCI function 8086:0046,
+ * subsystem 17AA:3920, revision 02. The kernel currently preserves firmware
+ * scanout, exposes the linear framebuffer, provides a bounded Ironlake pipe/
+ * plane snapshot, and has exact-variant gamma/vblank code. It does NOT yet
+ * provide KMS modesetting, GPU command submission, accelerated blending, or
+ * scanout page flips. Hardware writes have not been validated on a physical
+ * G560. The boot framebuffer is 1024x768x32 in this build; policy constants
+ * below are not discovered panel modes or hardware capabilities. See
+ * docs/ZEROOS_MASTER/DISPLAY_G560_LOCKED.md.
  *
- * Split of responsibilities:
- *   kernel   — validates scanout geometry/stride/bounds and streams pixels
- *              (display_core rules; DISPLAY_INFO / DISPLAY_PRESENT syscalls).
- *   driver   — owns the whole presentation path ON TOP of the kernel boundary:
- *              command ring + BO free-list + contexts + fences, connectors /
- *              hotplug, cursor, damage-merge + page-flip swapchain + lossless
- *              RLE compression + ring coalescing, render-ahead (stable 60Hz, 0
- *              missed vsync), mailbox low-latency, urgent fast-path, priority
- *              queue, idle no-op skip, eco / always-full-power + clock governor,
- *              deep-color, and measured metrics.
- *   caller   — decides WHAT is dirty and when a frame is due.
- *
- * The driver is freestanding and policy-only: the syscall boundary is reached
- * through injected ops so host tests exercise the exact production logic, while
- * the on-target shell binds the ops to the real zeroos_display_info()/
- * zeroos_display_present() wrappers. No polling: callers present explicitly. */
+ * This module implements a host-testable software compositor/service on top of
+ * injected kernel operations. Its BO/context/command/fence/page-flip fields
+ * are policy-model data only; they do not allocate GPU memory or submit GPU
+ * work. Callers decide damage and explicitly request presentation. */
 
 #include <zeroos/desktop/common.h>
 #include <zeroos/syscall.h>
@@ -33,11 +24,11 @@
 
 /* ---------------- G560-LOCKED constants (honest) ---------------- */
 
-#define ZD_DISPLAY_G560_W          1366u   /* native panel width  */
-#define ZD_DISPLAY_G560_H          768u    /* native panel height */
-#define ZD_DISPLAY_G560_MAX_W      1920u   /* HDMI external caps at 1080p */
+#define ZD_DISPLAY_G560_W          1366u   /* legacy userspace target */
+#define ZD_DISPLAY_G560_H          768u
+#define ZD_DISPLAY_G560_MAX_W      1920u   /* policy limit, not detected */
 #define ZD_DISPLAY_G560_MAX_H      1080u
-#define ZD_DISPLAY_MAX_HZ          60u     /* G560 hardware display rate */
+#define ZD_DISPLAY_MAX_HZ          60u     /* policy pacing cap */
 #define ZD_DISPLAY_PRESENT_HZ      60u
 #define ZD_DISPLAY_ECO_W           1280u   /* low-resource opt-in */
 #define ZD_DISPLAY_ECO_H           720u
@@ -63,10 +54,24 @@ enum zd_display_connector {
 /* Optimization / behaviour flags (set via zd_display_service_set_opts). */
 #define ZD_DISPLAY_OPT_DAMAGE_MERGE  (1u << 0)  /* union dirty rects into 1 blit */
 #define ZD_DISPLAY_OPT_COALESCE      (1u << 1)  /* dedupe identical in-flight cmds */
-#define ZD_DISPLAY_OPT_COMPRESS      (1u << 2)  /* RLE the dirty region */
-#define ZD_DISPLAY_OPT_PAGE_FLIP     (1u << 3)  /* O(1) scanout swap, 0 re-upload */
+#define ZD_DISPLAY_OPT_COMPRESS      (1u << 2)
+/* Reserved legacy knobs: currently ignored; no HW page flip or RLE encoder. */
+#define ZD_DISPLAY_OPT_PAGE_FLIP     (1u << 3)
 #define ZD_DISPLAY_OPT_RENDER_AHEAD  (1u << 4)  /* bounded queue, 0 missed vsync */
 #define ZD_DISPLAY_OPT_MAILBOX       (1u << 5)  /* show newest frame immediately */
+#define ZD_DISPLAY_OPT_LOW_LATENCY   (1u << 6)  /* interactive lowest-latency path */
+#define ZD_DISPLAY_OPT_VBLANK_ALIGN  (1u << 7)  /* bounded wait before software copy */
+#define ZD_DISPLAY_VBLANK_WAIT_TICKS 20U
+
+/* Performance profiles. BALANCED is the default G560 policy; MAX keeps full
+ * power, bounds in-flight work, and uses newest-frame-per-vsync coalescing to
+ * reduce queue latency and redundant submits. This is software policy, not a
+ * claim of CPU frequency or panel hardware control. Both stay inside the
+ * G560-LOCKED contract: 60Hz cap, no 4K, software-only, hw_decode=0, hdr=0. */
+enum zd_display_perf_profile {
+    ZD_DISPLAY_PERF_BALANCED = 0,
+    ZD_DISPLAY_PERF_MAX
+};
 
 enum zd_display_priority {
     ZD_DISPLAY_PRIO_INTERACTIVE = 0,  /* runs LAST => lowest latency */
@@ -81,6 +86,20 @@ struct zd_display_ops {
                    uint32_t height, uint32_t stride_bytes, const void *pixels);
     uint64_t (*ticks)(void *context);
     uint64_t (*now)(void *context);   /* optional monotonic us (latency sampler) */
+    /* Optional real-backend hooks. When NULL the driver degrades gracefully
+     * (like `now`): EDID is synthesized, gamma/dpms are applied in software,
+     * and flip-counting is tracked in the service. On-target they bind to the
+     * real kernel framebuffer (fb_edid / fb_set_dpms / fb_set_gamma / flip). */
+    int (*edid)(void *context, uint8_t connector, uint8_t *buf, uint32_t cap,
+                uint32_t *len);
+    int (*set_dpms)(void *context, uint8_t connector, uint8_t state);
+    int (*set_gamma)(void *context, const uint16_t *lut, uint32_t entries);
+    uint64_t (*flip_count)(void *context); /* successful present syscalls */
+    uint64_t (*vblank_count)(void *context); /* real hardware IRQ counter; 0 if absent */
+    int64_t (*wait_vblank)(void *context, uint64_t after,
+                           uint64_t timeout_ticks); /* -errno / event count */
+    int64_t (*hardware_state)(void *context,
+                              struct zeroos_display_hw_state *out);
     void *context;
 };
 
@@ -91,6 +110,111 @@ struct zd_display_connector_state {
     uint8_t deep_color;           /* currently enabled */
     uint32_t bpp;
 };
+
+/* ---------------- EDID / modes / connectors (real parsing) ---------------- */
+
+#define ZD_DISPLAY_EDID_SIZE        128u
+#define ZD_DISPLAY_MAX_TIMINGS      16u
+#define ZD_DISPLAY_MAX_MODES        16u
+#define ZD_DISPLAY_MAX_CONNECTORS   2u
+#define ZD_DISPLAY_GAMMA_ENTRIES    256u
+
+struct zd_display_timing {
+    uint32_t width, height, hz;
+    uint8_t  preferred;
+};
+
+/* Parsed EDID-shaped data from the injected connector hook. The kernel's
+ * current G560 blob is synthesized from boot framebuffer geometry, so this
+ * structure is not by itself proof of a panel's real mode capabilities. */
+struct zd_display_edid {
+    uint8_t  valid;
+    char     vendor[4];          /* PNP ID, NUL-terminated */
+    uint16_t product;
+    uint32_t serial;
+    uint16_t week, year;         /* year = calendar year (e.g. 2010) */
+    uint8_t  version, revision;
+    uint8_t  is_digital;
+    uint32_t max_clock_10mhz;    /* max TMDS clock, 10 MHz units */
+    uint32_t native_w, native_h; /* panel native resolution */
+    uint32_t timing_count;
+    struct zd_display_timing timings[ZD_DISPLAY_MAX_TIMINGS];
+    uint32_t preferred_index;
+};
+
+/* Parse a 128-byte EDID blob into out. Returns 0 on success, -ZD_EINVAL on a
+ * malformed header or truncated blob. Pure / deterministic — safe in tests. */
+int zd_display_edid_parse(const uint8_t *edid, uint32_t len,
+                          struct zd_display_edid *out);
+
+struct zd_display_mode {
+    uint32_t width, height, hz, bpp;
+    uint8_t  preferred;
+};
+
+/* A userspace connector-policy record with parsed EDID-shaped data and a
+ * policy-clipped mode list. These limits are not kernel KMS modes or verified
+ * physical connector capabilities. */
+struct zd_display_connector_info {
+    uint8_t  type;             /* ZD_DISPLAY_CONN_* */
+    uint8_t  connected;
+    struct zd_display_edid edid;
+    uint32_t mode_count;
+    struct zd_display_mode modes[ZD_DISPLAY_MAX_MODES];
+    uint32_t max_w, max_h;     /* G560-LOCKED scanout cap for this connector */
+    uint8_t  dpms;             /* ZD_DPMS_* current power state */
+};
+
+/* ---------------- planes + transforms + colour ---------------- */
+
+enum zd_display_transform {
+    ZD_TRANSFORM_NONE = 0,
+    ZD_TRANSFORM_ROT_90,
+    ZD_TRANSFORM_ROT_180,
+    ZD_TRANSFORM_ROT_270
+};
+
+enum zd_display_plane_type {
+    ZD_PLANE_PRIMARY = 0,
+    ZD_PLANE_OVERLAY,
+    ZD_PLANE_CURSOR
+};
+
+enum zd_display_dpms {
+    ZD_DPMS_ON = 0,
+    ZD_DPMS_STANDBY,
+    ZD_DPMS_SUSPEND,
+    ZD_DPMS_OFF
+};
+
+#define ZD_DISPLAY_MAX_PLANES 4u
+
+/* A composited plane. Source is XRGB8888 unless pixel_format says otherwise.
+ * transform rotates the source within dst; scale is an integer SW up-scale;
+ * alpha is global plane opacity (0 = transparent, 255 = opaque). Planes are
+ * composited in z-order PRIMARY < OVERLAY < CURSOR. */
+struct zd_display_plane {
+    uint8_t  type;
+    uint8_t  enabled;
+    int32_t  dst_x, dst_y, dst_w, dst_h;
+    uint32_t src_w, src_h;
+    uint32_t stride_bytes;
+    const void *pixels;
+    uint8_t  transform;
+    uint8_t  scale;        /* integer scale 1..4 (software) */
+    uint8_t  alpha;        /* global plane alpha 0..255 */
+    uint8_t  pixel_format; /* ZEROOS_DISPLAY_FORMAT_* */
+};
+
+/* Pure compositor: blend the enabled planes (in z-order) into out, an XRGB8888
+ * buffer of dst_w*dst_h pixels. Applies per-plane transform/scale/alpha and the
+ * supplied gamma LUT (identity when gamma_entries == 0). Used by both the
+ * plane-present path and the unit tests. */
+int zd_display_compose(const struct zd_display_plane *planes, uint32_t count,
+                       uint32_t dst_w, uint32_t dst_h,
+                       const uint16_t *gamma_lut, uint32_t gamma_entries,
+                       uint32_t *out);
+
 
 struct zd_display_stats {
     uint64_t frames_presented;
@@ -112,12 +236,15 @@ struct zd_display_stats {
     uint64_t commands_coalesced;
     uint64_t damage_rects_raw;
     uint64_t damage_merged;
-    uint64_t bytes_moved;
-    uint64_t bytes_saved_pageflip;
-    uint64_t bytes_saved_compress;
+    uint64_t bytes_moved;             /* bytes passed to the software backend */
+    uint64_t vblank_aligned_presents;
+    uint64_t vblank_wait_fallbacks;
     uint64_t bo_bytes_used;
     uint64_t clock_governor_runs;
     uint64_t clock_governor_adjustments;
+    uint64_t flips;                 /* vsync-grid displayed frames */
+    uint64_t frames_composited;     /* plane composites performed */
+    uint64_t connectors_scanned;
 };
 
 #define ZD_DISPLAY_LAT_SAMPLES 16
@@ -148,6 +275,23 @@ struct zd_display_service {
     struct zd_display_connector_state conn[2];
     uint8_t  present_conn;   /* connector currently showing */
 
+    /* discovered connectors + G560-clipped EDID-derived mode lists */
+    struct zd_display_connector_info connectors[ZD_DISPLAY_MAX_CONNECTORS];
+    uint32_t connector_count;
+
+    /* plane stack (composited at present time) */
+    struct zd_display_plane planes[ZD_DISPLAY_MAX_PLANES];
+    uint8_t  plane_count;
+
+    /* Gamma uses the software compositor unless the backend explicitly
+     * returns >0 to confirm a hardware LUT was programmed. */
+    uint16_t gamma_lut[ZD_DISPLAY_GAMMA_ENTRIES];
+    uint8_t  gamma_set;
+    uint8_t  gamma_hardware;
+
+    /* vsync flip accounting */
+    uint64_t flip_count;
+
     /* current scanout mode (what the compositor renders into) */
     uint32_t mode_w, mode_h, mode_bpp;
 
@@ -171,9 +315,11 @@ struct zd_display_service {
     /* optimization flags + pacing */
     uint32_t opt_flags;
     uint8_t  mailbox;        /* derived from opt_flags */
+    uint8_t  low_latency;    /* interactive lowest-latency present path */
     uint64_t tick_rate_hz;   /* 0 => pacing untouched */
     uint64_t min_present_interval_ticks;
     uint64_t last_present_tick;
+    uint64_t last_vblank_count;
     uint64_t last_vsync_slot;/* vsync-grid bookkeeping for render-ahead retire */
     uint32_t has_presented;
     uint32_t pressure;       /* 0 none, 1 low, 2 thermal */
@@ -237,13 +383,22 @@ int zd_display_service_probe(struct zd_display_service *service);
 /* Hotplug scan: detect connected connectors; returns count of changes. */
 int zd_display_service_hotplug_scan(struct zd_display_service *service);
 
-/* Set the current scanout mode (w x h x bpp). Honest: bpp 8/16/24/30/32 only;
- * 30 = G560 built-in 10-bit deep-color. Returns -ZD_EINVAL on bad mode. */
+/* Reconcile connector-policy records using the injected EDID hook when
+ * available, otherwise the framebuffer-geometry-derived synthetic blob. The
+ * result is not physical hotplug or KMS enumeration. */
+int zd_display_service_scan_connectors(struct zd_display_service *service);
+int zd_display_service_connector_count(const struct zd_display_service *service);
+int zd_display_service_connector_info(struct zd_display_service *service,
+                                      uint8_t index,
+                                      struct zd_display_connector_info *out);
+
+/* Set the userspace service's requested mode policy (w x h x bpp). This does
+ * not program a hardware scanout mode; accepted values are not proof of support. */
 int zd_display_service_set_mode(struct zd_display_service *service, uint32_t w,
                                uint32_t h, uint32_t bpp);
 
-/* Reset: re-run the probe/sequencer and re-enable the current mode. Idempotent
- * recovery path; resets failure counters (explicit, never automatic). */
+/* Reset the userspace service state and re-run its geometry probe. This does
+ * not reset or re-enable the GPU; it only clears the software failure circuit. */
 int zd_display_service_reset(struct zd_display_service *service);
 
 /* ---------------- resources ---------------- */
@@ -290,6 +445,20 @@ int zd_display_service_present_mailbox(struct zd_display_service *service,
                                       const void *frame_base,
                                       uint32_t stride_bytes, uint64_t now_tick);
 
+/* Plane-present: composite the enabled plane stack (primary/overlay/cursor, in
+ * z-order) with transform/scale/alpha/gamma into the scanout and submit it.
+ * Returns the same -ZD_E* contract as present(); the primary plane is taken
+ * from the registered ZD_PLANE_PRIMARY (falling back to a whole-frame blit). */
+int zd_display_service_present_planes(struct zd_display_service *service,
+                                      void *out_frame, uint32_t stride,
+                                      uint64_t now_tick);
+
+/* Plane management (registered planes are composited by present_planes). */
+int zd_display_service_plane_set(struct zd_display_service *service,
+                                 const struct zd_display_plane *plane);
+int zd_display_service_plane_disable(struct zd_display_service *service,
+                                    uint8_t type);
+
 /* ---------------- policy / capability ---------------- */
 
 int zd_display_service_set_opts(struct zd_display_service *service, uint32_t flags);
@@ -304,10 +473,29 @@ int zd_display_service_set_target(struct zd_display_service *service, uint32_t w
 int zd_display_service_set_power_mode(struct zd_display_service *service, uint8_t on);
 int zd_display_service_set_eco(struct zd_display_service *service, uint8_t on);
 int zd_display_service_set_clock_hz(struct zd_display_service *service, uint64_t hz);
+int zd_display_service_set_low_latency(struct zd_display_service *service, uint8_t on);
+int zd_display_service_set_performance_profile(struct zd_display_service *service,
+                                              uint8_t profile);
 int zd_display_service_set_tick_rate(struct zd_display_service *service,
                                     uint64_t ticks_per_sec);
 int zd_display_service_set_pressure(struct zd_display_service *service, uint8_t level);
 int zd_display_service_set_deep_color(struct zd_display_service *service, uint8_t on);
+
+int zd_display_service_set_dpms(struct zd_display_service *service, uint8_t conn,
+                               uint8_t state);
+int zd_display_service_set_gamma(struct zd_display_service *service,
+                                const uint16_t *lut, uint32_t entries);
+uint64_t zd_display_service_flip_count(const struct zd_display_service *service);
+uint64_t zd_display_service_vblank_count(const struct zd_display_service *service);
+/* Wait for a newer real hardware vblank event, or return -ZD_ENODEV when the
+ * backend has no blocking vblank operation. timeout_ticks=0 means forever. */
+int64_t zd_display_service_wait_vblank(const struct zd_display_service *service,
+                                       uint64_t after,
+                                       uint64_t timeout_ticks);
+/* Query the read-only Intel pipe/plane snapshot; -ZD_ENODEV when not injected. */
+int64_t zd_display_service_hardware_state(
+    const struct zd_display_service *service,
+    struct zeroos_display_hw_state *out);
 
 uint8_t zd_display_service_supports_deep_color(const struct zd_display_service *service,
                                               uint8_t conn);
