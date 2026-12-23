@@ -11,6 +11,7 @@
 #include "kstring.h"
 #include "memory.h"
 #include "net_arp.h"
+#include "net_probe_core.h"
 #include "net_socket_bridge.h"
 #include "netif.h"
 #include "pci.h"
@@ -490,6 +491,220 @@ static void net_handle_arp(const uint8_t *frame, uint32_t length) {
     }
 }
 
+#ifdef ZEROOS_TEST_NET_PROBE
+/* ---- guest network probe (Stage 4 line 76) ----
+ *
+ * Compiled out of production builds. When enabled, the driver task runs a
+ * bounded two-step probe after the DHCP lease and gateway ARP complete:
+ * a DNS A query to the user-network resolver (10.0.2.3:53) and a TCP SYN
+ * to a closed port on the host alias (10.0.2.2). The replies are claimed
+ * here, before the socket bridge, so the evidence is a real guest
+ * Ethernet/IP/UDP/DNS and Ethernet/IP/TCP round trip rather than a
+ * loopback datagram. The probe holds no lock: it runs only in net_task,
+ * the same context that owns the ARP cache and the TX path. */
+#define NET_PROBE_DNS_ATTEMPTS 4U
+#define NET_PROBE_TCP_ATTEMPTS 4U
+#define NET_PROBE_RETRY_TICKS  200U /* 2 s at the 100 Hz system tick */
+#define NET_PROBE_ROUTE_RETRY_TICKS 50U
+
+static int net_probe_dns_done;
+static int net_probe_dns_passed;
+static int net_probe_tcp_done;
+static int net_probe_tcp_passed;
+static int net_probe_reported;
+static uint32_t net_probe_dns_attempts;
+static uint32_t net_probe_tcp_attempts;
+static uint32_t net_probe_tcp_sequence;
+static uint64_t net_probe_retry_at;
+static uint16_t net_probe_dns_id;
+
+/* net_nic_route_mac() is defined with the device accessors below. */
+int net_nic_route_mac(uint32_t destination_ipv4, uint8_t mac_out[6]);
+
+static uint16_t net_probe_transaction_id(void) {
+    uint64_t value = random_u64();
+    uint16_t id = (uint16_t)(value ^ (value >> 16));
+
+    if (!id)
+        id = (uint16_t)(timer_ticks() & 0xFFFFU);
+    return id ? id : 1U;
+}
+
+/* Claim a DNS reply addressed to the probe socket. Returns 1 when the
+ * frame was consumed by the probe (matched or mismatched probe ports),
+ * 0 when the frame belongs to the normal socket-bridge path. */
+static int net_probe_handle_dns(const uint8_t *frame, uint32_t length) {
+    const uint8_t *ip = frame + 14U;
+    uint32_t header_length = (uint32_t)(ip[0] & 0x0FU) * 4U;
+    const uint8_t *udp;
+    uint16_t udp_length;
+    uint32_t source_ip;
+    struct dns_summary summary;
+    int rc;
+
+    if (net_probe_dns_done || length < 14U + header_length + 8U)
+        return 0;
+    udp = ip + header_length;
+    source_ip = get_be32(ip + 12U);
+    if (source_ip != NET_PROBE_DNS_SERVER_IPV4 ||
+        get_be16(udp + 0U) != NET_PROBE_DNS_PORT ||
+        get_be16(udp + 2U) != NET_PROBE_DNS_SOURCE_PORT)
+        return 0;
+    udp_length = get_be16(udp + 4U);
+    if (udp_length < 8U || 14U + header_length + udp_length > length)
+        return 1;
+    rc = net_probe_classify_dns_reply(udp + 8U, (uint32_t)udp_length - 8U,
+                                       net_probe_dns_id, &summary);
+    if (rc != 0)
+        return 1; /* not the outstanding transaction: stay waiting */
+    net_probe_dns_done = 1;
+    net_probe_dns_passed = 1;
+    net_probe_retry_at = 0;
+    klog("ZEROOS: net0: dns probe passed server=10.0.2.3 answers=%u "
+         "rcode=%u id=0x%x.",
+         summary.answers, summary.rcode, net_probe_dns_id);
+    return 1;
+}
+
+/* Claim the TCP probe reply. TCP is not part of the production stack
+ * (net_stack drops it), so in a probe build the SYN-ACK/RST-ACK from the
+ * user-network host alias is consumed here and never reaches the stack. */
+static int net_probe_handle_tcp(const uint8_t *frame, uint32_t length) {
+    const uint8_t *ip = frame + 14U;
+    const uint8_t *segment;
+    uint32_t header_length;
+    uint32_t segment_length;
+    uint32_t ip_length;
+    uint8_t flags = 0;
+
+    if (net_probe_tcp_done || length < 34U)
+        return 0;
+    header_length = (uint32_t)(ip[0] & 0x0FU) * 4U;
+    if (header_length < 20U || 14U + header_length + 20U > length)
+        return 0;
+    if (get_be32(ip + 16U) != net_local_ipv4)
+        return 0;
+    segment = ip + header_length;
+    segment_length = length - 14U - header_length;
+    ip_length = get_be16(ip + 2U);
+    if (ip_length >= header_length && 14U + ip_length <= length)
+        segment_length = ip_length - header_length;
+    if (net_probe_classify_tcp_reply(segment, segment_length,
+                                     NET_PROBE_TCP_PEER_PORT,
+                                     NET_PROBE_TCP_SOURCE_PORT,
+                                     &flags) != 0)
+        return 0;
+    if (!net_probe_tcp_reply_accepted(flags))
+        return 1; /* probe ports but no handshake answer: keep waiting */
+    net_probe_tcp_done = 1;
+    net_probe_tcp_passed = 1;
+    net_probe_retry_at = 0;
+    klog("ZEROOS: net0: tcp probe passed peer=10.0.2.2 port=%u reply=%s "
+         "flags=0x%x.",
+         NET_PROBE_TCP_PEER_PORT,
+         (flags & NET_PROBE_TCP_FLAG_SYN) != 0U ? "syn-ack" : "rst-ack",
+         flags);
+    return 1;
+}
+
+/* Bounded probe state machine, driven from net_task once the lease and
+ * the gateway ARP entry exist. DNS runs first; TCP starts only after the
+ * DNS step resolved (pass or attempts exhausted), so the serial evidence
+ * is ordered dhcp -> arp -> dns -> tcp -> complete. */
+static void net_probe_tick(uint64_t now) {
+    uint8_t mac[6];
+
+    if (net_probe_reported || !net_local_ipv4 || !net_gateway_resolved)
+        return;
+    if (net_probe_dns_done && net_probe_tcp_done) {
+        net_probe_reported = 1;
+        klog("ZEROOS: net0: guest network probe complete dns=%u tcp=%u.",
+             net_probe_dns_passed, net_probe_tcp_passed);
+        return;
+    }
+    if ((int64_t)(now - net_probe_retry_at) < 0)
+        return;
+    if (!net_probe_dns_done) {
+        uint8_t query[NET_PROBE_DNS_QUERY_MAX];
+        int query_length;
+
+        if (net_probe_dns_attempts >= NET_PROBE_DNS_ATTEMPTS) {
+            net_probe_dns_done = 1;
+            net_probe_retry_at = 0;
+            klog("ZEROOS: net0: dns probe failed attempts=%u.",
+                 net_probe_dns_attempts);
+            return;
+        }
+        /* 10.0.2.3 is on-link in the /24 route view, so this resolves the
+         * resolver's own ARP entry (the user network answers it) before
+         * the query can be framed. A miss triggers resolution; retry
+         * shortly without spending a query attempt. */
+        if (net_nic_route_mac(NET_PROBE_DNS_SERVER_IPV4, mac) != 0) {
+            net_probe_retry_at = now + NET_PROBE_ROUTE_RETRY_TICKS;
+            return;
+        }
+        net_probe_dns_id = net_probe_transaction_id();
+        query_length = net_probe_build_dns_query(query, sizeof(query),
+                                                  net_probe_dns_id,
+                                                  NET_PROBE_QUERY_NAME);
+        if (query_length <= 0) {
+            net_probe_dns_done = 1;
+            net_probe_retry_at = 0;
+            klog("ZEROOS: net0: dns probe failed attempts=%u (build).",
+                 net_probe_dns_attempts);
+            return;
+        }
+        ++net_probe_dns_attempts;
+        (void)net_tx_udp(net_local_ipv4, NET_PROBE_DNS_SERVER_IPV4, mac,
+                         NET_PROBE_DNS_SOURCE_PORT, NET_PROBE_DNS_PORT,
+                         query, (uint16_t)query_length);
+        if (net_probe_dns_attempts == 1U)
+            klog("ZEROOS: net0: dns probe query sent to 10.0.2.3.");
+        net_probe_retry_at = now + NET_PROBE_RETRY_TICKS;
+        return;
+    }
+    if (net_probe_tcp_attempts >= NET_PROBE_TCP_ATTEMPTS) {
+        net_probe_tcp_done = 1;
+        klog("ZEROOS: net0: tcp probe failed attempts=%u.",
+             net_probe_tcp_attempts);
+        return;
+    }
+    if (net_nic_route_mac(NET_PROBE_TCP_PEER_IPV4, mac) != 0) {
+        net_probe_retry_at = now + NET_PROBE_ROUTE_RETRY_TICKS;
+        return;
+    }
+    if (net_probe_tcp_attempts == 0U) {
+        uint64_t draw = random_u64();
+
+        net_probe_tcp_sequence = (uint32_t)(draw ^ (draw >> 32));
+        if (!net_probe_tcp_sequence)
+            net_probe_tcp_sequence = 0x9E3779B9U;
+    } else {
+        ++net_probe_tcp_sequence;
+    }
+    {
+        uint8_t frame[64];
+        int frame_length = net_probe_build_tcp_syn(
+            frame, sizeof(frame), net_interface.address, mac,
+            net_local_ipv4, NET_PROBE_TCP_PEER_IPV4,
+            NET_PROBE_TCP_SOURCE_PORT, NET_PROBE_TCP_PEER_PORT,
+            net_probe_tcp_sequence);
+
+        if (frame_length <= 0) {
+            net_probe_tcp_done = 1;
+            klog("ZEROOS: net0: tcp probe failed attempts=%u (build).",
+                 net_probe_tcp_attempts);
+            return;
+        }
+        ++net_probe_tcp_attempts;
+        (void)netif_send(&net_interface, frame, (uint16_t)frame_length);
+        if (net_probe_tcp_attempts == 1U)
+            klog("ZEROOS: net0: tcp probe syn sent to 10.0.2.2 port=9.");
+    }
+    net_probe_retry_at = now + NET_PROBE_RETRY_TICKS;
+}
+#endif /* ZEROOS_TEST_NET_PROBE */
+
 static void net_handle_ipv4(const uint8_t *frame, uint32_t length) {
     const uint8_t *ip = frame + 14U;
     uint32_t header_length = (uint32_t)(ip[0] & 0x0FU) * 4U;
@@ -499,6 +714,12 @@ static void net_handle_ipv4(const uint8_t *frame, uint32_t length) {
 
     if (length < 34U || header_length < 20U)
         return;
+#ifdef ZEROOS_TEST_NET_PROBE
+    if (ip[9] == 6U) {
+        (void)net_probe_handle_tcp(frame, length);
+        return;
+    }
+#endif
     if (ip[9] != 17U)
         return;
     udp = ip + header_length;
@@ -512,6 +733,10 @@ static void net_handle_ipv4(const uint8_t *frame, uint32_t length) {
         return;
     dport = get_be16(udp + 2U);
     udp_length = get_be16(udp + 4U);
+#ifdef ZEROOS_TEST_NET_PROBE
+    if (net_probe_handle_dns(frame, length))
+        return;
+#endif
     if (dport != NET_DHCP_PORT_CLIENT) {
         /* Everything else flows through the shared net_stack: the firewall,
          * the UDP parser and the owner-bound Ring-3 socket table. */
@@ -847,6 +1072,9 @@ static void net_task(void *argument) {
             arp_deadline = now + 50U;
             net_resolve_gateway();
         }
+#ifdef ZEROOS_TEST_NET_PROBE
+        net_probe_tick(now);
+#endif
         task_sleep_ticks(2U);
     }
 }

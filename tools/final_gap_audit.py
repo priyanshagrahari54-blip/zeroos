@@ -358,6 +358,10 @@ ALLOW = {
         "declaration paired with the shutdown.c gate",
     ("bypass-flag", "kernel/smp.c", "ZEROOS_TEST_SMP_FAILED_DISPATCH", None):
         "explicit fault-injection gate; default build has it off",
+    ("bypass-flag", "kernel/net_nic.c", "ZEROOS_TEST_NET_PROBE", None):
+        "explicit guest network test gate (Stage 4 DNS/TCP probe in the "
+        "driver task); default build has it off and the production stack "
+        "path is unchanged",
     ("bypass-flag", "kernel/sync.c", "ZEROOS_HOST_TEST", None):
         "host-test portability shim (Ring-3 cannot execute CLI/STI); the "
         "kernel build compiles the real implementation",

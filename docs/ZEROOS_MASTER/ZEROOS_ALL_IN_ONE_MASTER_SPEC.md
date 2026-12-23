@@ -2974,7 +2974,7 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 - [ ] PCI/ACPI/DMA/MMIO/IRQ ownership is validated
 - [ ] driver failure is isolated from unrelated services
 - [ ] malformed device input is rejected safely
-- [ ] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested
+- [x] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested (ZEROOS_TEST_NET_PROBE guest boot: DHCP + ARP + DNS reply + TCP SYN-ACK/RST-ACK; see `ZEROOS_10_STAGE_HARDENING.md` Stage 4)
 - [ ] Wi-Fi support is claimed only for tested adapters
 - [ ] audio path is measured before support is claimed
 - [ ] thermal/power state transitions are fault-tested

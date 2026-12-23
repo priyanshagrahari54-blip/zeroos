@@ -73,7 +73,7 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 - [x] PCI/ACPI/DMA/MMIO/IRQ ownership is validated
 - [ ] driver failure is isolated from unrelated services — open: `kernel/driver_core.{c,h}` is a bounded lifecycle state machine and 32-resource acquire/release core only; there is no runtime driver isolation boundary, and `HARDWARE.md` states the driver failure/restart isolation gap explicitly.
 - [x] malformed device input is rejected safely
-- [ ] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested — open: guest boot covers rtl8139 attach, DHCP lease and ARP first-hop only (`net0:` markers); IPv4/UDP/ARP/DHCP-state/DNS-validator coverage is host-only (`net-stack-test`, and the `net_*`/`dhcp_*`/`dns_*` suites compiled into `hardware-core-test`). No guest TCP or DNS end-to-end path.
+- [x] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested — guest evidence: the `ZEROOS_TEST_NET_PROBE` certification boot (`make iso-net-probe`) completes rtl8139 attach, DHCP lease and ARP first hop, then the driver-task probe validates a DNS A reply from the user-network resolver (10.0.2.3:53; `net_probe_classify_dns_reply` over `dns_validate_message`) and a TCP SYN-ACK/RST-ACK from the host alias (10.0.2.2), with ordered `net0:` markers asserted by `tools/net_guest_test.sh` (CI step `Guest network probe certification`). Host: `net-probe-test` (54 checks) plus the `net_*`/`dhcp_*`/`dns_*` suites in `hardware-core-test`. Production builds compile the probe out; TCP remains unimplemented for Ring-3.
 - [ ] Wi-Fi support is claimed only for tested adapters — open: there is no Wi-Fi NIC driver. `userspace/desktop/src/wifi.c` is a desktop service-model policy core (scan state, AP records) and `HARDWARE.md` makes no Wi-Fi adapter claim.
 - [ ] audio path is measured before support is claimed — open: `audio_core_test` verifies the bounded ring contract on the host; no playback measurement or device support claim exists.
 - [ ] thermal/power state transitions are fault-tested — open: ACPI core host tests and the QEMU ACPI S5 power-off gate pass, but there is no thermal sensor or thermal-zone driver and no thermal fault-injection.
@@ -173,12 +173,12 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-63 of 93 items are ticked. 30 remain open, each annotated inline with its
+64 of 93 items are ticked. 29 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), runtime
 driver-failure isolation (Stage 4),
-guest TCP/DNS coverage (Stage 4), Wi-Fi adapter support and link measurement
+Wi-Fi adapter support and link measurement
 (Stage 4 and Stage 10), audio-path measurement (Stage 4), thermal sensor and
 thermal fault testing (Stage 4 and Stage 10), graphics translation on a real
 GPU, the real-workload Android matrix, gaming measurement, controller/gamepad
@@ -233,16 +233,18 @@ certification complete.`. CI step `Storage persistence certification (q35 AHCI
 `block-validation-test`, `block-op-stats-test`, `block-health-test`,
 `zjfs-malicious-test`, `storage-tools-check`.
 
-**Stage 4 — drivers / network / power / thermal (3 of 8 ticked; host + QEMU).**
+**Stage 4 — drivers / network / power / thermal (4 of 8 ticked; host + QEMU).**
 Ticked: PCI/ACPI/DMA/MMIO/IRQ ownership via `hardware-core-test`
 (`pci_bar_test`, `dma_test` bounded owner-scoped maps, `acpi-core-test`);
 malformed device input rejected safely (`tests/usb_core_test.c` rejects the
 malformed descriptor `{1,2}`, plus `input_core_test`/`mouse_core_test`/
 `scancode_core_test` bounds); device removal/recovery paths tested
 (`tb_power` power-cut/surprise-removal and AHCI/NVMe cooperative removal in
-the block layer). Open: no runtime driver-isolation boundary
-(`kernel/driver_core.{c,h}` is a lifecycle/32-resource core only); guest boot
-covers rtl8139 attach + DHCP lease + ARP first hop only, not TCP/DNS; no Wi-Fi
+the block layer); Ethernet/IP/TCP/DNS/DHCP guest-tested via the
+`ZEROOS_TEST_NET_PROBE` boot (`tools/net_guest_test.sh`: lease + ARP +
+DNS reply + TCP SYN-ACK/RST-ACK in the guest). Open: no runtime
+driver-isolation boundary (`kernel/driver_core.{c,h}` is a
+lifecycle/32-resource core only); no Wi-Fi
 driver; no audio measurement; no thermal sensor or thermal fault injection.
 `HARDWARE.md` keeps NIC driver, IOMMU, USB HCD and thermal/power claims
 explicitly unclaimed.

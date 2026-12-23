@@ -225,6 +225,34 @@ There is no raw socket, no loopback shortcut that skips the firewall, and no
 driver path that injects payloads into the socket table without passing
 `net_stack_input`.
 
+### 4.12 Guest network probe (Stage 4 evidence, test builds only)
+
+Production builds keep the behaviour above: TCP is validated then dropped
+and there is no DNS resolver for Ring-3. The certification image built
+with `ZEROOS_TEST_NET_PROBE` (`make iso-net-probe`) additionally runs a
+bounded probe in the driver task. Once the DHCP lease and the first-hop
+ARP entry exist, the guest sends one DNS A query to the QEMU
+user-network resolver at 10.0.2.3:53 and one TCP SYN to a closed port on
+the host alias 10.0.2.2, then validates the replies:
+
+- the DNS reply must be a well-formed response with the outstanding
+  transaction id, checked by `net_probe_classify_dns_reply` over the
+  `dns_validate_message` core (`kernel/dns_core.c`);
+- the TCP reply must be a SYN-ACK (listening peer) or a RST-ACK (the
+  user network refusing the closed port), checked by
+  `net_probe_classify_tcp_reply` and `net_probe_tcp_reply_accepted`.
+
+Wire-format builders and classifiers live in the pure host-tested core
+`kernel/net_probe_core.c` (`net-probe-test`, 54 checks in
+`hardware-core-test`). The probe consumes only its own reply flows
+before the socket bridge; it injects nothing into the socket table and
+holds no lock (it runs in `net_task`, the context that owns the ARP
+cache and TX path). Ordered serial markers (`dhcp bound` -> `first hop
+resolved` -> `dns probe passed` -> `tcp probe passed` -> `guest network
+probe complete dns=1 tcp=1.`) are asserted by `tools/net_guest_test.sh`
+and the CI step `Guest network probe certification`; the regression
+guard is `tools/test_net_guest_gate_fail_closed.py`.
+
 ## 5. Limitations (explicitly not claimed)
 
 - UDP only. TCP (handshake/retransmit/window), ICMP, IPv6 sockets, DNS
@@ -254,4 +282,5 @@ driver path that injects payloads into the socket table without passing
 | Firewall cannot be bypassed by loopback or inbound paths | `tests/net_socket_bridge_test.c` Section N block, `net_socket_bridge_firewall()` |
 | DHCP xid from CSPRNG, ARP flush on address change, PMTU refusal | `kernel/net_nic.c` (`net_dhcp_transaction_id`, `net_apply_lease`, `DHCP_ACTION_EXPIRED`), `kernel/net_socket_bridge.c` (`-ZEROOS_EMSGSIZE`) |
 | DHCP retry exhaustion re-discovers after backoff | `kernel/dhcp_core.c` (`dhcp_client_tick`), `tests/dhcp_client_test.c` (D-34 blocks), guard `tools/test_dhcp_recovery_contract.py` |
+| Guest Ethernet/IP/TCP/DNS/DHCP round trips in QEMU | `kernel/net_probe_core.c` + `tests/net_probe_test.c` (`net-probe-test`, 54 checks); guest gate `tools/net_guest_test.sh` (`make iso-net-probe`, CI step `Guest network probe certification`), guard `tools/test_net_guest_gate_fail_closed.py` |
 | Matrix row | `Networking | QEMU_CERTIFIED` in `docs/ZEROOS_MASTER/COMPLETION_MATRIX.md` |

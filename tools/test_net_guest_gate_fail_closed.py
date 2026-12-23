@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Regression tests for the fail-closed guest network gate.
+
+The gate boots the ZEROOS_TEST_NET_PROBE certification image on QEMU's
+user network and requires ordered serial evidence that the guest kernel
+completed a DHCP lease, resolved the first hop, validated a DNS reply
+from 10.0.2.3 and received a TCP handshake answer (SYN-ACK or RST-ACK)
+from 10.0.2.2. Unlike the power-off gates the guest stays alive, so the
+expected stop is the timeout supervisor (124/137 plus its TERM marker);
+a timeout-like status without the marker, an early QEMU exit, a missing
+or out-of-order marker, a probe-failed line or a panic all fail. These
+tests pin that contract with a fake qemu/timeout and verify the
+workflow, Makefile and kernel wiring carry the gate.
+"""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+NET_TEST = ROOT / "tools" / "net_guest_test.sh"
+WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
+MAKEFILE = ROOT / "Makefile"
+NET_NIC_C = ROOT / "kernel" / "net_nic.c"
+PROBE_CORE_C = ROOT / "kernel" / "net_probe_core.c"
+
+ISO_PLACEHOLDER = b"placeholder image; ZEROOS_TEST_NET_PROBE; never booted"
+
+# Keep this fixture in wire order: lease -> ARP -> DNS -> TCP -> complete.
+GOOD_LOG = """\
+ZEROOS: net0: rtl8139 attached at 0:3.0 mac=52:54:0:12:34:56 media=0x0.
+ZEROOS: net0: dhcp bound address=10.0.2.15 lease=86400s.
+ZEROOS: net0: first hop 10.0.2.2 resolved to 52:55:a:0:2:2.
+ZEROOS: net0: dns probe query sent to 10.0.2.3.
+ZEROOS: net0: dns probe passed server=10.0.2.3 answers=1 rcode=0 id=0x1234.
+ZEROOS: net0: tcp probe syn sent to 10.0.2.2 port=9.
+ZEROOS: net0: tcp probe passed peer=10.0.2.2 port=9 reply=rst-ack flags=0x14.
+ZEROOS: net0: guest network probe complete dns=1 tcp=1.
+ZEROOS: session shell
+"""
+
+
+class NetGuestGateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="zeroos-net-gate-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.fakebin = self.root / "bin"
+        self.fakebin.mkdir()
+        self.build = self.root / "build"
+        self.build.mkdir()
+        (self.build / "zeroos.iso").write_bytes(ISO_PLACEHOLDER)
+        self._executable(
+            self.fakebin / "timeout",
+            """#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+args = sys.argv[1:]
+while args and (args[0] == "--verbose" or args[0].startswith("--kill-after=")):
+    args = args[1:]
+if len(args) < 2:
+    sys.exit(125)
+result = subprocess.run(args[1:])
+if result.returncode == 124 and os.environ.get("FAKE_NET_NO_TERM") != "1":
+    sys.stderr.write("timeout: sending signal TERM to command "
+                     + args[1] + "\\n")
+sys.exit(result.returncode)
+""",
+        )
+        self._executable(
+            self.fakebin / "qemu-system-x86_64",
+            """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+def after(option):
+    try:
+        return args[args.index(option) + 1]
+    except (ValueError, IndexError):
+        return None
+def output_path(option):
+    value = after(option)
+    if value and value.startswith("file:"):
+        return Path(value[5:])
+    return None
+serial = output_path("-serial")
+debug = output_path("-debugcon")
+qemu = after("-D")
+mode = os.environ.get("FAKE_NET_MODE", "good")
+log = os.environ.get("FAKE_NET_LOG", "")
+if mode == "error":
+    sys.exit(1)
+if mode == "early":
+    sys.exit(0)
+if mode != "nolegs" and serial:
+    serial.write_text(log, encoding="utf-8")
+if mode != "nolegs" and debug:
+    debug.write_text("BL\\n", encoding="utf-8")
+if mode != "nolegs" and qemu:
+    Path(qemu).write_text("synthetic qemu log\\n", encoding="utf-8")
+sys.exit(124)
+""",
+        )
+
+    @staticmethod
+    def _executable(path, content):
+        path.write_text(content, encoding="utf-8")
+        path.chmod(0o755)
+
+    def run_gate(self, mode="good", log=GOOD_LOG, no_term=False):
+        env = os.environ.copy()
+        env["PATH"] = str(self.fakebin) + os.pathsep + env.get("PATH", "")
+        env["FAKE_NET_MODE"] = mode
+        env["FAKE_NET_LOG"] = log
+        if no_term:
+            env["FAKE_NET_NO_TERM"] = "1"
+        return subprocess.run(
+            [
+                "bash", str(NET_TEST),
+                "--build-dir", str(self.build),
+                "--timeout", "1",
+                "--smp", "2",
+            ],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+
+    def test_timeout_stopped_guest_with_probe_evidence_passes(self):
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("net_guest_test: PASS", result.stdout)
+
+    def test_syn_ack_reply_word_passes_offline(self):
+        log = GOOD_LOG.replace("reply=rst-ack flags=0x14",
+                               "reply=syn-ack flags=0x12")
+        captured = self.root / "synack.log"
+        captured.write_text(log, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", str(NET_TEST), "--serial-log", str(captured)],
+            cwd=ROOT, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_missing_dns_marker_is_a_failure(self):
+        result = self.run_gate(log=GOOD_LOG.replace(
+            "ZEROOS: net0: dns probe passed server=10.0.2.3 answers=1 "
+            "rcode=0 id=0x1234.\n", ""))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("missing:", result.stdout)
+        self.assertNotIn("net_guest_test: PASS", result.stdout)
+
+    def test_missing_tcp_marker_is_a_failure(self):
+        result = self.run_gate(log=GOOD_LOG.replace(
+            "ZEROOS: net0: tcp probe passed peer=10.0.2.2 port=9 "
+            "reply=rst-ack flags=0x14.\n", ""))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("missing:", result.stdout)
+
+    def test_tcp_reply_without_handshake_word_is_a_failure(self):
+        result = self.run_gate(log=GOOD_LOG.replace(
+            "reply=rst-ack flags=0x14", "reply=ack-only flags=0x10"))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no SYN-ACK/RST-ACK reply word", result.stdout)
+
+    def test_probe_failure_line_is_a_failure(self):
+        result = self.run_gate(log=GOOD_LOG.replace(
+            "ZEROOS: net0: guest network probe complete dns=1 tcp=1.\n",
+            "ZEROOS: net0: dns probe failed attempts=4.\n"
+            "ZEROOS: net0: guest network probe complete dns=1 tcp=1.\n"))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("reported failure", result.stdout)
+
+    def test_out_of_order_evidence_is_a_failure(self):
+        lines = GOOD_LOG.splitlines()
+        reordered = "\n".join(
+            [lines[4], lines[0], lines[1], lines[2], lines[3],
+             lines[5], lines[6], lines[7], lines[8]]) + "\n"
+        result = self.run_gate(log=reordered)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("out of order", result.stdout)
+
+    def test_panic_marker_fails_the_gate(self):
+        result = self.run_gate(log=GOOD_LOG + "ZEROOS PANIC: synthetic\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("panic marker present", result.stdout)
+
+    def test_qemu_exit_zero_is_a_failure(self):
+        """An early clean exit means the guest never stayed for the probe."""
+        result = self.run_gate(mode="early")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("exited unexpectedly", result.stdout)
+
+    def test_qemu_error_is_a_failure(self):
+        result = self.run_gate(mode="error")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("exited unexpectedly", result.stdout)
+
+    def test_timeout_status_without_term_marker_is_a_failure(self):
+        result = self.run_gate(no_term=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("without the timeout supervisor sending TERM",
+                      result.stdout)
+
+    def test_missing_serial_log_is_a_failure(self):
+        result = self.run_gate(mode="nolegs")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("serial log not produced", result.stdout)
+
+    def test_gate_uses_user_network_and_stays_alive(self):
+        script = NET_TEST.read_text(encoding="utf-8")
+        self.assertIn("-netdev user,id=net0 -device rtl8139,netdev=net0",
+                      script)
+        self.assertIn("-no-shutdown", script)
+        self.assertIn("-no-reboot", script)
+        self.assertIn("qemu_status=$?", script)
+
+    def test_kernel_probe_is_gated_and_pure_core_exists(self):
+        nic = NET_NIC_C.read_text(encoding="utf-8")
+        self.assertIn("#ifdef ZEROOS_TEST_NET_PROBE", nic)
+        self.assertIn("ZEROOS: net0: dns probe passed", nic)
+        self.assertIn("ZEROOS: net0: tcp probe passed", nic)
+        self.assertIn("ZEROOS: net0: guest network probe complete", nic)
+        core = PROBE_CORE_C.read_text(encoding="utf-8")
+        for symbol in ("net_probe_build_dns_query",
+                       "net_probe_build_tcp_syn",
+                       "net_probe_classify_dns_reply",
+                       "net_probe_classify_tcp_reply",
+                       "net_probe_tcp_reply_accepted"):
+            self.assertIn(symbol, core)
+
+    def test_makefile_builds_probe_image_and_host_test(self):
+        makefile = MAKEFILE.read_text(encoding="utf-8")
+        self.assertIn("net_probe_core", makefile)
+        self.assertIn("iso-net-probe:", makefile)
+        self.assertIn("-DZEROOS_TEST_NET_PROBE", makefile)
+        self.assertIn("BUILD=$(NET_PROBE_BUILD)", makefile)
+        self.assertIn("net-probe-test:", makefile)
+        self.assertIn("tests/net_probe_test.c kernel/net_probe_core.c "
+                      "kernel/dns_core.c", makefile)
+        clean_block = makefile.split("\nclean:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("$(NET_PROBE_BUILD)", clean_block)
+
+    def test_workflow_runs_the_guest_network_gate(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("name: Guest network probe certification", workflow)
+        step = workflow.split("Guest network probe certification", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        self.assertIn("make iso-net-probe", step)
+        self.assertIn("tools/net_guest_test.sh --build-dir build-netprobe",
+                      step)
+        self.assertIn("trap 'zeroos_boot_gate_failure", step)
+        self.assertIn("ZEROOS: net0: dns probe passed", step)
+        self.assertIn("ZEROOS: net0: tcp probe passed", step)
+        self.assertIn("ZEROOS: net0: guest network probe complete dns=1 "
+                      "tcp=1.", step)
+        self.assertNotIn("|| true", step)
+
+    def test_workflow_regression_runs_once_before_tools_are_installed(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        invocation = "python3 tools/test_net_guest_gate_fail_closed.py"
+        self.assertEqual(workflow.count(invocation), 1)
+        self.assertLess(
+            workflow.index(invocation),
+            workflow.index("Install build and QEMU tools"),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

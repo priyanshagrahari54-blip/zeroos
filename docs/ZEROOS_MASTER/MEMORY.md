@@ -169,6 +169,17 @@ replays a pending journal so the filesystem is consistent, but it applies no
 repairs without the opt-in token), and the recovery task never mounts the
 desktop filesystem tree.
 
+## 16b. Guest Network Probe State
+The Stage 4 guest network probe (`ZEROOS_TEST_NET_PROBE`, test builds
+only) keeps a small volatile state record in the driver task: per-step
+attempt counters, the outstanding DNS transaction id, the TCP sequence
+number and the next retry deadline. It allocates nothing, takes no lock
+(it runs in `net_task`, the context that already owns the ARP cache and
+the transmit path), and persists nothing: a lease loss simply pauses the
+probe until the address and first-hop ARP entry exist again, and a
+reboot starts it from scratch. Production builds compile the probe (and
+its state) out entirely, so the shipping kernel carries no probe state.
+
 ## 17. Fast Switch Principle
 For instant feature switching:
 User action

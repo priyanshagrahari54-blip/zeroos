@@ -193,6 +193,9 @@ jobs:
       - name: Verify standalone recovery boot gate fails closed
         run: python3 tools/test_recovery_boot_gate_fail_closed.py
 
+      - name: Verify guest network probe gate fails closed
+        run: python3 tools/test_net_guest_gate_fail_closed.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
@@ -763,6 +766,23 @@ jobs:
             echo "recovery boot ran the normal desktop bring-up" >&2
             exit 1
           fi
+
+      - name: Guest network probe certification
+        run: |
+          # Stage 4: boot the certification kernel built with
+          # ZEROOS_TEST_NET_PROBE on QEMU's user network. After the DHCP
+          # lease and first-hop ARP, the driver task sends a DNS query to
+          # the user-network resolver (10.0.2.3:53) and a TCP SYN to a
+          # closed port on the host alias (10.0.2.2) and validates both
+          # replies in the guest. The guest stays alive, so the gate
+          # stops QEMU with the timeout supervisor like the boot matrix.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-netprobe/serial.log' ERR
+          make iso-net-probe
+          bash tools/net_guest_test.sh --build-dir build-netprobe --timeout 60
+          grep -q "ZEROOS: net0: dns probe passed" build-netprobe/serial.log
+          grep -q "ZEROOS: net0: tcp probe passed" build-netprobe/serial.log
+          grep -q "ZEROOS: net0: guest network probe complete dns=1 tcp=1." build-netprobe/serial.log
 
       - name: Build production release image
         run: |
