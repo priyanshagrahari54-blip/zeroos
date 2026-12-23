@@ -5,6 +5,10 @@
  * clicks, built-in home page and error pages.  No JavaScript, no
  * external dependencies beyond user32/gdi32/ws2_32.
  *
+ * The core (URL handling, tabs, history, painting) is plain C and is
+ * exercised by tools/zwbrowser_test.c on Linux against a Win32 stub, so
+ * the exact shipped code paths are regression-tested before release.
+ *
  * Build: tools/build_win32.sh   Run: ZeroBrowser.exe [page.html]
  */
 #define WIN32_LEAN_AND_MEAN
@@ -45,6 +49,7 @@ struct zwb_tab {
 };
 
 static struct zwb_tab g_tabs[ZWB_TABS];
+static int g_ntabs;
 static int g_active;
 static struct zd_chrome g_chrome;
 static struct zd_theme g_theme;
@@ -59,18 +64,18 @@ static uint8_t g_body[ZWB_BODY];
 static char g_err_html[8192];
 static char g_status[300] = "Ready";
 static char g_hover_url[300];
-static int g_hover_changed;
+static int g_omnibox_fresh; /* first keystroke replaces the URL, like Chrome */
 static int g_loading;
 static char g_title[600] = "ZeroBrowser";
 
 static const char g_home_html[] =
     "<html><body>"
     "<h1>ZeroBrowser</h1>"
-    "<p>A real web browser built on the ZeroOS engine. Type a URL in the "
-    "address bar above and press Enter.</p>"
+    "<p>Type a web address in the bar above and press Enter - or type "
+    "anything else to search the web (DuckDuckGo).</p>"
     "<h2>Open a real website:</h2><ul>"
     "<li><a href=\"https://github.com/priyanshagrahari54-blip/zeroos\">ZeroOS "
-    "on GitHub</a> - the project this browser is built from (live)</li>"
+    "on GitHub</a> (live page)</li>"
     "<li><a href=\"https://github.com\">github.com</a></li>"
     "<li><a href=\"https://en.wikipedia.org\">en.wikipedia.org</a></li>"
     "<li><a href=\"https://pypi.org\">pypi.org</a></li>"
@@ -88,12 +93,22 @@ static const char g_home_html[] =
     "pages render partially (fixed memory pools by design).</p>"
     "</body></html>";
 
-static uint64_t now_ms(void) { return GetTickCount64(); }
+static uint64_t now_ms(void) {
+#ifdef ZWB_TEST_SIM
+    static uint64_t t = 1000;
+    return t += 50;
+#else
+    return GetTickCount64();
+#endif
+}
 
 static void zwb_paint_all(void);
 static void zwb_navigate(int idx, const char *url, int push_history);
 
 static void pump_ui(void) {
+#ifdef ZWB_TEST_SIM
+    return;
+#else
     MSG msg;
     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
@@ -103,12 +118,17 @@ static void pump_ui(void) {
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
+#endif
 }
 
 static void zwb_invalidate(void) {
+#ifdef ZWB_TEST_SIM
+    return;
+#else
     HWND w = GetActiveWindow();
     if (w)
         InvalidateRect(w, NULL, FALSE);
+#endif
 }
 
 static void zwb_status(const char *s) {
@@ -116,11 +136,89 @@ static void zwb_status(const char *s) {
     zwb_invalidate();
 }
 
-/* ---- URL helpers ---------------------------------------------------- */
+/* ---- URL helpers (pure; regression-tested) -------------------------- */
 
 static int zwb_is_abs(const char *u) {
     return !strncmp(u, "http://", 7) || !strncmp(u, "https://", 8) ||
-           !strncmp(u, "about:", 6);
+           !strncmp(u, "about:", 6) || !strncmp(u, "file://", 7);
+}
+
+/* Chrome-style input handling: "github.com" -> "https://github.com".
+ * Returns 0 when `out` is a navigable absolute URL, -1 when the input is
+ * not an address at all. */
+static int zwb_normalize_url(const char *base, const char *in, char *out,
+                             size_t cap) {
+    char tmp[1024];
+    size_t i = 0, n;
+    const char *s = in;
+    if (!in || !out || cap < 16)
+        return -1;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+        n--;
+    if (n == 0 || n >= sizeof(tmp))
+        return -1;
+    memcpy(tmp, s, n);
+    tmp[n] = 0;
+    if (zwb_is_abs(tmp)) {
+        snprintf(out, cap, "%s", tmp);
+        return 0;
+    }
+    if (strstr(tmp, "://")) { /* some other scheme (ftp:, mailto:) */
+        return -1;
+    }
+    if (tmp[0] == '/' && base && !strncmp(base, "http", 4)) {
+        /* root-relative against base */
+        const char *p = strstr(base, "://");
+        if (p) {
+            const char *slash = strchr(p + 3, '/');
+            size_t ol = slash ? (size_t)(slash - base) : strlen(base);
+            if (ol + n + 1 < cap) {
+                memcpy(out, base, ol);
+                memcpy(out + ol, tmp, n);
+                out[ol + n] = 0;
+                return 0;
+            }
+        }
+        return -1;
+    }
+    for (i = 0; tmp[i]; ++i)
+        if (tmp[i] == ' ' || tmp[i] == '\t')
+            return -1; /* spaces: not an address */
+    /* bare host / path: prepend https:// like Chrome */
+    if (strchr(tmp, '.') || !strncmp(tmp, "localhost", 9)) {
+        snprintf(out, cap, "https://%s", tmp);
+        return 0;
+    }
+    return -1;
+}
+
+/* not-an-address input -> DuckDuckGo search (like Chrome's omnibox).
+ * Returns 0 when out filled with a search URL. */
+static int zwb_search_url(const char *in, char *out, size_t cap) {
+    static const char prefix[] = "https://duckduckgo.com/html/?q=";
+    size_t o = sizeof(prefix) - 1, i;
+    if (!in || !in[0] || cap < sizeof(prefix) + 8)
+        return -1;
+    memcpy(out, prefix, sizeof(prefix) - 1);
+    for (i = 0; in[i] && o + 4 < cap; ++i) {
+        char ch = in[i];
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.')
+            out[o++] = ch;
+        else if (ch == ' ')
+            out[o++] = '+';
+        else {
+            static const char hex[] = "0123456789ABCDEF";
+            out[o++] = '%';
+            out[o++] = hex[(unsigned char)ch >> 4];
+            out[o++] = hex[(unsigned char)ch & 15];
+        }
+    }
+    out[o] = 0;
+    return 0;
 }
 
 /* resolve `rel` against `base` into out (absolute URL). */
@@ -164,7 +262,6 @@ static void zwb_resolve(const char *base, const char *rel, char *out,
         }
         /* path-relative: strip after last slash in base path */
         {
-            const char *path = slash ? slash + 1 : p + strlen(p);
             char dir[1024];
             size_t n;
             const char *last;
@@ -175,7 +272,6 @@ static void zwb_resolve(const char *base, const char *rel, char *out,
                 n = sizeof(dir) - 1;
             dir[n] = 0;
             snprintf(out, cap, "%s%s", dir, rel);
-            (void)path;
         }
     }
 }
@@ -194,6 +290,26 @@ static void zwb_host_of(const char *url, char *out, size_t cap) {
         ++i;
     }
     out[i] = 0;
+}
+
+/* ---- tab model: g_tabs is COMPACT and chrome mirrors it 1:1 -------- */
+
+static void zwb_sync_chrome(void) {
+    uint32_t i;
+    /* rebuild the chrome tab array exactly from g_tabs (no holes, no
+     * index drift after closing tabs) */
+    for (i = 0; i < ZWB_TABS; ++i) {
+        if ((int)i < g_ntabs) {
+            memset(&g_chrome.tabs[i], 0, sizeof(g_chrome.tabs[i]));
+            snprintf(g_chrome.tabs[i].label, ZCHROME_LABEL, "%s",
+                     g_tabs[i].label[0] ? g_tabs[i].label : "tab");
+            g_chrome.tabs[i].used = 1;
+        } else {
+            memset(&g_chrome.tabs[i], 0, sizeof(g_chrome.tabs[i]));
+        }
+    }
+    g_chrome.ntabs = (uint32_t)g_ntabs;
+    g_chrome.active = (uint32_t)g_active;
 }
 
 /* ---- pages ---------------------------------------------------------- */
@@ -239,15 +355,7 @@ static void zwb_set_tab_label(struct zwb_tab *t) {
     zwb_host_of(t->url, t->label, sizeof(t->label));
     if (!t->label[0])
         snprintf(t->label, sizeof(t->label), "page");
-    {
-        uint32_t i;
-        for (i = 0; i < ZWB_TABS; ++i)
-            if (&g_tabs[i] == t && g_chrome.tabs[i].used) {
-                snprintf(g_chrome.tabs[i].label, ZCHROME_LABEL, "%s",
-                         t->label);
-                break;
-            }
-    }
+    zwb_sync_chrome();
 }
 
 /* ---- navigation ----------------------------------------------------- */
@@ -304,7 +412,6 @@ static void zwb_fetch_and_show(int idx, const char *url) {
                 g_loading = 0;
                 return;
             }
-            /* progress */
             snprintf(msg, sizeof(msg), "Loading %s ... %u KB", host,
                      (unsigned)(g_http.sink_len / 1024));
             zwb_status(msg);
@@ -339,8 +446,7 @@ static void zwb_fetch_and_show(int idx, const char *url) {
         } else if (is_text) {
             static char wrapped[ZWB_BODY + 4096];
             size_t i, o = 0, n = g_http.sink_len;
-            const char *head =
-                "<html><body><h1>Text document</h1><pre>";
+            const char *head = "<html><body><h1>Text document</h1><pre>";
             const char *tail = "</pre></body></html>";
             size_t hl = strlen(head), tl = strlen(tail);
             memcpy(wrapped, head, hl);
@@ -393,7 +499,20 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
     char resolved[1024];
     if (idx < 0 || idx >= ZWB_TABS || !t->used)
         return;
-    zwb_resolve(t->url, url, resolved, sizeof(resolved));
+    /* Chrome-style input: bare domains get https:// prepended, anything
+     * else becomes a DuckDuckGo search */
+    if (zwb_normalize_url(t->url, url, resolved, sizeof(resolved)) != 0) {
+        if (zwb_search_url(url, resolved, sizeof(resolved)) != 0) {
+            zwb_error_page(t, url && url[0] ? url : "(empty)",
+                           "type something to search or an address like "
+                           "github.com");
+            zwb_layout_content(t);
+            zwb_status("Nothing to open");
+            zwb_invalidate();
+            return;
+        }
+        zwb_status("Searching DuckDuckGo ...");
+    }
     if (push_history && t->url[0] && strcmp(t->url, resolved)) {
         if (t->back_n < ZWB_HIST) {
             snprintf(t->back[t->back_n], sizeof(t->back[0]), "%s", t->url);
@@ -423,13 +542,21 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         zwb_set_tab_label(t);
         zwb_layout_content(t);
         zd_chrome_set_url(&g_chrome, "about:home");
+        g_omnibox_fresh = 0;
         zwb_status("Home page");
+        zwb_invalidate();
+        return;
+    }
+    if (!strncmp(resolved, "file://", 7)) {
+        /* local file loaded at startup: keep the current document */
+        zwb_layout_content(t);
         zwb_invalidate();
         return;
     }
     if (!strncmp(resolved, "http://", 7) || !strncmp(resolved, "https://", 8)) {
         zwb_fetch_and_show(idx, resolved);
         zd_chrome_set_url(&g_chrome, g_tabs[idx].url);
+        g_omnibox_fresh = 0;
         zwb_invalidate();
         return;
     }
@@ -443,9 +570,8 @@ static void zwb_go_back(void) {
     struct zwb_tab *t = &g_tabs[g_active];
     if (t->back_n <= 0)
         return;
-    snprintf(t->fwd[t->fwd_n], sizeof(t->fwd[0]), "%s", t->url);
     if (t->fwd_n < ZWB_HIST - 1)
-        t->fwd_n++;
+        snprintf(t->fwd[t->fwd_n++], sizeof(t->fwd[0]), "%s", t->url);
     t->back_n--;
     snprintf(t->url, sizeof(t->url), "%s", t->back[t->back_n]);
     zwb_navigate(g_active, t->url, 0);
@@ -455,9 +581,8 @@ static void zwb_go_fwd(void) {
     struct zwb_tab *t = &g_tabs[g_active];
     if (t->fwd_n <= 0)
         return;
-    snprintf(t->back[t->back_n], sizeof(t->back[0]), "%s", t->url);
     if (t->back_n < ZWB_HIST - 1)
-        t->back_n++;
+        snprintf(t->back[t->back_n++], sizeof(t->back[0]), "%s", t->url);
     t->fwd_n--;
     snprintf(t->url, sizeof(t->url), "%s", t->fwd[t->fwd_n]);
     zwb_navigate(g_active, t->url, 0);
@@ -467,41 +592,39 @@ static void zwb_go_fwd(void) {
 
 static int zwb_new_tab(const char *url) {
     int i;
-    for (i = 0; i < ZWB_TABS; ++i)
-        if (!g_tabs[i].used)
-            break;
-    if (i == ZWB_TABS)
+    if (g_ntabs >= ZWB_TABS)
         return -1;
+    i = g_ntabs++;
     memset(&g_tabs[i], 0, sizeof(g_tabs[i]));
     g_tabs[i].used = 1;
     g_active = i;
-    if (zd_chrome_add_tab(&g_chrome, "New Tab") < 0)
-        return -1;
-    zd_chrome_select(&g_chrome, (uint32_t)i);
+    zwb_sync_chrome();
     zwb_navigate(i, url && url[0] ? url : "about:home", 1);
     return i;
 }
 
 static void zwb_close_tab(int idx) {
-    int i, alive = -1;
-    if (idx < 0 || idx >= ZWB_TABS || !g_tabs[idx].used)
+    int i;
+    if (idx < 0 || idx >= g_ntabs)
         return;
-    g_tabs[idx].used = 0;
-    zd_chrome_close_tab(&g_chrome, (uint32_t)idx);
-    for (i = 0; i < ZWB_TABS; ++i)
-        if (g_tabs[i].used) {
-            alive = i;
-            break;
-        }
-    if (alive < 0) {
+    /* keep g_tabs COMPACT: shift down exactly like the chrome does */
+    for (i = idx; i + 1 < g_ntabs; ++i) {
+        struct zwb_tab tmp = g_tabs[i];
+        g_tabs[i] = g_tabs[i + 1];
+        g_tabs[i + 1] = tmp;
+    }
+    memset(&g_tabs[g_ntabs - 1], 0, sizeof(g_tabs[0]));
+    g_ntabs--;
+    if (g_active > idx)
+        g_active--;
+    else if (g_active >= g_ntabs && g_ntabs)
+        g_active = g_ntabs - 1;
+    if (g_ntabs == 0) {
         zwb_new_tab("about:home");
         return;
     }
-    if (g_active == idx || !g_tabs[g_active].used) {
-        g_active = alive;
-        zd_chrome_select(&g_chrome, (uint32_t)alive);
-        zd_chrome_set_url(&g_chrome, g_tabs[alive].url);
-    }
+    zwb_sync_chrome();
+    zd_chrome_set_url(&g_chrome, g_tabs[g_active].url);
     zwb_invalidate();
 }
 
@@ -522,7 +645,7 @@ static void zwb_paint_all(void) {
 
     zd_draw_clear(&g_bm, g_wtheme.bg);
 
-    /* browser chrome (tabs + omnibox) */
+    /* browser chrome (tabs + omnibox + content surface) */
     zd_chrome_paint(&g_chrome, &g_bm, &g_theme);
 
     /* nav buttons in front of the omnibox */
@@ -541,13 +664,18 @@ static void zwb_paint_all(void) {
                      on, 2);
     }
 
-    /* web content, clipped to the content rect */
+    /* web content: painted into a VIEW that starts at the content rect
+     * (this used to paint at the window origin, covering the toolbar) */
     t = &g_tabs[g_active];
     c = g_chrome.content;
     if (t->used && t->loaded) {
-        zd_draw_clip(&g_bm, c);
-        zd_weblayout_paint(&t->lo, &g_bm, t->scroll, &g_wtheme);
-        zd_draw_clip(&g_bm, full);
+        struct zd_bitmap view;
+        view.pixels = g_pixels + (size_t)c.y * (size_t)g_w + (size_t)c.x;
+        view.width = c.w;
+        view.height = c.h;
+        view.stride_px = g_w;
+        zd_draw_clear(&view, g_wtheme.bg);
+        zd_weblayout_paint(&t->lo, &view, t->scroll, &g_wtheme);
     }
 
     /* status bar */
@@ -568,6 +696,7 @@ static void zwb_layout_chrome(void) {
     struct zd_rect win;
     win.x = 0; win.y = 0; win.w = g_w; win.h = g_h;
     zd_chrome_init(&g_chrome, win);
+    zwb_sync_chrome();
     zd_chrome_layout(&g_chrome);
     /* nav buttons in front of the omnibox */
     g_chrome.omnibox.x += (ZWB_BTN_W + 4) * 3 + 8;
@@ -590,7 +719,7 @@ static void zwb_resize(int w, int h) {
     free(g_pixels);
     g_pixels = (uint32_t *)malloc((size_t)g_w * g_h * 4);
     zwb_layout_chrome();
-    for (i = 0; i < ZWB_TABS; ++i)
+    for (i = 0; i < g_ntabs; ++i)
         if (g_tabs[i].used && g_tabs[i].loaded)
             zwb_layout_content(&g_tabs[i]);
 }
@@ -693,9 +822,9 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         {
             enum zd_chrome_hit h = zd_chrome_hit_test(&g_chrome, x, y, &hidx);
             if (h == ZCHROME_HIT_TAB) {
-                if (hidx < ZWB_TABS && g_tabs[hidx].used) {
+                if ((int)hidx < g_ntabs) {
                     g_active = (int)hidx;
-                    zd_chrome_select(&g_chrome, hidx);
+                    zwb_sync_chrome();
                     zd_chrome_set_url(&g_chrome, g_tabs[hidx].url);
                     zwb_invalidate();
                 }
@@ -708,6 +837,7 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             if (h == ZCHROME_HIT_OMNIBOX) {
                 g_chrome.editing = 1;
                 g_chrome.cursor = g_chrome.url_len;
+                g_omnibox_fresh = 1; /* next keystroke replaces the URL */
                 zwb_invalidate();
                 return 0;
             }
@@ -717,6 +847,8 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                     zwb_navigate(g_active, href, 1);
                 else if (g_chrome.editing) {
                     g_chrome.editing = 0;
+                    g_omnibox_fresh = 0;
+                    zd_chrome_set_url(&g_chrome, g_tabs[g_active].url);
                     zwb_invalidate();
                 }
                 return 0;
@@ -740,6 +872,7 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                 char u[512];
                 snprintf(u, sizeof(u), "%s", g_chrome.url);
                 g_chrome.editing = 0;
+                g_omnibox_fresh = 0;
                 if (u[0])
                     zwb_navigate(g_active, u, 1);
                 else
@@ -748,7 +881,14 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             }
             if (wp == VK_ESCAPE) {
                 g_chrome.editing = 0;
+                g_omnibox_fresh = 0;
                 zd_chrome_set_url(&g_chrome, t->url);
+                zwb_invalidate();
+                return 0;
+            }
+            if (wp == VK_BACK) {
+                zd_chrome_omnibox_backspace(&g_chrome);
+                g_omnibox_fresh = 0;
                 zwb_invalidate();
                 return 0;
             }
@@ -757,6 +897,7 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         if (ctrl && wp == 'L') {
             g_chrome.editing = 1;
             g_chrome.cursor = g_chrome.url_len;
+            g_omnibox_fresh = 1;
             zwb_invalidate();
             return 0;
         }
@@ -770,11 +911,11 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         }
         if (ctrl && wp == VK_TAB) {
             int i;
-            for (i = 1; i <= ZWB_TABS; ++i) {
-                int n = (g_active + i) % ZWB_TABS;
+            for (i = 1; i <= g_ntabs; ++i) {
+                int n = (g_active + i) % g_ntabs;
                 if (g_tabs[n].used) {
                     g_active = n;
-                    zd_chrome_select(&g_chrome, (uint32_t)n);
+                    zwb_sync_chrome();
                     zd_chrome_set_url(&g_chrome, g_tabs[n].url);
                     zwb_invalidate();
                     break;
@@ -816,8 +957,16 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             char ch = (char)wp;
             if (ch == 8) {
                 zd_chrome_omnibox_backspace(&g_chrome);
+                g_omnibox_fresh = 0;
                 zwb_invalidate();
             } else if (ch >= 32 && ch < 127) {
+                if (g_omnibox_fresh) {
+                    /* first keystroke replaces the whole URL (Chrome) */
+                    g_chrome.url[0] = 0;
+                    g_chrome.url_len = 0;
+                    g_chrome.cursor = 0;
+                    g_omnibox_fresh = 0;
+                }
                 zd_chrome_omnibox_char(&g_chrome, ch);
                 zwb_invalidate();
             }
@@ -831,51 +980,59 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-/* ---- install / uninstall support (used by ZeroBrowserSetup) ---- */
+/* ---- install / uninstall support (used by ZeroBrowserSetup) -------- */
 
 static void zwb_install_dir(char *out, size_t cap) {
     char base[MAX_PATH];
+#ifdef ZWB_TEST_SIM
+    snprintf(out, cap, ".\\ZeroBrowser");
+#else
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
     if (n == 0 || n >= sizeof(base))
         n = GetEnvironmentVariableA("APPDATA", base, sizeof(base));
     snprintf(out, cap, "%s\\ZeroBrowser", n ? base : ".");
+#endif
 }
 
 static int zwb_do_uninstall(void) {
     char dir[MAX_PATH], path[MAX_PATH], desk[MAX_PATH], start[MAX_PATH];
-    HKEY key;
-    DWORD n;
+#ifdef ZWB_TEST_SIM
+    (void)dir; (void)path; (void)desk; (void)start;
+    return 0;
+#else
     zwb_install_dir(dir, sizeof(dir));
     snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe", dir);
     DeleteFileA(path);
     snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe.manifest", dir);
     DeleteFileA(path);
-    snprintf(path, sizeof(path), "%s\\ZeroBrowserSetup.exe", dir);
-    DeleteFileA(path);
     RemoveDirectoryA(dir);
-    n = GetEnvironmentVariableA("USERPROFILE", desk, sizeof(desk));
-    snprintf(path, sizeof(path), "%s\\Desktop\\ZeroBrowser.lnk",
-             n ? desk : ".");
-    DeleteFileA(path);
-    n = GetEnvironmentVariableA("APPDATA", start, sizeof(start));
-    snprintf(path, sizeof(path),
-             "%s\\Microsoft\\Windows\\Start Menu\\Programs\\ZeroBrowser.lnk",
-             n ? start : ".");
-    DeleteFileA(path);
-    (void)key;
+    {
+        DWORD n = GetEnvironmentVariableA("USERPROFILE", desk, sizeof(desk));
+        snprintf(path, sizeof(path), "%s\\Desktop\\ZeroBrowser.lnk",
+                 n ? desk : ".");
+        DeleteFileA(path);
+        n = GetEnvironmentVariableA("APPDATA", start, sizeof(start));
+        snprintf(path, sizeof(path),
+                 "%s\\Microsoft\\Windows\\Start Menu\\Programs\\ZeroBrowser.lnk",
+                 n ? start : ".");
+        DeleteFileA(path);
+    }
     RegDeleteKeyA(HKEY_CURRENT_USER,
                   "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZeroBrowser");
     MessageBoxA(NULL, "ZeroBrowser uninstall ho gaya. Dhanyavaad!",
                 "ZeroBrowser", MB_OK | MB_ICONINFORMATION);
     return 0;
+#endif
 }
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     WNDCLASSA wc;
     HWND hwnd;
+#ifndef ZWB_TEST_SIM
     MSG msg;
     const char *start = NULL;
     static char start_url[1024];
+#endif
     (void)hp;
     (void)show;
 
@@ -895,6 +1052,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     zd_webhttp_init(&g_http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &g_net);
 
+#ifndef ZWB_TEST_SIM
     /* optional command-line start page: URL or .html file */
     if (cmdline && cmdline[0]) {
         while (cmdline[0] == ' ')
@@ -909,12 +1067,12 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
             start = q;
         }
         if (start && !zwb_is_abs(start)) {
-            /* treat as local html file: wrap in file:// style load below */
             FILE *f = fopen(start, "rb");
             if (f) {
                 size_t n = fread(g_body, 1, ZWB_BODY - 1, f);
                 fclose(f);
                 g_body[n] = 0;
+                g_ntabs = 1;
                 memset(&g_tabs[0], 0, sizeof(g_tabs[0]));
                 g_tabs[0].used = 1;
                 g_tabs[0].loaded = 1;
@@ -937,10 +1095,12 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
             }
         }
     }
+#endif
 
     g_pixels = (uint32_t *)malloc((size_t)g_w * g_h * 4);
     zwb_layout_chrome();
 
+#ifndef ZWB_TEST_SIM
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = zwb_wndproc;
     wc.hInstance = hi;
@@ -961,16 +1121,16 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     }
     zwb_resize(1024, 730);
 
-    if (!g_tabs[0].used)
+    if (g_ntabs == 0)
         zwb_new_tab(start ? start : "about:home");
     else {
         g_active = 0;
-        zd_chrome_add_tab(&g_chrome, "local");
-        zd_chrome_select(&g_chrome, 0);
+        zwb_sync_chrome();
         zd_chrome_set_url(&g_chrome, g_tabs[0].url);
         zwb_layout_content(&g_tabs[0]);
     }
-    if (start && strcmp(start, "local-file-loaded") && !g_tabs[0].used)
+    if (start && strcmp(start, "local-file-loaded") && g_ntabs <= 1 &&
+        !g_tabs[0].url[0])
         zwb_navigate(0, start, 1);
 
     while (GetMessageA(&msg, NULL, 0, 0)) {
@@ -978,4 +1138,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
         DispatchMessageA(&msg);
     }
     return (int)msg.wParam;
+#else
+    (void)wc; (void)hwnd;
+    zwb_resize(1024, 730);
+    if (g_ntabs == 0)
+        zwb_new_tab("about:home");
+    return 0;
+#endif
 }

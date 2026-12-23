@@ -1,20 +1,58 @@
-# ZeroBrowser 0.2.1 — Windows builds (Windows 7+ ready!)
+# ZeroBrowser for Windows — v0.2.2 (tested rebuild)
 
-**Double-click `ZeroBrowserSetup32.exe` (or `...64.exe`) — that's it.**
-The installer copies the browser to %LOCALAPPDATA%\ZeroBrowser, creates
-Desktop + Start Menu shortcuts, registers in Programs and Features, and
-launches the browser. No repo, no DLLs, no admin rights, no .NET.
+Windows 7 (32-bit / 64-bit) · Windows 10/11 · no VC++ redist needed.
 
-- ZeroBrowserSetup32.exe — installer, x86 (Lenovo G560 / Win7 32-bit) ★
-- ZeroBrowserSetup64.exe — installer, x86_64
-- ZeroBrowser32.exe — portable browser, x86 (run directly, no install)
-- ZeroBrowser64.exe — portable browser, x86_64
+## Install — one double-click
 
-0.2.1 FIX: the 0.2.0 exes imported api-ms-win-crt-*.dll (the Windows 10
-Universal CRT) which does not exist on Windows 7 — they refused to start
-("dll missing"). These builds are CRT-less and link only msvcrt.dll +
-kernel32/user32/gdi32/ws2_32/advapi32/ole32 — present on every Windows
-since 95/NT4. Verified by import-table inspection.
+1. Download the one matching your Windows:
+   - **ZeroBrowserSetup32.exe** — Windows 7 32-bit (your 2010 Lenovo G560)
+   - **ZeroBrowserSetup64.exe** — 64-bit Windows
+2. Double-click it. That's it — it installs to your user folder (no admin
+   password needed), creates a Desktop shortcut and a Start-menu entry,
+   and opens the browser. Hinglish messages guide you.
 
-Uninstall: Control Panel > Programs > ZeroBrowser (or run
-"ZeroBrowser.exe --uninstall").
+Portable: ZeroBrowser32.exe / ZeroBrowser64.exe also run standalone
+(double-click, no install).
+
+Uninstall: Control Panel / Programs → ZeroBrowser, or run
+`ZeroBrowser32.exe --uninstall`.
+
+## What was broken in v0.2.1 and is fixed in v0.2.2
+
+This build was rebuilt after real user testing found the previous
+version unusable. Fixed, each with an automated regression test that
+runs the exact shipped source (tools/zwbrowser_test.c, 56 checks):
+
+1. **Pages painted over the toolbar** — content now renders inside its
+   own area below the tabs and address bar (was: drawn at the top-left,
+   covering everything).
+2. **"github.com" didn't open** — the address bar now accepts bare
+   domains and adds https:// automatically, exactly like Chrome.
+3. **Closing a tab scrambled the others** — tab bookkeeping rebuilt;
+   closing any tab keeps the remaining tabs showing the right pages.
+4. **Typing in the address bar appended garbage** — the first keystroke
+   now replaces the current URL, like Chrome; Ctrl+L selects the bar.
+
+Plus new: typing a non-address (e.g. "ubuntu download") now searches the
+web with DuckDuckGo, like Chrome's omnibox.
+
+## What works (tested end-to-end)
+
+- https and http sites, verified live against github.com, wikipedia.org,
+  example.com, expired.badssl.com (correctly rejected)
+- redirects, chunked pages, gzip/deflate compression, DNS-over-HTTPS
+  fallback when the ISP blocks DNS
+- real certificate validation against 113 built-in roots
+- tabs (8 per window), back/forward/reload/stop, mouse wheel,
+  clickable links, hover URL preview, error pages, about:home
+
+## Honest limits (be aware)
+
+- No JavaScript / no cookies — this is a clean-room, dependency-free
+  browser core. JavaScript-heavy sites (YouTube, Facebook, modern web
+  apps) will not work. Simple document sites work.
+- Some modern certificate setups (RSA-PSS / P-384) may be refused with a
+  clear error page.
+- Very large pages render partially (fixed memory pools).
+
+Releases: https://github.com/priyanshagrahari54-blip/zeroos/releases
