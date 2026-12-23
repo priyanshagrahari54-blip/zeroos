@@ -365,3 +365,99 @@ void zsha384_hash(const uint8_t *data, size_t len, uint8_t out[ZSHA384_DIGEST]) 
     zsha512_update(&ctx, data, len);
     zsha384_final(&ctx, out);
 }
+
+/* ---- Keccak-256 (original Keccak, for web3.sha3) --------------------- */
+
+static const uint64_t KEK_RC[24] = {
+    0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL,
+    0x8000000080008000ULL, 0x000000000000808bULL, 0x0000000080000001ULL,
+    0x8000000080008081ULL, 0x8000000000008009ULL, 0x000000000000008aULL,
+    0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
+    0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL,
+    0x8000000000008003ULL, 0x8000000000008002ULL, 0x8000000000000080ULL,
+    0x000000000000800aULL, 0x800000008000000aULL, 0x8000000080008081ULL,
+    0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL};
+
+static uint64_t kek_rotl(uint64_t x, int s) {
+    return (x << s) | (x >> (64 - s));
+}
+
+static void keccakf(uint64_t st[25]) {
+    static const int rotc[24] = {1,  3,  6,  10, 15, 21, 28, 36, 45, 55, 2,  14,
+                                 27, 41, 56, 8,  25, 43, 62, 18, 39, 61, 20, 44};
+    static const int piln[24] = {10, 7,  11, 17, 18, 3, 5,  16, 8,  21, 24, 4,
+                                 15, 23, 19, 13, 12, 2, 20, 14, 22, 9,  6,  1};
+    int round;
+    for (round = 0; round < 24; ++round) {
+        uint64_t bc[5], t;
+        int i, j;
+        /* theta */
+        for (i = 0; i < 5; ++i)
+            bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+        for (i = 0; i < 5; ++i) {
+            t = bc[(i + 4) % 5] ^ kek_rotl(bc[(i + 1) % 5], 1);
+            for (j = 0; j < 25; j += 5)
+                st[j + i] ^= t;
+        }
+        /* rho + pi */
+        t = st[1];
+        for (i = 0; i < 24; ++i) {
+            int j = piln[i];
+            bc[0] = st[j];
+            st[j] = kek_rotl(t, rotc[i]);
+            t = bc[0];
+        }
+        /* chi */
+        for (j = 0; j < 25; j += 5) {
+            uint64_t c0 = st[j], c1 = st[j + 1], c2 = st[j + 2], c3 = st[j + 3],
+                     c4 = st[j + 4];
+            st[j] = c0 ^ ((~c1) & c2);
+            st[j + 1] = c1 ^ ((~c2) & c3);
+            st[j + 2] = c2 ^ ((~c3) & c4);
+            st[j + 3] = c3 ^ ((~c4) & c0);
+            st[j + 4] = c4 ^ ((~c0) & c1);
+        }
+        /* iota */
+        st[0] ^= KEK_RC[round];
+    }
+}
+
+void zkeccak256_hash(const uint8_t *data, size_t len, uint8_t out[32]) {
+    uint64_t st[25];
+    uint8_t block[136];
+    size_t i, rate = 136;
+    zd_memset(st, 0, sizeof(st));
+    /* absorb full blocks */
+    while (len >= rate) {
+        for (i = 0; i < rate / 8; ++i) {
+            uint64_t v = 0;
+            int b;
+            for (b = 7; b >= 0; --b)
+                v = (v << 8) | data[i * 8 + b];
+            st[i] ^= v;
+        }
+        keccakf(st);
+        data += rate;
+        len -= rate;
+    }
+    /* final block: pad10*1 with domain byte 0x01 (original Keccak) */
+    zd_memset(block, 0, sizeof(block));
+    for (i = 0; i < len; ++i)
+        block[i] = data[i];
+    block[len] = 0x01;
+    block[rate - 1] |= 0x80;
+    for (i = 0; i < rate / 8; ++i) {
+        uint64_t v = 0;
+        int b;
+        for (b = 7; b >= 0; --b)
+            v = (v << 8) | block[i * 8 + b];
+        st[i] ^= v;
+    }
+    keccakf(st);
+    /* squeeze 32 bytes */
+    for (i = 0; i < 4; ++i) {
+        int b;
+        for (b = 0; b < 8; ++b)
+            out[i * 8 + b] = (uint8_t)(st[i] >> (b * 8));
+    }
+}

@@ -19,6 +19,7 @@
 #define ZWB_TEST_SIM 1
 #include "zwbrowser_win.c"
 #include "zeroos/desktop/zcss.h"
+#include "zeroos/desktop/zcanvas.h"
 
 static int checks = 0, failures = 0;
 #define CK(cond) do { checks++; if (!(cond)) { failures++; \
@@ -493,6 +494,144 @@ int main(void) {
         CK(zcss_scale_for_px(12) == 2);
         CK(zcss_scale_for_px(8) == 1);
         CK(zcss_scale_for_px(40) == 4);
+    }
+
+    /* E14: canvas 2D — fillRect lands real pixels + paints into the page */
+    zcanvas_init_all();
+    load_html(0,
+              "<html><body><p id='before'>x</p>"
+              "<canvas id='cv' width='120' height='80'></canvas>"
+              "<script>var c = document.getElementById('cv');"
+              "var x = c.getContext('2d');"
+              "x.fillStyle = '#ff0000';"
+              "x.fillRect(0, 0, 120, 80);"
+              "x.fillStyle = '#00ff00';"
+              "x.fillRect(10, 10, 30, 20);</script></body></html>");
+    {
+        struct zd_webdom *d = &g_tabs[0].dom;
+        int32_t cn = -1;
+        uint16_t i;
+        struct zcanvas *cv;
+        for (i = 0; i < d->node_count; ++i) {
+            const char *v = NULL;
+            if (d->nodes[i].kind == ZD_WEBDOM_ELEMENT &&
+                zd_webdom_attr_get(d, i, "id", &v) == 0 && v &&
+                !strcmp(v, "cv"))
+                cn = (int32_t)i;
+        }
+        CK(cn >= 0);
+        cv = zcanvas_get(zcanvas_by_node(cn));
+        CK(cv != NULL);
+        if (cv) {
+            CK(cv->w == 120 && cv->h == 80);
+            CK(cv->px[0] == 0xff0000);            /* red fill */
+            CK(cv->px[15 * ZCANVAS_W + 20] == 0x00ff00); /* green rect */
+            zcanvas_fill_rect(cv, 0, 0, 2, 2, 0x123456); /* dirty via C */
+            CK(zcanvas_take_dirty() >= 1);
+        }
+        zwb_paint_all();
+        {
+            struct zd_rect c = g_chrome.content;
+            int x2, y2, red = 0;
+            for (y2 = c.y; y2 < c.y + c.h && y2 < g_h; ++y2)
+                for (x2 = c.x; x2 < c.x + c.w && x2 < g_w; ++x2)
+                    if (px_at(x2, y2) == 0xff0000)
+                        red++;
+            printf("canvas2d: red pixels painted=%d\n", red);
+            CK(red > 1000); /* 120x80 red canvas visible in the page */
+        }
+    }
+
+    /* E15: webgl-style 3D — a real triangle rasterizes through MVP + z-buffer */
+    load_html(0,
+              "<html><body>"
+              "<canvas id='gl' width='160' height='120'></canvas>"
+              "<script>var g = document.getElementById('gl').getContext('webgl');"
+              "g.clearColor(0, 0, 0);"
+              "g.clear();"
+              "var I = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];"
+              "g.uniformMatrix(0, I);"
+              "g.uniformMatrix(1, I);"
+              "g.uniformMatrix(2, I);"
+              "g.drawArrays([-0.5,-0.5,0, 0.5,-0.5,0, 0,0.5,0],"
+              "             [1,0,0, 1,0,0, 1,0,0]);</script></body></html>");
+    {
+        struct zd_webdom *d = &g_tabs[0].dom;
+        int32_t cn = -1;
+        uint16_t i;
+        struct zcanvas *cv;
+        for (i = 0; i < d->node_count; ++i) {
+            const char *v = NULL;
+            if (d->nodes[i].kind == ZD_WEBDOM_ELEMENT &&
+                zd_webdom_attr_get(d, i, "id", &v) == 0 && v &&
+                !strcmp(v, "gl"))
+                cn = (int32_t)i;
+        }
+        CK(cn >= 0);
+        cv = zcanvas_get(zcanvas_by_node(cn));
+        CK(cv != NULL);
+        if (cv) {
+            int green = 0, x2, y2;
+            for (y2 = 0; y2 < cv->h; ++y2)
+                for (x2 = 0; x2 < cv->w; ++x2)
+                    if (cv->px[y2 * cv->w + x2] != 0)
+                        green++;
+            printf("webgl: triangle pixels=%d\n", green);
+            CK(green > 500);   /* a real filled triangle, not empty */
+            CK(green < 160 * 120 / 2); /* and it is a triangle, not full rect */
+        }
+    }
+
+    /* E16: web3 crypto — known vectors through the JS surface */
+    load_html(0,
+              "<html><body><p id='h'>-</p><p id='s'>-</p><p id='m'>-</p>"
+              "<script>"
+              "document.getElementById('h').textContent = web3.sha3('abc');"
+              "document.getElementById('s').textContent = crypto.sha256('abc');"
+              "document.getElementById('m').textContent = '' + Math.floor(3.7) + ' ' + Math.sqrt(9) + ' ' + Math.abs(-5);"
+              "</script></body></html>");
+    CK(layout_has_text("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"));
+    CK(layout_has_text("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    CK(layout_has_text("3 3 5"));
+
+    /* E17: game loop — setTimeout redraws the canvas between frames */
+    load_html(0,
+              "<html><body><canvas id='g' width='60' height='40'></canvas>"
+              "<script>var c = document.getElementById('g');"
+              "var x = c.getContext('2d');"
+              "var n = 0;"
+              "function tick(){"
+              "  x.fillStyle = '#0000ff';"
+              "  x.fillRect(0, 0, 60, 40);"
+              "  x.fillStyle = '#ffffff';"
+              "  x.fillRect(n, 5, 5, 5);"
+              "  n = n + 20;"
+              "  if (n < 60){ setTimeout(tick, 5); }"
+              "}"
+              "setTimeout(tick, 5);</script></body></html>");
+    {
+        struct zd_webdom *d = &g_tabs[0].dom;
+        int32_t cn = -1;
+        uint16_t i;
+        struct zcanvas *cv;
+        for (i = 0; i < d->node_count; ++i) {
+            const char *v = NULL;
+            if (d->nodes[i].kind == ZD_WEBDOM_ELEMENT &&
+                zd_webdom_attr_get(d, i, "id", &v) == 0 && v &&
+                !strcmp(v, "g"))
+                cn = (int32_t)i;
+        }
+        cv = cn >= 0 ? zcanvas_get(zcanvas_by_node(cn)) : NULL;
+        CK(cv != NULL);
+        if (cv) {
+            /* before timers run the canvas is still blank */
+            CK(cv->px[0] == 0);
+            zwb_wndproc((HWND)(intptr_t)0x1234, WM_TIMER, 1, 0);
+            zwb_wndproc((HWND)(intptr_t)0x1234, WM_TIMER, 1, 0);
+            zwb_wndproc((HWND)(intptr_t)0x1234, WM_TIMER, 1, 0);
+            CK(cv->px[0] == 0x0000ff);  /* blue background drawn */
+            CK(cv->px[6 * ZCANVAS_W + 42] == 0xffffff); /* white square at n=40 */
+        }
     }
 
     /* ---- F: bookmarks ---- */

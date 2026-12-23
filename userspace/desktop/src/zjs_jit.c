@@ -1375,7 +1375,7 @@ static int jcompile(struct zjs *j, uint32_t code_off, uint32_t code_end,
                 as_push(&c, AS_UNK);
             break;
         case ZJS_OP_PUSH_NUM: {
-            double d = opnd[0] < 256 ? j->numbers[opnd[0]] : 0.0;
+            double d = opnd[0] < 2048 ? j->numbers[opnd[0]] : 0.0;
             uint64_t bits = 0;
             zd_memcpy(&bits, &d, sizeof(bits));
             e_push_imm(a, (uint32_t)ZJS_T_NUMBER, bits, j->jit_blind);

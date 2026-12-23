@@ -70,3 +70,9 @@ void zsha384_final(struct zsha512 *ctx, uint8_t out[ZSHA384_DIGEST]);
 void zsha384_hash(const uint8_t *data, size_t len, uint8_t out[ZSHA384_DIGEST]);
 
 #endif /* ZEROOS_DESKTOP_ZSHA_H */
+
+/* ---- Keccak-256 (original Keccak, Ethereum's hash) --------------------
+ * Used by web3.sha3() in the browser JS surface.  rate = 136 bytes,
+ * domain byte 0x01 (NOT NIST SHA3's 0x06). */
+void zkeccak256_hash(const uint8_t *data, size_t len,
+                     uint8_t out[32]);

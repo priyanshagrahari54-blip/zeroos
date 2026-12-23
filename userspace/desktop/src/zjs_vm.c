@@ -435,7 +435,7 @@ static int intern_tok(struct zjs_c *c) {
 /* allocate a number-literal slot (max 256 distinct per program) */
 static uint32_t num_slot(struct zjs_c *c, double v) {
     struct zjs *j = c->j;
-    if (j->number_count >= 256) {
+    if (j->number_count >= 2048) {
         c_err(c);
         return 0;
     }
@@ -1301,7 +1301,7 @@ static int vm_run(struct zjs *j, struct zjs_val *result,
                 ((uint32_t)j->code[ip + 2] << 16) |
                 ((uint32_t)j->code[ip + 3] << 24);
             ip += 4;
-            PUSH(mk_num(k < 256 ? j->numbers[k] : 0.0));
+            PUSH(mk_num(k < 2048 ? j->numbers[k] : 0.0));
             break;
         }
         case ZJS_OP_PUSH_STR: {
@@ -1602,7 +1602,7 @@ static int vm_run(struct zjs *j, struct zjs_val *result,
                 if (o.type == ZJS_T_ARRAY && o.u.obj < ZJS_OBJECTS) {
                     struct zjs_obj *arr = &j->objects[o.u.obj];
                     uint32_t idx = (uint32_t)zjs_number(j, k);
-                    if (arr->used && idx < ZJS_ARR_ARENA) {
+if (arr->used && idx < ZJS_ARR_ARENA) {
                         if (arr->arr_len < idx + 1) {
                             uint32_t k2;
                             for (k2 = arr->arr_len; k2 <= idx; ++k2)
@@ -1647,8 +1647,8 @@ static int vm_run(struct zjs *j, struct zjs_val *result,
                 goto oops;
             j->objects[idx].arr_off = j->arr_used;
             j->objects[idx].arr_len = 0;
-            if (j->arr_used + 256 <= ZJS_ARR_ARENA)
-                j->arr_used += 256; /* per-array element window */
+            if (j->arr_used + 1024 <= ZJS_ARR_ARENA)
+                j->arr_used += 1024; /* per-array element window */
             PUSH(mk_obj(ZJS_T_ARRAY, idx));
             break;
         }
@@ -1742,6 +1742,9 @@ struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
         int eq;
         if (a.type == ZJS_T_STRING && b.type == ZJS_T_STRING)
             eq = str_eq(j, a.u.str, b.u.str);
+        else if ((a.type == ZJS_T_UNDEFINED || a.type == ZJS_T_NULL) &&
+                 (b.type == ZJS_T_UNDEFINED || b.type == ZJS_T_NULL))
+            eq = 1; /* JS loose equality: undefined == null is TRUE */
         else if (a.type != b.type)
             eq = 0;
         else
@@ -1863,7 +1866,7 @@ int zjs_arr_push(struct zjs *j, struct zjs_val arr, struct zjs_val v) {
     if (!j || arr.type != ZJS_T_ARRAY || arr.u.obj >= ZJS_OBJECTS)
         return -1;
     ar = &j->objects[arr.u.obj];
-    if (!ar->used || ar->arr_len >= 256 ||
+    if (!ar->used || ar->arr_len >= 1024 ||
         ar->arr_off + ar->arr_len >= ZJS_ARR_ARENA)
         return -1;
     j->arr_arena[ar->arr_off + ar->arr_len++] = v;
@@ -2180,14 +2183,14 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
                 uint32_t at;
                 int r = sn ? str_find(p, plen, sp, sn, start) : -1;
                 if (r < 0) {
-                    if (j->objects[aidx].arr_len < 256)
+                    if (j->objects[aidx].arr_len < 1024)
                         j->arr_arena[j->objects[aidx].arr_off +
                                      j->objects[aidx].arr_len++] =
                             bm_intern(j, p + start, plen - start);
                     break;
                 }
                 at = (uint32_t)r;
-                if (j->objects[aidx].arr_len < 256)
+                if (j->objects[aidx].arr_len < 1024)
                     j->arr_arena[j->objects[aidx].arr_off +
                                  j->objects[aidx].arr_len++] =
                         bm_intern(j, p + start, at - start);
@@ -2264,7 +2267,7 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
         if (!arr->used)
             return mk_undef();
         for (k = 0; k < argc; ++k) {
-            if (arr->arr_len < 256 && arr->arr_off + arr->arr_len < ZJS_ARR_ARENA)
+            if (arr->arr_len < 1024 && arr->arr_off + arr->arr_len < ZJS_ARR_ARENA)
                 j->arr_arena[arr->arr_off + arr->arr_len++] = args[k];
         }
         return mk_num((double)arr->arr_len);
@@ -2366,7 +2369,7 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
         if (j->arr_used + 256 <= ZJS_ARR_ARENA)
             j->arr_used += 256;
         nv = mk_obj(ZJS_T_ARRAY, aidx);
-        for (i = (uint32_t)a; i < (uint32_t)b && na->arr_len < 256; ++i)
+        for (i = (uint32_t)a; i < (uint32_t)b && na->arr_len < 1024; ++i)
             j->arr_arena[na->arr_off + na->arr_len++] =
                 j->arr_arena[arr->arr_off + i];
         return nv;
@@ -2388,17 +2391,17 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
         if (j->arr_used + 256 <= ZJS_ARR_ARENA)
             j->arr_used += 256;
         nv = mk_obj(ZJS_T_ARRAY, aidx);
-        for (i = 0; i < arr->arr_len && na->arr_len < 256; ++i)
+        for (i = 0; i < arr->arr_len && na->arr_len < 1024; ++i)
             j->arr_arena[na->arr_off + na->arr_len++] =
                 j->arr_arena[arr->arr_off + i];
         for (k = 0; k < argc; ++k) {
             if (args[k].type == ZJS_T_ARRAY && args[k].u.obj < ZJS_OBJECTS &&
                 j->objects[args[k].u.obj].used) {
                 struct zjs_obj *b = &j->objects[args[k].u.obj];
-                for (i = 0; i < b->arr_len && na->arr_len < 256; ++i)
+                for (i = 0; i < b->arr_len && na->arr_len < 1024; ++i)
                     j->arr_arena[na->arr_off + na->arr_len++] =
                         j->arr_arena[b->arr_off + i];
-            } else if (na->arr_len < 256) {
+            } else if (na->arr_len < 1024) {
                 j->arr_arena[na->arr_off + na->arr_len++] = args[k];
             }
         }
@@ -3005,7 +3008,7 @@ int zjs_eval(struct zjs *j, const char *src, uint32_t len,
     }
     emit(&c, ZJS_OP_HALT);
     if (c.error) {
-        int overflow = (j->code_len >= ZJS_CODE_ARENA || j->number_count >= 256);
+        int overflow = (j->code_len >= ZJS_CODE_ARENA || j->number_count >= 2048);
         j->code_len = start;        /* roll back partial appends */
         j->number_count = n0;
         zjs_jit_invalidate(j);

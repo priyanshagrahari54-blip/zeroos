@@ -25,6 +25,7 @@
 #include "zwbrowser_net.h"
 #include "zeroos/desktop/webcookie.h"
 #include "zeroos/desktop/zcss.h"
+#include "zeroos/desktop/zcanvas.h"
 #include "zwjs_bridge.h"
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
@@ -79,11 +80,128 @@ static int g_zoom = 2;   /* layout font scale, 1..4 */
 static int g_loading;
 static char g_title[600] = "ZeroBrowser";
 
+static const char g_games_html[] =
+    "<html><head><style>"
+    "body { background-color: #0d1117; color: #e6edf3; }"
+    "h1 { color: #58d6ff; }"
+    "h2 { color: #ffd166; }"
+    ".note { color: #8b98a9; }"
+    "a { color: #58d6ff; }"
+    "</style></head><body>"
+    "<h1>ZeroBrowser Games</h1>"
+    "<p class='note'>Real canvas2D and WebGL-style 3D rendered on the CPU - "
+    "no GPU, no tricks. Type about:games to come back here.</p>"
+    "<h2>Pong (keyboard: W / S or arrow keys)</h2>"
+    "<canvas id='game' width='300' height='160'></canvas>"
+    "<p class='note' id='score'>Score: 0</p>"
+    "<h2>Spinning 3D cube (webgl context: matrices + z-buffer)</h2>"
+    "<canvas id='gl' width='300' height='220'></canvas>"
+    "<h2>web3 crypto demo</h2>"
+    "<p class='note' id='hash'>hashing...</p>"
+    "<script>"
+    "var cv = document.getElementById('game');"
+    "var ctx = cv.getContext('2d');"
+    "var py = 60, bx = 150, by = 40, vx = 2, vy = 1, sc = 0;"
+    "window.onkeydown = function(e){"
+    "  if (e.keyCode == 87 || e.keyCode == 38){ py = py - 12; }"
+    "  if (e.keyCode == 83 || e.keyCode == 40){ py = py + 12; }"
+    "  if (py < 0){ py = 0; }"
+    "  if (py > 120){ py = 120; }"
+    "};"
+    "function pong_draw(){"
+    "  ctx.fillStyle = '#0b3d2e';"
+    "  ctx.fillRect(0, 0, 300, 160);"
+    "  ctx.fillStyle = '#ffffff';"
+    "  ctx.fillRect(8, py, 6, 36);"
+    "  ctx.fillRect(bx, by, 5, 5);"
+    "  ctx.fillStyle = '#ffd166';"
+    "  ctx.fillText('pong  ' + sc, 120, 6);"
+    "}"
+    "function pong_tick(){"
+    "  bx = bx + vx; by = by + vy;"
+    "  if (by < 2){ vy = -vy; }"
+    "  if (by > 152){ vy = -vy; }"
+    "  if (bx > 292){ vx = -vx; }"
+    "  if (bx < 18){"
+    "    if (by > py - 4 && by < py + 40){ vx = -vx; sc = sc + 1; }"
+    "    else { bx = 150; by = 40; sc = 0; }"
+    "  }"
+    "  document.getElementById('score').textContent = 'Score: ' + sc;"
+    "  pong_draw();"
+    "  setTimeout(pong_tick, 33);"
+    "}"
+    "pong_draw();"
+    "setTimeout(pong_tick, 33);"
+    "var cvg = document.getElementById('gl');"
+    "var gl = cvg.getContext('webgl');"
+    "var ax = 0.4, ay = 0.3;"
+    "var f = 1.9, near = 0.1, far = 30.0;"
+    "var proj = [f,0,0,0, 0,f,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];"
+    "var view = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,-5,1];"
+    "function mmul(a, b){"
+    "  var r = [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0];"
+    "  var i, k, s;"
+    "  for (i = 0; i < 4; i = i + 1){"
+    "    for (k = 0; k < 4; k = k + 1){"
+    "      s = a[k] * b[i*4] + a[4+k] * b[i*4+1] + a[8+k] * b[i*4+2] + a[12+k] * b[i*4+3];"
+    "      r[i*4+k] = s;"
+    "    }"
+    "  }"
+    "  return r;"
+    "}"
+    "function rotX(a){ var c = Math.cos(a), s = Math.sin(a);"
+    "  return [1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]; }"
+    "function rotY(a){ var c = Math.cos(a), s = Math.sin(a);"
+    "  return [c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]; }"
+    "var P = ["
+    "  -1,-1,-1,  1,-1,-1,  1,1,-1,   -1,-1,-1,  1,1,-1,  -1,1,-1,"
+    "  -1,-1,1,   1,1,1,    1,-1,1,   -1,-1,1,  -1,1,1,   1,1,1,"
+    "  -1,-1,-1, -1,1,-1,  -1,1,1,   -1,-1,-1, -1,1,1,  -1,-1,1,"
+    "  1,-1,-1,   1,1,1,    1,1,-1,    1,-1,-1,  1,-1,1,   1,1,1,"
+    "  -1,1,-1,   1,1,-1,   1,1,1,    -1,1,-1,   1,1,1,  -1,1,1,"
+    "  -1,-1,-1,  1,-1,1,   1,-1,-1,  -1,-1,-1, -1,-1,1,  1,-1,1"
+    "];"
+    "var C = [];"
+    "var fi = 0, ci;"
+    "while (fi < 6){"
+    "  ci = 0;"
+    "  while (ci < 6){"
+    "    if (fi == 0){ C.push(1); C.push(0.3); C.push(0.3); }"
+    "    if (fi == 1){ C.push(0.3); C.push(1); C.push(0.4); }"
+    "    if (fi == 2){ C.push(0.4); C.push(0.6); C.push(1); }"
+    "    if (fi == 3){ C.push(1); C.push(0.85); C.push(0.3); }"
+    "    if (fi == 4){ C.push(0.9); C.push(0.4); C.push(1); }"
+    "    if (fi == 5){ C.push(0.3); C.push(1); C.push(1); }"
+    "    ci = ci + 1;"
+    "  }"
+    "  fi = fi + 1;"
+    "}"
+    "function cube_frame(){"
+    "  ay = ay + 0.03; ax = ax + 0.017;"
+    "  var m = mmul(rotY(ay), rotX(ax));"
+    "  gl.clearColor(0.05, 0.07, 0.12);"
+    "  gl.clear();"
+    "  gl.uniformMatrix(0, m);"
+    "  gl.uniformMatrix(1, view);"
+    "  gl.uniformMatrix(2, proj);"
+    "  gl.drawArrays(P, C);"
+    "  setTimeout(cube_frame, 40);"
+    "}"
+    "cube_frame();"
+    "var h = web3.sha3('ZeroBrowser');"
+    "document.getElementById('hash').textContent = 'web3.sha3(\"ZeroBrowser\") = ' + h;"
+    "</script>"
+    "</body></html>";
+
 static const char g_home_html[] =
     "<html><body>"
     "<h1>ZeroBrowser</h1>"
     "<p>Type a web address in the bar above and press Enter - or type "
     "anything else to search the web (DuckDuckGo).</p>"
+    "<h2>Play:</h2><ul>"
+    "<li><a href=\"about:games\">about:games</a> - Pong + real 3D cube "
+    "(canvas2D + WebGL-style, runs on the CPU)</li>"
+    "</ul>"
     "<h2>Open a real website:</h2><ul>"
     "<li><a href=\"https://github.com/priyanshagrahari54-blip/zeroos\">ZeroOS "
     "on GitHub</a> (live page)</li>"
@@ -581,13 +699,18 @@ static void zwb_error_page(struct zwb_tab *t, const char *url,
     }
 }
 
-/* Build a zcss sheet from every <style> block in the document. */
+/* Build a zcss sheet from every <style> block and every
+ * <link rel="stylesheet" href=...> (fetched through the same host hook
+ * external scripts use) in the document. */
 static void zwb_build_css(struct zwb_tab *t, struct zcss_sheet *sheet) {
     uint16_t i;
+    char cssbuf[8192];
     zcss_init(sheet);
     for (i = 0; i < t->dom.node_count; ++i) {
         const struct zd_webdom_node *nd = &t->dom.nodes[i];
-        if (nd->kind == ZD_WEBDOM_ELEMENT && nd->tag == ZD_TAG_STYLE) {
+        if (nd->kind != ZD_WEBDOM_ELEMENT)
+            continue;
+        if (nd->tag == ZD_TAG_STYLE) {
             char buf[4096];
             uint32_t len = 0, done = 0;
             const struct zd_webdom_node *c = nd->first_child != ZD_WEBDOM_NIL
@@ -604,6 +727,34 @@ static void zwb_build_css(struct zwb_tab *t, struct zcss_sheet *sheet) {
             }
             buf[done] = 0;
             zcss_parse_sheet(sheet, buf);
+        } else if (nd->tag == ZD_TAG_LINK) {
+            const char *rel = NULL, *href = NULL;
+            int is_css = 0;
+            if (zd_webdom_attr_get(&t->dom, i, "rel", &rel) == 0 && rel) {
+                /* "stylesheet" token in a space-separated list */
+                const char *p = rel;
+                while (*p) {
+                    const char *st;
+                    while (*p == ' ')
+                        ++p;
+                    st = p;
+                    while (*p && *p != ' ')
+                        ++p;
+                    if ((p - st) == 10 && !strncmp(st, "stylesheet", 10))
+                        is_css = 1;
+                }
+            }
+            if (!is_css)
+                continue;
+            if (zd_webdom_attr_get(&t->dom, i, "href", &href) == 0 && href &&
+                href[0]) {
+                int n = zwb_js_fetch_cb(NULL, t->url, href, cssbuf,
+                                        (uint32_t)sizeof(cssbuf) - 1);
+                if (n > 0) {
+                    cssbuf[n] = 0;
+                    zcss_parse_sheet(sheet, cssbuf);
+                }
+            }
         }
     }
 }
@@ -801,12 +952,15 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         t->fwd_n = 0;
     }
     if (!strncmp(resolved, "about:home", 10) ||
-        !strcmp(resolved, "about:bookmarks")) {
+        !strcmp(resolved, "about:bookmarks") ||
+        !strcmp(resolved, "about:games")) {
         int done = 0, rc;
         int bm = !strcmp(resolved, "about:bookmarks");
-        const char *html = bm ? zwb_bookmarks_html() : g_home_html;
+        int gm = !strcmp(resolved, "about:games");
+        const char *html = bm ? zwb_bookmarks_html()
+                             : (gm ? g_games_html : g_home_html);
         snprintf(t->url, sizeof(t->url), "%s",
-                 bm ? "about:bookmarks" : "about:home");
+                 bm ? "about:bookmarks" : (gm ? "about:games" : "about:home"));
         zd_webdom_init(&t->dom);
         while (!done) {
             rc = zd_webdom_parse(&t->dom, html,
@@ -818,12 +972,12 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         t->loaded = 1;
         t->scroll = 0;
         snprintf(t->label, sizeof(t->label), "%s",
-                 bm ? "Bookmarks" : "Home");
+                 bm ? "Bookmarks" : (gm ? "Games" : "Home"));
         zwb_set_tab_label(t);
         zwb_layout_content(t);
         zd_chrome_set_url(&g_chrome, t->url);
         g_selall = 0;
-        zwb_status(bm ? "Bookmarks" : "Home page");
+        zwb_status(bm ? "Bookmarks" : (gm ? "Games - use W/S or arrows" : "Home page"));
         zwb_invalidate();
         zwb_run_scripts(idx);
         return;
@@ -847,8 +1001,8 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         zwb_invalidate();
         return;
     }
-    zwb_error_page(t, resolved, "only http, https, about:home and "
-                                "about:bookmarks are supported");
+    zwb_error_page(t, resolved, "only http, https, about:home, "
+                                "about:bookmarks and about:games are supported");
     zwb_layout_content(t);
     zwb_invalidate();
 }
@@ -1106,6 +1260,8 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             if (fired > 0) {
                 zwb_js_apply(g_active, 1);
                 zwb_invalidate();
+            } else if (zcanvas_take_dirty()) {
+                zwb_invalidate(); /* a <canvas> redrew (game animation) */
             }
         }
         return 0;
@@ -1218,6 +1374,16 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         return 0;
     }
     case WM_KEYDOWN: {
+        if (!g_loading && zwjs_active() && g_tabs[g_active].used &&
+            g_tabs[g_active].loaded == 1 && !g_chrome.editing) {
+            int kr = zwjs_key((int)wp);
+            if (kr > 0) {
+                if (kr == 2)
+                    zwb_js_apply(g_active, 1);
+                zwb_invalidate();
+                return 0;
+            }
+        }
         struct zwb_tab *t = &g_tabs[g_active];
         int ctrl = GetKeyState(VK_CONTROL) < 0;
         int alt = GetKeyState(VK_MENU) < 0;
@@ -1448,6 +1614,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     zd_webhttp_set_connect_ex(&g_http, zwb_http_connect_ex);
     zd_cookiejar_init(&g_cookies, 0);
     zd_webhttp_set_cookie_jar(&g_http, &g_cookies);
+    zcanvas_init_all();
 
 #ifndef ZWB_TEST_SIM
     /* optional command-line start page: URL or .html file */

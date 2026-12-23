@@ -29,7 +29,8 @@ struct zd_bitmap;
 enum zd_weblayout_op_kind {
     ZD_WL_OP_FILL = 0,   /* solid rect (hr, quote bar, placeholder) */
     ZD_WL_OP_TEXT,       /* NUL-terminated run in the layout arena */
-    ZD_WL_OP_IMAGE       /* image placeholder box + alt run */
+    ZD_WL_OP_IMAGE,      /* image placeholder box + alt run */
+    ZD_WL_OP_CANVAS      /* <canvas>: blitted from the zcanvas registry */
 };
 
 /* semantic colour roles, mapped by the theme at paint time */
@@ -50,6 +51,7 @@ struct zd_weblayout_op {
     int32_t x, y, w, h;
     uint32_t text_off;     /* TEXT: offset of a NUL-terminated run */
     int32_t link;          /* owning <a> node index, or -1 */
+    int32_t canvas_id;    /* CANVAS: zcanvas registry id, or -1 */
     /* direct CSS overrides (zcss); role is used when has_color == 0 */
     uint32_t color;
     uint32_t bg;           /* FILL: background colour when has_bg */

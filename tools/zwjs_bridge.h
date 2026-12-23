@@ -72,4 +72,9 @@ int zwjs_debug_eval(const char *src, double *out);
 /* Run due setTimeout callbacks.  Returns the number of callbacks run. */
 int zwjs_pump_timers(struct zd_webdom *dom);
 
+/* Dispatch a key press to window.onkeydown + document 'keydown'
+ * listeners.  Returns 1 when a handler ran, 2 when it also changed the
+ * DOM, 0 when nobody listened. */
+int zwjs_key(int keycode);
+
 #endif /* ZWJS_BRIDGE_H */

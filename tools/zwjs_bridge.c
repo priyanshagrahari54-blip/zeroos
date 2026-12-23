@@ -13,6 +13,9 @@
 #include <string.h>
 #include "zeroos/desktop/zjs.h"
 #include "zeroos/desktop/common.h"
+#include "zeroos/desktop/zcss.h"
+#include "zeroos/desktop/zcanvas.h"
+#include "zeroos/desktop/zsha.h"
 
 /* ---- engine + page state ------------------------------------------- */
 
@@ -1147,6 +1150,418 @@ static struct zjs_val nat_dom_body(struct zjs *j, const struct zjs_val *args,
     return mk_num((double)body);
 }
 
+
+/* ---- canvas (2d + webgl) natives -------------------------------------- */
+
+static uint32_t canvas_color_of(struct zjs *j, struct zjs_val v) {
+    if (v.type == ZJS_T_STRING) {
+        char buf[64];
+        uint32_t col = 0;
+        val_str(j, v, buf, sizeof(buf));
+        if (zcss_parse_color(buf, &col) == 0)
+            return col;
+    } else if (v.type == ZJS_T_NUMBER) {
+        return ((uint32_t)v.u.number) & 0x00ffffff;
+    }
+    return 0;
+}
+
+static struct zjs_val nat_c_parse_color(struct zjs *j, const struct zjs_val *args,
+                                        uint32_t argc) {
+    uint32_t col = 0;
+    if (!argc || args[0].type != ZJS_T_STRING)
+        return mk_num(0);
+    {
+        char buf[64];
+        val_str(j, args[0], buf, sizeof(buf));
+        if (zcss_parse_color(buf, &col) != 0)
+            col = 0;
+    }
+    return mk_num((double)col);
+}
+
+static struct zjs_val nat_canvas_ctx(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    int32_t node;
+    int is_gl, cid;
+    int32_t w = 200, h = 100;
+    if (argc < 2)
+        return mk_num(-1);
+    node = (int32_t)zjs_number(j, args[0]);
+    is_gl = zjs_number(j, args[1]) != 0;
+    if (!g_dom || !dom_valid(g_dom, node))
+        return mk_num(-1);
+    {
+        const char *wa = NULL, *ha = NULL;
+        zd_webdom_attr_get(g_dom, (uint16_t)node, "width", &wa);
+        zd_webdom_attr_get(g_dom, (uint16_t)node, "height", &ha);
+        if (wa) {
+            int32_t v = 0;
+            const char *p2 = wa;
+            while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+            if (v >= 16 && v <= ZCANVAS_W) w = v;
+        }
+        if (ha) {
+            int32_t v = 0;
+            const char *p2 = ha;
+            while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+            if (v >= 16 && v <= ZCANVAS_H) h = v;
+        }
+    }
+    cid = zcanvas_by_node(node);
+    if (cid < 0) {
+        cid = zcanvas_create(is_gl, w, h);
+        if (cid < 0)
+            return mk_num(-1);
+        zcanvas_set_owner(cid, node);
+    }
+    return mk_num((double)cid);
+}
+
+static int canvas_id_of(struct zjs *j, const struct zjs_val *args, uint32_t argc) {
+    (void)j;
+    if (!argc)
+        return -1;
+    return (int)zjs_number(j, args[0]);
+}
+
+static struct zjs_val nat_c_fill_rect(struct zjs *j, const struct zjs_val *args,
+                                      uint32_t argc) {
+    struct zcanvas *c;
+    if (argc < 5)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    zcanvas_fill_rect(c, (int32_t)zjs_number(j, args[1]),
+                      (int32_t)zjs_number(j, args[2]),
+                      (int32_t)zjs_number(j, args[3]),
+                      (int32_t)zjs_number(j, args[4]),
+                      canvas_color_of(j, argc > 5 ? args[5] : mk_undef()));
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_c_stroke_rect(struct zjs *j, const struct zjs_val *args,
+                                        uint32_t argc) {
+    struct zcanvas *c;
+    if (argc < 5)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    zcanvas_stroke_rect(c, (int32_t)zjs_number(j, args[1]),
+                        (int32_t)zjs_number(j, args[2]),
+                        (int32_t)zjs_number(j, args[3]),
+                        (int32_t)zjs_number(j, args[4]),
+                        canvas_color_of(j, argc > 5 ? args[5] : mk_undef()),
+                        argc > 6 ? (int32_t)zjs_number(j, args[6]) : 1);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_c_clear_rect(struct zjs *j, const struct zjs_val *args,
+                                       uint32_t argc) {
+    struct zcanvas *c;
+    if (argc < 5)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    zcanvas_clear_rect(c, (int32_t)zjs_number(j, args[1]),
+                       (int32_t)zjs_number(j, args[2]),
+                       (int32_t)zjs_number(j, args[3]),
+                       (int32_t)zjs_number(j, args[4]));
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_c_fill_text(struct zjs *j, const struct zjs_val *args,
+                                      uint32_t argc) {
+    struct zcanvas *c;
+    char txt[128];
+    if (argc < 4)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    val_str(j, args[3], txt, sizeof(txt));
+    zcanvas_fill_text(c, (int32_t)zjs_number(j, args[1]),
+                      (int32_t)zjs_number(j, args[2]), txt,
+                      canvas_color_of(j, argc > 4 ? args[4] : mk_undef()),
+                      argc > 5 ? (int32_t)zjs_number(j, args[5]) : 1);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_c_gl_clearcolor(struct zjs *j, const struct zjs_val *args,
+                                          uint32_t argc) {
+    struct zcanvas *c;
+    if (argc < 4)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    {
+        double r = zjs_number(j, args[1]), g = zjs_number(j, args[2]),
+               b = zjs_number(j, args[3]);
+        int ri = (int)(r * 255), gi = (int)(g * 255), bi = (int)(b * 255);
+        if (ri < 0) ri = 0;
+        if (ri > 255) ri = 255;
+        if (gi < 0) gi = 0;
+        if (gi > 255) gi = 255;
+        if (bi < 0) bi = 0;
+        if (bi > 255) bi = 255;
+        c->clear_color = ((uint32_t)ri << 16) | ((uint32_t)gi << 8) |
+                         (uint32_t)bi;
+    }
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_c_gl_clear(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    struct zcanvas *c;
+    if (!argc)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    zcanvas_gl_clear(c);
+    return mk_bool(1);
+}
+
+/* read a JS array of numbers into float out[] (capped) */
+static uint32_t js_floats(struct zjs *j, struct zjs_val arr, float *out,
+                          uint32_t cap) {
+    uint32_t n = zjs_arr_len(j, arr), i;
+    if (n > cap)
+        n = cap;
+    for (i = 0; i < n; ++i)
+        out[i] = (float)zjs_number(j, zjs_arr_get(j, arr, i));
+    return n;
+}
+
+static struct zjs_val nat_c_gl_matrix(struct zjs *j, const struct zjs_val *args,
+                                      uint32_t argc) {
+    struct zcanvas *c;
+    float m[16];
+    uint32_t n;
+    if (argc < 3)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    n = js_floats(j, args[2], m, 16);
+    if (n < 16)
+        return mk_bool(0);
+    zcanvas_gl_matrix(c, (int)zjs_number(j, args[1]), m);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_c_gl_draw(struct zjs *j, const struct zjs_val *args,
+                                    uint32_t argc) {
+    static float pos[600], col[600];
+    struct zcanvas *c;
+    uint32_t np, nc, nv;
+    if (argc < 3)
+        return mk_bool(0);
+    c = zcanvas_get((int)zjs_number(j, args[0]));
+    if (!c)
+        return mk_bool(0);
+    np = js_floats(j, args[1], pos, 600);
+    nc = js_floats(j, args[2], col, 600);
+    nv = np / 3;
+    if (nc < np) {
+        /* pad missing colours with white */
+        uint32_t i;
+        for (i = nc; i < np && i < 600; ++i)
+            col[i] = 1.0f;
+    }
+    zcanvas_gl_draw_tris(c, pos, col, nv);
+    return mk_bool(1);
+}
+
+
+/* ---- web3/crypto natives (sha256 + keccak256 hex) ---------------------- */
+
+static void hex_encode(const uint8_t *p, uint32_t n, char *out) {
+    static const char hx[] = "0123456789abcdef";
+    uint32_t i;
+    for (i = 0; i < n; ++i) {
+        out[i * 2] = hx[p[i] >> 4];
+        out[i * 2 + 1] = hx[p[i] & 15];
+    }
+    out[n * 2] = 0;
+}
+
+static struct zjs_val nat_sha256hex(struct zjs *j, const struct zjs_val *args,
+                                    uint32_t argc) {
+    char buf[1024], out[65];
+    uint8_t d[32];
+    int idx;
+    if (!argc)
+        return mk_null();
+    val_str(j, args[0], buf, sizeof(buf));
+    zsha256_hash((const uint8_t *)buf, (uint32_t)strlen(buf), d);
+    hex_encode(d, 32, out);
+    idx = zjs_intern(j, out, 64);
+    return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+}
+
+static struct zjs_val nat_keccak256hex(struct zjs *j, const struct zjs_val *args,
+                                       uint32_t argc) {
+    char buf[1024], out[65];
+    uint8_t d[32];
+    int idx;
+    if (!argc)
+        return mk_null();
+    val_str(j, args[0], buf, sizeof(buf));
+    zkeccak256_hash((const uint8_t *)buf, (uint32_t)strlen(buf), d);
+    hex_encode(d, 32, out);
+    idx = zjs_intern(j, out, 64);
+    return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+}
+
+/* ---- Math natives (sites need these) ----------------------------------- */
+
+static double zd_sin(double x) {
+    double t, s2;
+    int i;
+    while (x > 3.14159265358979) x -= 6.28318530717959;
+    while (x < -3.14159265358979) x += 6.28318530717959;
+    t = x;
+    s2 = x;
+    for (i = 1; i <= 8; ++i) {
+        t = -t * x * x / ((2 * i) * (2 * i + 1));
+        s2 += t;
+    }
+    return s2;
+}
+
+static double zd_cos(double x) {
+    return zd_sin(x + 1.5707963267948966);
+}
+
+static double zd_ln(double x) {
+    int k = 0, i;
+    double t, t2, term, s2 = 0;
+    if (x <= 0)
+        return 0;
+    while (x > 2.718281828459045) { x /= 2.718281828459045; ++k; }
+    while (x < 0.3678794411714423) { x *= 2.718281828459045; --k; }
+    t = (x - 1) / (x + 1);
+    t2 = t * t;
+    term = t;
+    for (i = 1; i <= 19; i += 2) {
+        s2 += term / i;
+        term *= t2;
+    }
+    return 2 * s2 + k;
+}
+
+static double zd_exp(double y) {
+    int neg = y < 0, n = 0, i;
+    double s2, term;
+    if (neg) y = -y;
+    while (y > 1.0) { y /= 2.0; ++n; }
+    s2 = 1;
+    term = 1;
+    for (i = 1; i <= 17; ++i) {
+        term *= y / i;
+        s2 += term;
+    }
+    while (n-- > 0)
+        s2 *= s2;
+    return neg ? 1.0 / s2 : s2;
+}
+
+static struct zjs_val nat_m_sin(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    return mk_num(c ? zd_sin(zjs_number(j, a[0])) : 0);
+}
+static struct zjs_val nat_m_cos(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    return mk_num(c ? zd_cos(zjs_number(j, a[0])) : 1);
+}
+static struct zjs_val nat_m_abs(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    double v = c ? zjs_number(j, a[0]) : 0;
+    return mk_num(v < 0 ? -v : v);
+}
+static struct zjs_val nat_m_floor(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    double v = c ? zjs_number(j, a[0]) : 0;
+    double f = (double)(int64_t)v;
+    return mk_num(v < 0 && f != v ? f - 1 : f);
+}
+static double zd_sqrt(double v) {
+    double x = v > 0 ? v : 0;
+    int i;
+    if (x <= 0)
+        return 0;
+    for (i = 0; i < 24; ++i)
+        x = (x + v / x) / 2;
+    return x;
+}
+static struct zjs_val nat_m_sqrt(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    return mk_num(c ? zd_sqrt(zjs_number(j, a[0])) : 0);
+}
+static struct zjs_val nat_m_min(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    double v;
+    uint32_t i;
+    if (!c) return mk_undef();
+    v = zjs_number(j, a[0]);
+    for (i = 1; i < c; ++i) {
+        double x = zjs_number(j, a[i]);
+        if (x < v) v = x;
+    }
+    return mk_num(v);
+}
+static struct zjs_val nat_m_max(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    double v;
+    uint32_t i;
+    if (!c) return mk_undef();
+    v = zjs_number(j, a[0]);
+    for (i = 1; i < c; ++i) {
+        double x = zjs_number(j, a[i]);
+        if (x > v) v = x;
+    }
+    return mk_num(v);
+}
+static struct zjs_val nat_m_pow(struct zjs *j, const struct zjs_val *a, uint32_t c) {
+    double b, e;
+    if (c < 2) return mk_num(0);
+    b = zjs_number(j, a[0]);
+    e = zjs_number(j, a[1]);
+    if (e == (double)(int64_t)e) {
+        int64_t n = (int64_t)e;
+        double r = 1;
+        int neg = 0, i;
+        if (n < 0) { neg = 1; n = -n; }
+        for (i = 0; i < n && i < 64; ++i)
+            r *= b;
+        if (neg && r != 0)
+            r = 1 / r;
+        return mk_num(r);
+    }
+    if (e == 0.5)
+        return mk_num(zd_sqrt(b));
+    if (b <= 0)
+        return mk_num(0);
+    return mk_num(zd_exp(e * zd_ln(b)));
+}
+
+/* ---- keyboard dispatch (games) ----------------------------------------- */
+
+int zwjs_key(int keycode) {
+    char src[64];
+    struct zjs_val r;
+    int rc;
+    if (!g_live)
+        return 0;
+    snprintf(src, sizeof(src), "__key(%d);", keycode);
+    rc = zjs_eval(&g_js, src, (uint32_t)strlen(src), &r);
+    if (rc == 0 && r.type == ZJS_T_NUMBER && r.u.number != 0)
+        return 1;
+    if (g_dirty) {
+        g_dirty = 0;
+        return 2;
+    }
+    return rc == 0 ? 1 : 0;
+}
+
 /* ---- natives -------------------------------------------------------- */
 
 static struct zjs_val nat_log(struct zjs *j, const struct zjs_val *args,
@@ -1333,8 +1748,9 @@ static const char g_bootstrap[] =
     "function __mkEl(n){"
     "  if (n == null) return null;"
     "  var t = __dom_get_text(n);"
-    "  if (t == null) return null;"
+    "  if (t == null) t = '';"
     "  var h = __dom_get_html(n);"
+    "  if (h == null) h = '';"
     "  var e = {__n: n, textContent: t, innerHTML: h,"
     "           __t0: t, __h0: h, value: '', onclick: null,"
     "           className: __dom_get_attr(n, 'class'),"
@@ -1368,6 +1784,7 @@ static const char g_bootstrap[] =
     "  };"
     "  e.setAttribute = function(k, v){ __dom_set_attr(this.__n, k, v); };"
     "  e.getAttribute = function(k){ return __dom_get_attr(this.__n, k); };"
+    "  e.getContext = function(type){ return __getCtx(type, this); };"
     "  __elist = e;"
     "  return e;"
     "}"
@@ -1499,7 +1916,60 @@ static const char g_bootstrap[] =
     "    if (this.onload != null){ this.onload(); }"
     "  }"
     "};"
-    "function fetch(u){ return __fetch(u); }";
+    "function __key(k){"
+    "  var n = 0;"
+    "  if (window.onkeydown != null){ window.onkeydown({keyCode: k}); n = 1; }"
+    "  var l = __doclist;"
+    "  while (l != null){"
+    "    if (l.t == 'keydown'){ l.f({keyCode: k}); n = n + 1; }"
+    "    l = l.__next;"
+    "  }"
+    "  return n;"
+    "}"
+    "function fetch(u){ return __fetch(u); }"
+    "function requestAnimationFrame(fn){ return setTimeout(fn, 16); }"
+    "var Math = {sin: __m_sin, cos: __m_cos, abs: __m_abs, floor: __m_floor,"
+    "            sqrt: __m_sqrt, min: __m_min, max: __m_max, pow: __m_pow,"
+    "            PI: 3.14159265358979};"
+    "var crypto = {sha256: __sha256hex, keccak256: __keccak256hex};"
+    "var web3 = {sha3: __keccak256hex, keccak256: __keccak256hex,"
+    "            sha256: __sha256hex};"
+    "function __mkCtx2d(id){"
+    "  var c = {__id: id, fillStyle: '#000000', strokeStyle: '#000000',"
+    "           lineWidth: 1,"
+    "           fillRect: function(x,y,w,h){"
+    "             __c_fill_rect(this.__id, x, y, w, h, __c_parse_color(this.fillStyle)); },"
+    "           strokeRect: function(x,y,w,h){"
+    "             __c_stroke_rect(this.__id, x, y, w, h, __c_parse_color(this.strokeStyle), this.lineWidth); },"
+    "           clearRect: function(x,y,w,h){"
+    "             __c_clear_rect(this.__id, x, y, w, h); },"
+    "           fillText: function(t,x,y){"
+    "             __c_fill_text(this.__id, x, y, t, __c_parse_color(this.fillStyle), 1); },"
+    "           setPixel: function(x,y,col){"
+    "             __c_fill_rect(this.__id, x, y, 1, 1, __c_parse_color(col)); }"
+    "  };"
+    "  return c;"
+    "}"
+    "function __mkCtxGl(id){"
+    "  var c = {__id: id,"
+    "    clearColor: function(r,g,b){ __c_gl_clearcolor(this.__id, r, g, b); },"
+    "    clear: function(){ __c_gl_clear(this.__id); },"
+    "    uniformMatrix: function(which, arr){ __c_gl_matrix(this.__id, which, arr); },"
+    "    drawArrays: function(pos, col){ __c_gl_draw(this.__id, pos, col); }"
+    "  };"
+    "  return c;"
+    "}"
+    "function __getCtx(type, e){"
+    "  if (type == '2d'){"
+    "    if (e.__c2 == null){ e.__c2 = __mkCtx2d(__canvas_ctx(e.__n, 0)); }"
+    "    return e.__c2;"
+    "  }"
+    "  if (type == 'webgl' || type == 'experimental-webgl'){"
+    "    if (e.__cg == null){ e.__cg = __mkCtxGl(__canvas_ctx(e.__n, 1)); }"
+    "    return e.__cg;"
+    "  }"
+    "  return null;"
+    "}";
 
 /* ---- page runner ---------------------------------------------------- */
 
@@ -1600,6 +2070,26 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
     zjs_register_native(&g_js, "__fetch", nat_fetch);
     zjs_register_native(&g_js, "__json_parse", nat_json_parse);
     zjs_register_native(&g_js, "__json_stringify", nat_json_stringify);
+    zjs_register_native(&g_js, "__c_parse_color", nat_c_parse_color);
+    zjs_register_native(&g_js, "__canvas_ctx", nat_canvas_ctx);
+    zjs_register_native(&g_js, "__c_fill_rect", nat_c_fill_rect);
+    zjs_register_native(&g_js, "__c_stroke_rect", nat_c_stroke_rect);
+    zjs_register_native(&g_js, "__c_clear_rect", nat_c_clear_rect);
+    zjs_register_native(&g_js, "__c_fill_text", nat_c_fill_text);
+    zjs_register_native(&g_js, "__c_gl_clearcolor", nat_c_gl_clearcolor);
+    zjs_register_native(&g_js, "__c_gl_clear", nat_c_gl_clear);
+    zjs_register_native(&g_js, "__c_gl_matrix", nat_c_gl_matrix);
+    zjs_register_native(&g_js, "__c_gl_draw", nat_c_gl_draw);
+    zjs_register_native(&g_js, "__sha256hex", nat_sha256hex);
+    zjs_register_native(&g_js, "__keccak256hex", nat_keccak256hex);
+    zjs_register_native(&g_js, "__m_sin", nat_m_sin);
+    zjs_register_native(&g_js, "__m_cos", nat_m_cos);
+    zjs_register_native(&g_js, "__m_abs", nat_m_abs);
+    zjs_register_native(&g_js, "__m_floor", nat_m_floor);
+    zjs_register_native(&g_js, "__m_sqrt", nat_m_sqrt);
+    zjs_register_native(&g_js, "__m_min", nat_m_min);
+    zjs_register_native(&g_js, "__m_max", nat_m_max);
+    zjs_register_native(&g_js, "__m_pow", nat_m_pow);
 
     /* __cur_url / __cur_title globals used by the bootstrap */
     snprintf(cur_url, sizeof(cur_url), "%s", url ? url : "");
@@ -1614,7 +2104,6 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
         return -1;
     }
     g_live = 1;
-
     run_scripts_in_dom(dom, &scripts);
     /* document/window event listeners, window.onload, final drain */
     run_js("__fire_doc('DOMContentLoaded');");

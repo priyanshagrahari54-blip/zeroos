@@ -15,7 +15,7 @@
 #define ZJS_SHAPES       128    /* hidden classes (shared prop layouts) */
 #define ZJS_IC           48     /* monomorphic inline-cache slots */
 #define ZJS_GLOBALS      128
-#define ZJS_ARR_ARENA    4096
+#define ZJS_ARR_ARENA    65536
 #define ZJS_CODE_ARENA   32768u
 #define ZJS_STACK        2048
 #define ZJS_FRAMES       256
@@ -23,7 +23,7 @@
 #define ZJS_JIT_HOT_THRESHOLD 24u /* calls before type-specialized recompile */
 #define ZJS_FB_ARGS        8   /* type-feedback arity cap */
 #define ZJS_LOCALS       64
-#define ZJS_NATIVES      32
+#define ZJS_NATIVES      64
 #define ZJS_PRINT_CAP    512
 
 enum zjs_type {
@@ -159,7 +159,7 @@ struct zjs {
     uint16_t str_len[ZJS_STRINGS];
     char str_arena[ZJS_STR_ARENA];
     uint32_t str_count, str_used;
-    double numbers[256];
+    double numbers[2048];
     uint32_t number_count;
     uint8_t code[ZJS_CODE_ARENA];
     uint32_t code_len;

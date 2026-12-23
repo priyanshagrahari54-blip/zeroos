@@ -2,6 +2,7 @@
 #include <zeroos/desktop/weblayout.h>
 #include <zeroos/desktop/draw.h>
 #include <zeroos/desktop/zcss.h>
+#include <zeroos/desktop/zcanvas.h>
 
 #define WL_RUN_MAX 256
 #define WL_GAP     4
@@ -515,6 +516,41 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
         c->cursor_x = c->x_left;
         break;
     }
+    case ZD_TAG_CANVAS: {
+        const char *wattr = NULL, *hattr = NULL;
+        int32_t cw = 200, chh = 100;
+        struct zd_weblayout_op *op;
+        w_flush_run(c);
+        zd_webdom_attr_get(c->dom, node, "width", &wattr);
+        zd_webdom_attr_get(c->dom, node, "height", &hattr);
+        if (wattr) {
+            int32_t v = 0;
+            const char *p2 = wattr;
+            while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+            if (v >= 16 && v <= ZCANVAS_W) cw = v;
+        }
+        if (hattr) {
+            int32_t v = 0;
+            const char *p2 = hattr;
+            while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+            if (v >= 16 && v <= ZCANVAS_H) chh = v;
+        }
+        c->y += WL_GAP;
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_CANVAS;
+            op->role = ZD_WL_ROLE_FILL;
+            op->x = c->x_left;
+            op->y = c->y;
+            op->w = cw;
+            op->h = chh;
+            op->link = -1;
+            op->canvas_id = (int32_t)node; /* DOM node; resolved at paint */
+        }
+        c->y += chh + WL_GAP;
+        c->cursor_x = c->x_left;
+        break;
+    }
     case ZD_TAG_INPUT:
     case ZD_TAG_BUTTON: {
         struct zd_weblayout_op *op;
@@ -679,7 +715,33 @@ void zd_weblayout_paint(const struct zd_weblayout *lo, struct zd_bitmap *bm,
         struct zd_rect r;
         if (y + op->h < 0 || y > bm->height)
             continue;
-        if (op->kind == ZD_WL_OP_TEXT) {
+        if (op->kind == ZD_WL_OP_CANVAS) {
+            int cid = zcanvas_by_node(op->canvas_id);
+            struct zcanvas *cv = cid >= 0 ? zcanvas_get(cid) : 0;
+            if (cv) {
+                int32_t cx, cy;
+                for (cy = 0; cy < cv->h && op->y - scroll_y + cy < bm->height;
+                     ++cy) {
+                    int32_t py = op->y - scroll_y + cy;
+                    if (py < 0)
+                        continue;
+                    for (cx = 0; cx < cv->w && op->x + cx < bm->width; ++cx) {
+                        int32_t px2 = op->x + cx;
+                        if (px2 < 0)
+                            continue;
+                        bm->pixels[(size_t)py * (size_t)bm->stride_px + px2] =
+                            cv->px[cy * ZCANVAS_W + cx];
+                    }
+                }
+            } else {
+                /* no context yet: draw placeholder box */
+                r.x = op->x;
+                r.y = y;
+                r.w = op->w;
+                r.h = op->h;
+                zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
+            }
+        } else if (op->kind == ZD_WL_OP_TEXT) {
             const char *s = lo->text + op->text_off;
             uint32_t col = op->has_color ? op->color
                                          : w_role_color(theme, op->role);

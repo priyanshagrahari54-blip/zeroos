@@ -97,7 +97,8 @@ static const struct d_tag_info d_tags[] = {
     {"script", ZD_TAG_SCRIPT, ZD_WEBDOM_F_INERT},
     {"style", ZD_TAG_STYLE, ZD_WEBDOM_F_INERT},
     {"meta", ZD_TAG_META, ZD_WEBDOM_F_VOID},
-    {"link", ZD_TAG_LINK, ZD_WEBDOM_F_VOID}
+    {"link", ZD_TAG_LINK, ZD_WEBDOM_F_VOID},
+    {"canvas", ZD_TAG_CANVAS, ZD_WEBDOM_F_BLOCK}
 };
 
 static const struct d_tag_info *d_tag_lookup(const char *name, uint32_t n) {
