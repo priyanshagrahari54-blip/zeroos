@@ -38,3 +38,28 @@ int bcm4313_ready_for_rf_init(const struct bcm4313_chip_info *info) {
         return 0;
     return info->is_bcm4313 && info->rf_enabled && info->fw_loaded;
 }
+
+uint32_t bcm4313_fw_hash_fnv1a(const uint8_t *data, uint32_t len) {
+    uint32_t h = 2166136261U;
+    if (!data)
+        return h;
+    for (uint32_t i = 0U; i < len; ++i) {
+        h ^= (uint32_t)data[i];
+        h *= 16777619U;
+    }
+    return h;
+}
+
+int bcm4313_validate_fw_blob(const struct bcm4313_fw_header *hdr,
+                             const uint8_t *payload, uint32_t len,
+                             struct bcm4313_chip_info *chip_io) {
+    if (!hdr || !payload || !len || len > BCM4313_FW_MAX_BYTES)
+        return -1;
+    if (hdr->magic != BCM4313_FW_MAGIC || hdr->payload_len != len)
+        return -1;
+    if (bcm4313_fw_hash_fnv1a(payload, len) != hdr->fnv1a_hash)
+        return -1;
+    if (chip_io)
+        chip_io->fw_loaded = 1U;
+    return 0;
+}

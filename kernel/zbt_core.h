@@ -232,4 +232,36 @@ int zbt_avdtp_build_cmd(uint8_t txn_label, uint8_t signal_id,
                         const uint8_t *params, uint8_t param_len,
                         uint8_t *out_buf, uint32_t out_cap);
 
+/* 11. EHCI <-> HCI zero-heap packet transport ring + SBC scale-factor quantizer. */
+#define ZBT_XPORT_SLOTS 8U
+#define ZBT_XPORT_MTU   160U
+
+struct zbt_pkt_slot {
+    uint16_t len;
+    uint8_t data[ZBT_XPORT_MTU];
+};
+
+struct zbt_hci_transport {
+    uint8_t cmd_head, cmd_tail;
+    uint8_t evt_head, evt_tail;
+    uint8_t acl_head, acl_tail;
+    uint8_t reserved[2];
+    struct zbt_pkt_slot cmd_q[ZBT_XPORT_SLOTS];
+    struct zbt_pkt_slot evt_q[ZBT_XPORT_SLOTS];
+    struct zbt_pkt_slot acl_q[ZBT_XPORT_SLOTS];
+};
+
+void zbt_xport_init(struct zbt_hci_transport *xt);
+int zbt_xport_push_cmd(struct zbt_hci_transport *xt, const uint8_t *pkt, uint16_t len);
+int zbt_xport_pop_cmd(struct zbt_hci_transport *xt, uint8_t *out, uint16_t cap);
+int zbt_xport_push_evt(struct zbt_hci_transport *xt, const uint8_t *pkt, uint16_t len);
+int zbt_xport_pop_evt(struct zbt_hci_transport *xt, uint8_t *out, uint16_t cap);
+int zbt_xport_push_acl(struct zbt_hci_transport *xt, const uint8_t *pkt, uint16_t len);
+int zbt_xport_pop_acl(struct zbt_hci_transport *xt, uint8_t *out, uint16_t cap);
+
+/* Extracts 4-bit per-band SBC scale factors (0..15) + quantized nibble samples. */
+int zbt_sbc_quantize_pcm(const int16_t *pcm_stereo, uint32_t frames,
+                         uint8_t scale_factors[16], uint8_t *out_bytes,
+                         uint32_t out_len);
+
 #endif

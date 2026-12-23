@@ -89,4 +89,8 @@ enum ilk_decode_tier ilk_classify_decode_headroom(uint32_t width,
                                                   enum ilk_video_codec codec,
                                                   int dual_channel_ram);
 
+/* Encode 4 KB-aligned surface physical address for ILK_DSPASURF (0x7019C). */
+int ilk_dspsurf_encode(uint64_t surf_phys, uint32_t stride_bytes,
+                       uint32_t *surf_reg_out, uint32_t *stride_reg_out);
+
 #endif

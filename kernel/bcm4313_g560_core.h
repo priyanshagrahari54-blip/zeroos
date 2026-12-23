@@ -60,4 +60,20 @@ const char *bcm4313_bcma_core_name(uint16_t core_id);
 /* Returns 1 only if chip is BCM4313, RF switch enabled, and microcode loaded. */
 int bcm4313_ready_for_rf_init(const struct bcm4313_chip_info *info);
 
+/* External brcmsmac microcode firmware validator (never fabricates blobs!). */
+#define BCM4313_FW_MAGIC      0x42434D46U /* "BCMF" */
+#define BCM4313_FW_MAX_BYTES  (512U * 1024U)
+
+struct bcm4313_fw_header {
+    uint32_t magic;
+    uint32_t payload_len;
+    uint32_t fnv1a_hash;
+    uint32_t version;
+};
+
+uint32_t bcm4313_fw_hash_fnv1a(const uint8_t *data, uint32_t len);
+int bcm4313_validate_fw_blob(const struct bcm4313_fw_header *hdr,
+                             const uint8_t *payload, uint32_t len,
+                             struct bcm4313_chip_info *chip_io);
+
 #endif

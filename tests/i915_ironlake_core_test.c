@@ -47,6 +47,13 @@ int main(void) {
     assert(ilk_classify_decode_headroom(3840U, 2160U, 60U, ILK_CODEC_H264, 1) ==
            ILK_DECODE_UNSUPPORTED_SW_ONLY);
 
+    /* 4 KB-aligned surface + 64 B-aligned stride encoder for async page-flip. */
+    uint32_t sreg = 0U, streg = 0U;
+    assert(ilk_dspsurf_encode(0x80100000ULL, 5504U, &sreg, &streg) == 0);
+    assert(sreg == 0x80100000U && streg == 5504U);
+    assert(ilk_dspsurf_encode(0x80100010ULL, 5504U, &sreg, &streg) == -1); /* unaligned */
+    assert(ilk_dspsurf_encode(0x80100000ULL, 5464U, &sreg, &streg) == -1); /* bad stride */
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

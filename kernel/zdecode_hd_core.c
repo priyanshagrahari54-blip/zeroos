@@ -361,12 +361,13 @@ int zdec_hd_plan_stream(const struct zdec_hd_stream_req *req,
         return 0;
     }
 
-    /* 4K open H.264 on G560: zero-OOM box downscale to native 1366x768 panel. */
-    out->mode = ZDEC_HD_MODE_NATIVE_DOWNSCALE;
+    /* 4K open H.264 on G560: zero-OOM box downscale unless user disables it. */
+    out->mode = req->disable_downscale ? ZDEC_HD_MODE_BEST_EFFORT_TILE
+                                       : ZDEC_HD_MODE_NATIVE_DOWNSCALE;
     out->target_fps = fps > 30U ? 30U : fps;
-    out->use_box_downscale = 1U;
-    out->out_w = req->panel_w;
-    out->out_h = req->panel_h;
+    out->use_box_downscale = req->disable_downscale ? 0U : 1U;
+    out->out_w = req->disable_downscale ? req->src_w : req->panel_w;
+    out->out_h = req->disable_downscale ? req->src_h : req->panel_h;
     out->full_rate_honest = 0U; /* honest: P6100 cannot guarantee native 4K60 */
     return 0;
 }

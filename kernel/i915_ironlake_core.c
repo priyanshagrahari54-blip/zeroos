@@ -89,3 +89,18 @@ enum ilk_decode_tier ilk_classify_decode_headroom(uint32_t width,
         return ILK_DECODE_BORDERLINE_BEST_EFFORT; /* 1080p60 H.264 attempt */
     return ILK_DECODE_UNSUPPORTED_SW_ONLY;
 }
+
+int ilk_dspsurf_encode(uint64_t surf_phys, uint32_t stride_bytes,
+                       uint32_t *surf_reg_out, uint32_t *stride_reg_out) {
+    if (!surf_phys || !surf_reg_out || !stride_reg_out)
+        return -1;
+    if ((surf_phys & 0xFFFULL) != 0ULL) /* 4 KB page alignment required */
+        return -1;
+    if (surf_phys > 0xFFFFFFFFULL)      /* Gen5 DSPASURF is 32-bit GTT offset */
+        return -1;
+    if (!stride_bytes || (stride_bytes & 63U) != 0U) /* 64 B stride alignment */
+        return -1;
+    *surf_reg_out = (uint32_t)(surf_phys & 0xFFFFF000U);
+    *stride_reg_out = stride_bytes;
+    return 0;
+}

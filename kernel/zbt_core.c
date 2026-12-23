@@ -503,3 +503,98 @@ int zbt_avdtp_build_cmd(uint8_t txn_label, uint8_t signal_id,
         out_buf[2U + i] = params[i];
     return (int)(2U + (uint32_t)param_len);
 }
+
+/* --- 11. EHCI <-> HCI ring transport & SBC scale-factor quantizer --- */
+
+static void xport_copy(uint8_t *dst, const uint8_t *src, uint16_t n) {
+    for (uint16_t i = 0U; i < n; ++i)
+        dst[i] = src[i];
+}
+
+void zbt_xport_init(struct zbt_hci_transport *xt) {
+    if (!xt)
+        return;
+    xt->cmd_head = xt->cmd_tail = 0U;
+    xt->evt_head = xt->evt_tail = 0U;
+    xt->acl_head = xt->acl_tail = 0U;
+    xt->reserved[0] = xt->reserved[1] = 0U;
+}
+
+static int ring_push(struct zbt_pkt_slot q[ZBT_XPORT_SLOTS],
+                     uint8_t *head, uint8_t tail,
+                     const uint8_t *pkt, uint16_t len) {
+    if (!pkt || !len || len > ZBT_XPORT_MTU)
+        return -1;
+    uint8_t next = (uint8_t)((*head + 1U) % ZBT_XPORT_SLOTS);
+    if (next == tail)
+        return -28; /* full */
+    q[*head].len = len;
+    xport_copy(q[*head].data, pkt, len);
+    *head = next;
+    return (int)len;
+}
+
+static int ring_pop(struct zbt_pkt_slot q[ZBT_XPORT_SLOTS],
+                    uint8_t head, uint8_t *tail,
+                    uint8_t *out, uint16_t cap) {
+    if (!out || *tail == head)
+        return 0; /* empty */
+    uint16_t len = q[*tail].len;
+    if (cap < len)
+        return -1;
+    xport_copy(out, q[*tail].data, len);
+    *tail = (uint8_t)((*tail + 1U) % ZBT_XPORT_SLOTS);
+    return (int)len;
+}
+
+int zbt_xport_push_cmd(struct zbt_hci_transport *xt, const uint8_t *pkt, uint16_t len) {
+    return xt ? ring_push(xt->cmd_q, &xt->cmd_head, xt->cmd_tail, pkt, len) : -1;
+}
+int zbt_xport_pop_cmd(struct zbt_hci_transport *xt, uint8_t *out, uint16_t cap) {
+    return xt ? ring_pop(xt->cmd_q, xt->cmd_head, &xt->cmd_tail, out, cap) : -1;
+}
+int zbt_xport_push_evt(struct zbt_hci_transport *xt, const uint8_t *pkt, uint16_t len) {
+    return xt ? ring_push(xt->evt_q, &xt->evt_head, xt->evt_tail, pkt, len) : -1;
+}
+int zbt_xport_pop_evt(struct zbt_hci_transport *xt, uint8_t *out, uint16_t cap) {
+    return xt ? ring_pop(xt->evt_q, xt->evt_head, &xt->evt_tail, out, cap) : -1;
+}
+int zbt_xport_push_acl(struct zbt_hci_transport *xt, const uint8_t *pkt, uint16_t len) {
+    return xt ? ring_push(xt->acl_q, &xt->acl_head, xt->acl_tail, pkt, len) : -1;
+}
+int zbt_xport_pop_acl(struct zbt_hci_transport *xt, uint8_t *out, uint16_t cap) {
+    return xt ? ring_pop(xt->acl_q, xt->acl_head, &xt->acl_tail, out, cap) : -1;
+}
+
+int zbt_sbc_quantize_pcm(const int16_t *pcm_stereo, uint32_t frames,
+                         uint8_t scale_factors[16], uint8_t *out_bytes,
+                         uint32_t out_len) {
+    if (!pcm_stereo || !frames || !scale_factors || !out_bytes || out_len < 8U)
+        return -1;
+    /* 16 scale factors (8 left + 8 right) from peak amplitude in each band. */
+    for (uint32_t sb = 0U; sb < 16U; ++sb) {
+        uint32_t peak = 0U;
+        for (uint32_t i = sb; i < frames * 2U; i += 16U) {
+            int32_t s = pcm_stereo[i];
+            uint32_t a = (uint32_t)(s < 0 ? -s : s);
+            if (a > peak) peak = a;
+        }
+        uint8_t sf = 0U;
+        uint32_t t = peak;
+        while (t > 1U && sf < 15U) { t >>= 1; sf++; }
+        scale_factors[sb] = sf;
+    }
+    /* Pack 4-bit scale factors into first 8 bytes (exact SBC layout). */
+    for (uint32_t i = 0U; i < 8U; ++i) {
+        out_bytes[i] = (uint8_t)((scale_factors[i * 2U] << 4) |
+                                 (scale_factors[i * 2U + 1U] & 0x0FU));
+    }
+    /* Pack quantized normalized samples into remaining payload bytes. */
+    for (uint32_t i = 8U; i < out_len; ++i) {
+        uint32_t fi = (i - 8U) % frames;
+        uint8_t lsb = scale_factors[i & 7U];
+        int32_t v = (pcm_stereo[fi * 2U] + pcm_stereo[fi * 2U + 1U]) >> (lsb > 3U ? (lsb - 2U) : 1U);
+        out_bytes[i] = (uint8_t)(v & 0xFF);
+    }
+    return (int)out_len;
+}

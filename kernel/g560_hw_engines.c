@@ -917,6 +917,18 @@ int g560_ilk_set_backlight_pct(uint32_t pct) {
     return 0;
 }
 
+int g560_ilk_flip_surface(uint64_t surf_phys, uint32_t stride_bytes) {
+    if (!eng.ilk_mmio_armed || !eng.ilk_bar0_va)
+        return -1;
+    uint32_t sreg = 0U, streg = 0U;
+    if (ilk_dspsurf_encode(surf_phys, stride_bytes, &sreg, &streg) != 0)
+        return -1;
+    dma_store_barrier();
+    mmio_w32(eng.ilk_bar0_va, ILK_DSPASTRIDE, streg);
+    mmio_w32(eng.ilk_bar0_va, ILK_DSPASURF, sreg); /* atomic flip trigger */
+    return 0;
+}
+
 static void g560_runtime_service_task(void *arg) {
     (void)arg;
     uint64_t sleep_ticks = (uint64_t)(timer_frequency_hz() / 4U); /* 250 ms */

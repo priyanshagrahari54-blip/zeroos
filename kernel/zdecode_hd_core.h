@@ -90,7 +90,8 @@ struct zdec_hd_stream_req {
     uint16_t panel_w;
     uint16_t panel_h;
     uint16_t avail_ram_mb;
-    uint16_t reserved;
+    uint8_t disable_downscale;/* 1 = keep native src_w x src_h (never shrink!) */
+    uint8_t reserved;
 };
 
 struct zdec_hd_stream_plan {
@@ -102,7 +103,8 @@ struct zdec_hd_stream_plan {
     uint8_t full_rate_honest; /* 1 = expected full-rate on this silicon */
     uint16_t out_w;
     uint16_t out_h;
-    uint16_t reserved;
+    uint8_t out_of_ram_risk;  /* 1 = native resolution exceeds safe media RAM cap */
+    uint8_t reserved;
     struct zdec_hd_mem_budget mem;
 };
 

@@ -152,6 +152,20 @@ int main(void) {
     assert(zbt_avdtp_build_cmd(3U, ZBT_AVDTP_SIG_DISCOVER, 0, 0U, sig, sizeof(sig)) == 2);
     assert(sig[0] == 0x30U && sig[1] == ZBT_AVDTP_SIG_DISCOVER);
 
+    /* 11. EHCI <-> HCI ring transport & SBC scale-factor quantizer. */
+    struct zbt_hci_transport xt;
+    zbt_xport_init(&xt);
+    assert(zbt_xport_push_cmd(&xt, fcmd, 3U) == 3);
+    uint8_t rx[32];
+    assert(zbt_xport_pop_cmd(&xt, rx, sizeof(rx)) == 3);
+    assert(zbt_xport_push_acl(&xt, pkt, (uint16_t)n) == n);
+    assert(zbt_xport_pop_acl(&xt, pkt, sizeof(pkt)) == n);
+
+    uint8_t sfs[16];
+    uint8_t qout[115];
+    assert(zbt_sbc_quantize_pcm(pcm, 128U, sfs, qout, sizeof(qout)) == 115);
+    assert(sfs[0] > 0U && qout[0] == ((sfs[0] << 4) | (sfs[1] & 0x0FU)));
+
     puts("zbt-core-test: PASS");
     return 0;
 }

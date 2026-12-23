@@ -382,6 +382,7 @@ int g560_ilk_arm_mmio(uint64_t bar0_va);
 int g560_ilk_apply_gamma_lut(const uint32_t lut[ILK_GAMMA_LUT_ENTRIES]);
 int g560_ilk_set_cursor_pos(int32_t x, int32_t y);
 int g560_ilk_set_backlight_pct(uint32_t pct);
+int g560_ilk_flip_surface(uint64_t surf_phys, uint32_t stride_bytes);
 
 const struct g560_hw_engines_state *g560_hw_engines_state_get(void);
 #endif

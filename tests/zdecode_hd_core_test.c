@@ -96,6 +96,15 @@ int main(void) {
     assert(plan.out_w == 1366U && plan.out_h == 768U);
     assert(plan.full_rate_honest == 0U);
 
+    /* G560 open 4K60 H.264 with user disable_downscale=1 keeps native 3840x2160. */
+    req.disable_downscale = 1U;
+    assert(zdec_hd_plan_stream(&req, &plan) == 0);
+    assert(plan.mode == ZDEC_HD_MODE_BEST_EFFORT_TILE);
+    assert(plan.use_box_downscale == 0U);
+    assert(plan.out_w == 3840U && plan.out_h == 2160U);
+    assert(plan.full_rate_honest == 0U);
+    req.disable_downscale = 0U;
+
     /* G560 VP9 -> honestly flags recommend_h264=1. */
     req.src_w = 1920U; req.src_h = 1080U; req.codec = ZDEC_HD_CODEC_VP9;
     assert(zdec_hd_plan_stream(&req, &plan) == 0);
