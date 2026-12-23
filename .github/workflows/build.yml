@@ -199,6 +199,12 @@ jobs:
       - name: Verify guest audio probe gate fails closed
         run: python3 tools/test_audio_guest_gate_fail_closed.py
 
+      - name: Verify guest driver isolation gate fails closed
+        run: python3 tools/test_driver_guest_gate_fail_closed.py
+
+      - name: Verify guest thermal fault gate fails closed
+        run: python3 tools/test_thermal_guest_gate_fail_closed.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
@@ -802,6 +808,40 @@ jobs:
           bash tools/audio_guest_test.sh --build-dir build-audioprobe --timeout 90
           grep -q "ZEROOS: audio0: playback measured samples=" build-audioprobe/serial.log
           grep -q "ZEROOS: audio0: guest audio probe complete rate=" build-audioprobe/serial.log
+
+      - name: Guest driver isolation certification
+        run: |
+          # Stage 4: boot the certification kernel built with
+          # ZEROOS_TEST_DRIVER_ISOLATION. A supervisor task owns a
+          # simulated serving driver; fault injection stops its worker,
+          # the supervisor detects the stalled heartbeat, isolates the
+          # instance through driver_core (FAILED + resource cleanup),
+          # restarts a fresh serving instance, and an unrelated witness
+          # task proves progress across the fault window. The guest
+          # stays alive, so the gate stops QEMU with the timeout
+          # supervisor like the boot matrix.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-driverprobe/serial.log' ERR
+          make iso-driver-probe
+          bash tools/driver_guest_test.sh --build-dir build-driverprobe --timeout 90
+          grep -q "ZEROOS: driver0: serving heartbeat=" build-driverprobe/serial.log
+          grep -q "ZEROOS: driver0: driver isolation probe complete" build-driverprobe/serial.log
+
+      - name: Guest thermal fault certification
+        run: |
+          # Stage 4: boot the certification kernel built with
+          # ZEROOS_TEST_THERMAL_PROBE. The probe injects a WARNING
+          # thermal fault through the production thermal_report() path
+          # (system keeps running), then a CRITICAL fault that must
+          # drive the controlled ACPI S5 shutdown. This gate boots
+          # WITHOUT -no-shutdown: the guest powers itself off, so a
+          # timeout is a failure (the opposite of the timeout gates).
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-thermalprobe/serial.log' ERR
+          make iso-thermal-probe
+          bash tools/thermal_guest_test.sh --build-dir build-thermalprobe --timeout 90
+          grep -q "ZEROOS: thermal0: warning handled state=" build-thermalprobe/serial.log
+          grep -q "ZEROOS: thermal0: critical; initiating controlled shutdown." build-thermalprobe/serial.log
 
       - name: Build production release image
         run: |

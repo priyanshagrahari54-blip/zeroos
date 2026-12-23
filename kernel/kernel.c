@@ -33,6 +33,12 @@
 #ifdef ZEROOS_TEST_AUDIO_PROBE
 #include "audio_ac97.h"
 #endif
+#ifdef ZEROOS_TEST_DRIVER_ISOLATION
+#include "driver_probe.h"
+#endif
+#ifdef ZEROOS_TEST_THERMAL_PROBE
+#include "thermal_probe.h"
+#endif
 #include "elf_dynload.h"
 #include "access.h"
 #include "shutdown.h"
@@ -1881,6 +1887,20 @@ static void scheduler_probe_monitor(void *argument) {
                  * touches the AC97 device; absent hardware is a
                  * diagnostic, never a boot failure. */
                 audio_probe_start();
+#endif
+#ifdef ZEROOS_TEST_DRIVER_ISOLATION
+                /* Stage 4: driver failure-isolation probe. Supervisor,
+                 * worker and witness tasks are self-contained; the
+                 * fault is injected into the probe's own simulated
+                 * driver only and never touches real devices. */
+                driver_probe_start();
+#endif
+#ifdef ZEROOS_TEST_THERMAL_PROBE
+                /* Stage 4: thermal fault-injection probe. WARNING
+                 * faults only log; the CRITICAL injection initiates
+                 * the controlled S5 shutdown (this gate image is the
+                 * one that powers itself off). */
+                thermal_probe_start();
 #endif
                 /* Ring-3 socket table: bind the shared UDP socket table to
                  * the live NIC path. Failure is diagnostic only; the socket

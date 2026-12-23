@@ -56,6 +56,37 @@ require_marker "stage4-hardware-cert" \
   "audio_probe_rate_passes" \
   "audio_probe_bd_ctl"
 
+# Guest driver isolation probe (Stage 4): the ZEROOS_TEST_DRIVER_ISOLATION
+# supervisor in driver_probe.c owns a driver_core instance; injected
+# worker failure is heartbeat-stall detected, isolated to FAILED with
+# resource cleanup, and restarted, while a witness task keeps beating.
+# The guest run itself is proven by tools/driver_guest_test.sh (CI step
+# Guest driver isolation certification).
+require_marker "stage4-hardware-cert" \
+  "$repo_root/kernel/driver_probe.c" "$repo_root/kernel/driver_probe_core.c" \
+  "$repo_root/kernel/driver_core.c" -- \
+  "ZEROOS: driver0: serving heartbeat=" \
+  "ZEROOS: driver0: isolated resources_released=" \
+  "ZEROOS: driver0: driver isolation probe complete" \
+  "driver_probe_heartbeat_stalled" \
+  "driver_probe_verdict" \
+  "driver_cleanup"
+
+# Guest thermal fault probe (Stage 4): the ZEROOS_TEST_THERMAL_PROBE task
+# injects WARNING (system keeps running) and CRITICAL (controlled S5)
+# faults through the production thermal_report() path in thermal.c,
+# applying the pure policy in thermal_core.c. The guest run itself is
+# proven by tools/thermal_guest_test.sh (CI step Guest thermal fault
+# certification).
+require_marker "stage4-hardware-cert" \
+  "$repo_root/kernel/thermal_probe.c" "$repo_root/kernel/thermal.c" \
+  "$repo_root/kernel/thermal_core.c" -- \
+  "ZEROOS: thermal0: fault injection probe started." \
+  "ZEROOS: thermal0: warning handled state=%d" \
+  "ZEROOS: thermal0: critical; initiating controlled shutdown." \
+  "thermal_zone_update" \
+  "thermal_report"
+
 require_marker "stage4-hardware-cert" "$repo_root/userspace/desktop" -- \
   "zd_bt_init" "zd_wifi_init"
 
@@ -67,7 +98,12 @@ require_symbols "stage4-hardware-cert" "$kernel_elf" \
   net_probe_classify_dns_reply net_probe_classify_tcp_reply \
   net_probe_tcp_reply_accepted \
   audio_probe_measured_rate audio_probe_error_permille \
-  audio_probe_rate_passes audio_probe_bd_ctl
+  audio_probe_rate_passes audio_probe_bd_ctl \
+  driver_probe_heartbeat_stalled driver_probe_advance \
+  driver_probe_witness_ok driver_probe_verdict \
+  driver_transition driver_cleanup \
+  thermal_zone_init thermal_zone_update thermal_report \
+  thermal_zone0_state thermal_zone0_temp_mc
 
 # Runtime evidence (audit D-04): these literals must be compiled into the linked
 # image, and tools/boot_test.sh asserts each one against the guest serial log of
@@ -83,6 +119,7 @@ require_compiled "stage4-hardware-cert" "$kernel_elf" -- \
 # Real executable checks over the hardware core suites.
 require_binary "stage4-hardware-cert" "$build_dir" \
   display-core-test input-core-test usb-core-test driver-core-test dma-test \
-  power-core-test net-socket-bridge-test net-probe-test audio-probe-test
+  power-core-test net-socket-bridge-test net-probe-test audio-probe-test \
+  driver-probe-test thermal-core-test
 
 echo "stage4-hardware-cert: PASS"
