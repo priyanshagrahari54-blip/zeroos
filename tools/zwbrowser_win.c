@@ -461,6 +461,80 @@ static void zwb_js_apply(int idx, int allow_nav) {
         zwb_navigate(idx, nav, 1);
 }
 
+/* ---- external resource fetch (script src=, later XHR/fetch) --------- */
+
+/* Synchronous subresource fetch on the shared http engine.  Called
+ * between page loads (state DONE/IDLE); redirects capped, 10s wall
+ * budget.  Returns bytes written or <0. */
+static int zwb_sync_fetch(const char *abs_url, char *out, uint32_t cap) {
+    struct zd_webhttp_request req;
+    const char *cur = abs_url;
+    int hops = 0, r;
+    uint64_t deadline = now_ms() + 10000u;
+    if (!abs_url || !out || cap < 2)
+        return -1;
+    for (;;) {
+        memset(&req, 0, sizeof(req));
+        req.url = cur;
+        req.method = ZD_WEBHTTP_M_GET;
+        req.sink = (uint8_t *)out;
+        req.sink_cap = cap - 1;
+        req.hops = (uint8_t)hops;
+        r = zd_webhttp_begin(&g_http, &req, now_ms());
+        if (r < 0)
+            return -1;
+        for (;;) {
+            r = zd_webhttp_pump(&g_http, now_ms());
+            if (r == ZD_WEBHTTP_P_DONE)
+                break;
+            if (r == ZD_WEBHTTP_P_REDIRECT) {
+                static char next[1024];
+                if (hops >= 3)
+                    return -1;
+                snprintf(next, sizeof(next), "%s", zd_webhttp_location(&g_http));
+                cur = next;
+                hops++;
+                break;
+            }
+            if (r < 0)
+                return -1;
+            if (now_ms() > deadline)
+                return -1; /* wall-clock budget */
+        }
+        if (r == ZD_WEBHTTP_P_DONE)
+            break;
+    }
+    if (g_http.status < 200 || g_http.status >= 300)
+        return -1;
+    out[g_http.sink_len] = 0;
+    return (int)g_http.sink_len;
+}
+
+/* zwjs host fetch hook: resolve src against the page URL, then http(s)
+ * via the engine or a local file for file:// pages. */
+static int zwb_js_fetch_cb(void *ud, const char *page_url, const char *src,
+                           char *out, uint32_t cap) {
+    char abs[1024];
+    (void)ud;
+    if (!src || !src[0] || !out || cap < 2)
+        return -1;
+    zwb_resolve(page_url, src, abs, sizeof(abs));
+    if (!strncmp(abs, "file://", 7)) {
+        const char *path = abs + 7;
+        FILE *f = fopen(path, "rb");
+        size_t n;
+        if (!f)
+            return -1;
+        n = fread(out, 1, cap - 1, f);
+        fclose(f);
+        out[n] = 0;
+        return (int)n;
+    }
+    if (!strncmp(abs, "http://", 7) || !strncmp(abs, "https://", 8))
+        return zwb_sync_fetch(abs, out, cap);
+    return -1;
+}
+
 /* Run the page's <script>s on the freshly parsed DOM of tab `idx`. */
 static void zwb_run_scripts(int idx) {
     struct zwb_tab *t = &g_tabs[idx];
@@ -470,6 +544,7 @@ static void zwb_run_scripts(int idx) {
         return;
     host.status = zwb_js_status_cb;
     host.now_ms = zwb_js_now_cb;
+    host.fetch = zwb_js_fetch_cb;
     host.ud = NULL;
     n = zwjs_run_page(&t->dom, t->url, t->label, &host);
     if (n > 0) {

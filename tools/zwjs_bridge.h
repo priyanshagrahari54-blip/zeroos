@@ -15,10 +15,13 @@
  *   setTimeout(fn, ms)             (pumped from the message loop)
  *   window.onload = function(){...}
  *
+ * External <script src=...> are fetched through the host's fetch hook
+ * (relative URLs are resolved by the host against the page URL).
+ *
  * Honest limits (fixed-pool engine, no heap): no prototypes/closures,
- * no addEventListener, no fetch/XHR, scripts with src= are skipped,
- * strings cap at 160 chars per concat.  Everything is regression-tested
- * by tools/zwbrowser_test.c on Linux.
+ * no addEventListener, no fetch/XHR yet, strings cap at 160 chars per
+ * concat.  Everything is regression-tested by tools/zwbrowser_test.c on
+ * Linux.
  */
 #ifndef ZWJS_BRIDGE_H
 #define ZWJS_BRIDGE_H
@@ -30,6 +33,13 @@
 struct zwjs_host {
     void (*status)(const char *msg, void *ud);
     uint64_t (*now_ms)(void *ud);
+    /* Fetch an external resource such as <script src=...>.  `src` is the
+     * raw attribute value and `page_url` the page it appeared on — the
+     * host resolves relative URLs.  Writes at most cap bytes to out and
+     * returns the byte count, or negative on failure.  Optional: NULL
+     * keeps the old "src= skipped" behaviour. */
+    int (*fetch)(void *ud, const char *page_url, const char *src,
+                 char *out, uint32_t cap);
     void *ud;
 };
 

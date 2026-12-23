@@ -35,7 +35,21 @@ enum zjs_type {
     ZJS_T_OBJECT,
     ZJS_T_FUNCTION,
     ZJS_T_NATIVE,
-    ZJS_T_ARRAY
+    ZJS_T_ARRAY,
+    ZJS_T_BMETHOD /* builtin method value: u.obj = enum zjs_bm id, receiver
+                  * travels in the call's this-slot */
+};
+
+/* builtin methods exposed on string/array/object values */
+enum zjs_bm {
+    ZJS_BM_NONE = 0,
+    ZJS_BM_STR_TOUPPER, ZJS_BM_STR_TOLOWER, ZJS_BM_STR_CHARAT,
+    ZJS_BM_STR_CHARCODEAT, ZJS_BM_STR_INDEXOF, ZJS_BM_STR_SUBSTRING,
+    ZJS_BM_STR_SUBSTR, ZJS_BM_STR_SLICE, ZJS_BM_STR_SPLIT,
+    ZJS_BM_STR_REPLACE, ZJS_BM_STR_TRIM, ZJS_BM_STR_CONCAT,
+    ZJS_BM_ARR_PUSH, ZJS_BM_ARR_POP, ZJS_BM_ARR_JOIN, ZJS_BM_ARR_INDEXOF,
+    ZJS_BM_ARR_SLICE, ZJS_BM_ARR_SHIFT, ZJS_BM_ARR_CONCAT,
+    ZJS_BM_OBJ_HASOWN
 };
 
 struct zjs_val {
@@ -187,6 +201,11 @@ int zjs_load(struct zjs *j, const char *src, uint32_t len);
 int zjs_intern(struct zjs *j, const char *s, uint32_t len);
 
 /* Register a host function under `name`.  0 / -ZD_ENOSPC. */
+/* Dispatch a builtin method call (internal to the VM). */
+struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
+                                 struct zjs_val this_val,
+                                 const struct zjs_val *args, uint32_t argc);
+
 int zjs_register_native(struct zjs *j, const char *name, zjs_native_fn fn);
 
 /* Compile + run `src`.  `result` gets the completion value (last

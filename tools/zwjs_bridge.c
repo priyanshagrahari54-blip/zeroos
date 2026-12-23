@@ -18,6 +18,7 @@
 
 static struct zjs g_js;
 static struct zwjs_host g_host;
+static char g_page_url[1024]; /* for resolving <script src> */
 static int g_live;          /* engine bootstrapped for current page */
 static int g_dirty;         /* DOM changed since last take */
 static char g_nav_pending[1024];
@@ -726,7 +727,9 @@ static int run_js(const char *src) {
 }
 
 static void run_scripts_in_dom(struct zd_webdom *d, int *count) {
+    static char buf[ZJS_SRC_MAX];
     uint16_t i;
+    uint32_t ext_count = 0;
     for (i = 0; i < d->node_count; ++i) {
         const struct zd_webdom_node *nd = &d->nodes[i];
         if (nd->kind != ZD_WEBDOM_ELEMENT || nd->tag != ZD_TAG_SCRIPT)
@@ -735,20 +738,38 @@ static void run_scripts_in_dom(struct zd_webdom *d, int *count) {
             const char *srcattr = NULL;
             if (zd_webdom_attr_get(d, i, "src", &srcattr) == 0 && srcattr &&
                 srcattr[0]) {
-                j_status("JS: external scripts (src=) are not supported yet");
+                /* external script: fetch via the host hook, capped */
+                int flen;
+                if (!g_host.fetch) {
+                    j_status("JS: external scripts need a fetch hook");
+                    continue;
+                }
+                if (ext_count >= 8) {
+                    j_status("JS: too many external scripts (8 max)");
+                    continue;
+                }
+                ext_count++;
+                flen = g_host.fetch(g_host.ud, g_page_url, srcattr, buf,
+                                    (uint32_t)sizeof(buf) - 1);
+                if (flen <= 0) {
+                    j_status("JS: could not fetch an external script");
+                    continue;
+                }
+                buf[flen] = 0;
+                if (run_js(buf) == 0)
+                    (*count)++;
+                else
+                    j_status("JS: an external script had an error");
                 continue;
             }
         }
-        {
-            static char buf[ZJS_SRC_MAX];
-            dom_text(d, i, buf, sizeof(buf));
-            if (!buf[0])
-                continue;
-            if (run_js(buf) == 0)
-                (*count)++;
-            else
-                j_status("JS: a script on this page had an error");
-        }
+        dom_text(d, i, buf, sizeof(buf));
+        if (!buf[0])
+            continue;
+        if (run_js(buf) == 0)
+            (*count)++;
+        else
+            j_status("JS: a script on this page had an error");
     }
 }
 
@@ -760,6 +781,7 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
 
     if (host)
         g_host = *host;
+    snprintf(g_page_url, sizeof(g_page_url), "%s", url ? url : "");
     g_dom = dom;
     g_dirty = 0;
     g_has_nav = 0;
@@ -863,8 +885,14 @@ int zwjs_debug_eval(const char *src, double *out) {
     if (!g_live)
         return -99;
     rc = zjs_eval(&g_js, src, (uint32_t)strlen(src), &r);
-    if (out)
-        *out = (r.type == ZJS_T_NUMBER) ? r.u.number : -777.0;
+    if (out) {
+        if (r.type == ZJS_T_NUMBER)
+            *out = r.u.number;
+        else if (r.type == ZJS_T_BOOL)
+            *out = r.u.boolean ? 1.0 : 0.0;
+        else
+            *out = -777.0;
+    }
     return rc;
 }
 

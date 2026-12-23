@@ -48,6 +48,21 @@ static int layout_has_text(const char *needle) {
     return 0;
 }
 
+/* fake host fetch: returns canned JS for known src values */
+static int fake_fetch(void *ud, const char *page_url, const char *src,
+                      char *out, uint32_t cap) {
+    (void)ud;
+    if (!strcmp(src, "a.js") && strstr(page_url, "x.test")) {
+        const char *js = "document.title = 'fetched-ok';";
+        size_t n = strlen(js);
+        if (n >= cap)
+            return -1;
+        memcpy(out, js, n + 1);
+        return (int)n;
+    }
+    return -1;
+}
+
 static void load_html(int idx, const char *html) {
     struct zwb_tab *t = &g_tabs[idx];
     int done = 0, rc;
@@ -290,6 +305,60 @@ int main(void) {
               "<script>this is not valid js !!! (</script></body></html>");
     CK(layout_has_text("zinda"));
     CK(g_tabs[0].loaded == 1);
+
+    /* E10: external <script src> through the host fetch hook */
+    {
+        static struct zd_webdom edom;
+        struct zwjs_host h;
+        int done = 0, n;
+        zd_webdom_init(&edom);
+        while (!done) {
+            int rc = zd_webdom_parse(&edom,
+                "<html><body><p id='p'>start</p>"
+                "<script src='a.js'></script></body></html>", 70, 65536);
+            CK(rc >= 0);
+            done = rc;
+        }
+        h.status = NULL;
+        h.now_ms = NULL;
+        h.fetch = fake_fetch;
+        h.ud = NULL;
+        n = zwjs_run_page(&edom, "https://x.test/dir/page.html", "old-title", &h);
+        CK(n == 1);
+        {
+            char t[128];
+            CK(zwjs_take_title(t, sizeof(t)) == 1);
+            CK(!strcmp(t, "fetched-ok"));
+        }
+        /* without a fetch hook, src= is skipped (old behaviour) */
+        h.fetch = NULL;
+        n = zwjs_run_page(&edom, "https://x.test/dir/page.html", "old-title", &h);
+        CK(n == 0);
+        zwjs_take_title(NULL, 0); /* clear */
+        CK(zwjs_take_title(NULL, 0) == 0);
+    }
+
+    /* E11: builtin string/array methods in the zjs VM */
+    {
+        double v;
+        load_html(0, "<html><body><p id='p'>x</p></body></html>");
+        CK(zwjs_debug_eval("'hello'.toUpperCase() == 'HELLO'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'HELLO'.toLowerCase() == 'hello'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'a,b,c'.split(',').length == 3", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'a,b,c'.split(',')[1] == 'b'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("var a=[1,2]; a.push(3); a.join('-') == '1-2-3'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'xxhelloxx'.indexOf('hello') == 2", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'  pad  '.trim() == 'pad'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'hello'.slice(1,4) == 'ell'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'hello'.substring(0,2) == 'he'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'a-b'.replace('-','+') == 'a+b'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'abc'.charAt(1) == 'b'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'abc'[1] == 'b'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("var a=[1,2,3]; a.pop() == 3 && a.length == 2", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("'hello world'.split(' ').join('|') == 'hello|world'", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("var a=[1,2]; a.concat([3,4]).length == 4", &v) == 0 && v == 1);
+        CK(zwjs_debug_eval("var o={x:1}; o.hasOwnProperty('x')", &v) == 0 && v == 1);
+    }
 
     /* ---- F: bookmarks ---- */
     remove("./ZeroBrowser_bookmarks.txt");

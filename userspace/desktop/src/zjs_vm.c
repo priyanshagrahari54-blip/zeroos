@@ -154,6 +154,8 @@ static struct zjs_val mk_obj(uint8_t type, uint32_t idx) {
     v.u.obj = idx;
     return v;
 }
+static struct zjs_val mk_bmethod(uint32_t meth);
+static uint32_t bm_lookup(struct zjs *j, uint8_t rtype, uint32_t name);
 
 static int str_eq(struct zjs *j, uint32_t a, uint32_t b) {
     uint32_t i;
@@ -1521,6 +1523,23 @@ static int vm_run(struct zjs *j, struct zjs_val *result,
                         break;
                     }
                 }
+                /* builtin methods on string/array/object values */
+                {
+                    uint8_t rt = 0;
+                    if (o.type == ZJS_T_STRING)
+                        rt = ZJS_T_STRING;
+                    else if (o.type == ZJS_T_ARRAY)
+                        rt = ZJS_T_ARRAY;
+                    else if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION)
+                        rt = ZJS_T_OBJECT;
+                    if (rt) {
+                        uint32_t bm = bm_lookup(j, rt, name);
+                        if (bm) {
+                            PUSH(mk_bmethod(bm));
+                            break;
+                        }
+                    }
+                }
                 if (o.type == ZJS_T_OBJECT || o.type == ZJS_T_FUNCTION) {
                     struct zjs_obj *ob = obj_get(j, o.u.obj);
                     if (ob)
@@ -1792,6 +1811,508 @@ struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
     }
 }
 
+
+/* ---- builtin methods (string/array/object) ---------------------------- */
+
+static struct zjs_val mk_bmethod(uint32_t meth) {
+    struct zjs_val v = mk_undef();
+    v.type = ZJS_T_BMETHOD;
+    v.u.obj = meth;
+    return v;
+}
+
+/* receiver text view: returns pointer into str_arena or NULL */
+static const char *bm_str(struct zjs *j, struct zjs_val v, uint32_t *len) {
+    if (v.type != ZJS_T_STRING || v.u.str >= j->str_count)
+        return NULL;
+    *len = j->str_len[v.u.str];
+    return j->str_arena + j->str_off[v.u.str];
+}
+
+static struct zjs_val bm_intern(struct zjs *j, const char *p, uint32_t n) {
+    int idx;
+    if (n > 4000)
+        n = 4000;
+    idx = zjs_intern(j, p, n);
+    return idx < 0 ? mk_undef() : mk_str((uint32_t)idx);
+}
+
+static int val_eq(struct zjs *j, struct zjs_val a, struct zjs_val b) {
+    if (a.type != b.type)
+        return 0;
+    switch (a.type) {
+    case ZJS_T_NUMBER:
+        return a.u.number == b.u.number;
+    case ZJS_T_BOOL:
+        return a.u.boolean == b.u.boolean;
+    case ZJS_T_STRING: {
+        uint32_t la, lb;
+        const char *pa = bm_str(j, a, &la);
+        const char *pb = bm_str(j, b, &lb);
+        return pa && pb && la == lb && !zd_memcmp(pa, pb, la);
+    }
+    case ZJS_T_NULL:
+    case ZJS_T_UNDEFINED:
+        return 1;
+    case ZJS_T_OBJECT:
+    case ZJS_T_FUNCTION:
+    case ZJS_T_ARRAY:
+        return a.u.obj == b.u.obj;
+    default:
+        return 0;
+    }
+}
+
+/* find `needle` in `hay` starting at `from`; returns idx or -1 */
+static int str_find(const char *hay, uint32_t hn, const char *needle,
+                    uint32_t nn, uint32_t from) {
+    uint32_t i;
+    if (nn == 0)
+        return from <= hn ? (int)from : -1;
+    if (nn > hn)
+        return -1;
+    for (i = from; i + nn <= hn; ++i)
+        if (!zd_memcmp(hay + i, needle, nn))
+            return (int)i;
+    return -1;
+}
+
+struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
+                                 struct zjs_val this_val,
+                                 const struct zjs_val *args, uint32_t argc) {
+    char buf[512];
+    uint32_t n = 0, i;
+    const char *p;
+    uint32_t plen;
+
+    switch (meth) {
+    /* ---------------- string methods ---------------- */
+    case ZJS_BM_STR_TOUPPER:
+    case ZJS_BM_STR_TOLOWER: {
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        if (plen > sizeof(buf))
+            plen = sizeof(buf);
+        for (i = 0; i < plen; ++i) {
+            char c = p[i];
+            if (meth == ZJS_BM_STR_TOUPPER) {
+                if (c >= 'a' && c <= 'z')
+                    c = (char)(c - 32);
+            } else {
+                if (c >= 'A' && c <= 'Z')
+                    c = (char)(c + 32);
+            }
+            buf[i] = c;
+        }
+        return bm_intern(j, buf, plen);
+    }
+    case ZJS_BM_STR_CHARAT: {
+        uint32_t k = (uint32_t)zjs_number(j, argc > 0 ? args[0] : mk_num(0));
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        if (k >= plen)
+            return bm_intern(j, "", 0);
+        return bm_intern(j, p + k, 1);
+    }
+    case ZJS_BM_STR_CHARCODEAT: {
+        uint32_t k = (uint32_t)zjs_number(j, argc > 0 ? args[0] : mk_num(0));
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_num(-1);
+        if (k >= plen)
+            return mk_num(-1);
+        return mk_num((double)(unsigned char)p[k]);
+    }
+    case ZJS_BM_STR_INDEXOF: {
+        uint32_t nn, from = 0;
+        const char *np;
+        int r;
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_num(-1);
+        np = bm_str(j, argc > 0 ? args[0] : mk_undef(), &nn);
+        if (!np)
+            return mk_num(-1);
+        if (argc > 1) {
+            double f = zjs_number(j, args[1]);
+            if (f > 0)
+                from = (uint32_t)f;
+        }
+        r = str_find(p, plen, np, nn, from);
+        return mk_num((double)(r < 0 ? -1 : r));
+    }
+    case ZJS_BM_STR_SUBSTRING:
+    case ZJS_BM_STR_SUBSTR:
+    case ZJS_BM_STR_SLICE: {
+        int64_t a, b;
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        a = argc > 0 ? (int64_t)zjs_number(j, args[0]) : 0;
+        b = argc > 1 ? (int64_t)zjs_number(j, args[1]) : (int64_t)plen;
+        if (meth == ZJS_BM_STR_SUBSTR) {
+            int64_t len2 = b;
+            if (a < 0) {
+                a += (int64_t)plen;
+                if (a < 0)
+                    a = 0;
+            }
+            b = a + len2;
+        } else if (meth == ZJS_BM_STR_SLICE) {
+            if (a < 0)
+                a += (int64_t)plen;
+            if (b < 0)
+                b += (int64_t)plen;
+        } else { /* substring: clamp + swap */
+            if (a < 0)
+                a = 0;
+            if (b < 0)
+                b = 0;
+            if (a > (int64_t)plen)
+                a = (int64_t)plen;
+            if (b > (int64_t)plen)
+                b = (int64_t)plen;
+            if (a > b) {
+                int64_t t = a;
+                a = b;
+                b = t;
+            }
+        }
+        if (a < 0)
+            a = 0;
+        if (b < 0)
+            b = 0;
+        if (a > (int64_t)plen)
+            a = (int64_t)plen;
+        if (b > (int64_t)plen)
+            b = (int64_t)plen;
+        if (b < a)
+            b = a;
+        return bm_intern(j, p + a, (uint32_t)(b - a));
+    }
+    case ZJS_BM_STR_SPLIT: {
+        uint32_t sn = 1;
+        const char *sp = " ";
+        uint32_t aidx;
+        struct zjs_val arr;
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        if (argc > 0 && args[0].type == ZJS_T_STRING)
+            sp = bm_str(j, args[0], &sn);
+        else
+            sn = 0; /* no separator given: whole string */
+        if (obj_new(j, ZJS_T_ARRAY, &aidx) < 0)
+            return mk_undef();
+        j->objects[aidx].arr_off = j->arr_used;
+        j->objects[aidx].arr_len = 0;
+        if (j->arr_used + 256 <= ZJS_ARR_ARENA)
+            j->arr_used += 256;
+        arr = mk_obj(ZJS_T_ARRAY, aidx);
+        if (sn == 0) {
+            j->arr_arena[j->objects[aidx].arr_off] = this_val;
+            j->objects[aidx].arr_len = 1;
+            return arr;
+        }
+        {
+            uint32_t start = 0;
+            for (;;) {
+                uint32_t at;
+                int r = sn ? str_find(p, plen, sp, sn, start) : -1;
+                if (r < 0) {
+                    if (j->objects[aidx].arr_len < 256)
+                        j->arr_arena[j->objects[aidx].arr_off +
+                                     j->objects[aidx].arr_len++] =
+                            bm_intern(j, p + start, plen - start);
+                    break;
+                }
+                at = (uint32_t)r;
+                if (j->objects[aidx].arr_len < 256)
+                    j->arr_arena[j->objects[aidx].arr_off +
+                                 j->objects[aidx].arr_len++] =
+                        bm_intern(j, p + start, at - start);
+                start = at + sn;
+                if (start > plen)
+                    break;
+            }
+        }
+        return arr;
+    }
+    case ZJS_BM_STR_REPLACE: {
+        uint32_t an, bn;
+        const char *ap, *bp;
+        int r;
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        ap = bm_str(j, argc > 0 ? args[0] : mk_undef(), &an);
+        bp = bm_str(j, argc > 1 ? args[1] : mk_str((uint32_t)zjs_intern(j, "", 0)), &bn);
+        if (!ap || !bp)
+            return this_val;
+        r = str_find(p, plen, ap, an, 0);
+        if (r < 0)
+            return this_val;
+        n = 0;
+        for (i = 0; i < (uint32_t)r && n < sizeof(buf); ++i)
+            buf[n++] = p[i];
+        for (i = 0; i < bn && n < sizeof(buf); ++i)
+            buf[n++] = bp[i];
+        for (i = (uint32_t)r + an; i < plen && n < sizeof(buf); ++i)
+            buf[n++] = p[i];
+        return bm_intern(j, buf, n);
+    }
+    case ZJS_BM_STR_TRIM: {
+        uint32_t a = 0, b;
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        b = plen;
+        while (a < b && (p[a] == ' ' || p[a] == '\t' || p[a] == '\n' ||
+                         p[a] == '\r'))
+            ++a;
+        while (b > a && (p[b - 1] == ' ' || p[b - 1] == '\t' ||
+                         p[b - 1] == '\n' || p[b - 1] == '\r'))
+            --b;
+        return bm_intern(j, p + a, b - a);
+    }
+    case ZJS_BM_STR_CONCAT: {
+        uint32_t k;
+        if (!(p = bm_str(j, this_val, &plen)))
+            return mk_undef();
+        n = 0;
+        for (i = 0; i < plen && n < sizeof(buf); ++i)
+            buf[n++] = p[i];
+        for (k = 0; k < argc; ++k) {
+            uint32_t an;
+            const char *ap = bm_str(j, args[k], &an);
+            if (!ap) {
+                an = (uint32_t)j_num_str(zjs_number(j, args[k]), buf + n,
+                                         (uint32_t)(sizeof(buf) - n));
+                n += an;
+                continue;
+            }
+            for (i = 0; i < an && n < sizeof(buf); ++i)
+                buf[n++] = ap[i];
+        }
+        return bm_intern(j, buf, n);
+    }
+    /* ---------------- array methods ---------------- */
+    case ZJS_BM_ARR_PUSH: {
+        struct zjs_obj *arr;
+        uint32_t k;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used)
+            return mk_undef();
+        for (k = 0; k < argc; ++k) {
+            if (arr->arr_len < 256 && arr->arr_off + arr->arr_len < ZJS_ARR_ARENA)
+                j->arr_arena[arr->arr_off + arr->arr_len++] = args[k];
+        }
+        return mk_num((double)arr->arr_len);
+    }
+    case ZJS_BM_ARR_POP: {
+        struct zjs_obj *arr;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used || arr->arr_len == 0)
+            return mk_undef();
+        return j->arr_arena[arr->arr_off + --arr->arr_len];
+    }
+    case ZJS_BM_ARR_SHIFT: {
+        struct zjs_obj *arr;
+        struct zjs_val first;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used || arr->arr_len == 0)
+            return mk_undef();
+        first = j->arr_arena[arr->arr_off];
+        for (i = 1; i < arr->arr_len; ++i)
+            j->arr_arena[arr->arr_off + i - 1] =
+                j->arr_arena[arr->arr_off + i];
+        arr->arr_len--;
+        return first;
+    }
+    case ZJS_BM_ARR_JOIN: {
+        struct zjs_obj *arr;
+        uint32_t sn = 1;
+        const char *sp = ",";
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used)
+            return mk_undef();
+        if (argc > 0 && args[0].type == ZJS_T_STRING)
+            sp = bm_str(j, args[0], &sn);
+        n = 0;
+        for (i = 0; i < arr->arr_len; ++i) {
+            struct zjs_val e = j->arr_arena[arr->arr_off + i];
+            uint32_t an;
+            const char *ap = bm_str(j, e, &an);
+            if (i > 0)
+                for (uint32_t q = 0; q < sn && n < sizeof(buf); ++q)
+                    buf[n++] = sp[q];
+            if (ap) {
+                for (uint32_t q = 0; q < an && n < sizeof(buf); ++q)
+                    buf[n++] = ap[q];
+            } else if (e.type == ZJS_T_NUMBER) {
+                n += j_num_str(e.u.number, buf + n, (uint32_t)(sizeof(buf) - n));
+            } else if (e.type == ZJS_T_BOOL) {
+                const char *t = e.u.boolean ? "true" : "false";
+                for (uint32_t q = 0; t[q] && n < sizeof(buf); ++q)
+                    buf[n++] = t[q];
+            }
+        }
+        return bm_intern(j, buf, n);
+    }
+    case ZJS_BM_ARR_INDEXOF: {
+        struct zjs_obj *arr;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_num(-1);
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used)
+            return mk_num(-1);
+        for (i = 0; i < arr->arr_len; ++i)
+            if (val_eq(j, j->arr_arena[arr->arr_off + i],
+                       argc > 0 ? args[0] : mk_undef()))
+                return mk_num((double)i);
+        return mk_num(-1);
+    }
+    case ZJS_BM_ARR_SLICE: {
+        struct zjs_obj *arr, *na;
+        uint32_t aidx;
+        int64_t a, b;
+        struct zjs_val nv;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used)
+            return mk_undef();
+        a = argc > 0 ? (int64_t)zjs_number(j, args[0]) : 0;
+        b = argc > 1 ? (int64_t)zjs_number(j, args[1]) : (int64_t)arr->arr_len;
+        if (a < 0)
+            a += (int64_t)arr->arr_len;
+        if (b < 0)
+            b += (int64_t)arr->arr_len;
+        if (a < 0)
+            a = 0;
+        if (b > (int64_t)arr->arr_len)
+            b = (int64_t)arr->arr_len;
+        if (obj_new(j, ZJS_T_ARRAY, &aidx) < 0)
+            return mk_undef();
+        na = &j->objects[aidx];
+        na->arr_off = j->arr_used;
+        na->arr_len = 0;
+        if (j->arr_used + 256 <= ZJS_ARR_ARENA)
+            j->arr_used += 256;
+        nv = mk_obj(ZJS_T_ARRAY, aidx);
+        for (i = (uint32_t)a; i < (uint32_t)b && na->arr_len < 256; ++i)
+            j->arr_arena[na->arr_off + na->arr_len++] =
+                j->arr_arena[arr->arr_off + i];
+        return nv;
+    }
+    case ZJS_BM_ARR_CONCAT: {
+        struct zjs_obj *arr, *na;
+        uint32_t aidx, k;
+        struct zjs_val nv;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used)
+            return mk_undef();
+        if (obj_new(j, ZJS_T_ARRAY, &aidx) < 0)
+            return mk_undef();
+        na = &j->objects[aidx];
+        na->arr_off = j->arr_used;
+        na->arr_len = 0;
+        if (j->arr_used + 256 <= ZJS_ARR_ARENA)
+            j->arr_used += 256;
+        nv = mk_obj(ZJS_T_ARRAY, aidx);
+        for (i = 0; i < arr->arr_len && na->arr_len < 256; ++i)
+            j->arr_arena[na->arr_off + na->arr_len++] =
+                j->arr_arena[arr->arr_off + i];
+        for (k = 0; k < argc; ++k) {
+            if (args[k].type == ZJS_T_ARRAY && args[k].u.obj < ZJS_OBJECTS &&
+                j->objects[args[k].u.obj].used) {
+                struct zjs_obj *b = &j->objects[args[k].u.obj];
+                for (i = 0; i < b->arr_len && na->arr_len < 256; ++i)
+                    j->arr_arena[na->arr_off + na->arr_len++] =
+                        j->arr_arena[b->arr_off + i];
+            } else if (na->arr_len < 256) {
+                j->arr_arena[na->arr_off + na->arr_len++] = args[k];
+            }
+        }
+        return nv;
+    }
+    /* ---------------- object methods ---------------- */
+    case ZJS_BM_OBJ_HASOWN: {
+        uint32_t name;
+        struct zjs_obj *ob;
+        if ((this_val.type != ZJS_T_OBJECT && this_val.type != ZJS_T_FUNCTION) ||
+            this_val.u.obj >= ZJS_OBJECTS)
+            return mk_bool(0);
+        ob = obj_get(j, this_val.u.obj);
+        if (!ob)
+            return mk_bool(0);
+        if (argc > 0 && args[0].type == ZJS_T_STRING) {
+            name = args[0].u.str;
+        } else {
+            char nb[32];
+            int ix;
+            uint32_t nn;
+            if (argc == 0)
+                return mk_bool(0);
+            nn = (uint32_t)j_num_str(zjs_number(j, args[0]), nb, sizeof(nb));
+            ix = zjs_intern(j, nb, nn);
+            if (ix < 0)
+                return mk_bool(0);
+            name = (uint32_t)ix;
+        }
+        return mk_bool(obj_slot(j, ob, name, 0) != 0);
+    }
+    default:
+        return mk_undef();
+    }
+}
+
+/* name -> builtin method id for a receiver type (0 = none) */
+static uint32_t bm_lookup(struct zjs *j, uint8_t rtype, uint32_t name) {
+    static const struct {
+        const char *n;
+        uint8_t recv; /* ZJS_T_STRING / ZJS_T_ARRAY / ZJS_T_OBJECT */
+        uint8_t bm;
+    } tab[] = {
+        {"toUpperCase", ZJS_T_STRING, ZJS_BM_STR_TOUPPER},
+        {"toLowerCase", ZJS_T_STRING, ZJS_BM_STR_TOLOWER},
+        {"charAt", ZJS_T_STRING, ZJS_BM_STR_CHARAT},
+        {"charCodeAt", ZJS_T_STRING, ZJS_BM_STR_CHARCODEAT},
+        {"indexOf", ZJS_T_STRING, ZJS_BM_STR_INDEXOF},
+        {"substring", ZJS_T_STRING, ZJS_BM_STR_SUBSTRING},
+        {"substr", ZJS_T_STRING, ZJS_BM_STR_SUBSTR},
+        {"slice", ZJS_T_STRING, ZJS_BM_STR_SLICE},
+        {"split", ZJS_T_STRING, ZJS_BM_STR_SPLIT},
+        {"replace", ZJS_T_STRING, ZJS_BM_STR_REPLACE},
+        {"trim", ZJS_T_STRING, ZJS_BM_STR_TRIM},
+        {"concat", ZJS_T_STRING, ZJS_BM_STR_CONCAT},
+        {"push", ZJS_T_ARRAY, ZJS_BM_ARR_PUSH},
+        {"pop", ZJS_T_ARRAY, ZJS_BM_ARR_POP},
+        {"join", ZJS_T_ARRAY, ZJS_BM_ARR_JOIN},
+        {"indexOf", ZJS_T_ARRAY, ZJS_BM_ARR_INDEXOF},
+        {"slice", ZJS_T_ARRAY, ZJS_BM_ARR_SLICE},
+        {"shift", ZJS_T_ARRAY, ZJS_BM_ARR_SHIFT},
+        {"concat", ZJS_T_ARRAY, ZJS_BM_ARR_CONCAT},
+        {"hasOwnProperty", ZJS_T_OBJECT, ZJS_BM_OBJ_HASOWN},
+    };
+    uint32_t i;
+    if (name >= j->str_count)
+        return 0;
+    for (i = 0; i < sizeof(tab) / sizeof(tab[0]); ++i) {
+        uint32_t ln = 0;
+        while (tab[i].n[ln])
+            ++ln;
+        if (tab[i].recv == rtype && j->str_len[name] == ln &&
+            !zd_memcmp(j->str_arena + j->str_off[name], tab[i].n, ln))
+            return tab[i].bm;
+    }
+    return 0;
+}
+
 int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
                 struct zjs_val *result) {
     uint32_t callee_idx, depth, slots, k;
@@ -1833,6 +2354,17 @@ int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
         if (callee.u.obj < ZJS_NATIVES && j->natives[callee.u.obj].used)
             res = j->natives[callee.u.obj].fn(j, &j->stack[callee_idx + 2],
                                               argc);
+        j->sp = callee_idx;
+        if (j->sp < ZJS_STACK)
+            j->stack[j->sp++] = res;
+        *result = res;
+        return 0;
+    }
+    if (callee.type == ZJS_T_BMETHOD) {
+        struct zjs_val this_val =
+            callee_idx < j->sp ? j->stack[callee_idx] : mk_undef();
+        res = zjs_builtin_method(j, callee.u.obj, this_val,
+                                 &j->stack[callee_idx + 2], argc);
         j->sp = callee_idx;
         if (j->sp < ZJS_STACK)
             j->stack[j->sp++] = res;
