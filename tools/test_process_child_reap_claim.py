@@ -148,6 +148,17 @@ class ProcessChildReapClaimTests(unittest.TestCase):
         self.assertIn("thread_pointer_valid(thread)", reaper)
 
     def test_kernel_owned_zombie_reap_claims_before_thread_detach(self):
+        two_thread_body = function_body(
+            USER,
+            "static int userspace_reap_two_thread_process(",
+            "static int userspace_reap_zombie_process(",
+        )
+        self.assertLess(two_thread_body.index("process_reap_claim(process)"),
+                        two_thread_body.index("thread_reap(thread0"))
+        self.assertLess(two_thread_body.index("thread_reap(thread1"),
+                        two_thread_body.index("process_reap(process"))
+        self.assertIn("process_reap_cancel(process)", two_thread_body)
+
         body = function_body(
             USER,
             "static int userspace_reap_zombie_process(",
@@ -159,9 +170,15 @@ class ProcessChildReapClaimTests(unittest.TestCase):
                         body.index("process_reap(process"))
         self.assertIn("process_reap_cancel(process)", body)
         # Every kernel-managed userspace probe/service cleanup must use the
-        # claim-aware helper; no unclaimed direct reap call sites remain.
-        self.assertEqual(USER.count("thread_reap("), 1)
-        self.assertEqual(USER.count("process_reap("), 1)
+        # claim-aware helpers; no unclaimed direct reap call sites remain.
+        self.assertEqual(
+            USER.count("thread_reap("),
+            two_thread_body.count("thread_reap(") + body.count("thread_reap("),
+        )
+        self.assertEqual(
+            USER.count("process_reap("),
+            two_thread_body.count("process_reap(") + body.count("process_reap("),
+        )
         self.assertIn(
             "userspace_reap_zombie_process(ipc_pipe_probe_process,thread,",
             USER,

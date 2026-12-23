@@ -615,6 +615,11 @@ static void task_activate_address_space(struct task *task) {
                            task);
 }
 
+static void task_activate_fs_base(const struct task *task) {
+    if (task && task->thread && task->thread->user_mode)
+        cpu_write_msr(MSR_FS_BASE,task->thread->fs_base);
+}
+
 static void task_idle_entry(void *argument) {
     (void)argument;
     for (;;) {
@@ -1145,12 +1150,7 @@ static void dispatch_locked(struct task *previous, struct task *target,
     task_validate_table_at(where,previous);
     spin_unlock(&task_lock);
 
-    /* Static TLS (DYNAMIC_LINKING.md section 8): publish the target
-     * thread's FS base before it runs.  The kernel never touches FS
-     * itself, so there is nothing to save on the way in; threads with
-     * fs_base==0 (static images) leave the register as-is. */
-    if (target->thread && target->thread->user_mode)
-        cpu_write_msr(MSR_FS_BASE,target->thread->fs_base);
+    task_activate_fs_base(target);
 
     context_switch_ex(&previous->saved_stack,
                       &target->saved_stack,
@@ -1824,6 +1824,7 @@ uint64_t task_reschedule_from_interrupt(struct interrupt_frame *frame) {
     task_validate_table_at("ZEROOS PANIC: IRQ dispatch invariant failed.\n",previous);
     spin_unlock(&task_lock);
 
+    task_activate_fs_base(target);
     if (target_frame)
         return (uint64_t)target_frame | ZEROOS_IRQ_RESUME_HANDOFF;
     return target->saved_stack | 1ULL;

@@ -147,7 +147,7 @@ if [ -n "$kernel_image" ]; then
   boot_args=(-kernel "$kernel_image" -m 128M)
 else
   echo "soak_test: booting $iso with -smp $smp ..."
-  boot_args=(-cdrom "$iso")
+  boot_args=(-cdrom "$iso" -netdev user,id=net0 -device rtl8139,netdev=net0)
 fi
 set +e
 qemu-system-x86_64 \

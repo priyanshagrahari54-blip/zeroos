@@ -285,6 +285,25 @@ def test_wiring():
                 "                                      ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY")
     assert lib_call in exec_c, "library loads must waive the entry rule"
 
+    # FS_BASE is CPU-local state: every scheduler path that dispatches a user
+    # task must install that thread's TLS pointer before returning to user mode.
+    task_c = (ROOT / "kernel/task.c").read_text()
+    fs_activate = task_c[
+        task_c.index("static void task_activate_fs_base("):
+        task_c.index("static void task_idle_entry(")
+    ]
+    assert "cpu_write_msr(MSR_FS_BASE,task->thread->fs_base)" in fs_activate
+    cooperative_dispatch = task_c[
+        task_c.index("static void dispatch_locked("):
+        task_c.index("int task_system_init(")
+    ]
+    assert "task_activate_fs_base(target);" in cooperative_dispatch
+    irq_dispatch = task_c[
+        task_c.index("uint64_t task_reschedule_from_interrupt("):
+        task_c.index("void task_scheduler_tick(")
+    ]
+    assert "task_activate_fs_base(target);" in irq_dispatch
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="zeroos-dynlink-") as tmp:
