@@ -61,6 +61,14 @@ static struct zjs_val mk_bool(int b) {
     return v;
 }
 
+static struct zjs_val mk_str(uint32_t idx) {
+    struct zjs_val v;
+    zd_memset(&v, 0, sizeof(v));
+    v.type = ZJS_T_STRING;
+    v.u.str = idx;
+    return v;
+}
+
 static struct zjs_val mk_null(void) {
     struct zjs_val v;
     memset(&v, 0, sizeof(v));
@@ -260,6 +268,18 @@ static void dom_set_text(struct zd_webdom *d, uint16_t n, const char *s) {
 
 /* ---- HTML serialization (innerHTML get) ----------------------------- */
 
+static int strcmp_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb)
+            return 1;
+        ++a;
+        ++b;
+    }
+    return *a != *b;
+}
+
 static const char *tag_name_of(uint16_t tag) {
     static const char *const names[ZD_TAG_COUNT] = {
         "div", "html", "head", "body", "title", "h1", "h2", "h3", "h4",
@@ -449,9 +469,685 @@ static void dom_append_body(struct zd_webdom *d, const char *html) {
     graft_html(d, body, html, 0);
 }
 
-/* ---- natives -------------------------------------------------------- */
 
 static struct zd_webdom *g_dom; /* current page DOM for natives */
+
+/* ---- DOM mutation natives (createElement / appendChild / attributes) -- */
+
+static uint16_t tag_from_name(const char *name) {
+    static const char *const names[ZD_TAG_COUNT] = {
+        "div", "html", "head", "body", "title", "h1", "h2", "h3", "h4",
+        "h5", "h6", "p", "div", "span", "a", "ul", "ol", "li", "img", "br",
+        "hr", "b", "strong", "i", "em", "u", "code", "pre", "blockquote",
+        "nav", "header", "footer", "section", "article", "aside", "form",
+        "input", "button", "label", "dl", "dt", "dd", "script", "style",
+        "meta", "link"};
+    uint16_t i, k;
+    for (k = 0; name[k]; ++k) {
+        if (name[k] >= 'A' && name[k] <= 'Z')
+            ((char *)name)[k] = (char)(name[k] + 32); /* in-place lower */
+    }
+    for (i = 1; i < ZD_TAG_COUNT; ++i) {
+        uint32_t j = 0;
+        while (names[i][j] && name[j] && names[i][j] == name[j])
+            ++j;
+        if (!names[i][j] && !name[j])
+            return i;
+    }
+    return ZD_TAG_DIV;
+}
+
+static uint16_t dom_create_el(struct zd_webdom *d, const char *tagname) {
+    uint16_t n;
+    if (!d || d->node_count >= ZD_WEBDOM_NODES)
+        return ZD_WEBDOM_NIL;
+    n = d->node_count++;
+    zd_memset(&d->nodes[n], 0, sizeof(d->nodes[n]));
+    d->nodes[n].kind = ZD_WEBDOM_ELEMENT;
+    d->nodes[n].tag = tag_from_name(tagname);
+    d->nodes[n].parent = ZD_WEBDOM_NIL;
+    d->nodes[n].first_child = ZD_WEBDOM_NIL;
+    d->nodes[n].last_child = ZD_WEBDOM_NIL;
+    d->nodes[n].next = ZD_WEBDOM_NIL;
+    d->nodes[n].attr_first = ZD_WEBDOM_NIL;
+    {
+        uint16_t t = d->nodes[n].tag;
+        /* void elements never take children */
+        if (t == ZD_TAG_BR || t == ZD_TAG_HR || t == ZD_TAG_IMG ||
+            t == ZD_TAG_INPUT || t == ZD_TAG_META || t == ZD_TAG_LINK)
+            d->nodes[n].flags |= ZD_WEBDOM_F_VOID;
+        /* block-level tags get the block flag (subset matching layout) */
+        if ((t >= ZD_TAG_H1 && t <= ZD_TAG_H6) || t == ZD_TAG_P ||
+            t == ZD_TAG_DIV || t == ZD_TAG_UL || t == ZD_TAG_OL ||
+            t == ZD_TAG_LI || t == ZD_TAG_PRE || t == ZD_TAG_BLOCKQUOTE ||
+            t == ZD_TAG_NAV || t == ZD_TAG_HEADER || t == ZD_TAG_FOOTER ||
+            t == ZD_TAG_SECTION || t == ZD_TAG_ARTICLE || t == ZD_TAG_ASIDE ||
+            t == ZD_TAG_FORM || t == ZD_TAG_DL || t == ZD_TAG_DT ||
+            t == ZD_TAG_DD)
+            d->nodes[n].flags |= ZD_WEBDOM_F_BLOCK;
+        if (t >= ZD_TAG_H1 && t <= ZD_TAG_H6)
+            d->nodes[n].flags |= ZD_WEBDOM_F_HEADING;
+    }
+    return n;
+}
+
+static void dom_detach(struct zd_webdom *d, uint16_t child) {
+    uint16_t p, c;
+    if (!dom_valid(d, child))
+        return;
+    p = d->nodes[child].parent;
+    if (p == ZD_WEBDOM_NIL || !dom_valid(d, p))
+        return;
+    if (d->nodes[p].first_child == child) {
+        d->nodes[p].first_child = d->nodes[child].next;
+    } else {
+        c = d->nodes[p].first_child;
+        while (c != ZD_WEBDOM_NIL && d->nodes[c].next != child)
+            c = d->nodes[c].next;
+        if (c != ZD_WEBDOM_NIL)
+            d->nodes[c].next = d->nodes[child].next;
+    }
+    if (d->nodes[p].last_child == child) {
+        uint16_t l = d->nodes[p].first_child;
+        while (l != ZD_WEBDOM_NIL && d->nodes[l].next != ZD_WEBDOM_NIL)
+            l = d->nodes[l].next;
+        d->nodes[p].last_child = l;
+    }
+    d->nodes[child].parent = ZD_WEBDOM_NIL;
+    d->nodes[child].next = ZD_WEBDOM_NIL;
+}
+
+static void dom_append(struct zd_webdom *d, uint16_t parent, uint16_t child) {
+    if (!dom_valid(d, parent) || !dom_valid(d, child) || parent == child)
+        return;
+    if (d->nodes[parent].flags & ZD_WEBDOM_F_VOID)
+        return;
+    dom_detach(d, child);
+    d->nodes[child].parent = parent;
+    d->nodes[child].next = ZD_WEBDOM_NIL;
+    if (d->nodes[parent].first_child == ZD_WEBDOM_NIL) {
+        d->nodes[parent].first_child = child;
+        d->nodes[parent].last_child = child;
+    } else {
+        uint16_t lc = d->nodes[parent].last_child;
+        if (lc == ZD_WEBDOM_NIL || !dom_valid(d, lc)) {
+            lc = d->nodes[parent].first_child;
+            while (d->nodes[lc].next != ZD_WEBDOM_NIL)
+                lc = d->nodes[lc].next;
+        }
+        d->nodes[lc].next = child;
+        d->nodes[parent].last_child = child;
+    }
+    g_dirty = 1;
+}
+
+static void dom_remove(struct zd_webdom *d, uint16_t child) {
+    if (!dom_valid(d, child))
+        return;
+    dom_detach(d, child);
+    g_dirty = 1;
+}
+
+static void dom_set_attr(struct zd_webdom *d, uint16_t node, const char *name,
+                         const char *value) {
+    uint16_t a, na;
+    if (!dom_valid(d, node) || !name || !name[0])
+        return;
+    for (a = d->nodes[node].attr_first; a != ZD_WEBDOM_NIL;
+         a = d->attrs[a].next) {
+        if (!strcmp_ci(d->attrs[a].name, name)) {
+            snprintf(d->attrs[a].value, ZD_WEBDOM_ATTR_VALUE, "%s",
+                     value ? value : "");
+            g_dirty = 1;
+            return;
+        }
+    }
+    if (d->attr_count >= ZD_WEBDOM_ATTRS)
+        return;
+    na = d->attr_count++;
+    zd_memset(&d->attrs[na], 0, sizeof(d->attrs[na]));
+    snprintf(d->attrs[na].name, ZD_WEBDOM_ATTR_NAME, "%s", name);
+    snprintf(d->attrs[na].value, ZD_WEBDOM_ATTR_VALUE, "%s", value ? value : "");
+    d->attrs[na].next = d->nodes[node].attr_first;
+    d->nodes[node].attr_first = na;
+    g_dirty = 1;
+}
+
+/* set one declaration inside the node's style attribute */
+static void dom_set_style(struct zd_webdom *d, uint16_t node,
+                          const char *prop, const char *value) {
+    char cur[ZD_WEBDOM_ATTR_VALUE], out[ZD_WEBDOM_ATTR_VALUE];
+    char want[48];
+    const char *v = NULL;
+    size_t o = 0;
+    int found = 0;
+    if (!dom_valid(d, node) || !prop || !prop[0])
+        return;
+    snprintf(want, sizeof(want), "%s:", prop);
+    if (zd_webdom_attr_get(d, node, "style", &v) == 0 && v)
+        snprintf(cur, sizeof(cur), "%s", v);
+    else
+        cur[0] = 0;
+    /* rebuild: copy other declarations, replace/add ours */
+    {
+        const char *p2 = cur;
+        while (*p2 && o + 8 < sizeof(out)) {
+            const char *semi = p2;
+            while (*semi && *semi != ';')
+                ++semi;
+            {
+                size_t dl = (size_t)(semi - p2);
+                while (dl && (p2[0] == ' '))
+                    break;
+                if (dl > 0 && dl < sizeof(out) - o) {
+                    int match = (dl > strlen(want) &&
+                                 !strncmp(p2, want, strlen(want)));
+                    if (match) {
+                        found = 1;
+                        if (value && value[0]) {
+                            int w = snprintf(out + o, sizeof(out) - o, "%s:%s;",
+                                             prop, value);
+                            if (w > 0)
+                                o += (size_t)w;
+                        }
+                    } else if (value || 1) {
+                        int w = snprintf(out + o, sizeof(out) - o, "%.*s;",
+                                         (int)dl, p2);
+                        if (w > 0)
+                            o += (size_t)w;
+                    }
+                }
+            }
+            p2 = *semi ? semi + 1 : semi;
+            while (*p2 == ' ')
+                ++p2;
+        }
+    }
+    if (!found && value && value[0]) {
+        int w = snprintf(out + o, sizeof(out) - o, "%s:%s;", prop, value);
+        if (w > 0)
+            o += (size_t)w;
+    }
+    out[o] = 0;
+    dom_set_attr(d, node, "style", out);
+}
+
+/* ---- fetch native (XHR / fetch()) ----------------------------------- */
+
+static char g_fetch_out[ZJS_SRC_MAX];
+
+static struct zjs_val nat_fetch(struct zjs *j, const struct zjs_val *args,
+                                uint32_t argc) {
+    char url[1024];
+    int flen;
+    if (!argc || !g_host.fetch)
+        return mk_null();
+    val_str(j, args[0], url, sizeof(url));
+    flen = g_host.fetch(g_host.ud, g_page_url, url, g_fetch_out,
+                        (uint32_t)sizeof(g_fetch_out) - 1);
+    if (flen < 0)
+        return mk_null();
+    g_fetch_out[flen] = 0;
+    {
+        int idx = zjs_intern(j, g_fetch_out, (uint32_t)flen);
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+}
+
+/* ---- JSON (bounded recursive descent) -------------------------------- */
+
+static const char *jp_ws(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+        ++p;
+    return p;
+}
+
+static struct zjs_val jp_value(struct zjs *j, const char **pp, const char *end,
+                               int depth);
+static double pow10(double e);
+
+static int jp_hex(const char *p) {
+    int v = 0, i;
+    for (i = 0; i < 4; ++i) {
+        char c = p[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9')
+            v |= c - '0';
+        else if (c >= 'a' && c <= 'f')
+            v |= c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F')
+            v |= c - 'A' + 10;
+        else
+            return -1;
+    }
+    return v;
+}
+
+static struct zjs_val jp_string(struct zjs *j, const char **pp,
+                                const char *end) {
+    char buf[512];
+    size_t o = 0;
+    const char *p = *pp;
+    if (p >= end || *p != '"')
+        return mk_undef();
+    ++p;
+    while (p < end && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && p < end) {
+            char e = *p++;
+            switch (e) {
+            case 'n': c = '\n'; break;
+            case 't': c = '\t'; break;
+            case 'r': c = '\r'; break;
+            case 'b': c = '\b'; break;
+            case 'f': c = '\f'; break;
+            case '"': c = '"'; break;
+            case '\\': c = '\\'; break;
+            case '/': c = '/'; break;
+            case 'u':
+                if (p + 4 <= end && jp_hex(p) >= 0) {
+                    p += 4;
+                    c = '?';
+                } else
+                    c = '?';
+                break;
+            default: c = e; break;
+            }
+        }
+        if (o + 1 < sizeof(buf))
+            buf[o++] = c;
+    }
+    if (p >= end)
+        return mk_undef();
+    ++p; /* closing quote */
+    *pp = p;
+    {
+        int idx = zjs_intern(j, buf, (uint32_t)o);
+        return idx < 0 ? mk_undef() : mk_str((uint32_t)idx);
+    }
+}
+
+static struct zjs_val jp_value(struct zjs *j, const char **pp, const char *end,
+                               int depth) {
+    const char *p = jp_ws(*pp, end);
+    if (depth > 12 || p >= end) {
+        *pp = end;
+        return mk_undef();
+    }
+    if (*p == '{') {
+        struct zjs_val ov = zjs_new_object(j);
+        ++p;
+        p = jp_ws(p, end);
+        if (p < end && *p == '}') {
+            *pp = p + 1;
+            return ov;
+        }
+        for (;;) {
+            struct zjs_val key, val;
+            char kbuf[64];
+            p = jp_ws(p, end);
+            key = jp_string(j, &p, end);
+            if (key.type != ZJS_T_STRING) {
+                *pp = end;
+                return mk_undef();
+            }
+            val_str(j, key, kbuf, sizeof(kbuf));
+            p = jp_ws(p, end);
+            if (p >= end || *p != ':') {
+                *pp = end;
+                return mk_undef();
+            }
+            ++p;
+            val = jp_value(j, &p, end, depth + 1);
+            zjs_obj_set(j, ov, kbuf, val);
+            p = jp_ws(p, end);
+            if (p < end && *p == ',') {
+                ++p;
+                continue;
+            }
+            if (p < end && *p == '}') {
+                ++p;
+                break;
+            }
+            *pp = end;
+            return mk_undef();
+        }
+        *pp = p;
+        return ov;
+    }
+    if (*p == '[') {
+        struct zjs_val av = zjs_new_array(j);
+        ++p;
+        p = jp_ws(p, end);
+        if (p < end && *p == ']') {
+            *pp = p + 1;
+            return av;
+        }
+        for (;;) {
+            struct zjs_val val = jp_value(j, &p, end, depth + 1);
+            zjs_arr_push(j, av, val);
+            p = jp_ws(p, end);
+            if (p < end && *p == ',') {
+                ++p;
+                continue;
+            }
+            if (p < end && *p == ']') {
+                ++p;
+                break;
+            }
+            *pp = end;
+            return mk_undef();
+        }
+        *pp = p;
+        return av;
+    }
+    if (*p == '"') {
+        struct zjs_val v = jp_string(j, &p, end);
+        *pp = p;
+        return v;
+    }
+    if (p + 4 <= end && !strncmp(p, "true", 4)) {
+        *pp = p + 4;
+        return mk_bool(1);
+    }
+    if (p + 5 <= end && !strncmp(p, "false", 5)) {
+        *pp = p + 5;
+        return mk_bool(0);
+    }
+    if (p + 4 <= end && !strncmp(p, "null", 4)) {
+        *pp = p + 4;
+        return mk_null();
+    }
+    if (*p == '-' || (*p >= '0' && *p <= '9')) {
+        double sign = 1, v = 0;
+        const char *q = p;
+        if (*q == '-') {
+            sign = -1;
+            ++q;
+        }
+        while (q < end && *q >= '0' && *q <= '9')
+            v = v * 10 + (*q++ - '0');
+        if (q < end && *q == '.') {
+            double f = 0.1;
+            ++q;
+            while (q < end && *q >= '0' && *q <= '9') {
+                v += (*q++ - '0') * f;
+                f /= 10;
+            }
+        }
+        if (q < end && (*q == 'e' || *q == 'E')) {
+            double e = 0, esign = 1;
+            ++q;
+            if (q < end && *q == '-') { esign = -1; ++q; }
+            else if (q < end && *q == '+') ++q;
+            while (q < end && *q >= '0' && *q <= '9')
+                e = e * 10 + (*q++ - '0');
+            v = v * (esign > 0 ? (e > 15 ? 1e15 : pow10(e)) : (1 / pow10(e)));
+        }
+        *pp = q;
+        return mk_num(sign * v);
+    }
+    *pp = end;
+    return mk_undef();
+}
+
+static double pow10(double e) {
+    double r = 1;
+    int i;
+    for (i = 0; i < (int)e && i < 300; ++i)
+        r *= 10;
+    return r;
+}
+
+static struct zjs_val nat_json_parse(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    char src[2048];
+    const char *p, *end;
+    if (!argc)
+        return mk_null();
+    val_str(j, args[0], src, sizeof(src));
+    p = src;
+    end = src + strlen(src);
+    return jp_value(j, &p, end, 0);
+}
+
+static void js_stringify(struct zjs *j, struct zjs_val v, char *out,
+                         size_t cap, size_t *o, int depth);
+
+static void js_str_out(struct zjs *j, struct zjs_val v, char *out, size_t cap,
+                       size_t *o) {
+    char tmp[512];
+    int n = zjs_val_as_str(j, v, tmp, sizeof(tmp));
+    int i;
+    if (n < 0 || *o + 2 >= cap)
+        return;
+    out[(*o)++] = '"';
+    for (i = 0; i < n && *o + 7 < cap; ++i) {
+        char c = tmp[i];
+        if (c == '"' || c == '\\') {
+            out[(*o)++] = '\\';
+            out[(*o)++] = c;
+        } else if (c == '\n') {
+            out[(*o)++] = '\\';
+            out[(*o)++] = 'n';
+        } else if (c == '\t') {
+            out[(*o)++] = '\\';
+            out[(*o)++] = 't';
+        } else if (c == '\r') {
+            out[(*o)++] = '\\';
+            out[(*o)++] = 'r';
+        } else if ((unsigned char)c < 0x20) {
+            out[(*o)++] = '?';
+        } else {
+            out[(*o)++] = c;
+        }
+    }
+    if (*o + 2 < cap)
+        out[(*o)++] = '"';
+}
+
+static void js_stringify(struct zjs *j, struct zjs_val v, char *out,
+                         size_t cap, size_t *o, int depth) {
+    char tmp[512];
+    int n;
+    if (*o + 16 >= cap || depth > 12)
+        return;
+    switch (v.type) {
+    case ZJS_T_STRING:
+        js_str_out(j, v, out, cap, o);
+        break;
+    case ZJS_T_NUMBER:
+        n = zjs_val_as_str(j, v, tmp, sizeof(tmp));
+        {
+            int i;
+            for (i = 0; i < n && *o + 2 < cap; ++i)
+                out[(*o)++] = tmp[i];
+        }
+        break;
+    case ZJS_T_BOOL:
+    case ZJS_T_NULL:
+    case ZJS_T_UNDEFINED:
+        n = zjs_val_as_str(j, v, tmp, sizeof(tmp));
+        {
+            int i;
+            if (n < 0) {
+                if (*o + 4 < cap) {
+                    memcpy(out + *o, "null", 4);
+                    *o += 4;
+                }
+            } else {
+                for (i = 0; i < n && *o + 2 < cap; ++i)
+                    out[(*o)++] = tmp[i];
+            }
+        }
+        break;
+    case ZJS_T_ARRAY: {
+        uint32_t i, len = zjs_arr_len(j, v);
+        if (*o + 2 >= cap)
+            break;
+        out[(*o)++] = '[';
+        for (i = 0; i < len && *o + 8 < cap; ++i) {
+            if (i && *o + 2 < cap)
+                out[(*o)++] = ',';
+            js_stringify(j, zjs_arr_get(j, v, i), out, cap, o, depth + 1);
+        }
+        if (*o + 2 < cap)
+            out[(*o)++] = ']';
+        break;
+    }
+    case ZJS_T_OBJECT:
+    case ZJS_T_FUNCTION: {
+        uint32_t i, nprop = zjs_obj_nprops(j, v), wrote = 0;
+        if (*o + 2 >= cap)
+            break;
+        out[(*o)++] = '{';
+        for (i = 0; i < nprop && *o + 8 < cap; ++i) {
+            char name[64];
+            struct zjs_val pv;
+            if (zjs_obj_prop_at(j, v, i, name, sizeof(name), &pv) != 0)
+                continue;
+            if (pv.type == ZJS_T_UNDEFINED)
+                continue;
+            if (wrote++ && *o + 2 < cap)
+                out[(*o)++] = ',';
+            js_str_out(j, zjs_str_val(j, name), out, cap, o);
+            if (*o + 2 < cap)
+                out[(*o)++] = ':';
+            js_stringify(j, pv, out, cap, o, depth + 1);
+        }
+        if (*o + 2 < cap)
+            out[(*o)++] = '}';
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static struct zjs_val nat_json_stringify(struct zjs *j,
+                                         const struct zjs_val *args,
+                                         uint32_t argc) {
+    char out[2048];
+    size_t o = 0;
+    if (!argc)
+        return mk_null();
+    js_stringify(j, args[0], out, sizeof(out) - 1, &o, 0);
+    out[o] = 0;
+    {
+        int idx = zjs_intern(j, out, (uint32_t)o);
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+}
+
+static struct zjs_val nat_dom_create(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    char tag[32];
+    uint16_t n;
+    (void)j;
+    if (!argc)
+        return mk_null();
+    val_str(j, args[0], tag, sizeof(tag));
+    n = dom_create_el(g_dom, tag);
+    return n == ZD_WEBDOM_NIL ? mk_null() : mk_num((double)n);
+}
+
+static struct zjs_val nat_dom_append(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    int32_t p, c;
+    (void)j;
+    if (argc < 2)
+        return mk_bool(0);
+    p = (int32_t)zjs_number(j, args[0]);
+    c = (int32_t)zjs_number(j, args[1]);
+    if (p < 0 || c < 0)
+        return mk_bool(0);
+    dom_append(g_dom, (uint16_t)p, (uint16_t)c);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_dom_remove(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    int32_t c;
+    (void)j;
+    if (!argc)
+        return mk_bool(0);
+    c = (int32_t)zjs_number(j, args[0]);
+    if (c < 0)
+        return mk_bool(0);
+    dom_remove(g_dom, (uint16_t)c);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_dom_set_attr(struct zjs *j, const struct zjs_val *args,
+                                       uint32_t argc) {
+    int32_t n;
+    char name[32], value[96];
+    (void)j;
+    if (argc < 3)
+        return mk_bool(0);
+    n = (int32_t)zjs_number(j, args[0]);
+    if (n < 0)
+        return mk_bool(0);
+    val_str(j, args[1], name, sizeof(name));
+    val_str(j, args[2], value, sizeof(value));
+    dom_set_attr(g_dom, (uint16_t)n, name, value);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_dom_get_attr(struct zjs *j, const struct zjs_val *args,
+                                       uint32_t argc) {
+    int32_t n;
+    char name[32];
+    const char *v = NULL;
+    (void)j;
+    if (argc < 2)
+        return mk_null();
+    n = (int32_t)zjs_number(j, args[0]);
+    if (n < 0 || !dom_valid(g_dom, (uint16_t)n))
+        return mk_null();
+    val_str(j, args[1], name, sizeof(name));
+    if (zd_webdom_attr_get(g_dom, (uint16_t)n, name, &v) != 0 || !v)
+        return mk_null();
+    {
+        int idx = zjs_intern(j, v, (uint32_t)strlen(v));
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+}
+
+static struct zjs_val nat_dom_set_style(struct zjs *j, const struct zjs_val *args,
+                                        uint32_t argc) {
+    int32_t n;
+    char prop[32], value[64];
+    (void)j;
+    if (argc < 3)
+        return mk_bool(0);
+    n = (int32_t)zjs_number(j, args[0]);
+    if (n < 0)
+        return mk_bool(0);
+    val_str(j, args[1], prop, sizeof(prop));
+    val_str(j, args[2], value, sizeof(value));
+    dom_set_style(g_dom, (uint16_t)n, prop, value);
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_dom_body(struct zjs *j, const struct zjs_val *args,
+                                   uint32_t argc) {
+    uint16_t i, body = zd_webdom_root(g_dom);
+    (void)j;
+    (void)args;
+    (void)argc;
+    if (!g_dom)
+        return mk_null();
+    for (i = 0; i < g_dom->node_count; ++i)
+        if (g_dom->nodes[i].kind == ZD_WEBDOM_ELEMENT &&
+            g_dom->nodes[i].tag == ZD_TAG_BODY) {
+            body = i;
+            break;
+        }
+    return mk_num((double)body);
+}
+
+/* ---- natives -------------------------------------------------------- */
 
 static struct zjs_val nat_log(struct zjs *j, const struct zjs_val *args,
                               uint32_t argc) {
@@ -633,6 +1329,7 @@ static struct zjs_val nat_now(struct zjs *j, const struct zjs_val *args,
 static const char g_bootstrap[] =
     "var __elist = null;"
     "var __tlist = null;"
+    "var __doclist = null;"
     "function __mkEl(n){"
     "  if (n == null) return null;"
     "  var t = __dom_get_text(n);"
@@ -640,12 +1337,43 @@ static const char g_bootstrap[] =
     "  var h = __dom_get_html(n);"
     "  var e = {__n: n, textContent: t, innerHTML: h,"
     "           __t0: t, __h0: h, value: '', onclick: null,"
-    "           __next: __elist};"
+    "           className: __dom_get_attr(n, 'class'),"
+    "           __c0: __dom_get_attr(n, 'class'),"
+    "           style: {color: '', backgroundColor: '', fontWeight: '',"
+    "                   fontSize: '', textAlign: '', display: ''},"
+    "           __s0: {color: '', backgroundColor: '', fontWeight: '',"
+    "                  fontSize: '', textAlign: '', display: ''},"
+    "           __l: null, __next: __elist};"
+    "  e.addEventListener = function(tp, f){"
+    "    this.__l = {t: tp, f: f, __next: this.__l};"
+    "  };"
+    "  e.removeEventListener = function(tp, f){"
+    "    var l = this.__l; var prev = null;"
+    "    while (l != null){"
+    "      if (l.t == tp && l.f == f){"
+    "        if (prev == null){ this.__l = l.__next; } else { prev.__next = l.__next; }"
+    "        return 1;"
+    "      }"
+    "      prev = l; l = l.__next;"
+    "    }"
+    "    return 0;"
+    "  };"
+    "  e.appendChild = function(c){"
+    "    if (c != null) { __dom_append(this.__n, c.__n); }"
+    "    return c;"
+    "  };"
+    "  e.removeChild = function(c){"
+    "    if (c != null) { __dom_remove(c.__n); }"
+    "    return c;"
+    "  };"
+    "  e.setAttribute = function(k, v){ __dom_set_attr(this.__n, k, v); };"
+    "  e.getAttribute = function(k){ return __dom_get_attr(this.__n, k); };"
     "  __elist = e;"
     "  return e;"
     "}"
     "function __getById(id){ return __mkEl(__dom_find(id)); }"
     "function __query(sel){ return __mkEl(__dom_query(sel)); }"
+    "function __createEl(tag){ return __mkEl(__dom_create(tag)); }"
     "function __write(s){ __dom_append_body(s); }"
     "function __drain(){"
     "  var e = __elist;"
@@ -654,6 +1382,20 @@ static const char g_bootstrap[] =
     "      __dom_set_text(e.__n, e.textContent); e.__t0 = e.textContent; }"
     "    if (e.innerHTML != e.__h0){"
     "      __dom_set_html(e.__n, e.innerHTML); e.__h0 = e.innerHTML; }"
+    "    if (e.className != e.__c0){"
+    "      __dom_set_attr(e.__n, 'class', e.className); e.__c0 = e.className; }"
+    "    if (e.style.color != e.__s0.color){"
+    "      __dom_set_style(e.__n, 'color', e.style.color); e.__s0.color = e.style.color; }"
+    "    if (e.style.backgroundColor != e.__s0.backgroundColor){"
+    "      __dom_set_style(e.__n, 'background-color', e.style.backgroundColor); e.__s0.backgroundColor = e.style.backgroundColor; }"
+    "    if (e.style.fontWeight != e.__s0.fontWeight){"
+    "      __dom_set_style(e.__n, 'font-weight', e.style.fontWeight); e.__s0.fontWeight = e.style.fontWeight; }"
+    "    if (e.style.fontSize != e.__s0.fontSize){"
+    "      __dom_set_style(e.__n, 'font-size', e.style.fontSize); e.__s0.fontSize = e.style.fontSize; }"
+    "    if (e.style.textAlign != e.__s0.textAlign){"
+    "      __dom_set_style(e.__n, 'text-align', e.style.textAlign); e.__s0.textAlign = e.style.textAlign; }"
+    "    if (e.style.display != e.__s0.display){"
+    "      __dom_set_style(e.__n, 'display', e.style.display); e.__s0.display = e.style.display; }"
     "    e = e.__next;"
     "  }"
     "}"
@@ -661,12 +1403,26 @@ static const char g_bootstrap[] =
     "  var e = __elist;"
     "  while (e != null){"
     "    if (e.__n == n){"
+    "      var l = e.__l;"
+    "      while (l != null){"
+    "        if (l.t == 'click'){ l.f(); return 1; }"
+    "        l = l.__next;"
+    "      }"
     "      if (e.onclick != null){ e.onclick(); return 1; }"
     "      return 0;"
     "    }"
     "    e = e.__next;"
     "  }"
     "  return 0;"
+    "}"
+    "function __fire_doc(type){"
+    "  var l = __doclist;"
+    "  var n = 0;"
+    "  while (l != null){"
+    "    if (l.t == type){ l.f(); n = n + 1; }"
+    "    l = l.__next;"
+    "  }"
+    "  return n;"
     "}"
     "function setTimeout(fn, ms){"
     "  __tlist = {fn: fn, at: __now() + ms, __next: __tlist};"
@@ -707,14 +1463,43 @@ static const char g_bootstrap[] =
     "function __load_evt(){"
     "  if (window.onload != null){ window.onload(); }"
     "}"
+    "function __docAdd(t, f){ __doclist = {t: t, f: f, __next: __doclist}; }"
     "var document = {title: __cur_title, __t0: __cur_title,"
     "                getElementById: __getById, querySelector: __query,"
+    "                createElement: __createEl,"
+    "                addEventListener: __docAdd,"
     "                write: __write};"
+    "document.body = __mkEl(__dom_body());"
     "var console = {log: __log, info: __log, warn: __log, error: __log};"
     "var location = {href: __cur_url, __h0: __cur_url};"
     "var alert = __alert;"
     "var window = {document: document, location: location, console: console,"
-    "              alert: __alert, setTimeout: setTimeout, onload: null};";
+    "              alert: __alert, setTimeout: setTimeout, onload: null,"
+    "              addEventListener: __docAdd};"
+    "var JSON = {parse: __json_parse, stringify: __json_stringify};"
+    "function XMLHttpRequest(){"
+    "  this.readyState = 0;"
+    "  this.status = 0;"
+    "  this.responseText = '';"
+    "  this.__m = 'GET';"
+    "  this.__u = '';"
+    "  this.onreadystatechange = null;"
+    "  this.onload = null;"
+    "}"
+    "XMLHttpRequest.prototype = {"
+    "  open: function(m, u){ this.__m = m; this.__u = u; this.readyState = 1; },"
+    "  setRequestHeader: function(k, v){ },"
+    "  getResponseHeader: function(k){ return null; },"
+    "  send: function(){"
+    "    var t = __fetch(this.__u);"
+    "    if (t == null){ this.status = 0; this.responseText = ''; }"
+    "    else { this.status = 200; this.responseText = t; }"
+    "    this.readyState = 4;"
+    "    if (this.onreadystatechange != null){ this.onreadystatechange(); }"
+    "    if (this.onload != null){ this.onload(); }"
+    "  }"
+    "};"
+    "function fetch(u){ return __fetch(u); }";
 
 /* ---- page runner ---------------------------------------------------- */
 
@@ -805,6 +1590,16 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
     zjs_register_native(&g_js, "__dom_set_title", nat_dom_set_title);
     zjs_register_native(&g_js, "__nav", nat_nav);
     zjs_register_native(&g_js, "__now", nat_now);
+    zjs_register_native(&g_js, "__dom_create", nat_dom_create);
+    zjs_register_native(&g_js, "__dom_append", nat_dom_append);
+    zjs_register_native(&g_js, "__dom_remove", nat_dom_remove);
+    zjs_register_native(&g_js, "__dom_set_attr", nat_dom_set_attr);
+    zjs_register_native(&g_js, "__dom_get_attr", nat_dom_get_attr);
+    zjs_register_native(&g_js, "__dom_set_style", nat_dom_set_style);
+    zjs_register_native(&g_js, "__dom_body", nat_dom_body);
+    zjs_register_native(&g_js, "__fetch", nat_fetch);
+    zjs_register_native(&g_js, "__json_parse", nat_json_parse);
+    zjs_register_native(&g_js, "__json_stringify", nat_json_stringify);
 
     /* __cur_url / __cur_title globals used by the bootstrap */
     snprintf(cur_url, sizeof(cur_url), "%s", url ? url : "");
@@ -821,7 +1616,9 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
     g_live = 1;
 
     run_scripts_in_dom(dom, &scripts);
-    /* window.onload then final drain (applies DOM mutations) */
+    /* document/window event listeners, window.onload, final drain */
+    run_js("__fire_doc('DOMContentLoaded');");
+    run_js("__fire_doc('load');");
     run_js("__load_evt();");
     run_js("__post();");
     return scripts;

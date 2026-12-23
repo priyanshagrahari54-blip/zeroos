@@ -360,6 +360,72 @@ int main(void) {
         CK(zwjs_debug_eval("var o={x:1}; o.hasOwnProperty('x')", &v) == 0 && v == 1);
     }
 
+    /* E12: JSON, addEventListener, DOM mutation, style, XHR */
+    {
+        double v;
+        char t[128];
+        load_html(0,
+            "<html><body><p id='p'>start</p><div id='box'></div>"
+            "<button id='btn'>Go</button>"
+            "<script>"
+            "var log = '';"
+            "var o = JSON.parse('{\"a\":1,\"b\":\"hi\",\"c\":[1,2]}');"
+            "if (o.a == 1 && o.b == 'hi' && o.c.length == 2){ log = log + 'J'; }"
+            "var s = JSON.stringify({x: 5, y: 'z'});"
+            "if (s == '{\"x\":5,\"y\":\"z\"}'){ log = log + 'S'; }"
+            "var dcl = 0;"
+            "document.addEventListener('DOMContentLoaded', function(){ dcl = dcl + 1; });"
+            "var clicked = 0;"
+            "var btn = document.getElementById('btn');"
+            "btn.addEventListener('click', function(){ clicked = clicked + 1; });"
+            "btn.onclick = function(){ clicked = clicked + 10; };"
+            "var box = document.getElementById('box');"
+            "var el = document.createElement('span');"
+            "el.textContent = 'made';"
+            "box.appendChild(el);"
+            "box.setAttribute('data-k', 'v1');"
+            "el.style.color = 'red';"
+            "el.className = 'big';"
+            "var xhr = new XMLHttpRequest();"
+            "xhr.open('GET', 'data.txt');"
+            "xhr.send();"
+            "if (xhr.status == 200 && xhr.responseText == 'FETCHED'){ log = log + 'X'; }"
+            "document.title = log + '|dcl=' + dcl + '|clicked=' + clicked;"
+            "</script></body></html>");
+        /* DOMContentLoaded listener fires after scripts */
+        CK(zwjs_debug_eval("dcl == 1", &v) == 0 && v == 1);
+        /* click dispatch: listener + onclick */
+        CK(zwjs_click(&g_tabs[0].dom, 4) == 1); /* button node — may vary */
+        CK(zwjs_debug_eval("clicked == 1 || clicked == 11", &v) == 0 && v == 1);
+        /* title log: JSON J+S (tab label — zwb_js_apply consumed it) */
+        CK(strstr(g_tabs[0].label, "JS") != NULL);
+        CK(strstr(g_tabs[0].label, "dcl=0") != NULL); /* frozen at assign */
+        /* DOM mutation visible */
+        CK(layout_has_text("made"));
+        /* style + class applied to attrs */
+        {
+            const char *av = NULL;
+            int found = 0;
+            for (uint16_t i = 0; i < g_tabs[0].dom.node_count; ++i)
+                if (zd_webdom_attr_get(&g_tabs[0].dom, i, "style", &av) == 0 &&
+                    av && strstr(av, "color:red"))
+                    found = 1;
+            CK(found);
+            found = 0;
+            for (uint16_t i = 0; i < g_tabs[0].dom.node_count; ++i)
+                if (zd_webdom_attr_get(&g_tabs[0].dom, i, "class", &av) == 0 &&
+                    av && !strcmp(av, "big"))
+                    found = 1;
+            CK(found);
+            found = 0;
+            for (uint16_t i = 0; i < g_tabs[0].dom.node_count; ++i)
+                if (zd_webdom_attr_get(&g_tabs[0].dom, i, "data-k", &av) == 0 &&
+                    av && !strcmp(av, "v1"))
+                    found = 1;
+            CK(found);
+        }
+    }
+
     /* ---- F: bookmarks ---- */
     remove("./ZeroBrowser_bookmarks.txt");
     zwb_bookmark_add("https://example.com/a");

@@ -11,7 +11,7 @@
 #define ZJS_STRINGS      2048
 #define ZJS_STR_ARENA    32768u
 #define ZJS_OBJECTS      256
-#define ZJS_PROPS        8      /* per object */
+#define ZJS_PROPS       24      /* per object (DOM wrappers use ~15) */
 #define ZJS_SHAPES       128    /* hidden classes (shared prop layouts) */
 #define ZJS_IC           48     /* monomorphic inline-cache slots */
 #define ZJS_GLOBALS      128
@@ -207,6 +207,25 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
                                  const struct zjs_val *args, uint32_t argc);
 
 int zjs_register_native(struct zjs *j, const char *name, zjs_native_fn fn);
+
+/* Host-side value construction (JSON parsers, DOM wrappers, ...). */
+struct zjs_val zjs_new_object(struct zjs *j);
+struct zjs_val zjs_new_array(struct zjs *j);
+/* Set a named property on an object value; returns 0 or <0. */
+int zjs_obj_set(struct zjs *j, struct zjs_val obj, const char *name,
+                struct zjs_val v);
+/* Append to an array value; returns 0 or <0. */
+int zjs_arr_push(struct zjs *j, struct zjs_val arr, struct zjs_val v);
+/* String value from C text (NULL-safe, capped). */
+struct zjs_val zjs_str_val(struct zjs *j, const char *s);
+/* Read side (JSON.stringify, debugging, ...). */
+uint32_t zjs_arr_len(struct zjs *j, struct zjs_val arr);
+struct zjs_val zjs_arr_get(struct zjs *j, struct zjs_val arr, uint32_t i);
+uint32_t zjs_obj_nprops(struct zjs *j, struct zjs_val obj);
+int zjs_obj_prop_at(struct zjs *j, struct zjs_val obj, uint32_t i,
+                    char *name_out, uint32_t cap, struct zjs_val *val_out);
+/* Render any value as text into out (NUL-terminated, capped). */
+int zjs_val_as_str(struct zjs *j, struct zjs_val v, char *out, uint32_t cap);
 
 /* Compile + run `src`.  `result` gets the completion value (last
  * expression / return of top-level code).  0, or -ZD_EINVAL syntax /
