@@ -49,6 +49,24 @@ require_symbols "stage8-compat-cert" "$compat_tests" \
   zandroid_runtime_wake zandroid_install_apk zandroid_translate_path \
   zandroid_grant_permission
 
+# Guest controller capability probe (Stage 8): the
+# ZEROOS_TEST_CONTROLLER_PROBE task in controller_probe.c exercises
+# the kernel controller driver core claim gate: a controller is
+# claimed only when registered AND tested AND connected, input
+# reports from unclaimed devices are refused, and zero controllers
+# are claimed (no gamepad device is bound in the gate machine). The
+# guest run itself is proven by tools/controller_guest_test.sh (CI
+# step Guest controller capability certification).
+require_marker "stage8-compat-cert" \
+  "$repo_root/kernel/controller_probe.c" "$repo_root/kernel/controller_core.c" -- \
+  "ZEROOS: ctrl0: capability controllers_registered=" \
+  "ZEROOS: ctrl0: untested controller refused vendor=" \
+  "ZEROOS: ctrl0: input report policy verified" \
+  "ZEROOS: ctrl0: controller capability probe complete" \
+  "controller_device_claimed" \
+  "controller_submit_report" \
+  "controller_apply_deadzone"
+
 # Run Windows and Android compatibility test suite
 require_binary "stage8-compat-cert" "$build_dir" compat-tests
 

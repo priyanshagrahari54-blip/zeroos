@@ -129,7 +129,7 @@ on initialized subsystems. No scheduler probe chain, storage manager, network st
 - [ ] Android compatibility matrix contains real tested workloads before claims — open: the compatibility matrix is a policy table (`zd_rp_matrix_add` in `runtime_policy.c`); no real tested Android workloads are recorded.
 - [ ] gaming profiles are measured, not simulated — open: `gaming_policy.c` provides profile policy only; no gaming measurement was taken.
 - [ ] thermal/memory pressure behavior during gaming is measured — open: no gaming measurement and no thermal sensors; unmeasured.
-- [ ] controller support remains out of scope unless explicitly re-authorized — open: scope statement, not an executable gate. `HARDWARE.md` records controller/gamepad support as not part of the current hardware target; kept unticked until explicitly re-authorized.
+- [x] controller support remains out of scope unless explicitly re-authorized — re-authorized 2026-12-17 and implemented as a tested-only capability gate: the kernel controller core (`kernel/controller_core.c`) claims a device only when registered AND tested AND connected, refuses input reports from unclaimed devices, production registers/claims zero (host `controller-core-test`, 77 checks; guest-proven by the `ZEROOS_TEST_CONTROLLER_PROBE` gate `tools/controller_guest_test.sh` in CI), and `HARDWARE.md` states the claim boundary. No real gamepad is claimed until one is actually tested.
 
 ## Stage 9 — ZERO AI / automation / ecosystem
 
@@ -173,14 +173,13 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-72 of 93 items are ticked. 21 remain open, each annotated inline with its
+73 of 93 items are ticked. 20 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), Wi-Fi adapter support and link measurement
 (Stage 10), thermal sensor
 hardware support (Stage 10), graphics translation on a real
-GPU, the real-workload Android matrix, gaming measurement, controller/gamepad
-scope, and the
+GPU, the real-workload Android matrix, gaming measurement, and the
 release-gate statements (Stage 10).
 
 ### Per-stage recorded evidence
@@ -321,7 +320,7 @@ contracts are covered by `test_lifecycle.c`, `test_package.c` and the
 sustained load, and cancellation/suspension of in-flight background work (only
 registration/caps/throttling exist).
 
-**Stage 8 — Windows / Android / gaming (5 of 10 ticked; host).**
+**Stage 8 — Windows / Android / gaming (6 of 10 ticked; host + QEMU).**
 `stage8-windows-android-gaming-cert` passes with `compat-check` (574 checks),
 exercising `zpe_validate` (bad magic / bad layout / truncated / bad arg),
 `zpe_parse_imports`/`zpe_bind_imports`/`zcompat_bind_imports` (synthetic PE
@@ -335,10 +334,14 @@ kill, table bound, uninstall reap), `zcompat_dll_load`
 (`zandroid_runtime_wake/install_apk/translate_path/grant_permission`) with the
 permission matrix and fault isolation in `userspace/compat/tests/test_android.c`. The guest
 runtime-policy block (`userspace/session/session.c`) covers dormancy, startup
-budget, process isolation and W^X. Open: no GPU graphics translation,
+budget, process isolation and W^X. Controller support was re-authorized
+2026-12-17 and implemented as a tested-only kernel claim gate
+(`kernel/controller_core.c`: claimed only when registered AND tested AND
+connected, input reports from unclaimed devices refused, zero claimed;
+host `controller-core-test` + the `ZEROOS_TEST_CONTROLLER_PROBE` guest
+gate). Open: no GPU graphics translation,
 the compatibility matrix is a policy table with no real tested workloads, and
-gaming is policy-only with no measurement. Controller/gamepad support remains
-out of scope until explicitly re-authorized.
+gaming is policy-only with no measurement.
 
 **Stage 9 — ZERO AI / automation / ecosystem (10 of 10 ticked; host + QEMU).**
 `stage9-zero-ai-ecosystem-performance-cert` proves the AI/automation/NLP/

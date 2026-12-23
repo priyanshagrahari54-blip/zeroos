@@ -208,6 +208,9 @@ jobs:
       - name: Verify guest Wi-Fi capability gate fails closed
         run: python3 tools/test_wifi_guest_gate_fail_closed.py
 
+      - name: Verify guest controller capability gate fails closed
+        run: python3 tools/test_controller_guest_gate_fail_closed.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
@@ -864,6 +867,26 @@ jobs:
           bash tools/wifi_guest_test.sh --build-dir build-wifiprobe --timeout 90
           grep -q "ZEROOS: wifi0: capability adapters_registered=0" build-wifiprobe/serial.log
           grep -q "ZEROOS: wifi0: wifi capability probe complete" build-wifiprobe/serial.log
+
+      - name: Guest controller capability certification
+        run: |
+          # Stage 8: boot the certification kernel built with
+          # ZEROOS_TEST_CONTROLLER_PROBE. The probe exercises the kernel
+          # controller driver core in the guest and proves the claim
+          # discipline for the re-authorized controller scope: the
+          # explicit capability report shows zero claimed controllers,
+          # an untested (but connected) registration is refused, and
+          # its input reports are refused at the report gate. No device
+          # is bound: the gate machine binds no gamepad driver and
+          # exposes no controller to test one against. The guest stays
+          # alive, so the gate stops QEMU with the timeout supervisor
+          # like the boot matrix.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-controllerprobe/serial.log' ERR
+          make iso-controller-probe
+          bash tools/controller_guest_test.sh --build-dir build-controllerprobe --timeout 90
+          grep -q "ZEROOS: ctrl0: capability controllers_registered=0" build-controllerprobe/serial.log
+          grep -q "ZEROOS: ctrl0: controller capability probe complete" build-controllerprobe/serial.log
 
       - name: Build production release image
         run: |

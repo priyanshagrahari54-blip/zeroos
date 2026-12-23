@@ -450,7 +450,11 @@ AREA = [
                   "kernel/../tools/g560_benchmark.py"],
          linked=[],
          boot=["gaming and performance policy passed"],
-         host=["desktop-tests"],
+         host=["desktop-tests", "controller-core-test"],
+         implementation_note=("kernel controller core claims a device only when "
+                              "registered, tested and connected, and refuses "
+                              "input reports from unclaimed devices; zero "
+                              "controllers claimed (none tested)"),
          docs=["docs/ZEROOS_MASTER/GAMING_PERFORMANCE_POLICY.md"]),
     dict(area="Study",
          sources=["userspace/desktop/src/study.c",

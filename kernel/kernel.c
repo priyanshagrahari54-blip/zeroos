@@ -42,6 +42,9 @@
 #ifdef ZEROOS_TEST_WIFI_PROBE
 #include "wifi_probe.h"
 #endif
+#ifdef ZEROOS_TEST_CONTROLLER_PROBE
+#include "controller_probe.h"
+#endif
 #include "elf_dynload.h"
 #include "access.h"
 #include "shutdown.h"
@@ -1910,6 +1913,13 @@ static void scheduler_probe_monitor(void *argument) {
                  * the driver-core claim gate in the guest; no adapter
                  * is bound (none is testable in this environment). */
                 wifi_probe_start();
+#endif
+#ifdef ZEROOS_TEST_CONTROLLER_PROBE
+                /* Stage 8: controller capability-claim probe.
+                 * Exercises the driver-core claim gate and report
+                 * policy in the guest; no device is bound (none is
+                 * bound in production until actually tested). */
+                controller_probe_start();
 #endif
                 /* Ring-3 socket table: bind the shared UDP socket table to
                  * the live NIC path. Failure is diagnostic only; the socket
