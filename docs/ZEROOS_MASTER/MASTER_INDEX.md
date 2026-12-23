@@ -806,3 +806,11 @@ Latest main documentation HEAD `1a947f8343055f2578470c3103924e66d5f20757` is bac
 
 
 > **2026-12-09 current-main refresh:** `c8539cb` exact-head Build #2215 [47972637569] and Stage 1 #636 [47972637512] passed. Build reports QEMU 3/3 with every required milestone, AHCI/NVMe persistence, production ISO/smoke and release publication. Stable ISO `zeroos.iso`: 12,392,448 bytes; SHA-256 `7441b018389f14237a32e6b86574e1cc9066a70570bb8834509d23f99ce0497b`, byte-matched to the boot-tested production image. Local runtime edit was blocked by DNS (`github.com` unresolved); no unrun code fix is represented as complete. Branch protection, soak, physical G560/device/power-loss, ACPI S5, installer/recovery, physical desktop and Stage 2 pipe review remain open.
+
+
+## 2026-12-23 — GPT mirror integrity fix merged
+
+- PR #101 merged as `8c7592117387d9bc2d5b4972382c4b6d040570d7`: detect CRC-valid divergence in primary/backup GPT partition-entry arrays, while preserving a valid primary as the selected source.
+- Candidate head `e7c2217d97cda2b7b6b16b53319196ca5f3241ab` passed Build #2526 [50316310589] and Stage 1 #947 [50316310771]. Build steps confirm native x86-64 build, reproducible gate, kernel verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and production boot smoke.
+- No push-triggered workflow run was returned for merge commit `8c7592117387d9bc2d5b4972382c4b6d040570d7`; post-merge main evidence remains pending. Do not infer a release digest or promote PR evidence to main.
+- Remaining priority: fresh post-merge Build/Stage 1/QEMU/persistence/ISO; then current-main kernel lifecycle (PR #100/#103), storage and security audit findings. Branch protection, scheduler soak, physical G560/device/power-loss, ACPI, installer/recovery and physical desktop certification remain open. UI/media/AI scope unchanged; no completion percentage adjustment.
