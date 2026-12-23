@@ -504,7 +504,7 @@ static void net_handle_arp(const uint8_t *frame, uint32_t length) {
  * the same context that owns the ARP cache and the TX path. */
 #define NET_PROBE_DNS_ATTEMPTS 6U
 #define NET_PROBE_TCP_ATTEMPTS 6U
-#define NET_PROBE_RETRY_TICKS  300U /* 3 s at the 100 Hz system tick */
+#define NET_PROBE_RETRY_TICKS  400U /* 4 s at the 100 Hz system tick */
 #define NET_PROBE_ROUTE_RETRY_TICKS 50U
 
 static int net_probe_dns_done;
@@ -660,7 +660,13 @@ static void net_probe_tick(uint64_t now) {
             net_probe_retry_at = now + NET_PROBE_ROUTE_RETRY_TICKS;
             return;
         }
-        net_probe_dns_id = net_probe_transaction_id();
+        /* One transaction id for the whole probe: the user-network
+         * resolver path can take several seconds, so a reply to an
+         * earlier attempt may land inside a later attempt's window.
+         * The question is identical on every retry, so the stable id
+         * still binds the reply to this probe unambiguously. */
+        if (net_probe_dns_attempts == 0U)
+            net_probe_dns_id = net_probe_transaction_id();
         query_length = net_probe_build_dns_query(query, sizeof(query),
                                                   net_probe_dns_id,
                                                   NET_PROBE_QUERY_NAME);
