@@ -228,6 +228,7 @@ struct gval {
     uint8_t is_lval;
     const struct gsym *sym;
     uint8_t swz[4];    /* pending swizzle on lvalue (255 = none) */
+    uint8_t colidx;    /* matrix column lvalue index (255 = none) */
 };
 
 struct gc {
@@ -365,6 +366,7 @@ static void val_scalar(struct gval *v, int ty, uint8_t reg) {
     v->ty = (uint8_t)ty;
     v->reg = reg;
     v->unif = -1;
+    v->colidx = 255;
     v->swz[0] = v->swz[1] = v->swz[2] = v->swz[3] = 255;
 }
 
@@ -453,6 +455,14 @@ static struct gval load_sym(struct gc *g, struct gsym *s) {
     /* local / param */
     v.reg = s->reg;
     v.is_lval = 1;
+    if (ty_is_mat(s->ty)) {
+        int d = ty_mat_dim(s->ty), i;
+        v.ty = (uint8_t)s->ty;
+        v.dim = (uint8_t)d;
+        v.unif = -1;
+        for (i = 0; i < d; ++i)
+            v.col[i] = (uint8_t)(s->reg + i);
+    }
     return v;
 }
 
@@ -465,15 +475,18 @@ static uint8_t matvec(struct gc *g, const uint8_t *cols, int dim,
         return t;
     }
     {
-        uint8_t o = alloc_temp(g);
+        /* r = M * v = sum_j v[j] * col_j  (column-major accumulation).
+         * The old dot(col_i, v) form computed M^T * v — wrong for any
+         * non-symmetric matrix (golden: glsl_mat_col_write). */
         uint8_t acc = alloc_temp(g);
         int i;
         emit(g, ZWGSL_OP_NOP, acc, 0, 0, 0x7e000000u);
         for (i = 0; i < dim; ++i) {
-            emit(g, ZWGSL_OP_DOT, t, cols[i], vreg, 0);
-            emit(g, ZWGSL_OP_INS, acc, acc, t, (uint32_t)i);
+            uint8_t vi = alloc_temp(g);
+            emit(g, ZWGSL_OP_SWIZ, vi, vreg, 0, swz1((uint32_t)i));
+            emit(g, ZWGSL_OP_MUL, t, cols[i], splat(g, vi), 0);
+            emit(g, ZWGSL_OP_ADD, acc, acc, t, 0);
         }
-        (void)o;
         return acc;
     }
 }
@@ -852,10 +865,38 @@ static struct gval parse_primary(struct gc *g) {
     return v;
 }
 
-/* postfix: swizzle / ++ / -- */
+/* postfix: swizzle / ++ / -- / matrix column [i] */
 static struct gval parse_postfix(struct gc *g) {
     struct gval v = parse_primary(g);
     for (;;) {
+        if (tok_punct(&g->l, '[')) {
+            int idx;
+            struct gval r;
+            lex_next(&g->l);
+            if (g->l.t.kind != 2) {
+                gerr(g, -ZD_EINVAL);
+                return v;
+            }
+            idx = (int)g->l.t.num;
+            lex_next(&g->l);
+            if (!tok_punct(&g->l, ']')) {
+                gerr(g, -ZD_EINVAL);
+                return v;
+            }
+            lex_next(&g->l);
+            if (!ty_is_mat(v.ty) || idx < 0 || idx >= ty_mat_dim(v.ty)) {
+                gerr(g, -ZD_EINVAL);
+                return v;
+            }
+            val_scalar(&r, ty_vec_of(TY_FLOAT, ty_mat_dim(v.ty)),
+                       v.col[idx]);
+            if (v.sym && v.is_lval) {
+                r.is_lval = 1;
+                r.sym = v.sym;
+                r.colidx = (uint8_t)idx;
+            }
+            return r;
+        }
         if (tok_punct(&g->l, '.')) {
             lex_next(&g->l);
             if (g->l.t.kind == 1) {
@@ -1191,6 +1232,15 @@ static void store_lval(struct gc *g, struct gval *lv, struct gval *rv) {
     if (lv->sym->storage == ST_UNIF || lv->sym->storage == ST_ATTR ||
         lv->sym->storage == ST_VIN || lv->sym->storage == ST_CONST) {
         gerr(g, -ZD_EINVAL);
+        return;
+    }
+    if (lv->colidx != 255) {
+        /* matrix column store: m[i] = v -> col reg = sym->reg + i */
+        uint8_t src = rv->reg;
+        if (ty_width(rv->ty) == 1)
+            src = splat(g, rv->reg);
+        emit(g, ZWGSL_OP_MOV, (uint8_t)(lv->sym->reg + lv->colidx), src, 0,
+             0);
         return;
     }
     if (lv->swz[0] != 255) {

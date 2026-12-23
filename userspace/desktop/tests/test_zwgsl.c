@@ -191,7 +191,7 @@ static void wgsl_neg(void) {
         "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
         for (i = 0; i < sizeof(head) - 1; ++i)
             big[off++] = head[i];
-        for (i = 0; i < 30; ++i) {
+        for (i = 0; i < 60; ++i) { /* ZWGSL_REGS 48: 60 pinned lets overflow */
             big[off++] = ' ';
             big[off++] = ' ';
             big[off++] = 'l';

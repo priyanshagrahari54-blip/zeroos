@@ -28,14 +28,14 @@
  *
  * IR: one op = 16 bytes (op, dst, a, b, imm). Pool: ZWGSL_IR_MAX 8192 ops
  * shared by all programs; each program owns an [start,len) window. Registers
- * are vec4<f32> slots (ZWGSL_REGS 24) — scalars live in .x.
+ * are vec4<f32> slots (ZWGSL_REGS 48) — scalars live in .x.
  *
  * Errors: -ZD_EINVAL syntax/semantics, -ZD_EOVERFLOW pools/bounds. */
 
 #include <zeroos/desktop/common.h>
 
 #define ZWGSL_IR_MAX     8192
-#define ZWGSL_REGS       24
+#define ZWGSL_REGS       48
 #define ZWGSL_MAX_UNIFORMS 64
 #define ZWGSL_MAX_ATTRS  8
 #define ZWGSL_MAX_VARYS  16

@@ -575,6 +575,43 @@ static void gl_raster_mat3_uniform(void) {
     ZD_CHECK(px[0] == 0);
 }
 
+static void glsl_mat_col_write(void) {
+    /* local matrix columns: ctor forms, m[i] read, m[i] write — and the
+     * non-symmetric matvec golden (old dot form computed M^T * v and
+     * passed diagonals by accident). */
+    float v[4];
+    run_fs(FS_EXPR("vec4(mat3(2.0,0.0,0.0, 0.0,3.0,0.0, 0.0,0.0,1.0) * "
+                   "vec3(1.0,1.0,1.0), 1.0)"),
+           v);
+    ZD_CHECK(aeq(v[0], 2.0f, 1e-5f) && aeq(v[1], 3.0f, 1e-5f) &&
+             aeq(v[2], 1.0f, 1e-5f));
+    run_fs(FS_EXPR("vec4(mat3(vec3(2.0,0.0,0.0), vec3(0.0,3.0,0.0), "
+                   "vec3(0.0,0.0,1.0)) * vec3(1.0,1.0,1.0), 1.0)"),
+           v);
+    ZD_CHECK(aeq(v[0], 2.0f, 1e-5f) && aeq(v[1], 3.0f, 1e-5f));
+    /* column write through the local: m[1] = (7,8,9) */
+    run_fs("out vec4 fc; void main() {"
+           "  mat3 m = mat3(2.0,0.0,0.0, 0.0,3.0,0.0, 0.0,0.0,1.0);"
+           "  m[1] = vec3(7.0,8.0,9.0);"
+           "  fc = vec4(m * vec3(1.0,1.0,1.0), 1.0); }",
+           v);
+    ZD_CHECK(aeq(v[0], 9.0f, 1e-5f) && aeq(v[1], 8.0f, 1e-5f) &&
+             aeq(v[2], 10.0f, 1e-5f));
+    /* column read + non-symmetric product (shear): rows matter */
+    /* M*v with shear M = cols (1,2,0)(0,1,0)(0,0,1): 1*col0 + 1*col1
+     * = (1,3,0) — the old dot path would have said (3,1) (M^T v). */
+    run_fs(FS_EXPR("vec4((mat3(1.0,2.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0) * "
+                   "vec3(1.0,1.0,0.0)), 1.0)"),
+           v);
+    ZD_CHECK(aeq(v[0], 1.0f, 1e-5f) && aeq(v[1], 3.0f, 1e-5f));
+    run_fs("out vec4 fc; void main() {"
+           "  mat3 m = mat3(2.0,0.0,0.0, 0.0,3.0,0.0, 0.0,0.0,1.0);"
+           "  fc = vec4(m[0] + m[1] + m[2], 1.0); }",
+           v);
+    ZD_CHECK(aeq(v[0], 2.0f, 1e-5f) && aeq(v[1], 3.0f, 1e-5f) &&
+             aeq(v[2], 1.0f, 1e-5f));
+}
+
 static void gl_tex65_error(void) {
     /* pools hold 64 textures: 65th create returns error flag + no handle */
     int i, t;
@@ -602,5 +639,6 @@ void zd_test_zglsl_suite(void) {
     ZD_RUN(gl_raster_scissor);
     ZD_RUN(gl_raster_mat4_corner);
     ZD_RUN(gl_raster_mat3_uniform);
+    ZD_RUN(glsl_mat_col_write);
     ZD_RUN(gl_tex65_error);
 }
