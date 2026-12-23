@@ -218,6 +218,10 @@ sys.exit(124)
         self.assertIn("-netdev user,id=net0 -device rtl8139,netdev=net0",
                       script)
         self.assertIn("-no-shutdown", script)
+        # Failures must be diagnosable from the checks API: the net0 lines
+        # are emitted as an annotation instead of relying on the job log.
+        self.assertIn("::error title=net0 serial lines::", script)
+        self.assertIn("::error title=net_guest_test missing marker::", script)
         self.assertIn("-no-reboot", script)
         self.assertIn("qemu_status=$?", script)
 

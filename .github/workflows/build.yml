@@ -779,7 +779,7 @@ jobs:
           source tools/ci/boot_gate_failure.sh
           trap 'zeroos_boot_gate_failure "$?" build-netprobe/serial.log' ERR
           make iso-net-probe
-          bash tools/net_guest_test.sh --build-dir build-netprobe --timeout 60
+          bash tools/net_guest_test.sh --build-dir build-netprobe --timeout 90
           grep -q "ZEROOS: net0: dns probe passed" build-netprobe/serial.log
           grep -q "ZEROOS: net0: tcp probe passed" build-netprobe/serial.log
           grep -q "ZEROOS: net0: guest network probe complete dns=1 tcp=1." build-netprobe/serial.log

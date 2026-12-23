@@ -45,6 +45,17 @@ case "$build_dir" in
   *)  build_root="$repo_root/$build_dir" ;;
 esac
 
+# dump_net0_lines <log>
+#   Emit every net0 serial line as a CI annotation (capped). The raw log
+#   tail is useless for diagnosis because the periodic timer-tick line
+#   floods it; the net0 lines show exactly how far bring-up/probe got.
+dump_net0_lines() {
+  local log="$1"
+  local lines
+  lines=$(grep "ZEROOS: net0:" "$log" 2>/dev/null | tr '\r\n' ' ' | cut -c1-3500)
+  echo "::error title=net0 serial lines::${lines:-none}" >&2
+}
+
 # assert_log <log> <label>
 #   Verifies the ordered guest-network probe evidence in a serial log.
 assert_log() {
@@ -68,11 +79,13 @@ assert_log() {
   for line in "${required[@]}"; do
     if ! grep -Fq "$line" "$log"; then
       echo "    missing: $line" >&2
+      echo "::error title=net_guest_test missing marker::$line" >&2
       missing=$((missing + 1))
     fi
   done
   if [ "$missing" -gt 0 ]; then
     echo "$label: FAIL - $missing required guest-network marker(s) absent" >&2
+    dump_net0_lines "$log"
     tail -25 "$log" >&2 || true
     return 1
   fi
@@ -82,11 +95,13 @@ assert_log() {
   # with neither flag) never reaches the passed line by construction.
   if ! grep -Eq "ZEROOS: net0: tcp probe passed peer=10\.0\.2\.2 port=[0-9]+ reply=(syn-ack|rst-ack) flags=0x[0-9a-f]+" "$log"; then
     echo "$label: FAIL - tcp probe passed line carries no SYN-ACK/RST-ACK reply word" >&2
+    dump_net0_lines "$log"
     return 1
   fi
   # A failed probe step must never coexist with the completion line.
   if grep -Eq "ZEROOS: net0: (dns|tcp) probe failed" "$log"; then
     echo "$label: FAIL - a probe step reported failure" >&2
+    dump_net0_lines "$log"
     return 1
   fi
 
@@ -101,6 +116,7 @@ assert_log() {
      [ "$bound" -ge "$resolved" ] || [ "$resolved" -ge "$dns" ] ||
      [ "$dns" -ge "$tcp" ] || [ "$tcp" -ge "$complete" ]; then
     echo "$label: FAIL - guest-network evidence out of order (bound=$bound resolved=$resolved dns=$dns tcp=$tcp complete=$complete)" >&2
+    dump_net0_lines "$log"
     return 1
   fi
 

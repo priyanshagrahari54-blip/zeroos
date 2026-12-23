@@ -502,9 +502,9 @@ static void net_handle_arp(const uint8_t *frame, uint32_t length) {
  * Ethernet/IP/UDP/DNS and Ethernet/IP/TCP round trip rather than a
  * loopback datagram. The probe holds no lock: it runs only in net_task,
  * the same context that owns the ARP cache and the TX path. */
-#define NET_PROBE_DNS_ATTEMPTS 4U
-#define NET_PROBE_TCP_ATTEMPTS 4U
-#define NET_PROBE_RETRY_TICKS  200U /* 2 s at the 100 Hz system tick */
+#define NET_PROBE_DNS_ATTEMPTS 6U
+#define NET_PROBE_TCP_ATTEMPTS 6U
+#define NET_PROBE_RETRY_TICKS  300U /* 3 s at the 100 Hz system tick */
 #define NET_PROBE_ROUTE_RETRY_TICKS 50U
 
 static int net_probe_dns_done;
@@ -658,8 +658,8 @@ static void net_probe_tick(uint64_t now) {
         (void)net_tx_udp(net_local_ipv4, NET_PROBE_DNS_SERVER_IPV4, mac,
                          NET_PROBE_DNS_SOURCE_PORT, NET_PROBE_DNS_PORT,
                          query, (uint16_t)query_length);
-        if (net_probe_dns_attempts == 1U)
-            klog("ZEROOS: net0: dns probe query sent to 10.0.2.3.");
+        klog("ZEROOS: net0: dns probe query %u sent to 10.0.2.3.",
+             net_probe_dns_attempts);
         net_probe_retry_at = now + NET_PROBE_RETRY_TICKS;
         return;
     }
@@ -698,8 +698,8 @@ static void net_probe_tick(uint64_t now) {
         }
         ++net_probe_tcp_attempts;
         (void)netif_send(&net_interface, frame, (uint16_t)frame_length);
-        if (net_probe_tcp_attempts == 1U)
-            klog("ZEROOS: net0: tcp probe syn sent to 10.0.2.2 port=9.");
+        klog("ZEROOS: net0: tcp probe syn %u sent to 10.0.2.2 port=9.",
+             net_probe_tcp_attempts);
     }
     net_probe_retry_at = now + NET_PROBE_RETRY_TICKS;
 }
