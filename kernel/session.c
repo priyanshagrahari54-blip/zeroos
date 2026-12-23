@@ -11,6 +11,7 @@
 #include "user.h"
 #include "aslr.h"
 #include "syscall.h"
+#include "power.h"
 
 extern void serial_write_public(const char *text);
 
@@ -22,8 +23,22 @@ extern const uint8_t session_probe_image_start[];
 extern const uint8_t session_probe_image_end[];
 
 /* Boot certification: a session failure is fatal, mirroring the storage
- * manager's certification-fail semantics (report, then halt). */
+ * manager's certification-fail semantics (report, then halt). The one
+ * exception is a controlled power transition already in progress (e.g.
+ * a thermal CRITICAL driving power_shutdown()): the transition quiesce
+ * revokes the session's caps/display, so the session exits nonzero as a
+ * consequence of the shutdown itself, not as a certification defect.
+ * Panic-halting here would freeze this CPU (interrupts off, never
+ * rescheduled) in the middle of the quiesce and wedge the power-off, so
+ * park the task and let the transition complete. */
 static void session_fail(const char *reason) {
+    if (power_shutdown_in_progress()) {
+        klog("ZEROOS: session certification superseded by controlled "
+             "shutdown (%s).", reason);
+        session_done = 1;
+        for (;;)
+            (void)task_sleep_ticks(3600U);
+    }
     klog("ZEROOS PANIC: session certification failed: %s.", reason);
     session_done = 1;
     for (;;)

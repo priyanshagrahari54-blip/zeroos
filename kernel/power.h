@@ -37,4 +37,12 @@ uint32_t power_capabilities(void);
  * (negative errno). STATUS returns the capability bits. */
 int power_shutdown(uint32_t action);
 
+/* 1 once a POWEROFF/REBOOT transition has passed validation and begun
+ * its quiesce; never cleared afterwards. Boot-certification watchers
+ * (kernel/session.c) use this to park rather than panic-halt when their
+ * failure is a consequence of the transition's own quiesce (revoked
+ * capabilities/display): a panic here would freeze the current CPU
+ * mid-transition and wedge the power-off. */
+int power_shutdown_in_progress(void);
+
 #endif /* ZEROOS_POWER_H */

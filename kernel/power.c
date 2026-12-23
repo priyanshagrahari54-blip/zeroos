@@ -45,6 +45,11 @@ struct power_state {
     uint8_t fadt_loaded;
     uint8_t s5_loaded;
     uint32_t busy;
+    /* Set once a POWEROFF/REBOOT transition passes validation and begins
+     * its quiesce; never cleared. Unlike shutdown_in_progress() (which
+     * shutdown_prepare() clears when its phases end), this covers the
+     * whole transition up to the plan issue. */
+    uint32_t transition_started;
 };
 
 static struct power_state power;
@@ -242,6 +247,13 @@ static void power_log_s5_plan_issued(void *context) {
     klog("ZEROOS: ACPI S5 power-off plan issued.");
 }
 
+/* 1 once a power transition has passed validation and begun; stays set
+ * for the rest of the boot because a started transition never rolls back. */
+int power_shutdown_in_progress(void) {
+    return __atomic_load_n(&power.transition_started,
+                           __ATOMIC_ACQUIRE) != 0;
+}
+
 int power_shutdown(uint32_t action) {
     struct zeroos_power_write plan[ZEROOS_POWER_MAX_PLAN_WRITES];
     struct zeroos_power_io io = { 0, power_io_write };
@@ -288,6 +300,12 @@ int power_shutdown(uint32_t action) {
              (power.fadt_loaded && power.fadt.reset_valid) ? "FADT" : "8042",
              (unsigned)plan[0].port, (unsigned)count);
     }
+
+    /* Point of no return: publish the transition before the blocking
+     * quiesce so boot-certification watchers whose resources the quiesce
+     * revokes (session.c) park instead of panic-halting a CPU the
+     * transition still needs to run on. */
+    __atomic_store_n(&power.transition_started, 1U, __ATOMIC_RELEASE);
 
     /* Run the ordered service shutdown (stop new work, drain, cancel
      * timers, flush storage with barriers, close network, stop display,
