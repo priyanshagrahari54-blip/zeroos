@@ -438,3 +438,36 @@ int zecdsa_p256_verify_der(const uint8_t pub_x[32], const uint8_t pub_y[32],
         return -ZD_EINVAL;
     return zecdsa_p256_verify(pub_x, pub_y, digest, r, s);
 }
+
+/* Digest-length-aware P-256 verify: the digest is truncated to the
+ * leftmost 256 bits when longer (SEC 1 section 4.1.4 — e.g. a
+ * certificate signed ecdsa-with-SHA384 under a P-256 CA key), and
+ * left-padded with zeros when shorter. */
+int zecdsa_p256_verify_digest(const uint8_t pub_x[32], const uint8_t pub_y[32],
+                              const uint8_t *digest, uint32_t digest_len,
+                              const uint8_t r[32], const uint8_t s[32]) {
+    uint8_t zb[32];
+    zd_memset(zb, 0, 32);
+    if (!digest || digest_len == 0)
+        return -ZD_EINVAL;
+    if (digest_len >= 32)
+        zd_memcpy(zb, digest, 32);
+    else
+        zd_memcpy(zb + (32 - digest_len), digest, digest_len);
+    return zecdsa_p256_verify(pub_x, pub_y, zb, r, s);
+}
+
+int zecdsa_p256_verify_der_digest(const uint8_t pub_x[32],
+                                  const uint8_t pub_y[32],
+                                  const uint8_t *digest, uint32_t digest_len,
+                                  const uint8_t *der, uint32_t len) {
+    uint8_t zb[32];
+    zd_memset(zb, 0, 32);
+    if (!digest || digest_len == 0)
+        return -ZD_EINVAL;
+    if (digest_len >= 32)
+        zd_memcpy(zb, digest, 32);
+    else
+        zd_memcpy(zb + (32 - digest_len), digest, digest_len);
+    return zecdsa_p256_verify_der(pub_x, pub_y, zb, der, len);
+}

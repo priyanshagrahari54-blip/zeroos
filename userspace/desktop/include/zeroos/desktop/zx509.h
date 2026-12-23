@@ -5,8 +5,9 @@
  * TLS client.  Scope of this module:
  *   - strict DER reader (definite lengths, minimal length encoding, every
  *     TLV bounded by its parent)
- *   - SubjectPublicKeyInfo: RSA (rsaEncryption) or P-256 (ecPublicKey,
- *     prime256v1); signatures sha256WithRSAEncryption or ecdsa-with-SHA256,
+ *   - SubjectPublicKeyInfo: RSA (rsaEncryption) or EC (ecPublicKey with
+ *     prime256v1 or secp384r1); signatures sha256/sha384WithRSAEncryption,
+ *     RSASSA-PSS (SHA-256/SHA-384), ecdsa-with-SHA256 and ecdsa-with-SHA384,
  *     and a child's signature type must match its issuer's key type
  *   - validity window against a caller-supplied now_unix (no clock calls)
  *   - BasicConstraints (CA flag, pathLen), ExtendedKeyUsage (serverAuth),
@@ -14,9 +15,9 @@
  *   - hostname matching per RFC 6125: exact, or a single leftmost "*" label
  *   - chain of at most ZX509_MAX_CHAIN certificates ending at a trust anchor
  *     from ca_pool (matched byte-exactly or by issuer name + signature)
- * Not implemented here (explicit gaps): Ed25519 and other curves,
- * RSASSA-PSS certificate signatures, name constraints, policy processing,
- * CRL/OCSP (see zocsp/zcrlite), IP-address SAN matching.
+ * Not implemented here (explicit gaps): Ed25519 and other curves, RSA keys
+ * over 4096 bits, name constraints, policy processing, CRL/OCSP (see
+ * zocsp/zcrlite), IP-address SAN matching.
  *
  * RAM: struct zx509_cert ~ 1 KB (embeds the RSA public key). */
 
@@ -26,6 +27,17 @@
 #define ZX509_MAX_CHAIN 4        /* leaf + up to 3 intermediates (RFC policy) */
 #define ZX509_MAX_SAN 16         /* dNSName entries kept per certificate */
 #define ZX509_MAX_POOL_CERTS 256 /* trust anchors scanned from ca_pool */
+
+/* signature algorithms supported in certificates and chains */
+enum zx509_sig_alg {
+    ZX509_SIG_NONE = 0,
+    ZX509_SIG_RSA_PKCS1_SHA256,
+    ZX509_SIG_RSA_PKCS1_SHA384,
+    ZX509_SIG_RSA_PSS_SHA256,
+    ZX509_SIG_RSA_PSS_SHA384,
+    ZX509_SIG_ECDSA_SHA256,
+    ZX509_SIG_ECDSA_SHA384
+};
 
 struct zx509_cert {
     const uint8_t *der; /* whole certificate TLV */
@@ -41,10 +53,12 @@ struct zx509_cert {
     int64_t not_before; /* seconds since 1970-01-01T00:00:00Z */
     int64_t not_after;
     struct zrsa_pub pub; /* subject public key when key_is_ec == 0 */
-    int key_is_ec;       /* P-256 subject key: coordinates in ec_x / ec_y */
-    uint8_t ec_x[32];
-    uint8_t ec_y[32];
-    int sig_is_ecdsa;    /* signature algorithm: ecdsa-with-SHA256 */
+    int key_is_ec;       /* EC subject key: coordinates in ec_x / ec_y */
+    uint16_t ec_bits;    /* 256 (prime256v1) or 384 (secp384r1) */
+    uint8_t ec_x[48];    /* big-endian; P-256 uses the first 32 bytes */
+    uint8_t ec_y[48];
+    uint8_t sig_alg;     /* enum zx509_sig_alg */
+    uint16_t pss_salt_len; /* RSASSA-PSS salt length (from parameters) */
     int is_ca;           /* BasicConstraints cA = TRUE */
     int has_bc;          /* BasicConstraints present */
     int32_t path_len;    /* pathLenConstraint, -1 when absent */

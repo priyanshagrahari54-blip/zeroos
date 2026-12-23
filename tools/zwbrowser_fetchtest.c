@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     net.verbose = 1;
     zd_webhttp_init(&http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &net);
+    zd_webhttp_set_connect_ex(&http, zwb_http_connect_ex);
 
     for (;;) {
         memset(&req, 0, sizeof(req));

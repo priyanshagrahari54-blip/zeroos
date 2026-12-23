@@ -42,6 +42,11 @@
  * block, <0 error.  Connect returns a connection id >= 0 or <0 error. */
 typedef int (*zd_webhttp_connect_fn)(void *ctx, const char *host,
                                      uint16_t port);
+/* Scheme-aware connect: `https` is 1 when the request URL is https://.
+ * Transports that support TLS on non-443 ports (local test servers,
+ * unusual mirrors) register this instead of connect. */
+typedef int (*zd_webhttp_connect_ex_fn)(void *ctx, const char *host,
+                                        uint16_t port, int https);
 typedef int (*zd_webhttp_read_fn)(void *ctx, int conn, void *buf,
                                   uint32_t capacity);
 typedef int (*zd_webhttp_write_fn)(void *ctx, int conn, const void *buf,
@@ -102,6 +107,7 @@ struct zd_webhttp_timing {
 struct zd_webhttp {
     /* hooks */
     zd_webhttp_connect_fn connect;
+    zd_webhttp_connect_ex_fn connect_ex; /* optional, wins over connect */
     zd_webhttp_read_fn read;
     zd_webhttp_write_fn write;
     zd_webhttp_close_fn close;
@@ -117,6 +123,7 @@ struct zd_webhttp {
 
     /* active exchange */
     int state;                 /* enum zd_webhttp_state */
+    int https;                 /* current request scheme is https */
     int method;                /* enum zd_webhttp_method */
     char url[ZD_WEBHTTP_URL_MAX];
     char host[ZD_WEBHTTP_HOST_MAX];
@@ -203,6 +210,9 @@ void zd_webhttp_set_policy(struct zd_webhttp *h,
 int zd_webhttp_doh_resolve(struct zd_webhttp *h, const char *host,
                            uint32_t *addr_out, uint64_t now_ms);
 
+/* Register a scheme-aware connect hook (see zd_webhttp_connect_ex_fn). */
+void zd_webhttp_set_connect_ex(struct zd_webhttp *h,
+                               zd_webhttp_connect_ex_fn connect_ex);
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,
                      zd_webhttp_close_fn close,

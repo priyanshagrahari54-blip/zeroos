@@ -14,7 +14,9 @@
 #define HS_FINISHED 20
 
 #define SIG_RSA_PSS_RSAE_SHA256 0x0804
+#define SIG_RSA_PSS_RSAE_SHA384 0x0805
 #define SIG_ECDSA_SECP256R1_SHA256 0x0403
+#define SIG_ECDSA_SECP384R1_SHA384 0x0503
 #define GROUP_X25519 0x001d
 #define SUITE_AES128_GCM_SHA256 0x1301
 #define EXT_SERVER_NAME 0
@@ -160,12 +162,15 @@ int ztls13_client_hello(struct ztls13_conn *c, uint8_t *out, uint32_t cap) {
     put16(p, 4); p += 2;
     put16(p, 2); p += 2;
     put16(p, GROUP_X25519); p += 2;
-    /* signature_algorithms: rsa_pss_rsae_sha256, ecdsa_secp256r1_sha256 */
+    /* signature_algorithms: rsa_pss_rsae_sha256/384,
+     * ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384 */
     put16(p, EXT_SIGNATURE_ALGORITHMS); p += 2;
-    put16(p, 6); p += 2;
-    put16(p, 4); p += 2;
+    put16(p, 10); p += 2;
+    put16(p, 8); p += 2;
     put16(p, SIG_RSA_PSS_RSAE_SHA256); p += 2;
+    put16(p, SIG_RSA_PSS_RSAE_SHA384); p += 2;
     put16(p, SIG_ECDSA_SECP256R1_SHA256); p += 2;
+    put16(p, SIG_ECDSA_SECP384R1_SHA384); p += 2;
     /* supported_versions: TLS 1.3 only */
     put16(p, EXT_SUPPORTED_VERSIONS); p += 2;
     put16(p, 3); p += 2;
@@ -398,12 +403,13 @@ static int handle_certificate(struct ztls13_conn *c, const uint8_t *b, uint32_t 
 }
 
 /* Verifies CertificateVerify over the transcript through Certificate.  The
- * scheme must match the leaf key type: RSA-PSS for RSA, ECDSA P-256 for EC. */
+ * scheme must match the leaf key type: RSA-PSS (SHA-256/384) for RSA keys,
+ * ECDSA P-256/P-384 for EC keys of the matching curve. */
 static int handle_cert_verify(struct ztls13_conn *c, const uint8_t *b, uint32_t n) {
     static const char ctx_str[] = "TLS 1.3, server CertificateVerify";
-    uint8_t ctx[64 + sizeof(ctx_str) + 1 + ZSHA256_DIGEST], digest[32], th[32];
+    uint8_t ctx[64 + sizeof(ctx_str) + 1 + ZSHA256_DIGEST];
+    uint8_t digest32[32], digest48[48], th[32];
     uint32_t sig_len, i, off = 0, alg;
-    struct zsha256 d;
     int r;
     if (n < 4)
         return -ZD_EINVAL;
@@ -423,19 +429,38 @@ static int handle_cert_verify(struct ztls13_conn *c, const uint8_t *b, uint32_t 
     ctx[off++] = 0;
     zd_memcpy(ctx + off, th, 32);
     off += 32;
-    zsha256_init(&d);
-    zsha256_update(&d, ctx, off);
-    zsha256_final(&d, digest);
     if (c->chain[0].key_is_ec) {
-        if (alg != SIG_ECDSA_SECP256R1_SHA256)
+        if (alg == SIG_ECDSA_SECP256R1_SHA256) {
+            if (c->chain[0].ec_bits != 256)
+                return -ZD_EINVAL;
+            zsha256_hash(ctx, off, digest32);
+            if (zecdsa_p256_verify_der(c->chain[0].ec_x, c->chain[0].ec_y,
+                                       digest32, b + 4, sig_len) != 0)
+                return -ZD_EPERM;
+        } else if (alg == SIG_ECDSA_SECP384R1_SHA384) {
+            if (c->chain[0].ec_bits != 384)
+                return -ZD_EINVAL;
+            zsha384_hash(ctx, off, digest48);
+            if (zecdsa_p384_verify_der(c->chain[0].ec_x, c->chain[0].ec_y,
+                                       digest48, 48, b + 4, sig_len) != 0)
+                return -ZD_EPERM;
+        } else {
             return -ZD_EINVAL;
-        if (zecdsa_p256_verify_der(c->chain[0].ec_x, c->chain[0].ec_y, digest, b + 4, sig_len) != 0)
-            return -ZD_EPERM;
+        }
     } else {
-        if (alg != SIG_RSA_PSS_RSAE_SHA256)
+        if (alg == SIG_RSA_PSS_RSAE_SHA256) {
+            zsha256_hash(ctx, off, digest32);
+            if (zrsa_verify_pss_sha256(&c->chain[0].pub, b + 4, sig_len,
+                                       digest32, 32) != 0)
+                return -ZD_EPERM;
+        } else if (alg == SIG_RSA_PSS_RSAE_SHA384) {
+            zsha384_hash(ctx, off, digest48);
+            if (zrsa_verify_pss(&c->chain[0].pub, b + 4, sig_len, digest48, 48,
+                                48) != 0)
+                return -ZD_EPERM;
+        } else {
             return -ZD_EINVAL;
-        if (zrsa_verify_pss_sha256(&c->chain[0].pub, b + 4, sig_len, digest, 32) != 0)
-            return -ZD_EPERM;
+        }
     }
     c->state = ZTLS13_WAIT_FIN;
     return 0;

@@ -116,6 +116,7 @@ int main(void) {
     zwb_net_init(&g_net, zwb_ca_pool, zwb_ca_len);
     zd_webhttp_init(&g_http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &g_net);
+    zd_webhttp_set_connect_ex(&g_http, zwb_http_connect_ex);
     g_pixels = (uint32_t *)malloc((size_t)g_w * g_h * 4);
     zwb_resize(1024, 730);
     CK(g_ntabs == 0);

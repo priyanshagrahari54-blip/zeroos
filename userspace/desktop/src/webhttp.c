@@ -647,6 +647,12 @@ int zd_webhttp_resolve_relative(const char *base, const char *rel,
 
 /* ---- lifecycle ---- */
 
+void zd_webhttp_set_connect_ex(struct zd_webhttp *h,
+                               zd_webhttp_connect_ex_fn connect_ex) {
+    if (h)
+        h->connect_ex = connect_ex;
+}
+
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,
                      zd_webhttp_close_fn close,
@@ -739,6 +745,7 @@ int zd_webhttp_begin(struct zd_webhttp *h,
     h->port = parsed.port ? parsed.port
                           : (parsed.scheme == ZD_URL_SCHEME_HTTPS ? 443u
                                                                   : 80u);
+    h->https = parsed.scheme == ZD_URL_SCHEME_HTTPS ? 1 : 0;
     h_copy(h->path, ZD_WEBHTTP_URL_MAX, parsed.path[0] ? parsed.path : "/");
     h->request_len = h->request_sent = 0;
     h->head_len = 0;
@@ -793,11 +800,14 @@ int zd_webhttp_begin(struct zd_webhttp *h,
         h->stats.conn_reuses++;
     } else {
         slot = conn_alloc(h);
-        if (!slot || !h->connect) {
+        if (!slot || (!h->connect && !h->connect_ex)) {
             h->state = ZD_WEBHTTP_FAILED;
             return -ZD_ENOSPC;
         }
-        h->conn = h->connect(h->io_ctx, h->host, h->port);
+        if (h->connect_ex)
+            h->conn = h->connect_ex(h->io_ctx, h->host, h->port, h->https);
+        else
+            h->conn = h->connect(h->io_ctx, h->host, h->port);
         if (h->conn < 0) {
             h->conn = -1;
             h->state = ZD_WEBHTTP_FAILED;

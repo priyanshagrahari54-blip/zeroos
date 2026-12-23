@@ -275,7 +275,8 @@ static int zwb_tls_handshake(struct zwb_net *n, struct zwb_conn *c,
 
 /* ---- zd_webhttp hooks ------------------------------------------------ */
 
-static int zwb_http_connect(void *ctx, const char *host, uint16_t port) {
+static int zwb_connect_impl(void *ctx, const char *host, uint16_t port,
+                           int want_tls) {
     struct zwb_net *n = (struct zwb_net *)ctx;
     int i;
     for (i = 0; i < ZWB_CONNS; ++i) {
@@ -293,7 +294,7 @@ static int zwb_http_connect(void *ctx, const char *host, uint16_t port) {
         }
         if (n->verbose) fprintf(stderr, "[net] tcp connected %s:%u\n", host, (unsigned)port);
         c->used = 1;
-        if (port == 443) {
+        if (want_tls) {
             if (zwb_tls_handshake(n, c, host) != 0) {
                 if (n->verbose) fprintf(stderr, "[net] TLS handshake %s FAILED (state %d)\n", host, c->tc.state);
                 zwb_sock_close(c->s);
@@ -305,6 +306,18 @@ static int zwb_http_connect(void *ctx, const char *host, uint16_t port) {
         }
         return i;
     }
+}
+
+static int zwb_http_connect(void *ctx, const char *host, uint16_t port) {
+    return zwb_connect_impl(ctx, host, port, port == 443);
+}
+
+/* scheme-aware connect: TLS follows the URL scheme, so https works on
+ * any port (local test servers, mirrors) and http://host:443 stays
+ * plain */
+static int zwb_http_connect_ex(void *ctx, const char *host, uint16_t port,
+                               int https) {
+    return zwb_connect_impl(ctx, host, port, https);
 }
 
 static int zwb_http_read(void *ctx, int conn, void *buf, uint32_t cap) {

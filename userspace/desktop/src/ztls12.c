@@ -342,6 +342,8 @@ static int handle_server_key_exchange(struct ztls12_conn *c, const uint8_t *b, u
     zsha256_update(&d, params, 36);
     zsha256_final(&d, digest);
     if (c->chain[0].key_is_ec) {
+        if (c->chain[0].ec_bits != 256)
+            return -ZD_EINVAL; /* TLS 1.2 suites here are ECDSA-P256 only */
         if (alg != SIG_ECDSA_SHA256)
             return -ZD_EINVAL;
         if (zecdsa_p256_verify_der(c->chain[0].ec_x, c->chain[0].ec_y, digest, b + 40, sig_len) != 0)

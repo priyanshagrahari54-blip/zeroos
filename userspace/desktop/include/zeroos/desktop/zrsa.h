@@ -41,3 +41,13 @@ int zrsa_verify_pss_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
                            size_t salt_len);
 
 #endif
+
+/* Hash-generic forms: digest_len selects the hash (32 = SHA-256,
+ * 48 = SHA-384).  These cover sha384WithRSAEncryption certificate
+ * signatures and TLS 1.3 rsa_pss_rsae_sha384. */
+int zrsa_verify_pkcs1(const struct zrsa_pub *pub, const uint8_t *sig,
+                      size_t sig_len, const uint8_t *digest,
+                      size_t digest_len);
+int zrsa_verify_pss(const struct zrsa_pub *pub, const uint8_t *sig,
+                    size_t sig_len, const uint8_t *digest, size_t digest_len,
+                    size_t salt_len);

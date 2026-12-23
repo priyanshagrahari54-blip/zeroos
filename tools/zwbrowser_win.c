@@ -1338,6 +1338,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     zwb_net_init(&g_net, zwb_ca_pool, zwb_ca_len);
     zd_webhttp_init(&g_http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &g_net);
+    zd_webhttp_set_connect_ex(&g_http, zwb_http_connect_ex);
 
 #ifndef ZWB_TEST_SIM
     /* optional command-line start page: URL or .html file */
