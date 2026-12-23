@@ -306,8 +306,32 @@ void pc_balance_dirty(struct pc_mapping *mapping) {
 struct pc_page *pc_find(struct pc_mapping *mapping, uint64_t index) {
     uint64_t flags=spin_lock_irqsave(&pc_lock);
     struct pc_page *p=lookup_locked(mapping,index);
-    if (p)
-        ++p->refcount;
+    if (!p) {
+        spin_unlock_irqrestore(&pc_lock,flags);
+        return 0;
+    }
+    ++p->refcount;
+    while (p->flags&PC_LOCKED)
+        pc_wait_locked(&flags);
+    if (!(p->flags&PC_VALID)) {
+        --p->refcount;
+        uint64_t frame=0;
+        int release=p->refcount==0 && !p->pins;
+        if (release)
+            page_forget_locked(p,&frame);
+        spin_unlock_irqrestore(&pc_lock,flags);
+        if (release)
+            page_free((void *)frame);
+        return 0;
+    }
+    if (p->flags&PC_READAHEAD) {
+        p->flags&=~PC_READAHEAD;
+        ++pc_counters.readahead_hits;
+    }
+    p->flags|=PC_REFERENCED;
+    lru_remove(p);
+    lru_push_front(p);
+    ++pc_counters.hits;
     spin_unlock_irqrestore(&pc_lock,flags);
     return p;
 }
@@ -360,6 +384,10 @@ int pc_get(struct pc_mapping *mapping, uint64_t index, uint64_t block, int fill,
             }
             if (block && !p->block)
                 p->block=block;
+            if (p->flags&PC_READAHEAD) {
+                p->flags&=~PC_READAHEAD;
+                ++pc_counters.readahead_hits;
+            }
             p->flags|=PC_REFERENCED;
             lru_remove(p);
             lru_push_front(p);
@@ -419,6 +447,113 @@ int pc_get(struct pc_mapping *mapping, uint64_t index, uint64_t block, int fill,
         *out=p;
         return 0;
     }
+}
+
+static void pc_prefetch_done(struct block_request *request) {
+    struct pc_page *p=(struct pc_page *)request->private_data;
+    int status=request->status;
+    uint64_t flags=spin_lock_irqsave(&pc_lock);
+    p->flags&=~PC_LOCKED;
+    if (status) {
+        p->flags&=~PC_READAHEAD;
+        p->flags|=PC_ERROR;
+        p->error=status;
+        ++pc_counters.readahead_errors;
+    } else {
+        p->flags|=PC_VALID;
+        ++pc_counters.readahead_completed;
+    }
+    if (p->refcount)
+        --p->refcount;                  /* release async-fill ownership */
+    spin_unlock_irqrestore(&pc_lock,flags);
+    block_request_free(request);
+    (void)wait_queue_wake_all(&pc_waitq);
+}
+
+static void pc_prefetch_abandon(struct pc_page *p, int error) {
+    uint64_t frame=0;
+    uint64_t flags=spin_lock_irqsave(&pc_lock);
+    p->flags&=~(PC_LOCKED|PC_READAHEAD);
+    p->flags|=PC_ERROR;
+    p->error=error;
+    if (p->refcount)
+        --p->refcount;                  /* release async-fill ownership */
+    int release=p->refcount==0 && !p->pins;
+    if (release)
+        page_forget_locked(p,&frame);
+    ++pc_counters.alloc_failures;
+    spin_unlock_irqrestore(&pc_lock,flags);
+    if (release)
+        page_free((void *)frame);
+    (void)wait_queue_wake_all(&pc_waitq);
+}
+
+/* Best-effort async read-ahead. Allocation and request admission never wait;
+ * this is optional work and must not delay or fail the foreground read. */
+int pc_prefetch(struct pc_mapping *mapping, uint64_t index, uint64_t block) {
+    if (!mapping || !mapping->in_use || !mapping->device || !block ||
+        !mapping->sectors_per_block ||
+        block>~0ULL/mapping->sectors_per_block)
+        return -SE_INVAL;
+
+    uint64_t flags=spin_lock_irqsave(&pc_lock);
+    if (lookup_locked(mapping,index)) {
+        spin_unlock_irqrestore(&pc_lock,flags);
+        return 0;
+    }
+
+    uint64_t frame=0;
+    if (pc_page_count<pc_limit) {
+        void *allocated=page_alloc();
+        if (allocated)
+            frame=(uint64_t)allocated;
+    }
+    if (!frame && !evict_one_locked(&frame)) {
+        ++pc_counters.alloc_failures;
+        spin_unlock_irqrestore(&pc_lock,flags);
+        return -SE_AGAIN;
+    }
+    struct pc_page *p=pc_free_structs;
+    if (!p) {
+        spin_unlock_irqrestore(&pc_lock,flags);
+        page_free((void *)frame);
+        return -SE_NOMEM;
+    }
+    pc_free_structs=p->hash_next;
+    memset(p,0,sizeof(*p));
+    p->mapping=mapping;
+    p->index=index;
+    p->block=block;
+    p->physical=frame;
+    p->refcount=1;                      /* held until completion */
+    p->flags=PC_LOCKED|PC_READAHEAD;
+    hash_insert(p);
+    map_insert(p);
+    lru_push_front(p);
+    ++pc_page_count;
+    spin_unlock_irqrestore(&pc_lock,flags);
+
+    struct block_request *request=block_request_alloc(mapping->device,
+                                                       BLOCK_PRIO_BACKGROUND,0);
+    if (!request) {
+        pc_prefetch_abandon(p,-SE_AGAIN);
+        return -SE_AGAIN;
+    }
+    request->op=BLOCK_OP_READ;
+    request->lba=block*mapping->sectors_per_block;
+    request->done=pc_prefetch_done;
+    request->private_data=p;
+    int rc=block_request_add_buffer(request,frame,4096);
+    if (rc) {
+        block_request_free(request);
+        pc_prefetch_abandon(p,rc);
+        return rc;
+    }
+    flags=spin_lock_irqsave(&pc_lock);
+    ++pc_counters.readahead_submitted;
+    spin_unlock_irqrestore(&pc_lock,flags);
+    block_submit(mapping->device,request);
+    return 0;
 }
 
 void pc_put(struct pc_page *page) {

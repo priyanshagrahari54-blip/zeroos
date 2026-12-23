@@ -1105,3 +1105,16 @@ Open independent gates: main branch protection and required status checks; 600-s
 | Local clone/native run | DNS failure resolving `github.com` | BLOCKED; no local result claimed |
 
 Build #2215 log explicitly confirms the stable release ISO matches the boot-tested production ISO. Image is legacy BIOS El Torito live media, not a disk installer. Physical G560 and power-loss tests remain unverified.
+
+
+## 2026-12-18 — local scheduler soak and boot-path isolation
+
+| Gate | Configuration | Result |
+|---|---|---|
+| Scheduler 600-second soak | QEMU 11.1.4, `-smp 4`, 128 MiB RAM, normal kernel build; ELF64 kernel loaded by the generated ELF32 Multiboot1 trampoline | PASS |
+| CPU topology | ACPI MADT recovered into the synthesized Multiboot2 handoff | 4 discovered / 4 online |
+| Scheduler evidence | fairness/latency, scheduler certification, per-CPU ownership, hot-offline evacuation, affinity/offline race, event wake/timeout race, pipe close/timeout race, blocking event wait and blocking child wait | All 10 required markers present |
+| Liveness | Final 60 seconds of soak | 119 `timer tick 100` heartbeats; QEMU remained live; no kernel panic |
+| Full production boot/integration | GRUB 2.12 ISO via rebuilt local QEMU | Still blocked: the ISO pre-console triple-fault remains; direct-kernel isolation has no Multiboot2 framebuffer tag, so the userspace session reports display attach failure and the direct run does not certify display/network integration |
+
+The direct-kernel path is scheduler-only evidence, not a production-ISO boot claim. `tools/soak_test.sh --kernel build/zeroos-mb1.elf --scheduler-only` adds an explicit isolated mode; the default remains the full ISO/milestone gate. The 600-second run satisfies the scheduler soak requirement, while the GRUB/ISO crash and display/network end-to-end gates remain separate. Retained logs: `build/serial-soak.log`, `build/debug-soak.log`, and `build/qemu-soak.log`.

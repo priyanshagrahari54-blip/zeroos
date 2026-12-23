@@ -64,6 +64,8 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_SPAWN2 = 56,
+    ZEROOS_SYS_MPROTECT = 57,
     ZEROOS_SYS_MAX
 };
 
@@ -120,6 +122,8 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_PRESENT  (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT    (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI      (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_SPAWN2   (1ULL << 12)
+#define ZEROOS_ABI_FEATURE_MPROTECT (1ULL << 13)
 
 /* Display geometry: ABI copy of kernel/fb.h (abi_consistency.py gates the
  * struct body against the public header). */
@@ -165,6 +169,12 @@ struct zeroos_display_info {
 #define ZEROOS_SEEK_END 2U
 #define ZEROOS_FSYNC_DATAONLY 1U
 #define ZEROOS_MMAP_PROT_WRITE 1U
+/* MPROTECT protection bits (feature ZEROOS_ABI_FEATURE_MPROTECT).  Read is
+ * mandatory (x86-64 has no PKU), write and execute are mutually exclusive
+ * under the W^X contract. */
+#define ZEROOS_PROT_READ  1U
+#define ZEROOS_PROT_WRITE 2U
+#define ZEROOS_PROT_EXEC  4U
 #define ZEROOS_S_IFMT 0xf000U
 #define ZEROOS_S_IFREG 0x8000U
 #define ZEROOS_S_IFDIR 0x4000U

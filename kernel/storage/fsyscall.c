@@ -12,9 +12,10 @@
  * (the user PTEs point at the page-cache frames, so read()/write() and
  * the mapping are coherent). Mapped pages are referenced and pinned:
  * they cannot be evicted, and truncating below a mapped page fails with
- * EBUSY. Stores through a writable mapping are made dirty at
- * msync/munmap/process exit (no hardware dirty-bit scanning — PARTIAL,
- * documented); msync additionally performs fsync(data).
+ * EBUSY. Writable mappings use x86 leaf-PTE dirty bits to track stores at
+ * msync/munmap; process exit conservatively dirties all mapped pages because
+ * its page tables are already being torn down. msync additionally performs
+ * fsync(data).
  */
 #include "fsyscall.h"
 #include "pagecache.h"
@@ -141,12 +142,12 @@ static int64_t fs_transfer(struct vfs_file *file, uint64_t user, uint64_t length
 
 /* ---------------------------------------------------------------- mmap */
 
-static void fs_region_release(struct fs_region *r) {
+static void fs_region_release(struct fs_region *r, int mark_all_dirty) {
     struct vfs_inode *inode=r->file->inode;
     for (uint64_t i=0; i<r->pages; ++i) {
         if (!r->page[i])
             continue;
-        if (r->writable)
+        if (r->writable && mark_all_dirty)
             pc_mark_dirty(r->page[i],r->block[i]);
         pc_unpin(r->page[i]);
         pc_put(r->page[i]);
@@ -248,7 +249,7 @@ static int fs_mmap(struct process *process, uint64_t fd, uint64_t offset,
     }
     if (rc) {
         r->writable=0;                  /* nothing was stored through it */
-        fs_region_release(r);
+        fs_region_release(r,0);
         flags=spin_lock_irqsave(&region_lock);
         r->state=REGION_FREE;
         spin_unlock_irqrestore(&region_lock,flags);
@@ -258,6 +259,23 @@ static int fs_mmap(struct process *process, uint64_t fd, uint64_t offset,
     r->state=REGION_LIVE;
     spin_unlock_irqrestore(&region_lock,flags);
     *address_out=r->address;
+    return 0;
+}
+
+/* Transfer PTE dirty state into the page cache. Keep hardware dirty bits
+ * sticky until unmap: this avoids losing stores racing with msync's scan.
+ * Already-written pages may be conservatively dirtied again by later syncs. */
+static int fs_region_collect_dirty(struct process *process, struct fs_region *r) {
+    if (!r->writable)
+        return 0;
+    for (uint64_t i=0; i<r->pages; ++i) {
+        int dirty=process_address_space_page_dirty(process,
+                         r->address+i*VMM_PAGE_SIZE);
+        if (dirty<0)
+            return -SE_FAULT;
+        if (dirty)
+            pc_mark_dirty(r->page[i],r->block[i]);
+    }
     return 0;
 }
 
@@ -286,9 +304,14 @@ static int fs_munmap(struct process *process, uint64_t address) {
     struct fs_region *r=fs_region_claim(process,address);
     if (!r)
         return -SE_INVAL;
+    int rc=fs_region_collect_dirty(process,r);
+    if (rc) {
+        fs_region_set(r,REGION_LIVE);
+        return rc;
+    }
     for (uint64_t i=0; i<r->pages; ++i)
-        (void)process_address_space_unmap_page(process,r->address+i*4096U);
-    fs_region_release(r);
+        (void)process_address_space_unmap_page(process,r->address+i*VMM_PAGE_SIZE);
+    fs_region_release(r,0);
     fs_region_set(r,REGION_FREE);
     return 0;
 }
@@ -297,12 +320,9 @@ static int fs_msync(struct process *process, uint64_t address) {
     struct fs_region *r=fs_region_claim(process,address);
     if (!r)
         return -SE_INVAL;
-    int rc=0;
-    if (r->writable) {
-        for (uint64_t i=0; i<r->pages; ++i)
-            pc_mark_dirty(r->page[i],r->block[i]);
+    int rc=fs_region_collect_dirty(process,r);
+    if (rc==0 && r->writable)
         rc=vfs_fsync(r->file,1);
-    }
     fs_region_set(r,REGION_LIVE);
     return rc;
 }
@@ -333,7 +353,7 @@ void fsyscall_deferred_work(void) {
             continue;
         /* The address space was destroyed by process_reap; the PTE
          * references to the frames are already gone. */
-        fs_region_release(&regions[i]);
+        fs_region_release(&regions[i],1);
         fs_region_set(&regions[i],REGION_FREE);
     }
 }

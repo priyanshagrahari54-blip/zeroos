@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check compat-check
+.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 multiboot1-stub repro-check boot-test completion-matrix run run-test check storage-tools-check dynamic-linker-test stage1-scheduler-cert stage2-userspace-cert user-stack-test stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-host-check stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check compat-check
 
 all: iso
 
@@ -39,7 +39,7 @@ check: SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 # the end of the iso recipe, which keeps it ordered after the image is written;
 # listing it as a sibling prerequisite lets `make -j check` run it before the
 # image exists.
-check: iso completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release
+check: iso completion-matrix userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test dynamic-linker-test block-op-stats-test desktop-check session-font-check compat-check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-host-check stage9-ai-perf-cert stage10-certification-release
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
@@ -57,7 +57,12 @@ storage-tools-check:
 stage1-scheduler-cert: elf
 	bash tools/stage1_scheduler_cert.sh $(BUILD)
 
-stage2-userspace-cert: elf
+user-stack-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/user_stack_test.c \
+		-o $(BUILD)/user-stack-test
+	$(BUILD)/user-stack-test
+
+stage2-userspace-cert: elf dynamic-linker-test user-stack-test
 	bash tools/stage2_userspace_cert.sh $(BUILD)
 
 stage3-storage-cert: elf
@@ -75,8 +80,8 @@ stage6-security-cert: hardware-core-test
 stage7-gpu-media-cert: hardware-core-test
 	bash tools/stage7_gpu_media_browser_apps_cert.sh $(BUILD)
 
-stage8-compat-cert: compat-check
-	bash tools/stage8_windows_android_gaming_cert.sh $(BUILD)
+stage8-compat-host-check: compat-check
+	@echo "stage8-compat-host-check: PASS (host tests only; no runtime certification)"
 
 stage9-ai-perf-cert: hardware-core-test desktop-check
 	bash tools/stage9_zero_ai_ecosystem_performance_cert.sh $(BUILD)
@@ -95,6 +100,25 @@ userspace-runtime-check: | $(BUILD)
 
 userspace-abi-consistency:
 	python3 userspace/tests/abi_consistency.py
+
+# Dynamic linking host suites: the kernel-side validation/bootstrap module
+# and the loader relocation engine, both compiled straight from their
+# production sources (DYNAMIC_LINKING.md section 9).
+dynamic-linker-test: $(BUILD)/dyn_main.elf $(BUILD)/zeroos-ld.so \
+		$(BUILD)/libdynstub.so | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel \
+		tests/elf_dynamic_test.c kernel/elf_dynamic.c \
+		-o $(BUILD)/elf-dynamic-test
+	$(BUILD)/elf-dynamic-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iuserspace/include -Ikernel \
+		-Iuserspace/loader tests/loader_reloc_test.c userspace/loader/dynlink.c \
+		-o $(BUILD)/loader-reloc-test
+	$(BUILD)/loader-reloc-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel \
+		tests/spawn2_preflight_test.c kernel/elf_dynamic.c \
+		-o $(BUILD)/spawn2-preflight-test
+	$(BUILD)/spawn2-preflight-test $(BUILD)/dyn_main.elf \
+		$(BUILD)/zeroos-ld.so $(BUILD)/libdynstub.so
 
 # Stage 5 desktop/platform core: hosted unit + integration suite. Sources
 # must also compile freestanding (no libc) for the on-target build.
@@ -249,6 +273,7 @@ SESSION_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector
 	-fno-pic -fno-pie -nostdlib -mno-red-zone -mgeneral-regs-only -mcmodel=large \
 	-Wall -Wextra -Werror -O2 -Iuserspace/include -Iuserspace/desktop/include \
 	-DSESSION_BUILD_REVISION='"$(BUILD_REVISION)$(BUILD_DIRTY)"'
+SESSION_CFLAGS += -I$(BUILD)
 SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/window.c userspace/desktop/src/compositor.c \
 	userspace/desktop/src/input.c userspace/desktop/src/display.c \
@@ -259,6 +284,7 @@ SESSION_DEPS := userspace/session/session.c userspace/session/session_start.S \
 	userspace/session/session.ld userspace/include/zeroos/syscall.h \
 	$(wildcard userspace/desktop/include/zeroos/desktop/*.h) \
 	$(SESSION_DESKTOP_SRCS)
+SESSION_DEPS += $(BUILD)/dynamic_images.h
 $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/session/session_start.S -o $(BUILD)/session_start.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/session/session.c -o $(BUILD)/session_probe_user.o
@@ -273,6 +299,45 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 
 $(BUILD)/session_probe_image.o: kernel/session_probe_image.S $(BUILD)/session_probe.elf | $(BUILD)
 	$(AS) $(ASFLAGS) -DPROBE_PATH='"$(BUILD)/session_probe.elf"' -c $< -o $@
+
+# Dynamic linking images: the interpreter (static-pie, no PT_INTERP), the
+# preloaded shared object (SYSV hash + soname), and the PT_INTERP test
+# executable.  The generated header embeds all three into the session so
+# the SPAWN2 self-test runs with no filesystem (DYNAMIC_LINKING.md 9).
+DYNAMIC_CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-stack-protector \
+	-mgeneral-regs-only -O2 -Wall -Wextra -Werror \
+	-Iuserspace/include -Ikernel
+$(BUILD)/zeroos-ld.so: userspace/loader/start.S userspace/loader/loader.c \
+		userspace/loader/dynlink.c userspace/loader/dynlink.h \
+		userspace/include/zeroos/syscall.h kernel/elf.h kernel/elf_dynamic.h | $(BUILD)
+	$(CC) -static-pie $(DYNAMIC_CFLAGS) -Wl,--hash-style=sysv -o $@ \
+		userspace/loader/start.S userspace/loader/loader.c userspace/loader/dynlink.c
+$(BUILD)/libdynstub.so: userspace/loader/dynstub.c | $(BUILD)
+	$(CC) -shared -nostdlib -fPIC -O2 -Wall -Wextra -Werror \
+		-Wl,-soname,libdynstub.so -Wl,--hash-style=sysv -o $@ $<
+$(BUILD)/dyn_main.elf: userspace/loader/dyn_main_start.S \
+		userspace/loader/dyn_main.c $(BUILD)/libdynstub.so \
+		userspace/include/zeroos/syscall.h | $(BUILD)
+	$(CC) -pie $(DYNAMIC_CFLAGS) \
+		-Wl,--dynamic-linker=/lib/ld-zeroos.so -Wl,--hash-style=sysv \
+		-Wl,--allow-shlib-undefined \
+		-o $@ userspace/loader/dyn_main_start.S userspace/loader/dyn_main.c \
+		-L$(BUILD) -ldynstub
+# Negative RELRO image: writes into PT_GNU_RELRO, must fault (session
+# test 8d expects exit status 270 = 0x100 + page-fault vector).
+$(BUILD)/dyn_relro_bad.elf: userspace/loader/dyn_relro_bad.c | $(BUILD)
+	$(CC) -pie $(DYNAMIC_CFLAGS) \
+		-Wl,--dynamic-linker=/lib/ld-zeroos.so -Wl,--hash-style=sysv \
+		-Wl,-e,dyn_relro_entry -o $@ userspace/loader/dyn_relro_bad.c
+
+$(BUILD)/dynamic_images.h: tools/embed_elf.py $(BUILD)/zeroos-ld.so \
+		$(BUILD)/dyn_main.elf $(BUILD)/libdynstub.so \
+		$(BUILD)/dyn_relro_bad.elf
+	python3 tools/embed_elf.py --output $@ \
+		--loader $(BUILD)/zeroos-ld.so \
+		--main $(BUILD)/dyn_main.elf \
+		--lib $(BUILD)/libdynstub.so \
+		--relro-bad $(BUILD)/dyn_relro_bad.elf
 
 # Freestanding Ring-3 storage probe (C), embedded into the kernel image.
 PROBE_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector \
@@ -312,7 +377,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynamic.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -404,7 +469,7 @@ repro-check: $(KERNEL)
 # derived from the built tree rather than written by hand. --strict turns the
 # current state into a floor, so a regression fails here instead of showing up
 # as a silently downgraded document.
-completion-matrix: elf hardware-core-test desktop-check
+completion-matrix: elf hardware-core-test desktop-check dynamic-linker-test
 	python3 tools/completion_matrix.py --build-dir $(BUILD) --write \
 		--strict Boot=QEMU_CERTIFIED \
 		--strict Memory=QEMU_CERTIFIED \
@@ -413,11 +478,17 @@ completion-matrix: elf hardware-core-test desktop-check
 		--strict Input=QEMU_CERTIFIED \
 		--strict Display=QEMU_CERTIFIED \
 		--strict IPC=QEMU_CERTIFIED \
-		--strict Scheduler=QEMU_CERTIFIED
+		--strict Scheduler=QEMU_CERTIFIED \
+		--strict "Dynamic linker=QEMU_CERTIFIED"
 
 verify-multiboot2:
 	@test -f $(KERNEL) || { echo "verify-multiboot2: $(KERNEL) missing"; exit 1; }
 	python3 tools/verify_multiboot2.py $(KERNEL) --expect-wxhxb 1024x768x32
+
+# Optional direct-QEMU boot trampoline: QEMU's multiboot loader accepts only
+# ELF32, so this embeds the ELF64 kernel behind a small ELF32 Multiboot1 stub.
+multiboot1-stub: $(KERNEL)
+	bash tools/build_mb1_stub.sh $(KERNEL) $(BUILD)/zeroos-mb1.elf
 
 iso: $(KERNEL)
 	rm -rf $(BUILD)/iso

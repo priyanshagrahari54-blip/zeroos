@@ -16,6 +16,7 @@
 #include "../memory.h"
 #include "../ksync.h"
 #include "fsyscall.h"
+#include "ramdisk.h"
 #include "pagecache.h"
 #include "../elf.h"
 #include "../process.h"
@@ -166,6 +167,35 @@ static void storage_mount_ram(void) {
         storage_fail("volatile /ram filesystem");
 }
 
+/* Volatile namespace root.  Without a mount whose name is empty the VFS
+ * has no "/" (vfs_find_mount only falls back to the unnamed superblock),
+ * so canonical absolute paths such as /lib/ld-zeroos.so - which SPAWN2
+ * FS_INTERP/FS_NEEDED acquisition resolves - could never be opened.
+ * A dedicated kernel-created RAM disk keeps "/" independent from the
+ * /ram scratch mount (the block layer refuses double mounts). */
+static void storage_mount_root(void) {
+    struct block_device *root=ramdisk_create("ramfs1",8U*1024U*1024U,
+                                             BLOCK_MEDIA_SSD,8);
+    struct zj_format_options options;
+    int rc;
+    memset(&options,0,sizeof(options));
+    options.label="root";
+    if (!root) {
+        klog("ZEROOS: storage: root ramdisk create failed.");
+        storage_fail("volatile / filesystem");
+    }
+    rc=zjfs_format(root,&options);
+    if (rc!=0) {
+        klog("ZEROOS: storage: root zjfs_format failed (%d).",rc);
+        storage_fail("volatile / filesystem");
+    }
+    rc=vfs_mount(root,"/",0);
+    if (rc!=0) {
+        klog("ZEROOS: storage: root vfs_mount(/) failed (%d).",rc);
+        storage_fail("volatile / filesystem");
+    }
+}
+
 /* Storage worker: event-driven. Wakes on fd-table teardown or when a
  * journal transaction opens; while one is open it wakes every 100 ticks
  * to apply the commit interval; otherwise it sleeps indefinitely. */
@@ -224,7 +254,9 @@ static void storage_run_user_probe(void) {
     uint32_t generation=process ? process->generation : 0;
     void *stack=page_alloc_zero();
     if (!process || process_set_limits(process,1,1,512)!=0 ||
-        elf_load_image(process,storage_probe_image_start,image_size,&load)!=0 || !stack ||
+        elf_load_image(process,storage_probe_image_start,image_size,
+                       ZEROOS_USER_BASE,ZEROOS_ELF_LOAD_STATIC,&load)!=0 ||
+        !stack ||
         process_address_space_map_page(process,ZEROOS_USER_STACK_PAGE,(uint64_t)stack,
                                        VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0)
         storage_fail("user probe image load");
@@ -320,6 +352,7 @@ static void storage_main(void *argument) {
     }
     storage_mount_policy();
     storage_mount_ram();
+    storage_mount_root();
     vfs_set_worker_event(&storage_event);
     zjfs_set_txn_hook(storage_worker_kick);
     uint64_t worker_id;

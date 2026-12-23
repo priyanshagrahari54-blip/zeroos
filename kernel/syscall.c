@@ -206,7 +206,9 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_DISPLAY |
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
-                      ZEROOS_ABI_FEATURE_PCI,
+                      ZEROOS_ABI_FEATURE_PCI |
+                      ZEROOS_ABI_FEATURE_SPAWN2 |
+                      ZEROOS_ABI_FEATURE_MPROTECT,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -477,6 +479,67 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         int result=exec_spawn(process,frame->rdi,frame->rsi,frame->rdx,
                               frame->r10,frame->r8,frame->r9,&spawn);
         frame->rax=result==0 ? spawn.pid : syscall_result(result);
+        break;
+    }
+    case ZEROOS_SYS_SPAWN2: {
+        /* Dynamic spawn: one versioned descriptor pointer in rdi
+         * (DYNAMIC_LINKING.md section 3).  Success returns the child pid,
+         * matching SPAWN; every validation failure is a negative errno. */
+        struct zeroos_exec_spawn_result spawn={0};
+        int result=exec_spawn2(process,frame->rdi,&spawn);
+        frame->rax=result==0 ? spawn.pid : syscall_result(result);
+        break;
+    }
+    case ZEROOS_SYS_MPROTECT: {
+        /* Re-protect existing user pages (DYNAMIC_LINKING.md section 8):
+         * the loader calls this to downgrade relocated GOT/RELRO regions
+         * to read-only after applying relocations.  Fail closed: page-
+         * aligned range, read mandatory (no PKU), W^X, every page of the
+         * rounded-up range must already be mapped, and the whole request
+         * applies atomically (preflight then commit). */
+        uint64_t address=frame->rdi;
+        uint64_t length=frame->rsi;
+        uint64_t prot=frame->rdx;
+        uint64_t flags;
+        uint64_t pages;
+        uint64_t page_index;
+        int result=0;
+
+        if (!length || length>0x40000000ULL ||
+            (address&(VMM_PAGE_SIZE-1ULL))!=0 ||
+            address+length<address ||
+            (prot&~(uint64_t)(ZEROOS_PROT_READ|ZEROOS_PROT_WRITE|
+                              ZEROOS_PROT_EXEC))!=0 ||
+            (prot&ZEROOS_PROT_READ)==0 ||
+            ((prot&ZEROOS_PROT_WRITE)&&(prot&ZEROOS_PROT_EXEC))) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        pages=(length+VMM_PAGE_SIZE-1ULL)/VMM_PAGE_SIZE;
+        if (pages>(0x40000000ULL/VMM_PAGE_SIZE)+1ULL) {
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+            break;
+        }
+        for (page_index=0; page_index<pages; ++page_index) {
+            if (vmm_space_translate(&process->address_space,
+                                    address+page_index*VMM_PAGE_SIZE)==0) {
+                result=-ZEROOS_EFAULT;
+                break;
+            }
+        }
+        if (result==0) {
+            flags=VMM_USER|
+                  ((prot&ZEROOS_PROT_WRITE)?VMM_WRITABLE:0ULL)|
+                  ((prot&ZEROOS_PROT_EXEC)?0ULL:VMM_NO_EXECUTE);
+            for (page_index=0; page_index<pages; ++page_index) {
+                if (process_address_space_protect_page(
+                        process,address+page_index*VMM_PAGE_SIZE,flags)!=0) {
+                    result=-ZEROOS_EFAULT;
+                    break;
+                }
+            }
+        }
+        frame->rax=result==0 ? 0 : syscall_result(result);
         break;
     }
     case ZEROOS_SYS_WAIT: {
@@ -772,7 +835,9 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_DISPLAY_PRESENT+1U!=ZEROOS_SYS_INPUT_POLL ||
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
-        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_SPAWN2 ||
+        ZEROOS_SYS_SPAWN2+1U!=ZEROOS_SYS_MPROTECT ||
+        ZEROOS_SYS_MPROTECT+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

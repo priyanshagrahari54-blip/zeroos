@@ -61,10 +61,12 @@ the storage worker (see §9).
   - HDD (rotational): C-SCAN by LBA.
   - SSD: FIFO within a priority.
   - NVMe: FIFO with CPU-local hardware queues (`hw_queue = cpu % hwq`).
-- **Merging:** back-merge of adjacent same-direction requests, up to
-  `BLOCK_MAX_SEGMENTS` segments and the device's max transfer. Front-merge
-  is **PARTIAL** (not implemented). A merged request that fails is split
-  and each part retried individually.
+- **Merging:** adjacent same-direction requests are merged in either
+  submission direction, up to `BLOCK_MAX_SEGMENTS` segments and the device's
+  max transfer. Front merges preserve request ownership so a failed combined
+  request can be split and retried individually. Requests on opposite sides
+  of the earliest pending or in-flight FLUSH are never merged; for simplicity,
+  requests submitted after that barrier are not coalesced until it completes.
 - **Flush is a barrier.** A FLUSH is not dispatched until earlier writes
   complete, and later requests wait for it.
 - **Cancellation:** `block_cancel()` removes a request that is still queued
@@ -240,9 +242,18 @@ See `pagecache.h` for the full contract. Summary:
     above the 10% background threshold, in batches of at most 64 pages,
     at BACKGROUND priority.
   - The flusher sleeps on an event when nothing is dirty.
+- **Sequential read-ahead:** after two consecutive page reads, the VFS
+  submits up to two following file pages asynchronously at BACKGROUND
+  priority. Holes and out-of-file pages are skipped. The operation is
+  best-effort: it never waits for cache frames or block-request pool space,
+  and cannot fail the foreground read. A reader encountering an in-flight
+  fill waits for its completion; failed fills are discarded/retried on demand.
+  Counters distinguish submitted/completed pages, useful consumption and I/O
+  errors.
 - **Memory pressure:** `pc_set_limit()` shrinks the pool (evicting
   clean pages and writing back dirty ones). The certified pressure test
-  runs with a 32-page limit.
+  runs with a 32-page limit; read-ahead uses the same bounded pool and is
+  skipped when cache/request resources are unavailable.
 - **Errors:**
   - A failed writeback marks the page ERROR and advances the mapping's
     error sequence.
@@ -396,9 +407,9 @@ All of the following run at boot and are fatal on failure
 
 | Suite | Coverage |
 |---|---|
-| `test_block.c` | basic rw, merging, HDD C-SCAN order, priority + aging, flush barrier, cancellation, pool backpressure, EIO/timeout/retry, power cut + removal, 4-thread concurrency |
+| `test_block.c` | basic rw, front/back merging and front-unmerge on error, HDD C-SCAN order and front-merge LBA reinsertion, priority + aging, FLUSH barrier against cross-barrier merging, cancellation, pool backpressure, EIO/timeout/retry, power cut + removal, 4-thread concurrency |
 | `test_gpt.c` | 14 corruption cases (signature, header CRC, entry CRC, size, MyLBA, usable range, entry geometry ×3, entry range ×2, overlap, backup-only damage, both damaged) and recovery source |
-| `test_fs.c` | basic I/O, large file (double-indirect) and truncate, namespace ops, unlink-while-open, permissions, ENOSPC including metadata ops, memory pressure (32-page cache), concurrency, device I/O errors (abort to RO, ERROR flag, fsck repair), corruption detection (bad metadata CRC, primary SB fallback, no valid SB), unmount + fsck |
+| `test_fs.c` | basic I/O, large file (double-indirect), sequential read-ahead submitted/completed/consumed after cache invalidation, truncate, namespace ops, unlink-while-open, permissions, ENOSPC including metadata ops, memory pressure (32-page cache), concurrency, device I/O errors (abort to RO, ERROR flag, fsck repair), corruption detection (bad metadata CRC, primary SB fallback, no valid SB), unmount + fsck |
 | crash rounds (`test_fs.c`) | 8 seeded power cuts at increasing write counts with drop/tear policies during metadata **and** writeback; each is followed by remount (replay) and a full check that must be clean |
 | `test_driver.c` (real hardware) | read-only checks on every disk. On disks with a scratch partition: pattern write/verify, queued I/O depth, lost-interrupt poll recovery, reset with 16 requests in flight, partition-bound and read-only enforcement, flush |
 | persistence | `/data` boot counter incremented and fsynced; host-seeded file CRC; clean unmount → CLEAN superblock → remount |
@@ -448,13 +459,29 @@ images, two consecutive boots:
 - Diskless boots at -smp 1, 2 and 4, and with NX disabled, reach the same
   final line.
 
+2026-12-18 follow-ups in the current branch:
+
+- `make elf` and an ELF32 MB1 trampoline booted the kernel under QEMU 11.1.4
+  (`-smp 4`, 128 MiB). The serial log `build/stage3-frontmerge-smoke.log`
+  reaches `storage block test merge passed`, `storage block layer
+  scheduler/fault/timeout self-test passed` and `storage Stage 3
+  certification complete.` The block tests cover both front/back merge
+  readback, front-merge error splitting and FLUSH ordering.
+- A separate direct-kernel run (`-smp 4`, 256 MiB) invalidated the 5 MiB test
+  file's cache, then reported 1,278 read-ahead pages submitted, completed and
+  consumed, with zero errors. The serial log is
+  `build/stage3-readahead-smoke.log`; five additional boots passed the same
+  check (5/5).
+
+These direct-kernel tests do not certify the GRUB ISO boot path.
+
 ## 12. Known limitations and hardware notes
 
 - **PARTIAL:**
   - Legacy IDE/PATA; AHCI INTx (polled fallback); ATAPI and port
     multipliers.
   - NVMe multi-namespace; hot re-insertion.
-  - TRIM/discard; front-merges; readahead.
+  - TRIM/discard.
   - File-data checksums.
   - Snapshots and rollback, encryption (architecture only).
   - Kernel power-off path (so no clean-shutdown flush or NVMe CC.SHN at
@@ -499,10 +526,20 @@ Attribution:
   IPC/child-wait IF-restore, AP idle-stack size and cross-CPU handoff
   validation bugs that cause that hang.
 
-These are treated as residual Stage 1 SMP races and are **not fixed**.
-The mount-after-abort case is suspected to be a race between the 500-tick
-periodic commit and the fault injection. It is also not yet fixed.
-`userspace_start_init` now reports the failing stage, error, entry check and
-free-page count so that CI triage can classify failures. Boots at `-smp 1/2`
-and single runs at `-smp 4` pass. A single green CI run is therefore not
-proof of absence.
+The scheduler, interrupt-frame and ELF-load signatures are treated as
+residual Stage 1 SMP races and are **not fixed**. The historical hypothesis
+that `mount after abort` raced the 500-tick periodic commit is not supported
+by the current call ordering: `storage_selftest_fs()` runs before
+`storage_worker` is created, and `vfs_periodic()` has no other caller. The
+periodic worker therefore cannot be the cause during this self-test. The
+intermittent mount-after-abort failure remains unexplained and is **not fixed**.
+
+Follow-up on 2026-12-18: 124 direct-kernel QEMU runs (`-smp 4`, 128 MiB,
+2-core host) completed the Stage 3 certification path without the
+mount-after-abort failure. One additional attempt stopped before storage on
+the known `per-CPU current task invariant failed` scheduler panic. A separate
+80-run follow-up batch had 80/80 Stage 3 completions. This did not reproduce
+the storage failure and is not a fix or proof of absence. `userspace_start_init`
+reports the failing stage, error, entry check and free-page count so that CI
+triage can classify failures. Boots at `-smp 1/2` and single runs at `-smp 4`
+pass; a single green CI run is not proof of absence.

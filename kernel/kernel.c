@@ -1340,7 +1340,10 @@ static void scheduler_self_test(void) {
     if (ipc_system_init()!=0 || ipc_debug_validate()!=0 ||
         shmem_system_init()!=0 || shmem_debug_validate()!=0)
         kernel_panic("IPC/shared-memory capability core initialization failed");
+    if (ipc_pipe_contract_self_test()!=0)
+        kernel_panic("pipe byte-stream contract certification failed");
     serial_write_public("ZEROOS: bounded capability IPC core initialized.\n");
+    serial_write_public("ZEROOS: pipe byte-stream contract certification passed.\n");
     if (userspace_system_init()!=0)
         kernel_panic("userspace core initialization failed");
     serial_write_public("ZEROOS: Ring-3 GDT and versioned syscall ABI initialized.\n");
@@ -1415,6 +1418,58 @@ static void scheduler_self_test(void) {
     serial_write_public("ZEROOS: scheduler control transfer returned to bootstrap.\n");
 }
 
+/* Multiboot1 has no ACPI handoff tag. QEMU's direct -kernel path supplies
+ * the Multiboot1 block, so locate the firmware RSDP in the standard EBDA/BIOS
+ * scan windows and copy it into an MB2 ACPI tag for the existing ACPI parser. */
+static int mb1_rsdp_candidate(const uint8_t *candidate, uint32_t available,
+                              uint32_t *tag_type, uint32_t *length) {
+    static const char signature[8]={'R','S','D',' ','P','T','R',' '};
+    uint8_t sum=0;
+    if (available<20U)
+        return 0;
+    for (uint32_t i=0;i<8U;++i)
+        if (candidate[i]!=(uint8_t)signature[i])
+            return 0;
+    for (uint32_t i=0;i<20U;++i)
+        sum=(uint8_t)(sum+candidate[i]);
+    if (sum!=0)
+        return 0;
+    if (candidate[15]>=2U) {
+        uint32_t rsdp_length=*(const uint32_t *)(candidate+20U);
+        if (available<36U || rsdp_length<36U || rsdp_length>4096U ||
+            rsdp_length>available)
+            return 0;
+        sum=0;
+        for (uint32_t i=0;i<rsdp_length;++i)
+            sum=(uint8_t)(sum+candidate[i]);
+        if (sum!=0)
+            return 0;
+        *tag_type=15U;
+        *length=rsdp_length;
+    } else {
+        *tag_type=14U;
+        *length=20U;
+    }
+    return 1;
+}
+
+static const uint8_t *mb1_find_rsdp(uint32_t *tag_type, uint32_t *length) {
+    uint16_t ebda_segment;
+    __asm__ volatile ("movw 0x40e, %0" : "=r"(ebda_segment) : : "memory");
+    uint32_t ebda=(uint32_t)ebda_segment<<4;
+    if (ebda>=0x80000U && ebda<0xa0000U) {
+        for (uint32_t address=ebda;address+36U<=0xa0000U;address+=16U)
+            if (mb1_rsdp_candidate((const uint8_t *)(uintptr_t)address,
+                                   0xa0000U-address,tag_type,length))
+                return (const uint8_t *)(uintptr_t)address;
+    }
+    for (uint32_t address=0xe0000U;address+36U<=0x100000U;address+=16U)
+        if (mb1_rsdp_candidate((const uint8_t *)(uintptr_t)address,
+                               0x100000U-address,tag_type,length))
+            return (const uint8_t *)(uintptr_t)address;
+    return 0;
+}
+
 void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     if (!boot_stack_guard_ok())
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1435,6 +1490,75 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
         serial_write_public(", physical-address-bits=");
         serial_write_u64(info->physical_address_bits);
         serial_write_public(").\n");
+    }
+
+    /* QEMU -kernel delivers Multiboot1 (EAX=0x2BADB002, EBX=mb1 info).
+     * Synthesize the minimal Multiboot2 block the rest of the boot path
+     * expects — total_size/reserved header, converted e820 mmap tag, ACPI
+     * RSDP tag from the standard firmware scan window, and END tag — then
+     * fall through to the mb2-only code below. */
+    if ((uint32_t)multiboot_magic==0x2BADB002u) {
+        struct mb1_info {
+            uint32_t flags, mem_lower, mem_upper, boot_device, cmdline;
+            uint32_t mods_count, mods_addr, syms0, syms1, syms2, syms3;
+            uint32_t mmap_length, mmap_addr;
+        } __attribute__((packed));
+        static uint8_t mb2_from_mb1[4096];
+        const struct mb1_info *m1=(const struct mb1_info *)(uintptr_t)multiboot_info;
+        uint8_t *p=mb2_from_mb1+8;
+        uint8_t *limit=mb2_from_mb1+sizeof(mb2_from_mb1)-8;
+        if((m1->flags & 0x40u)!=0 && m1->mmap_length!=0) {
+            const uint8_t *src=(const uint8_t *)(uintptr_t)m1->mmap_addr;
+            uint32_t remaining=m1->mmap_length;
+            uint8_t *tag=p;
+            uint8_t *out=p+16;
+            if(out<=limit) {
+                *(uint32_t *)(tag+0)=6;         /* MULTIBOOT_TAG_TYPE_MMAP */
+                *(uint32_t *)(tag+8)=24;        /* MB2 entry_size */
+                *(uint32_t *)(tag+12)=0;        /* entry_version */
+                while(remaining>=4 && out+24<=limit) {
+                    uint32_t payload=*(const uint32_t *)src;
+                    uint32_t record_size=payload+4;
+                    if(payload<20 || record_size>remaining)
+                        break;
+                    __builtin_memcpy(out+0,src+4,8);   /* base address */
+                    __builtin_memcpy(out+8,src+12,8);  /* length */
+                    __builtin_memcpy(out+16,src+20,4); /* type */
+                    *(uint32_t *)(out+20)=0;           /* reserved */
+                    out+=24;
+                    src+=record_size;
+                    remaining-=record_size;
+                }
+                if(out>p+16) {
+                    *(uint32_t *)(tag+4)=(uint32_t)(out-tag);
+                    p=out;
+                }
+            }
+        }
+        {
+            uint32_t rsdp_type=0,rsdp_length=0;
+            const uint8_t *rsdp=mb1_find_rsdp(&rsdp_type,&rsdp_length);
+            if(rsdp) {
+                uint32_t tag_size=8U+rsdp_length;
+                uint32_t padded=(tag_size+7U)&~7U;
+                uint8_t *buffer_end=mb2_from_mb1+sizeof(mb2_from_mb1);
+                if(p+padded+8U<=buffer_end) {
+                    *(uint32_t *)(p+0)=rsdp_type;
+                    *(uint32_t *)(p+4)=tag_size;
+                    __builtin_memcpy(p+8,rsdp,rsdp_length);
+                    p+=padded;
+                    serial_write_public("ZEROOS: Multiboot1 ACPI RSDP copied into Multiboot2 handoff.\n");
+                }
+            }
+        }
+        *(uint32_t *)(p+0)=0;                  /* MULTIBOOT_TAG_TYPE_END */
+        *(uint32_t *)(p+4)=8;
+        p+=8;
+        *(uint32_t *)mb2_from_mb1=(uint32_t)(p-mb2_from_mb1);
+        *(uint32_t *)(mb2_from_mb1+4)=0;
+        multiboot_info=(uint64_t)(uintptr_t)mb2_from_mb1;
+        multiboot_magic=0x36d76289;
+        serial_write_public("ZEROOS: Multiboot1 handoff converted to Multiboot2 tags.\n");
     }
 
     if ((uint32_t)multiboot_magic==0x36d76289)

@@ -46,6 +46,11 @@ The Intel architecture defines a PDE with PS=1 as a 2 MiB mapping; ordinary PTEs
 - W^X requests remain explicit when NX is absent, but the hardware NX bit is emitted only after CPUID capability detection so unsupported CPUs never consume it as a reserved bit.
 - Each isolated address space tracks owned mapped pages and an explicit nonzero page ceiling; the process mapping wrappers use this counter for quota enforcement and cross-check it during teardown.
 - Isolated user-range validation walks the space's own page tables and checks present, user and writable permissions without trusting the active kernel root.
+- The fixed 16-page Ring-3 stack reservation starts with only its top page
+  committed. A bounded page-fault path grows it downward on non-present user
+  data accesses near the saved RSP (including compiler-generated locals just
+  above post-prologue RSP), with zero-fill, process page-quota accounting,
+  and fault containment outside the reservation.
 - Validated supervisor MMIO pages can be mapped without pretending device registers are allocator-owned RAM; the reserved high-half MMIO window is used by the LAPIC/IOAPIC activation path and is unmapped on failed setup.
 
 Hierarchical page tables avoid allocating a flat table for unused virtual address space, while large mappings reduce page-table depth and TLB pressure. citeturn3search3turn3search7
@@ -80,7 +85,8 @@ INVLPG and CR3 reloads as TLB/page-structure invalidation mechanisms. cite
 
 Still intentionally not implemented:
 
-- page-fault-driven demand allocation
+- general page-fault-driven demand allocation (only the fixed user-stack
+  reservation is demand-grown)
 - copy-on-write
 - memory-mapped files
 - swap/reclaim

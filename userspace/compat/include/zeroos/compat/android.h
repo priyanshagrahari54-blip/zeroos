@@ -1,5 +1,10 @@
 /* ZEROOS Android Compatibility Core (Stage 8 / AOSP 14 API 34 Architecture)
  *
+ * ABI policy: retain arm64-v8a as the documented primary package ABI and
+ * admit x86_64 as the planned native-host ABI. This metadata gate is not an ABI
+ * translator or an executable ART runtime; ARM64 execution remains blocked
+ * until a separately validated translation backend exists.
+ *
  * Provides a demand-loaded, isolated Android runtime architecture:
  *  - Demand-loaded: dormant when unused (0 bytes resident); never permanently
  *    resident on a constrained 2 GB G560 profile.
@@ -33,6 +38,8 @@
 #define ZANDROID_PKG_NAME_MAX 64
 #define ZANDROID_PATH_MAX 128
 #define ZANDROID_API_LEVEL_TARGET 34  /* Android 14 */
+#define ZANDROID_RUNTIME_WARM_BYTES (1024u * 1024u) /* policy estimate, not measurement */
+#define ZANDROID_RUNTIME_SUSPENDED_BYTES (512u * 1024u) /* policy estimate, not measurement */
 
 /* Runtime permissions bitmask */
 #define ZANDROID_PERM_INTERNET              (1u << 0)
@@ -41,6 +48,13 @@
 #define ZANDROID_PERM_ACCESS_FINE_LOCATION  (1u << 3)
 #define ZANDROID_PERM_READ_MEDIA_IMAGES     (1u << 4)
 #define ZANDROID_PERM_POST_NOTIFICATIONS    (1u << 5)
+#define ZANDROID_PERM_SHARED_STORAGE        (1u << 6) /* ZEROOS-mediated shared files */
+#define ZANDROID_PERM_ALL (ZANDROID_PERM_INTERNET | ZANDROID_PERM_CAMERA | \
+                           ZANDROID_PERM_RECORD_AUDIO | \
+                           ZANDROID_PERM_ACCESS_FINE_LOCATION | \
+                           ZANDROID_PERM_READ_MEDIA_IMAGES | \
+                           ZANDROID_PERM_POST_NOTIFICATIONS | \
+                           ZANDROID_PERM_SHARED_STORAGE)
 
 enum zandroid_runtime_state {
     ZANDROID_RT_DORMANT = 0,   /* not loaded, 0 bytes resident */
@@ -58,11 +72,18 @@ enum zandroid_app_state {
     ZANDROID_APP_STOPPED
 };
 
+enum zandroid_abi {
+    ZANDROID_ABI_UNSPECIFIED = 0,
+    ZANDROID_ABI_ARM64_V8A = 1,
+    ZANDROID_ABI_X86_64 = 2
+};
+
 struct zandroid_apk_info {
     char package_name[ZANDROID_PKG_NAME_MAX];
     uint32_t min_sdk;
     uint32_t target_sdk;
     uint32_t version_code;
+    enum zandroid_abi abi;
     uint32_t requested_perms;
     uint32_t granted_perms;
     uint32_t apk_size_bytes;
@@ -73,6 +94,7 @@ struct zandroid_app {
     enum zandroid_app_state state;
     uint32_t uid;
     uint32_t resident_bytes;
+    uint32_t memory_limit_bytes; /* 0 = inherit runtime/system budget */
     uint32_t crashes;
     uint8_t used;
 };
@@ -129,6 +151,7 @@ struct zandroid_stats {
 struct zandroid_runtime {
     enum zandroid_runtime_state state;
     uint32_t total_resident_bytes;
+    uint32_t memory_budget_bytes; /* 0 = no local cap; actual OS budget still required */
     struct zandroid_app apps[ZANDROID_MAX_APPS];
     struct zandroid_notification notifications[ZANDROID_MAX_NOTIFICATIONS];
     struct zandroid_stats stats;
@@ -141,6 +164,11 @@ void zandroid_init(struct zandroid_runtime *rt, const char *storage_root);
 int zandroid_runtime_wake(struct zandroid_runtime *rt);
 int zandroid_runtime_suspend(struct zandroid_runtime *rt);
 int zandroid_runtime_stop(struct zandroid_runtime *rt);
+/* Budget 0 disables this local cap; a real OS memory budget must still be
+ * supplied by the resource governor before production use. */
+int zandroid_set_memory_budget(struct zandroid_runtime *rt, uint32_t budget_bytes);
+int zandroid_set_app_memory_limit(struct zandroid_runtime *rt,
+                                  const char *package_name, uint32_t limit_bytes);
 
 /* Package / App lifecycle */
 int zandroid_install_apk(struct zandroid_runtime *rt, const struct zandroid_apk_info *apk);
@@ -151,12 +179,17 @@ int zandroid_stop_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_crash_app(struct zandroid_runtime *rt, const char *package_name);
 int zandroid_get_app_state(const struct zandroid_runtime *rt, const char *package_name, enum zandroid_app_state *out_state);
 
-/* Permission Management */
+/* Permission Management: install starts with no grants. INTERNET and the
+ * ZEROOS shared-storage grant are user-controlled, like runtime permissions. */
 int zandroid_grant_permission(struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
 int zandroid_revoke_permission(struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
 int zandroid_check_permission(const struct zandroid_runtime *rt, const char *package_name, uint32_t perm_bit);
+/* Reset user grants to least privilege; notifications from the app are cleared. */
+int zandroid_reset_app_permissions(struct zandroid_runtime *rt, const char *package_name);
+int zandroid_reset_app_settings(struct zandroid_runtime *rt, const char *package_name);
 
-/* Path translation & boundary enforcement */
+/* Path translation & boundary enforcement. /sdcard requires the explicit
+ * ZANDROID_PERM_SHARED_STORAGE grant; /data remains app-private. */
 int zandroid_translate_path(struct zandroid_runtime *rt, const char *package_name,
                             const char *guest_path, char *out_path, uint32_t out_cap);
 

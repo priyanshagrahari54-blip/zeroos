@@ -15,6 +15,9 @@
  * - Block mapping is cached per page (page->block) when the filesystem
  *   maps or allocates it, so writeback never re-enters the filesystem
  *   (no fs-lock recursion from commit/eviction paths).
+ * - Sequential reads trigger up to two asynchronous BACKGROUND-priority
+ *   read-ahead pages. It is best-effort and never waits for cache or request
+ *   pool space; the bounded page pool and block queue provide the limits.
  * - Dirty control: global dirty limit (25% of pool) throttles writers into
  *   synchronous writeback of their own mapping; the flusher writes back
  *   pages older than PC_DIRTY_EXPIRE ticks or above the 10% background
@@ -38,6 +41,7 @@
 #define PC_ERROR     (1U << 3)
 #define PC_LOCKED    (1U << 4)
 #define PC_REFERENCED (1U << 5)
+#define PC_READAHEAD (1U << 6)
 
 struct pc_mapping;
 
@@ -84,6 +88,10 @@ struct pc_stats {
     uint64_t writeback_errors;
     uint64_t dropped_after_errors;
     uint64_t throttled;
+    uint64_t readahead_submitted;
+    uint64_t readahead_completed;
+    uint64_t readahead_hits;
+    uint64_t readahead_errors;
     uint64_t flusher_passes;
     uint64_t flusher_wakeups;
     uint64_t alloc_failures;
@@ -98,6 +106,9 @@ void pc_mapping_init(struct pc_mapping *mapping, struct block_device *device,
  * page (zero-filled). Returns a referenced, VALID page or -SE_*. */
 int pc_get(struct pc_mapping *mapping, uint64_t index, uint64_t block, int fill,
            uint8_t priority, struct pc_page **out);
+/* Best-effort asynchronous cache fill at BACKGROUND priority. Never waits
+ * for cache or request-pool space; a skipped prefetch cannot fail the read. */
+int pc_prefetch(struct pc_mapping *mapping, uint64_t index, uint64_t block);
 /* Lookup only (no I/O, no allocation). */
 struct pc_page *pc_find(struct pc_mapping *mapping, uint64_t index);
 void pc_put(struct pc_page *page);

@@ -121,6 +121,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc binutils grub-pc-bin grub-common xorriso mtools qemu-system-x86
 
+      - name: Verify dynamic linker contract
+        run: python3 tools/test_dynamic_linker.py
+
       - name: Build ZEROOS
         run: make
 
@@ -206,6 +209,12 @@ jobs:
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build/serial-smp4.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build/serial-smp4.log
+          grep -q "ZEROOS: pipe byte-stream contract certification passed." build/serial-smp4.log
+          grep -q "ZEROOS: event pending/delivery ordering self-test passed." build/serial-smp4.log
+          grep -q "ZEROOS: event signal/wait accounting stress passed." build/serial-smp4.log
+          grep -q "ZEROOS: event wake/timeout race stress passed." build/serial-smp4.log
+          grep -q "ZEROOS: pipe multi-producer integrity stress passed." build/serial-smp4.log
+          grep -q "ZEROOS: pipe close/timeout race stress passed." build/serial-smp4.log
           grep -q "ZEROOS: isolated service process setup complete." build/serial-smp4.log
           grep -q "ZEROOS: storage Stage 3 certification complete." build/serial-smp4.log
           grep -Eq 'ZEROOS: session display service attached \((live|degraded)\)\.' build/serial-smp4.log
@@ -272,6 +281,12 @@ jobs:
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build/serial-nx-off.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build/serial-nx-off.log
+          grep -q "ZEROOS: pipe byte-stream contract certification passed." build/serial-nx-off.log
+          grep -q "ZEROOS: event pending/delivery ordering self-test passed." build/serial-nx-off.log
+          grep -q "ZEROOS: event signal/wait accounting stress passed." build/serial-nx-off.log
+          grep -q "ZEROOS: event wake/timeout race stress passed." build/serial-nx-off.log
+          grep -q "ZEROOS: pipe multi-producer integrity stress passed." build/serial-nx-off.log
+          grep -q "ZEROOS: pipe close/timeout race stress passed." build/serial-nx-off.log
           grep -q "ZEROOS: isolated service process setup complete." build/serial-nx-off.log
           grep -q "ZEROOS: shared-memory map/grant/lifecycle self-test passed." build/serial-nx-off.log
           grep -q "ZEROOS: userspace negative syscall/fault/malformed-ELF probes passed." build/serial-nx-off.log
@@ -326,6 +341,12 @@ jobs:
           grep -q "ZEROOS: blocking child wait/wakeup path passed." build-fault/serial.log
           grep -q "ZEROOS: blocking IPC close-wakeup path passed." build-fault/serial.log
           grep -q "ZEROOS: blocking IPC send-wakeup path passed." build-fault/serial.log
+          grep -q "ZEROOS: pipe byte-stream contract certification passed." build-fault/serial.log
+          grep -q "ZEROOS: event pending/delivery ordering self-test passed." build-fault/serial.log
+          grep -q "ZEROOS: event signal/wait accounting stress passed." build-fault/serial.log
+          grep -q "ZEROOS: event wake/timeout race stress passed." build-fault/serial.log
+          grep -q "ZEROOS: pipe multi-producer integrity stress passed." build-fault/serial.log
+          grep -q "ZEROOS: pipe close/timeout race stress passed." build-fault/serial.log
           grep -q "ZEROOS: isolated service process setup complete." build-fault/serial.log
           grep -q "ZEROOS: shared-memory map/grant/lifecycle self-test passed." build-fault/serial.log
           grep -q "ZEROOS: userspace negative syscall/fault/malformed-ELF probes passed." build-fault/serial.log
@@ -720,3 +741,35 @@ jobs:
             build/qemu-smp4.log
             build/serial-disk1.log
             build/serial-disk2.log
+
+  scheduler-soak:
+    # FR-SCH-06: the 600-second/four-vCPU soak contract from VALIDATION.md -
+    # fairness/latency, hot-offline and wakeup-race evidence plus continuous
+    # timer-tick liveness from one long certification boot. Kept as a separate
+    # job so the fast build gate is not gated on ten minutes of soak wall time.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and QEMU tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc binutils grub-pc-bin grub-common xorriso mtools qemu-system-x86
+
+      - name: Build certification ISO
+        run: make ZEROOS_CERTIFICATION=1
+
+      - name: Run 600-second four-vCPU scheduler soak
+        run: bash tools/soak_test.sh --build-dir build --duration 600 --smp 4
+
+      - name: Preserve soak diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeroos-soak-diagnostics
+          if-no-files-found: ignore
+          path: |
+            build/serial.log
+            build/debug.log
+            build/qemu.log

@@ -59,6 +59,30 @@ static struct atomic_u64 ipc_pipe_probe_release;
 static struct process *ipc_pipe_probe_process;
 static zeroos_ipc_handle_t ipc_pipe_probe_writer;
 static zeroos_ipc_handle_t ipc_pipe_probe_reader;
+/* Stage 2 FR-USP-11: concurrent producer/consumer integrity stress. */
+#define ZEROOS_STAGE2_MPROC_BYTES 1024ULL
+static struct process *ipc_mproc_process;
+static zeroos_ipc_handle_t ipc_mproc_writer;
+static zeroos_ipc_handle_t ipc_mproc_reader;
+static struct atomic_u64 ipc_mproc_state[2];
+static struct atomic_u64 ipc_mproc_release;
+/* Stage 2 FR-USP-11: close-during-blocked and timeout-vs-wake races. */
+static struct process *ipc_race_process;
+static zeroos_ipc_handle_t ipc_race_local;
+static zeroos_ipc_handle_t ipc_race_peer;
+static struct atomic_u64 ipc_race_state;
+static uint64_t ipc_race_sleep_ticks;
+static struct atomic_u64 ipc_race_release;
+/* Stage 2 FR-USP-15: event signal/wait exact accounting + wake/timeout race. */
+static struct process *ipc_evacc_process;
+static zeroos_ipc_handle_t ipc_evacc_signal;
+static zeroos_ipc_handle_t ipc_evacc_wait;
+static struct atomic_u64 ipc_evacc_count;
+static struct atomic_u64 ipc_evacc_state;
+static struct process *ipc_evtmr_process;
+static zeroos_ipc_handle_t ipc_evtmr_signal;
+static zeroos_ipc_handle_t ipc_evtmr_wait;
+static struct atomic_u64 ipc_evtmr_state;
 static void userspace_write_decimal(uint64_t value);
 
 static const char init_message[]=
@@ -1478,6 +1502,35 @@ static void process_wait_probe_entry(void *argument) {
     (void)argument;
 }
 
+/* Same exclusive claim protocol as userspace_reap_zombie_process, but the
+ * zombie holds two thread slots: claim the process first (thread_reap on a
+ * ZOMBIE owner requires reap_claimed), detach both threads, then reap. */
+static int userspace_reap_two_thread_process(struct process *process,
+                                             struct thread *thread0,
+                                             struct thread *thread1,
+                                             uint64_t *status_out) {
+    uint64_t status=0;
+
+    if (!process || process->state!=PROCESS_ZOMBIE ||
+        !thread0 || !thread1 ||
+        thread0->process!=process || thread1->process!=process ||
+        thread0->state!=THREAD_ZOMBIE || thread1->state!=THREAD_ZOMBIE)
+        return -1;
+    if (process_reap_claim(process)!=0)
+        return -1;
+    if (thread_reap(thread0,0)!=0 || thread_reap(thread1,0)!=0) {
+        (void)process_reap_cancel(process);
+        return -1;
+    }
+    if (vmm_activate_kernel()!=0 || process_reap(process,&status)!=0) {
+        (void)process_reap_cancel(process);
+        return -1;
+    }
+    if (status_out)
+        *status_out=status;
+    return 0;
+}
+
 static int userspace_reap_zombie_process(struct process *process,
                                          struct thread *thread,
                                          uint64_t *status_out) {
@@ -2215,6 +2268,870 @@ fail:
     return result;
 }
 
+/* ---- Stage 2 FR-USP-11: pipe exact-semantics stress ---- */
+
+static int ipc_mproc_write_pattern(struct process *process, uint32_t id) {
+    uint8_t chunk[128];
+    uint64_t written=0;
+
+    while (written<ZEROOS_STAGE2_MPROC_BYTES) {
+        uint64_t want=ZEROOS_STAGE2_MPROC_BYTES-written;
+        int result;
+        if (want>sizeof(chunk))
+            want=sizeof(chunk);
+        for (uint64_t i=0; i<want; ++i)
+            chunk[i]=(uint8_t)(((id&1U)<<7)|((written+i)&0x7fU));
+        /* Partial transfers are legal: resume at the first unwritten byte
+         * so the per-writer stream stays contiguous and in order. */
+        result=ipc_pipe_write_timeout(process,ipc_mproc_writer,chunk,want,0,
+                                      ZEROOS_IPC_TIMEOUT_FOREVER);
+        if (result<0)
+            return -1;
+        written+=(uint64_t)result;
+    }
+    return 0;
+}
+
+static void ipc_mproc_writer_entry(void *argument, uint32_t id) {
+    int result;
+    atomic_u64_store(&ipc_mproc_state[id],1);
+    result=ipc_mproc_write_pattern((struct process *)argument,id);
+    atomic_u64_store(&ipc_mproc_state[id],result==0 ? 2 : 3);
+    /* A successful writer keeps the process alive until the drainer has
+     * verified the whole stream: exiting would turn the single-owner
+     * process into a zombie under the drainer's in-flight reads. */
+    if (result==0)
+        while (!atomic_u64_load(&ipc_mproc_release))
+            scheduler_yield();
+}
+
+static void ipc_mproc_writer0_entry(void *argument) {
+    ipc_mproc_writer_entry(argument,0);
+}
+
+static void ipc_mproc_writer1_entry(void *argument) {
+    ipc_mproc_writer_entry(argument,1);
+}
+
+/* Two concurrent producers plus this drainer: every byte must arrive
+ * exactly once, in each producer's write order, with no corruption. */
+static int userspace_ipc_pipe_concurrency_self_test(void) {
+    process_id_t pid=0;
+    thread_id_t tid[2]={0,0};
+    struct thread *threads[2]={0,0};
+    uint64_t status=~0ULL;
+    uint32_t threads_created=0;
+    uint64_t counts[2]={0,0};
+    uint64_t total=0;
+    uint32_t stage=0;
+    int result=-1;
+
+    ipc_mproc_process=0;
+    ipc_mproc_writer=0;
+    ipc_mproc_reader=0;
+    atomic_u64_init(&ipc_mproc_state[0],0);
+    atomic_u64_init(&ipc_mproc_state[1],0);
+    atomic_u64_init(&ipc_mproc_release,0);
+    if (process_create(0,&pid)!=0)
+        return -1;
+    ipc_mproc_process=process_lookup(pid);
+    stage=1;
+    if (!ipc_mproc_process ||
+        process_set_limits(ipc_mproc_process,2,1,4)!=0 ||
+        ipc_create_pipe(ipc_mproc_process,&ipc_mproc_writer,
+                        &ipc_mproc_reader)!=0)
+        goto fail;
+    stage=2;
+    if (thread_create_kernel(ipc_mproc_process,ipc_mproc_writer0_entry,
+                             ipc_mproc_process,&tid[0])!=0)
+        goto fail;
+    threads_created=1;
+    stage=3;
+    if (thread_create_kernel(ipc_mproc_process,ipc_mproc_writer1_entry,
+                             ipc_mproc_process,&tid[1])!=0)
+        goto fail;
+    threads_created=2;
+    threads[0]=thread_lookup(tid[0]);
+    threads[1]=thread_lookup(tid[1]);
+    if (!threads[0] || !threads[1])
+        goto fail;
+    stage=4;
+    while (total<2U*ZEROOS_STAGE2_MPROC_BYTES) {
+        uint8_t buf[ZEROOS_SYSCALL_MAX_TRANSFER];
+        uint64_t length=0;
+        int read_result=ipc_pipe_read_timeout(ipc_mproc_process,
+                                              ipc_mproc_reader,buf,
+                                              sizeof(buf),0,&length,500);
+        if (read_result==-ZEROOS_ETIMEDOUT) {
+            stage=5;
+            goto fail;
+        }
+        if (read_result<0 || length==0 || length!=(uint64_t)read_result) {
+            stage=6;
+            goto fail;
+        }
+        for (uint64_t i=0; i<length; ++i) {
+            uint8_t byte=buf[i];
+            uint32_t id=byte>>7;
+            if (id>1U || (byte&0x7fU)!=(uint8_t)(counts[id]&0x7fU)) {
+                stage=7;
+                goto fail;
+            }
+            ++counts[id];
+        }
+        total+=length;
+    }
+    stage=8;
+    if (counts[0]!=ZEROOS_STAGE2_MPROC_BYTES ||
+        counts[1]!=ZEROOS_STAGE2_MPROC_BYTES)
+        goto fail;
+    for (uint64_t i=0; i<100000ULL; ++i) {
+        if (atomic_u64_load(&ipc_mproc_state[0])==2 &&
+            atomic_u64_load(&ipc_mproc_state[1])==2)
+            break;
+        scheduler_yield();
+    }
+    if (atomic_u64_load(&ipc_mproc_state[0])!=2 ||
+        atomic_u64_load(&ipc_mproc_state[1])!=2) {
+        stage=9;
+        goto fail;
+    }
+    stage=10;
+    /* Release the spinning writers so they can exit and publish the
+     * process zombie the reap below waits for. */
+    atomic_u64_store(&ipc_mproc_release,1);
+    for (uint64_t i=0; i<100000ULL; ++i) {
+        if (threads[0]->state==THREAD_ZOMBIE &&
+            threads[1]->state==THREAD_ZOMBIE &&
+            ipc_mproc_process->state==PROCESS_ZOMBIE)
+            break;
+        scheduler_yield();
+    }
+    if (threads[0]->state!=THREAD_ZOMBIE || threads[1]->state!=THREAD_ZOMBIE ||
+        ipc_mproc_process->state!=PROCESS_ZOMBIE ||
+        ipc_debug_validate()!=0)
+        goto fail;
+    stage=11;
+    if (userspace_reap_two_thread_process(ipc_mproc_process,threads[0],
+                                          threads[1],&status)!=0) {
+        stage=12;
+        goto fail;
+    }
+    if (status!=0 || process_lookup(pid)!=0) {
+        stage=13;
+        goto fail;
+    }
+    threads_created=0;
+    ipc_mproc_process=0;
+    ipc_mproc_writer=0;
+    ipc_mproc_reader=0;
+    return 0;
+
+fail:
+    /* Closing either handle wakes a blocked producer with EPIPE, and the
+     * release flag frees a spinner, so every spawned thread can reach its
+     * exit path before the slot is reclaimed. */
+    atomic_u64_store(&ipc_mproc_release,1);
+    if (ipc_mproc_process && ipc_mproc_reader) {
+        (void)ipc_close(ipc_mproc_process,ipc_mproc_reader);
+        ipc_mproc_reader=0;
+    }
+    if (ipc_mproc_process && ipc_mproc_writer) {
+        (void)ipc_close(ipc_mproc_process,ipc_mproc_writer);
+        ipc_mproc_writer=0;
+    }
+    for (uint32_t t=0; t<threads_created; ++t)
+        if (threads[t])
+            (void)userspace_wait_probe_exit(threads[t],ipc_mproc_process);
+    if (ipc_mproc_process && ipc_mproc_process->state==PROCESS_ZOMBIE) {
+        if (threads_created==2 && threads[0] && threads[1] &&
+            threads[0]->state==THREAD_ZOMBIE &&
+            threads[1]->state==THREAD_ZOMBIE)
+            (void)userspace_reap_two_thread_process(ipc_mproc_process,
+                                                    threads[0],threads[1],
+                                                    &status);
+        else if (threads_created==1 && threads[0] &&
+                 threads[0]->state==THREAD_ZOMBIE)
+            (void)userspace_reap_zombie_process(ipc_mproc_process,threads[0],
+                                                &status);
+    } else if (ipc_mproc_process &&
+               ipc_mproc_process->state==PROCESS_NEW) {
+        (void)process_abort_new(ipc_mproc_process);
+    }
+    serial_write_public("ZEROOS: pipe multi-producer probe failed at stage ");
+    userspace_write_decimal(stage);
+    serial_write_public(" (t0_state=");
+    userspace_write_decimal(threads[0] ? threads[0]->state : 99);
+    serial_write_public(" t0_sched=");
+    userspace_write_decimal(threads[0] ?
+                            (uint64_t)threads[0]->scheduler_task_id : 99);
+    serial_write_public(" t1_state=");
+    userspace_write_decimal(threads[1] ? threads[1]->state : 99);
+    serial_write_public(" t1_sched=");
+    userspace_write_decimal(threads[1] ?
+                            (uint64_t)threads[1]->scheduler_task_id : 99);
+    serial_write_public(" proc=");
+    userspace_write_decimal(ipc_mproc_process ?
+                            ipc_mproc_process->state : 99);
+    serial_write_public(").\n");
+    ipc_mproc_process=0;
+    ipc_mproc_writer=0;
+    ipc_mproc_reader=0;
+    return result;
+}
+
+static void ipc_race_reader_entry(void *argument) {
+    struct process *process=(struct process *)argument;
+    uint8_t byte=0;
+    uint64_t length=0;
+    int result;
+    atomic_u64_store(&ipc_race_state,1);
+    result=ipc_pipe_read_timeout(process,ipc_race_peer,&byte,1,0,&length,
+                                 ZEROOS_IPC_TIMEOUT_FOREVER);
+    atomic_u64_store(&ipc_race_state,result==-ZEROOS_EPIPE ? 2 : 3);
+}
+
+static void ipc_race_writer_entry(void *argument) {
+    struct process *process=(struct process *)argument;
+    uint8_t byte='W';
+    int result;
+    atomic_u64_store(&ipc_race_state,1);
+    result=ipc_pipe_write_timeout(process,ipc_race_local,&byte,1,0,
+                                  ZEROOS_IPC_TIMEOUT_FOREVER);
+    atomic_u64_store(&ipc_race_state,result==-ZEROOS_EPIPE ? 2 : 3);
+}
+
+static void ipc_race_timeout_writer_entry(void *argument) {
+    struct process *process=(struct process *)argument;
+    uint8_t byte='T';
+    int result;
+    atomic_u64_store(&ipc_race_state,1);
+    if (ipc_race_sleep_ticks)
+        (void)task_sleep_ticks(ipc_race_sleep_ticks);
+    result=ipc_pipe_write_timeout(process,ipc_race_local,&byte,1,0,
+                                  ZEROOS_IPC_TIMEOUT_FOREVER);
+    atomic_u64_store(&ipc_race_state,result==1 ? 2 : 3);
+    /* Keep the process alive through the drainer's exactly-once rechecks;
+     * exiting first would zombie it and turn them into EINVAL. */
+    if (result==1)
+        while (!atomic_u64_load(&ipc_race_release))
+            scheduler_yield();
+}
+
+/* MICRO-REQ section 15 stress: close during blocked operations (both
+ * directions) and a writer wake racing a reader timeout. */
+static int userspace_ipc_pipe_race_self_test(void) {
+    static const uint8_t race_fill[ZEROOS_SYSCALL_MAX_TRANSFER]={0};
+    int overall=-1;
+
+    for (uint32_t iter=0; iter<4U; ++iter) {
+        process_id_t pid=0;
+        thread_id_t tid=0;
+        struct thread *thread=0;
+        uint64_t status=~0ULL;
+        uint8_t thread_created=0;
+        uint8_t blocked_seen=0;
+        uint8_t reader_variant=(iter&1U)==0;
+        uint32_t stage=0;
+        int result=-1;
+
+        atomic_u64_init(&ipc_race_state,0);
+        atomic_u64_init(&ipc_race_release,0);
+        ipc_race_local=0;
+        ipc_race_peer=0;
+        ipc_race_process=0;
+        if (process_create(0,&pid)!=0)
+            goto out;
+        ipc_race_process=process_lookup(pid);
+        stage=1;
+        if (!ipc_race_process ||
+            process_set_limits(ipc_race_process,1,1,4)!=0 ||
+            ipc_create_pipe(ipc_race_process,&ipc_race_local,
+                            &ipc_race_peer)!=0)
+            goto iter_fail;
+        stage=2;
+        if (reader_variant) {
+            if (thread_create_kernel(ipc_race_process,ipc_race_reader_entry,
+                                     ipc_race_process,&tid)!=0)
+                goto iter_fail;
+        } else {
+            for (uint32_t w=0;
+                 w<ZEROOS_IPC_PIPE_CAPACITY/ZEROOS_SYSCALL_MAX_TRANSFER; ++w)
+                if (ipc_pipe_write_timeout(ipc_race_process,ipc_race_local,
+                                           race_fill,sizeof(race_fill),
+                                           ZEROOS_IPC_FLAG_NONBLOCK,0)
+                        !=(int)sizeof(race_fill))
+                    goto iter_fail;
+            if (thread_create_kernel(ipc_race_process,ipc_race_writer_entry,
+                                     ipc_race_process,&tid)!=0)
+                goto iter_fail;
+        }
+        thread_created=1;
+        thread=thread_lookup(tid);
+        if (!thread)
+            goto iter_fail;
+        stage=3;
+        for (uint64_t i=0; i<100000ULL; ++i) {
+            uint64_t state=atomic_u64_load(&ipc_race_state);
+            struct task *task=thread->scheduler_task_id ?
+                              task_lookup(thread->scheduler_task_id) : 0;
+            if (state==1 && task && task->state==TASK_BLOCKED) {
+                blocked_seen=1;
+                break;
+            }
+            if (state>=2)
+                break;
+            scheduler_yield();
+        }
+        if (!blocked_seen || atomic_u64_load(&ipc_race_state)!=1) {
+            stage=4;
+            goto iter_fail;
+        }
+        stage=5;
+        /* Closing the opposite handle is the wakeup under test. */
+        if (reader_variant) {
+            if (ipc_close(ipc_race_process,ipc_race_local)!=0) {
+                stage=6;
+                goto iter_fail;
+            }
+            ipc_race_local=0;
+        } else {
+            if (ipc_close(ipc_race_process,ipc_race_peer)!=0) {
+                stage=7;
+                goto iter_fail;
+            }
+            ipc_race_peer=0;
+        }
+        for (uint64_t i=0; i<100000ULL &&
+             atomic_u64_load(&ipc_race_state)<2; ++i)
+            scheduler_yield();
+        if (atomic_u64_load(&ipc_race_state)!=2) {
+            stage=8;
+            goto iter_fail;
+        }
+        stage=9;
+        if (userspace_wait_probe_exit(thread,ipc_race_process)!=0 ||
+            thread->state!=THREAD_ZOMBIE ||
+            ipc_race_process->state!=PROCESS_ZOMBIE ||
+            userspace_reap_zombie_process(ipc_race_process,thread,&status)!=0 ||
+            status!=0 || process_lookup(pid)!=0) {
+            thread=0;
+            goto iter_fail;
+        }
+        continue;
+
+iter_fail:
+        result=-1;
+        (void)result;
+        if (ipc_race_process && ipc_race_local) {
+            (void)ipc_close(ipc_race_process,ipc_race_local);
+            ipc_race_local=0;
+        }
+        if (ipc_race_process && ipc_race_peer) {
+            (void)ipc_close(ipc_race_process,ipc_race_peer);
+            ipc_race_peer=0;
+        }
+        if (thread_created && thread && ipc_race_process)
+            (void)userspace_wait_probe_exit(thread,ipc_race_process);
+        if (ipc_race_process && ipc_race_process->state==PROCESS_ZOMBIE) {
+            struct thread *reap_thread=(thread_created && thread &&
+                                        thread->process==ipc_race_process &&
+                                        thread->state==THREAD_ZOMBIE) ?
+                                       thread : 0;
+            if (userspace_reap_zombie_process(ipc_race_process,reap_thread,
+                                              &status)==0 && reap_thread)
+                thread=0;
+        } else if (ipc_race_process &&
+                   ipc_race_process->state==PROCESS_NEW) {
+            (void)process_abort_new(ipc_race_process);
+        }
+        serial_write_public(
+            "ZEROOS: pipe close-race probe failed at stage ");
+        userspace_write_decimal(stage);
+        serial_write_public(".\n");
+        ipc_race_process=0;
+        ipc_race_local=0;
+        ipc_race_peer=0;
+        goto out;
+    }
+
+    /* Timeout-vs-wake: a delayed writer races the reader's deadline; the
+     * byte must be observed exactly once whether the wake or the timeout
+     * wins. */
+    for (uint32_t iter=0; iter<8U; ++iter) {
+        process_id_t pid=0;
+        thread_id_t tid=0;
+        struct thread *thread=0;
+        uint64_t status=~0ULL;
+        uint8_t thread_created=0;
+        uint32_t stage=0;
+        uint8_t got=0;
+        uint64_t length=0;
+        int read_result;
+        int result=-1;
+
+        atomic_u64_init(&ipc_race_state,0);
+        atomic_u64_init(&ipc_race_release,0);
+        ipc_race_local=0;
+        ipc_race_peer=0;
+        ipc_race_process=0;
+        ipc_race_sleep_ticks=2+(iter%3U);
+        if (process_create(0,&pid)!=0)
+            goto out;
+        ipc_race_process=process_lookup(pid);
+        stage=1;
+        if (!ipc_race_process ||
+            process_set_limits(ipc_race_process,1,1,4)!=0 ||
+            ipc_create_pipe(ipc_race_process,&ipc_race_local,
+                            &ipc_race_peer)!=0)
+            goto timeout_fail;
+        stage=2;
+        if (thread_create_kernel(ipc_race_process,
+                                 ipc_race_timeout_writer_entry,
+                                 ipc_race_process,&tid)!=0)
+            goto timeout_fail;
+        thread_created=1;
+        thread=thread_lookup(tid);
+        if (!thread)
+            goto timeout_fail;
+        stage=3;
+        read_result=ipc_pipe_read_timeout(ipc_race_process,ipc_race_peer,
+                                          &got,1,0,&length,3);
+        if (read_result==1) {
+            if (length!=1 || got!='T') {
+                stage=4;
+                goto timeout_fail;
+            }
+        } else if (read_result==-ZEROOS_ETIMEDOUT) {
+            for (uint64_t i=0; i<100000ULL &&
+                 atomic_u64_load(&ipc_race_state)<2; ++i)
+                scheduler_yield();
+            if (atomic_u64_load(&ipc_race_state)!=2) {
+                stage=5;
+                goto timeout_fail;
+            }
+            if (ipc_pipe_read_timeout(ipc_race_process,ipc_race_peer,&got,1,
+                                      ZEROOS_IPC_FLAG_NONBLOCK,&length,0)!=1
+                    || length!=1 || got!='T') {
+                stage=6;
+                goto timeout_fail;
+            }
+        } else {
+            stage=7;
+            goto timeout_fail;
+        }
+        stage=8;
+        for (uint64_t i=0; i<100000ULL &&
+             atomic_u64_load(&ipc_race_state)<2; ++i)
+            scheduler_yield();
+        if (atomic_u64_load(&ipc_race_state)!=2) {
+            stage=9;
+            goto timeout_fail;
+        }
+        /* Exactly once: a second nonblocking read must find nothing. */
+        if (ipc_pipe_read_timeout(ipc_race_process,ipc_race_peer,&got,1,
+                                  ZEROOS_IPC_FLAG_NONBLOCK,&length,0)
+                !=-ZEROOS_EAGAIN) {
+            stage=10;
+            goto timeout_fail;
+        }
+        stage=11;
+        atomic_u64_store(&ipc_race_release,1);
+        if (userspace_wait_probe_exit(thread,ipc_race_process)!=0 ||
+            thread->state!=THREAD_ZOMBIE ||
+            ipc_race_process->state!=PROCESS_ZOMBIE ||
+            userspace_reap_zombie_process(ipc_race_process,thread,&status)!=0 ||
+            status!=0 || process_lookup(pid)!=0) {
+            thread=0;
+            goto timeout_fail;
+        }
+        continue;
+
+timeout_fail:
+        (void)result;
+        atomic_u64_store(&ipc_race_release,1);
+        if (ipc_race_process && ipc_race_local) {
+            (void)ipc_close(ipc_race_process,ipc_race_local);
+            ipc_race_local=0;
+        }
+        if (ipc_race_process && ipc_race_peer) {
+            (void)ipc_close(ipc_race_process,ipc_race_peer);
+            ipc_race_peer=0;
+        }
+        if (thread_created && thread && ipc_race_process)
+            (void)userspace_wait_probe_exit(thread,ipc_race_process);
+        if (ipc_race_process && ipc_race_process->state==PROCESS_ZOMBIE) {
+            struct thread *reap_thread=(thread_created && thread &&
+                                        thread->process==ipc_race_process &&
+                                        thread->state==THREAD_ZOMBIE) ?
+                                       thread : 0;
+            if (userspace_reap_zombie_process(ipc_race_process,reap_thread,
+                                              &status)==0 && reap_thread)
+                thread=0;
+        } else if (ipc_race_process &&
+                   ipc_race_process->state==PROCESS_NEW) {
+            (void)process_abort_new(ipc_race_process);
+        }
+        serial_write_public(
+            "ZEROOS: pipe timeout-race probe failed at stage ");
+        userspace_write_decimal(stage);
+        serial_write_public(".\n");
+        ipc_race_process=0;
+        ipc_race_local=0;
+        ipc_race_peer=0;
+        goto out;
+    }
+    overall=0;
+out:
+    ipc_race_process=0;
+    ipc_race_local=0;
+    ipc_race_peer=0;
+    ipc_race_sleep_ticks=0;
+    return overall;
+}
+
+/* ---- Stage 2 FR-USP-15: event pending/delivery ordering ---- */
+
+static int userspace_event_ordering_self_test(struct process *process) {
+    zeroos_ipc_handle_t signal_handle=0;
+    zeroos_ipc_handle_t wait_handle=0;
+
+    if (!process || ipc_create_event(process,&signal_handle,&wait_handle)!=0)
+        return -1;
+    /* Fresh event: nothing pending. */
+    if (ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=-ZEROOS_EAGAIN)
+        goto fail;
+    /* One signal creates one pending occurrence; a second signal coalesces
+     * into it instead of queueing a duplicate delivery. */
+    if (ipc_event_signal(process,signal_handle,0)!=1 ||
+        ipc_event_signal(process,signal_handle,0)!=0)
+        goto fail;
+    /* Delivery consumes the occurrence exactly once. */
+    if (ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=-ZEROOS_EAGAIN)
+        goto fail;
+    /* PEEK observes the pending occurrence without consuming it. */
+    if (ipc_event_signal(process,signal_handle,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK|
+                               ZEROOS_IPC_FLAG_PEEK,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=-ZEROOS_EAGAIN)
+        goto fail;
+    /* Signal-before-wait: pending state survives until a waiter consumes
+     * it, so the blocking wait returns immediately (no lost wakeup). */
+    if (ipc_event_signal(process,signal_handle,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,0,
+                               ZEROOS_IPC_TIMEOUT_FOREVER)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=-ZEROOS_EAGAIN)
+        goto fail;
+    /* A finite timeout on an empty event expires without fabricating a
+     * delivery, and the next signal is still observed exactly once. */
+    if (ipc_event_wait_timeout(process,wait_handle,0,1)!=-ZEROOS_ETIMEDOUT)
+        goto fail;
+    if (ipc_event_signal(process,signal_handle,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=1 ||
+        ipc_event_wait_timeout(process,wait_handle,
+                               ZEROOS_IPC_FLAG_NONBLOCK,0)!=-ZEROOS_EAGAIN)
+        goto fail;
+    if (ipc_close(process,signal_handle)!=0)
+        goto fail;
+    signal_handle=0;
+    if (ipc_close(process,wait_handle)!=0)
+        goto fail;
+    return 0;
+
+fail:
+    if (signal_handle)
+        (void)ipc_close(process,signal_handle);
+    if (wait_handle)
+        (void)ipc_close(process,wait_handle);
+    return -1;
+}
+
+/* ---- Stage 2 FR-USP-15: signal/wait exact accounting + race ---- */
+
+static void ipc_evacc_waiter_entry(void *argument) {
+    struct process *process=(struct process *)argument;
+    atomic_u64_store(&ipc_evacc_state,1);
+    for (uint32_t i=0; i<32; ++i) {
+        int result=ipc_event_wait_timeout(process,ipc_evacc_wait,0,
+                                          ZEROOS_IPC_TIMEOUT_FOREVER);
+        if (result!=1) {
+            atomic_u64_store(&ipc_evacc_state,3);
+            return;
+        }
+        atomic_u64_store(&ipc_evacc_count,
+                         atomic_u64_load(&ipc_evacc_count)+1U);
+    }
+    atomic_u64_store(&ipc_evacc_state,2);
+}
+
+/* Ping-pong: each of 32 signals must produce exactly one wakeup, in order
+ * with the consumption of the previous one - no lost and no duplicate
+ * wakeups under a continuously blocked waiter. */
+static int userspace_event_accounting_self_test(void) {
+    process_id_t pid=0;
+    thread_id_t tid=0;
+    struct thread *thread=0;
+    uint64_t status=~0ULL;
+    uint8_t thread_created=0;
+    uint32_t stage=0;
+    int result=-1;
+
+    ipc_evacc_process=0;
+    ipc_evacc_signal=0;
+    ipc_evacc_wait=0;
+    atomic_u64_init(&ipc_evacc_count,0);
+    atomic_u64_init(&ipc_evacc_state,0);
+    if (process_create(0,&pid)!=0)
+        return -1;
+    ipc_evacc_process=process_lookup(pid);
+    stage=1;
+    if (!ipc_evacc_process ||
+        process_set_limits(ipc_evacc_process,1,1,4)!=0 ||
+        ipc_create_event(ipc_evacc_process,&ipc_evacc_signal,
+                         &ipc_evacc_wait)!=0)
+        goto fail;
+    stage=2;
+    if (thread_create_kernel(ipc_evacc_process,ipc_evacc_waiter_entry,
+                             ipc_evacc_process,&tid)!=0)
+        goto fail;
+    thread_created=1;
+    thread=thread_lookup(tid);
+    if (!thread)
+        goto fail;
+    stage=3;
+    for (uint32_t round=0; round<32; ++round) {
+        uint64_t spins=0;
+        while (atomic_u64_load(&ipc_evacc_count)!=round) {
+            if (atomic_u64_load(&ipc_evacc_state)>=3 ||
+                ++spins>1000000ULL) {
+                stage=4;
+                goto fail;
+            }
+            scheduler_yield();
+        }
+        /* Pending must be clear here: a coalesced signal would mean the
+         * previous wakeup was never consumed (duplicate/lost accounting). */
+        if (ipc_event_signal(ipc_evacc_process,ipc_evacc_signal,0)!=1) {
+            stage=5;
+            goto fail;
+        }
+        spins=0;
+        while (atomic_u64_load(&ipc_evacc_count)!=round+1U) {
+            if (atomic_u64_load(&ipc_evacc_state)>=3 ||
+                ++spins>1000000ULL) {
+                stage=6;
+                goto fail;
+            }
+            scheduler_yield();
+        }
+    }
+    stage=7;
+    for (uint64_t i=0; i<100000ULL &&
+         atomic_u64_load(&ipc_evacc_state)<2; ++i)
+        scheduler_yield();
+    if (atomic_u64_load(&ipc_evacc_state)!=2) {
+        stage=8;
+        goto fail;
+    }
+    stage=9;
+    if (userspace_wait_probe_exit(thread,ipc_evacc_process)!=0 ||
+        thread->state!=THREAD_ZOMBIE ||
+        ipc_evacc_process->state!=PROCESS_ZOMBIE ||
+        userspace_reap_zombie_process(ipc_evacc_process,thread,&status)!=0 ||
+        status!=0 || process_lookup(pid)!=0 || ipc_debug_validate()!=0) {
+        thread=0;
+        goto fail;
+    }
+    thread=0;
+    thread_created=0;
+    ipc_evacc_process=0;
+    ipc_evacc_signal=0;
+    ipc_evacc_wait=0;
+    return 0;
+
+fail:
+    if (thread_created && ipc_evacc_process && ipc_evacc_signal) {
+        (void)ipc_close(ipc_evacc_process,ipc_evacc_signal);
+        ipc_evacc_signal=0;
+        for (uint64_t i=0; i<100000ULL && thread &&
+             atomic_u64_load(&ipc_evacc_state)<2; ++i)
+            scheduler_yield();
+    }
+    if (ipc_evacc_process && ipc_evacc_process->state==PROCESS_ZOMBIE) {
+        struct thread *reap_thread=(thread_created && thread &&
+                                    thread->process==ipc_evacc_process &&
+                                    thread->state==THREAD_ZOMBIE) ? thread : 0;
+        if (userspace_reap_zombie_process(ipc_evacc_process,reap_thread,
+                                          &status)==0 && reap_thread)
+            thread=0;
+    } else if (ipc_evacc_process &&
+               ipc_evacc_process->state==PROCESS_NEW) {
+        if (ipc_evacc_signal)
+            (void)ipc_close(ipc_evacc_process,ipc_evacc_signal);
+        if (ipc_evacc_wait)
+            (void)ipc_close(ipc_evacc_process,ipc_evacc_wait);
+        (void)process_abort_new(ipc_evacc_process);
+    }
+    serial_write_public("ZEROOS: event accounting probe failed at stage ");
+    userspace_write_decimal(stage);
+    serial_write_public(".\n");
+    ipc_evacc_process=0;
+    ipc_evacc_signal=0;
+    ipc_evacc_wait=0;
+    return result;
+}
+
+static void ipc_evtmr_waiter_entry(void *argument) {
+    struct process *process=(struct process *)argument;
+    int result;
+    atomic_u64_store(&ipc_evtmr_state,1);
+    result=ipc_event_wait_timeout(process,ipc_evtmr_wait,0,3);
+    if (result==1) {
+        /* Consumed the raced signal: nothing may be deliverable again.
+         * The recheck runs here because this thread's exit turns the
+         * single-thread process into a zombie, which later IPC calls on
+         * it would reject. */
+        int recheck=ipc_event_wait_timeout(process,ipc_evtmr_wait,
+                                           ZEROOS_IPC_FLAG_NONBLOCK,0);
+        atomic_u64_store(&ipc_evtmr_state,
+                         recheck==-ZEROOS_EAGAIN ? 2 : 5);
+        return;
+    }
+    if (result==-ZEROOS_ETIMEDOUT) {
+        /* Timed out before the signal: the signal still has to land exactly
+         * once (main always signals exactly once), so consume it here and
+         * prove no duplicate delivery follows. */
+        int consume=ipc_event_wait_timeout(process,ipc_evtmr_wait,0,
+                                           ZEROOS_IPC_TIMEOUT_FOREVER);
+        int again=ipc_event_wait_timeout(process,ipc_evtmr_wait,
+                                         ZEROOS_IPC_FLAG_NONBLOCK,0);
+        atomic_u64_store(&ipc_evtmr_state,
+                         (consume==1 && again==-ZEROOS_EAGAIN) ? 4 : 6);
+        return;
+    }
+    atomic_u64_store(&ipc_evtmr_state,3);
+}
+
+/* Wake/timeout race: a signal delivered near the waiter's deadline must
+ * either win (consumed once) or lose (pending exactly once afterwards). */
+static int userspace_event_timeout_race_self_test(void) {
+    int overall=-1;
+
+    for (uint32_t iter=0; iter<8U; ++iter) {
+        process_id_t pid=0;
+        thread_id_t tid=0;
+        struct thread *thread=0;
+        uint64_t status=~0ULL;
+        uint8_t thread_created=0;
+        uint32_t stage=0;
+        uint64_t state;
+        int result=-1;
+
+        ipc_evtmr_process=0;
+        ipc_evtmr_signal=0;
+        ipc_evtmr_wait=0;
+        atomic_u64_init(&ipc_evtmr_state,0);
+        if (process_create(0,&pid)!=0)
+            goto out;
+        ipc_evtmr_process=process_lookup(pid);
+        stage=1;
+        if (!ipc_evtmr_process ||
+            process_set_limits(ipc_evtmr_process,1,1,4)!=0 ||
+            ipc_create_event(ipc_evtmr_process,&ipc_evtmr_signal,
+                             &ipc_evtmr_wait)!=0)
+            goto iter_fail;
+        stage=2;
+        if (thread_create_kernel(ipc_evtmr_process,ipc_evtmr_waiter_entry,
+                                 ipc_evtmr_process,&tid)!=0)
+            goto iter_fail;
+        thread_created=1;
+        thread=thread_lookup(tid);
+        if (!thread)
+            goto iter_fail;
+        stage=3;
+        (void)task_sleep_ticks(3);
+        if (ipc_event_signal(ipc_evtmr_process,ipc_evtmr_signal,0)!=1) {
+            stage=4;
+            goto iter_fail;
+        }
+        for (uint64_t i=0; i<100000ULL &&
+             atomic_u64_load(&ipc_evtmr_state)<2; ++i)
+            scheduler_yield();
+        state=atomic_u64_load(&ipc_evtmr_state);
+        /* The waiter performs its own exactly-once rechecks while it is
+         * still the live thread of the process; state 2 = signal won and
+         * reverified empty, state 4 = timeout won, signal landed later and
+         * was consumed exactly once. 5/6 = recheck violated, 3 = wrong
+         * errno. */
+        if (state!=2 && state!=4) {
+            serial_write_public("ZEROOS: evtmr waiter state=");
+            userspace_write_decimal(state);
+            serial_write_public(".\n");
+            stage=5;
+            goto iter_fail;
+        }
+        stage=8;
+        if (userspace_wait_probe_exit(thread,ipc_evtmr_process)!=0 ||
+            thread->state!=THREAD_ZOMBIE ||
+            ipc_evtmr_process->state!=PROCESS_ZOMBIE ||
+            userspace_reap_zombie_process(ipc_evtmr_process,thread,&status)!=0 ||
+            status!=0 || process_lookup(pid)!=0) {
+            thread=0;
+            goto iter_fail;
+        }
+        continue;
+
+iter_fail:
+        (void)result;
+        if (ipc_evtmr_process && ipc_evtmr_signal) {
+            (void)ipc_close(ipc_evtmr_process,ipc_evtmr_signal);
+            ipc_evtmr_signal=0;
+        }
+        if (ipc_evtmr_process && ipc_evtmr_wait) {
+            (void)ipc_close(ipc_evtmr_process,ipc_evtmr_wait);
+            ipc_evtmr_wait=0;
+        }
+        if (thread_created && thread && ipc_evtmr_process)
+            (void)userspace_wait_probe_exit(thread,ipc_evtmr_process);
+        if (ipc_evtmr_process && ipc_evtmr_process->state==PROCESS_ZOMBIE) {
+            struct thread *reap_thread=(thread_created && thread &&
+                                        thread->process==ipc_evtmr_process &&
+                                        thread->state==THREAD_ZOMBIE) ?
+                                       thread : 0;
+            if (userspace_reap_zombie_process(ipc_evtmr_process,reap_thread,
+                                              &status)==0 && reap_thread)
+                thread=0;
+        } else if (ipc_evtmr_process &&
+                   ipc_evtmr_process->state==PROCESS_NEW) {
+            (void)process_abort_new(ipc_evtmr_process);
+        }
+        serial_write_public(
+            "ZEROOS: event timeout-race probe failed at stage ");
+        userspace_write_decimal(stage);
+        serial_write_public(".\n");
+        ipc_evtmr_process=0;
+        ipc_evtmr_signal=0;
+        ipc_evtmr_wait=0;
+        goto out;
+    }
+    overall=0;
+out:
+    ipc_evtmr_process=0;
+    ipc_evtmr_signal=0;
+    ipc_evtmr_wait=0;
+    return overall;
+}
+
 static int userspace_resource_self_test(struct process *process) {
     struct zeroos_ipc_pair pairs[ZEROOS_IPC_MAX_ENDPOINTS/2U];
     zeroos_shmem_handle_t shmem_handles[ZEROOS_SHMEM_MAX_OBJECTS];
@@ -2340,7 +3257,8 @@ static int userspace_start_manager(void) {
         goto fail;
     image_size=build_manager_elf(manager_wait);
     if (!image_size ||
-        elf_load_image(process,manager_elf_image,image_size,&load_result)!=0 ||
+        elf_load_image(process,manager_elf_image,image_size,ZEROOS_USER_BASE,
+                        ZEROOS_ELF_LOAD_STATIC,&load_result)!=0 ||
         load_result.entry!=ZEROOS_USER_CODE_BASE+MANAGER_ELF_ENTRY_OFFSET)
         goto fail;
     image_loaded=1;
@@ -2377,7 +3295,7 @@ fail:
     if (stack_mapped && process)
         userspace_release_page(process,ZEROOS_USER_STACK_PAGE,0);
     if (image_loaded && process)
-        (void)elf_unload_image(process,manager_elf_image,image_size);
+        (void)elf_unload_image(process,&load_result);
     if (process && process->state==PROCESS_NEW)
         (void)process_abort_new(process);
     if (controller) {
@@ -2450,7 +3368,8 @@ static int userspace_start_service(uint64_t attempt) {
     image_size=build_service_elf(worker_handle,controller->pid,message,
                                  message_length,attempt==1 ? 7U : 0U);
     if (!image_size ||
-        elf_load_image(worker,service_elf_image,image_size,&load_result)!=0 ||
+        elf_load_image(worker,service_elf_image,image_size,ZEROOS_USER_BASE,
+                        ZEROOS_ELF_LOAD_STATIC,&load_result)!=0 ||
         load_result.entry!=ZEROOS_USER_CODE_BASE+SERVICE_ELF_ENTRY_OFFSET)
         goto fail;
     image_loaded=1;
@@ -2499,7 +3418,7 @@ fail:
     if (stack_mapped && worker)
         userspace_release_page(worker,ZEROOS_USER_STACK_PAGE,0);
     if (image_loaded && worker)
-        (void)elf_unload_image(worker,service_elf_image,image_size);
+        (void)elf_unload_image(worker,&load_result);
     if (worker && worker->state==PROCESS_NEW)
         (void)process_abort_new(worker);
     if (controller) {
@@ -2595,11 +3514,35 @@ static int userspace_finish_service(void) {
 int userspace_system_init(void) {
     if (userspace_initialized)
         return 0;
-    if (syscall_debug_validate()!=0 || ipc_debug_validate()!=0 ||
-        shmem_debug_validate()!=0 ||
-        elf_debug_validate()!=0 || elf_system_init()!=0 ||
-        exec_system_init()!=0 || exec_debug_validate()!=0)
+    /* Stage-tagged so a boot panic names the exact failing validator. */
+    if (syscall_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: syscall_debug_validate failed");
         return -1;
+    }
+    if (ipc_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: ipc_debug_validate failed");
+        return -1;
+    }
+    if (shmem_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: shmem_debug_validate failed");
+        return -1;
+    }
+    if (elf_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: elf_debug_validate failed");
+        return -1;
+    }
+    if (elf_system_init()!=0) {
+        klog("ZEROOS: userspace init: elf_system_init failed");
+        return -1;
+    }
+    if (exec_system_init()!=0) {
+        klog("ZEROOS: userspace init: exec_system_init failed");
+        return -1;
+    }
+    if (exec_debug_validate()!=0) {
+        klog("ZEROOS: userspace init: exec_debug_validate failed");
+        return -1;
+    }
     init_process=0;
     init_thread=0;
     service_process=0;
@@ -2705,6 +3648,31 @@ int userspace_start_init(void) {
         goto fail;
     }
     serial_write_public("ZEROOS: blocking IPC send-wakeup path passed.\n");
+    if (userspace_event_ordering_self_test(init_process)!=0) {
+        serial_write_public("ZEROOS PANIC: event ordering self-test failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: event pending/delivery ordering self-test passed.\n");
+    if (userspace_event_accounting_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: event accounting self-test failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: event signal/wait accounting stress passed.\n");
+    if (userspace_event_timeout_race_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: event timeout-race self-test failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: event wake/timeout race stress passed.\n");
+    if (userspace_ipc_pipe_concurrency_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: pipe concurrency self-test failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: pipe multi-producer integrity stress passed.\n");
+    if (userspace_ipc_pipe_race_self_test()!=0) {
+        serial_write_public("ZEROOS PANIC: pipe race self-test failed.\n");
+        goto fail;
+    }
+    serial_write_public("ZEROOS: pipe close/timeout race stress passed.\n");
     if (userspace_shmem_self_test(init_process)!=0) {
         serial_write_public("ZEROOS PANIC: shared-memory lifecycle self-test failed.\n");
         goto fail;
@@ -2717,6 +3685,7 @@ int userspace_start_init(void) {
     serial_write_public("ZEROOS: userspace resource exhaustion/recovery passed.\n");
 
     int elf_result=elf_load_image(init_process,init_elf_image,image_size,
+                                  ZEROOS_USER_BASE,ZEROOS_ELF_LOAD_STATIC,
                                   &load_result);
     if (elf_result!=0 ||
         load_result.entry!=ZEROOS_USER_CODE_BASE+INIT_ELF_ENTRY_OFFSET) {
@@ -2762,7 +3731,7 @@ fail:
     if (stack_mapped && init_process)
         userspace_release_page(init_process,ZEROOS_USER_STACK_PAGE,0);
     if (image_loaded && init_process)
-        (void)elf_unload_image(init_process,init_elf_image,image_size);
+        (void)elf_unload_image(init_process,&load_result);
     if (init_process) {
         if (process_abort_new(init_process)==0)
             init_process=0;
@@ -2872,6 +3841,9 @@ int userspace_service_step(void) {
 
 int userspace_debug_validate(void) {
     if (!userspace_initialized ||
+        ZEROOS_USER_STACK_FLOOR<=ZEROOS_USER_BASE ||
+        ZEROOS_USER_STACK_FLOOR>=ZEROOS_USER_STACK_PAGE ||
+        (ZEROOS_USER_STACK_FLOOR&(VMM_PAGE_SIZE-1ULL))!=0 ||
         ZEROOS_USER_STACK_PAGE>=ZEROOS_USER_STACK_TOP ||
         ZEROOS_USER_STACK_TOP>ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE ||
         (ZEROOS_USER_STACK_TOP&0xfULL)!=0)

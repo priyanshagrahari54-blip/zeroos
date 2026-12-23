@@ -779,6 +779,124 @@ int ipc_process_revoke(struct process *owner) {
     return (int)revoked;
 }
 
+/* Deterministic byte-stream pipe contract certification (Stage 2
+ * FR-USP-11 / MICRO-REQ section 15). Non-blocking by construction: every
+ * write below fits the free space that exists when it is issued, so no wait
+ * queue is entered. Blocking wake/close races are covered by the
+ * userspace integration probes in kernel/user.c. Transfers are chunked at
+ * ZEROOS_SYSCALL_MAX_TRANSFER, the public per-call bound. */
+int ipc_pipe_contract_self_test(void) {
+    static struct process probe;
+    static uint8_t source[ZEROOS_IPC_PIPE_CAPACITY + 16U];
+    static uint8_t readback[ZEROOS_SYSCALL_MAX_TRANSFER];
+    zeroos_ipc_handle_t local=0;
+    zeroos_ipc_handle_t peer=0;
+    uint64_t length=0;
+    uint64_t offset=0;
+
+    probe.pid=0x5a504950ULL;
+    probe.generation=1;
+    probe.state=PROCESS_RUNNING;
+
+    for (uint32_t i=0; i<ZEROOS_IPC_PIPE_CAPACITY+16U; ++i)
+        source[i]=(uint8_t)(i&0xffU);
+
+    if (ipc_create_pipe(&probe,&local,&peer)!=0)
+        return -1;
+
+    /* Leave exactly five bytes free, then request ten: the byte-stream
+     * contract transfers the available prefix and returns its exact count. */
+    while (offset<ZEROOS_IPC_PIPE_CAPACITY-5U) {
+        uint64_t want=ZEROOS_IPC_PIPE_CAPACITY-5U-offset;
+        int written;
+        if (want>ZEROOS_SYSCALL_MAX_TRANSFER)
+            want=ZEROOS_SYSCALL_MAX_TRANSFER;
+        written=ipc_pipe_write_timeout(&probe,local,source+offset,want,0,
+                                       ZEROOS_IPC_TIMEOUT_FOREVER);
+        if (written!=(int)want)
+            goto fail;
+        offset+=(uint64_t)written;
+    }
+    if (ipc_pipe_write_timeout(&probe,local,
+                               source+ZEROOS_IPC_PIPE_CAPACITY-5U,10U,0,
+                               ZEROOS_IPC_TIMEOUT_FOREVER)!=5)
+        goto fail;
+
+    /* PEEK observes the head without consuming it, and sees the same bytes
+     * on a second call. */
+    if (ipc_pipe_read_timeout(&probe,peer,readback,
+                              ZEROOS_SYSCALL_MAX_TRANSFER,
+                              ZEROOS_IPC_FLAG_PEEK,&length,
+                              ZEROOS_IPC_TIMEOUT_FOREVER)
+            !=(int)ZEROOS_SYSCALL_MAX_TRANSFER ||
+        length!=ZEROOS_SYSCALL_MAX_TRANSFER)
+        goto fail;
+    for (uint32_t i=0; i<ZEROOS_SYSCALL_MAX_TRANSFER; ++i)
+        if (readback[i]!=source[i])
+            goto fail;
+    if (ipc_pipe_read_timeout(&probe,peer,readback,
+                              ZEROOS_SYSCALL_MAX_TRANSFER,
+                              ZEROOS_IPC_FLAG_PEEK,&length,
+                              ZEROOS_IPC_TIMEOUT_FOREVER)
+            !=(int)ZEROOS_SYSCALL_MAX_TRANSFER ||
+        length!=ZEROOS_SYSCALL_MAX_TRANSFER)
+        goto fail;
+    for (uint32_t i=0; i<ZEROOS_SYSCALL_MAX_TRANSFER; ++i)
+        if (readback[i]!=source[i])
+            goto fail;
+
+    /* Consuming reads drain the whole buffer in FIFO order. */
+    for (offset=0; offset<ZEROOS_IPC_PIPE_CAPACITY;
+         offset+=ZEROOS_SYSCALL_MAX_TRANSFER) {
+        if (ipc_pipe_read_timeout(&probe,peer,readback,
+                                  ZEROOS_SYSCALL_MAX_TRANSFER,0,&length,
+                                  ZEROOS_IPC_TIMEOUT_FOREVER)
+                !=(int)ZEROOS_SYSCALL_MAX_TRANSFER ||
+            length!=ZEROOS_SYSCALL_MAX_TRANSFER)
+            goto fail;
+        for (uint32_t i=0; i<ZEROOS_SYSCALL_MAX_TRANSFER; ++i)
+            if (readback[i]!=source[offset+i])
+                goto fail;
+    }
+
+    /* Refill to capacity: a full nonblocking write returns EAGAIN, a full
+     * timed write returns ETIMEDOUT. */
+    for (offset=0; offset<ZEROOS_IPC_PIPE_CAPACITY;
+         offset+=ZEROOS_SYSCALL_MAX_TRANSFER) {
+        if (ipc_pipe_write_timeout(&probe,local,source+offset,
+                                   ZEROOS_SYSCALL_MAX_TRANSFER,0,
+                                   ZEROOS_IPC_TIMEOUT_FOREVER)
+                !=(int)ZEROOS_SYSCALL_MAX_TRANSFER)
+            goto fail;
+    }
+    if (ipc_pipe_write_timeout(&probe,local,source,1U,
+                               ZEROOS_IPC_FLAG_NONBLOCK,
+                               ZEROOS_IPC_TIMEOUT_FOREVER)
+            !=-ZEROOS_EAGAIN)
+        goto fail;
+    if (ipc_pipe_write_timeout(&probe,local,source,1U,0,0)
+            !=-ZEROOS_ETIMEDOUT)
+        goto fail;
+
+    /* Closing the peer is broken-pipe: the next write observes EPIPE. */
+    if (ipc_close(&probe,peer)!=0)
+        goto fail;
+    if (ipc_pipe_write_timeout(&probe,local,source,1U,
+                               ZEROOS_IPC_FLAG_NONBLOCK,
+                               ZEROOS_IPC_TIMEOUT_FOREVER)
+            !=-ZEROOS_EPIPE)
+        goto fail;
+    if (ipc_close(&probe,local)!=0)
+        return -1;
+
+    return ipc_debug_validate();
+
+fail:
+    (void)ipc_close(&probe,peer);
+    (void)ipc_close(&probe,local);
+    return -1;
+}
+
 int ipc_debug_validate(void) {
     uint64_t flags=spin_lock_irqsave(&ipc_lock);
     for (uint32_t i=0; i<ZEROOS_IPC_MAX_ENDPOINTS; ++i) {

@@ -73,6 +73,7 @@ int elf_system_init(void) {
  * arithmetic is checked before a page table or physical page is touched.
  */
 static int elf_collect(const void *image, uint64_t image_size,
+                       uint64_t dynamic_base, uint32_t load_flags,
                        struct elf_load_segment *segments,
                        uint32_t *segment_count_out,
                        uint64_t *load_bias_out, uint64_t *entry_out,
@@ -88,7 +89,7 @@ static int elf_collect(const void *image, uint64_t image_size,
     uint64_t program_header_address=0;
     uint8_t executable=0;
 
-    if (!image || image_size<sizeof(*header))
+    if (!image || image_size<sizeof(*header) || !dynamic_base)
         return -ZEROOS_EINVAL;
     header=(const struct zeroos_elf64_ehdr *)image;
     if (header->ident[0]!=0x7f || header->ident[1]!='E' ||
@@ -119,9 +120,20 @@ static int elf_collect(const void *image, uint64_t image_size,
         uint64_t page_start;
         uint64_t page_count;
 
-        if (program->type==ZEROOS_ELF_PT_INTERP ||
-            program->type==ZEROOS_ELF_PT_DYNAMIC)
-            return -ZEROOS_EINVAL; /* No implicit dynamic loader in v1. */
+        /* Static loads keep the v1 contract: no implicit dynamic loader.
+         * The SPAWN2 dynamic path opts in per segment type; anything else
+         * (including a second PT_INTERP/PT_DYNAMIC, which is checked by
+         * elf_dynamic.c) still fails closed. */
+        if (program->type==ZEROOS_ELF_PT_INTERP) {
+            if (!(load_flags&ZEROOS_ELF_LOAD_ALLOW_INTERP))
+                return -ZEROOS_EINVAL;
+            continue;
+        }
+        if (program->type==ZEROOS_ELF_PT_DYNAMIC) {
+            if (!(load_flags&ZEROOS_ELF_LOAD_ALLOW_DYNAMIC))
+                return -ZEROOS_EINVAL;
+            continue;
+        }
         if (program->type!=ZEROOS_ELF_PT_LOAD)
             continue;
         uint64_t file_end;
@@ -163,9 +175,9 @@ static int elf_collect(const void *image, uint64_t image_size,
         return -ZEROOS_EINVAL;
     uint64_t load_bias=0;
     if (header->type==ZEROOS_ELF_ET_DYN) {
-        if (minimum_page>ZEROOS_USER_BASE)
+        if (minimum_page>dynamic_base)
             return -ZEROOS_EINVAL;
-        load_bias=ZEROOS_USER_BASE-minimum_page;
+        load_bias=dynamic_base-minimum_page;
     }
 
     uint64_t adjusted_low=~0ULL;
@@ -207,7 +219,9 @@ static int elf_collect(const void *image, uint64_t image_size,
                 executable=2;
         }
     }
-    if (executable!=2 || !canonical_address(entry))
+    if ((executable!=2 &&
+         !(load_flags&ZEROOS_ELF_LOAD_ALLOW_NO_ENTRY)) ||
+        !canonical_address(entry))
         return -ZEROOS_EINVAL;
 
     /* Publish AT_PHDR only when the table is actually covered by a readable
@@ -265,7 +279,8 @@ static void elf_unmap_mapped(struct process *process,
 }
 
 int elf_load_image(struct process *process, const void *image,
-                   uint64_t image_size,
+                   uint64_t image_size, uint64_t dynamic_base,
+                   uint32_t load_flags,
                    struct zeroos_elf_load_result *result) {
     struct elf_load_segment *segments=elf_workspace.segments;
     uint8_t *mapped=elf_workspace.mapped;
@@ -284,11 +299,69 @@ int elf_load_image(struct process *process, const void *image,
     lock_flags=spin_lock_irqsave(&elf_workspace.lock);
     for (uint32_t i=0; i<sizeof(elf_workspace.mapped); ++i)
         mapped[i]=0;
-    if (elf_collect(image,image_size,segments,&segment_count,&load_bias,
-                    &entry,&program_header_address,&lowest,&highest,
+    if (elf_collect(image,image_size,dynamic_base,load_flags,segments,
+                    &segment_count,&load_bias,&entry,
+                    &program_header_address,&lowest,&highest,
                     &total_pages)!=0) {
         spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
         return -ZEROOS_EINVAL;
+    }
+
+    /* Static-TLS template (DYNAMIC_LINKING.md section 8): capture the
+     * single PT_TLS of this image.  First wins, a second one fails
+     * closed; the template must sit inside a readable mapped segment so
+     * the spawn path can copy it into the static-TLS block. */
+    {
+        const struct zeroos_elf64_ehdr *header=
+            (const struct zeroos_elf64_ehdr *)image;
+        uint32_t tls_count=0;
+        result->tls_vaddr=0;
+        result->tls_filesz=0;
+        result->tls_memsz=0;
+        result->tls_align=0;
+        for (uint32_t i=0; i<header->phnum; ++i) {
+            const struct zeroos_elf64_phdr *program=
+                (const struct zeroos_elf64_phdr *)
+                    ((const uint8_t *)image+header->phoff+
+                     (uint64_t)i*header->phentsize);
+            if (program->type!=ZEROOS_ELF_PT_TLS)
+                continue;
+            ++tls_count;
+            if (tls_count>1 || program->file_size>program->memory_size ||
+                (program->alignment>1ULL &&
+                 (program->alignment&(program->alignment-1ULL))!=0)) {
+                spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
+                return -ZEROOS_EINVAL;
+            }
+            result->tls_vaddr=program->virtual_address;
+            result->tls_filesz=program->file_size;
+            result->tls_memsz=program->memory_size;
+            result->tls_align=program->alignment ? program->alignment : 1ULL;
+        }
+        if (result->tls_filesz || result->tls_memsz) {
+            uint64_t tls_end;
+            int tls_inside=0;
+            if (range_end(result->tls_vaddr,result->tls_filesz,
+                          &tls_end)!=0) {
+                spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
+                return -ZEROOS_EINVAL;
+            }
+            for (uint32_t i=0; i<segment_count; ++i) {
+                const struct zeroos_elf64_phdr *segment=&segments[i].header;
+                if (segment->type!=ZEROOS_ELF_PT_LOAD ||
+                    !(segment->flags&ZEROOS_ELF_PF_R))
+                    continue;
+                if (result->tls_vaddr>=segment->virtual_address &&
+                    tls_end<=segment->virtual_address+segment->memory_size) {
+                    tls_inside=1;
+                    break;
+                }
+            }
+            if (!tls_inside) {
+                spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
+                return -ZEROOS_EINVAL;
+            }
+        }
     }
 
     for (uint32_t i=0; i<segment_count; ++i) {
@@ -354,6 +427,17 @@ int elf_load_image(struct process *process, const void *image,
     result->lowest_address=lowest;
     result->highest_address=highest;
     result->mapped_pages=total_pages;
+    {
+        const struct zeroos_elf64_ehdr *header=
+            (const struct zeroos_elf64_ehdr *)image;
+        result->phnum=header->phnum;
+        result->phentsize=header->phentsize;
+    }
+    result->segment_count=segment_count;
+    for (uint32_t i=0; i<segment_count; ++i) {
+        result->segments[i].start=segments[i].page_start;
+        result->segments[i].end=segments[i].page_end;
+    }
     spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
     return 0;
 
@@ -363,34 +447,31 @@ fail:
     return -ZEROOS_ENOMEM;
 }
 
-int elf_unload_image(struct process *process, const void *image,
-                     uint64_t image_size) {
-    struct elf_load_segment *segments=elf_workspace.segments;
+int elf_unload_image(struct process *process,
+                     const struct zeroos_elf_load_result *result) {
     uint64_t lock_flags;
-    uint32_t segment_count=0;
-    uint64_t load_bias=0;
-    uint64_t entry=0;
-    uint64_t program_header_address=0;
-    uint64_t lowest=0;
-    uint64_t highest=0;
-    uint64_t total_pages=0;
-    if (!elf_workspace.initialized || !process)
+    if (!elf_workspace.initialized || !process || !result ||
+        result->segment_count==0 ||
+        result->segment_count>ZEROOS_ELF_MAX_PROGRAM_HEADERS)
         return -ZEROOS_EINVAL;
-    lock_flags=spin_lock_irqsave(&elf_workspace.lock);
-    if (elf_collect(image,image_size,segments,&segment_count,&load_bias,
-                    &entry,&program_header_address,&lowest,&highest,
-                    &total_pages)!=0) {
-        spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
-        return -ZEROOS_EINVAL;
+    for (uint32_t i=0; i<result->segment_count; ++i) {
+        uint64_t start=result->segments[i].start;
+        uint64_t end=result->segments[i].end;
+        if (start>=end || (start&(VMM_PAGE_SIZE-1ULL))!=0 ||
+            (end&(VMM_PAGE_SIZE-1ULL))!=0)
+            return -ZEROOS_EINVAL;
     }
+    lock_flags=spin_lock_irqsave(&elf_workspace.lock);
     /* Preflight every expected physical page before changing the address
      * space. Each range unmap then rechecks the same physical ownership under
      * the process accounting lock, so a stale or partially replaced mapping
-     * cannot silently turn loader teardown into a half-unloaded image. */
+     * cannot silently turn loader teardown into a half-unloaded image.
+     * The ranges come from the load result: by teardown time the SPAWN2
+     * staging buffer no longer holds this image's bytes. */
     uint64_t physical_index=0;
-    for (uint32_t i=0; i<segment_count; ++i) {
-        for (uint64_t address=segments[i].page_start;
-             address<segments[i].page_end;
+    for (uint32_t i=0; i<result->segment_count; ++i) {
+        for (uint64_t address=result->segments[i].start;
+             address<result->segments[i].end;
              address+=VMM_PAGE_SIZE) {
             uint64_t physical=vmm_space_translate(&process->address_space,
                                                   address);
@@ -402,11 +483,11 @@ int elf_unload_image(struct process *process, const void *image,
         }
     }
     physical_index=0;
-    for (uint32_t i=0; i<segment_count; ++i) {
-        uint64_t page_count=(segments[i].page_end-
-                             segments[i].page_start)/VMM_PAGE_SIZE;
+    for (uint32_t i=0; i<result->segment_count; ++i) {
+        uint64_t page_count=(result->segments[i].end-
+                             result->segments[i].start)/VMM_PAGE_SIZE;
         if (process_address_space_unmap_range(
-                process,segments[i].page_start,
+                process,result->segments[i].start,
                 &elf_workspace.physical_pages[physical_index],page_count)!=0) {
             spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
             return -ZEROOS_EBUSY;
@@ -420,9 +501,20 @@ int elf_unload_image(struct process *process, const void *image,
 int elf_debug_validate(void) {
     if (sizeof(struct zeroos_elf64_ehdr)!=64U ||
         sizeof(struct zeroos_elf64_phdr)!=56U ||
+        sizeof(struct zeroos_elf_segment_range)!=16U ||
+        sizeof(struct zeroos_elf_load_result)!=608U ||
         VMM_PAGE_SIZE==0 || ZEROOS_ELF_MAX_PROGRAM_HEADERS==0 ||
         ZEROOS_ELF_MAX_TOTAL_PAGES==0 ||
-        ZEROOS_ELF_MAX_TOTAL_PAGES%8U!=0)
+        ZEROOS_ELF_MAX_TOTAL_PAGES%8U!=0 ||
+        /* Dynamic slots must sit strictly above the top stack page (the
+         * stack region grows down from STACK_TOP inside pages at/below
+         * STACK_PAGE) and stay clear of the file-mmap window
+         * (DYNAMIC_LINKING.md section 2). */
+        ZEROOS_USER_INTERP_BASE<ZEROOS_USER_STACK_PAGE+VMM_PAGE_SIZE ||
+        ZEROOS_USER_INTERP_BASE<=ZEROOS_USER_STACK_TOP ||
+        ZEROOS_USER_LIB_BASE<=ZEROOS_USER_INTERP_BASE ||
+        ZEROOS_USER_LIB_BASE+4ULL*ZEROOS_USER_SLOT_SIZE>
+            ZEROOS_USER_BASE+0x40000000ULL)
         return -1;
     return 0;
 }

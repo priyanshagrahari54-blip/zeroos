@@ -54,6 +54,12 @@ struct process {
 
     uint64_t exit_status;
 
+    /* Static-TLS thread pointer (FS base) built by SPAWN2 when any image
+     * carries PT_TLS; zero for static spawns and TLS-less dynamics.  New
+     * threads start with their fs_base set from this (DYNAMIC_LINKING.md
+     * section 8). */
+    uint64_t tls_tp;
+
     /* Filesystem credentials (Stage 3). Inherited from the parent at
      * creation; kernel-created processes start as uid/gid 0. Only uid 0
      * may change them (SETCRED); the change is one-way for non-root. */
@@ -115,6 +121,11 @@ int process_address_space_map_page(struct process *process,
                                    uint64_t virtual_address,
                                    uint64_t physical_address,
                                    uint64_t flags);
+int process_address_space_protect_page(struct process *process,
+                                       uint64_t virtual_address,
+                                       uint64_t flags);
+int process_address_space_page_dirty(struct process *process,
+                                     uint64_t virtual_address);
 int process_address_space_unmap_page(struct process *process,
                                      uint64_t virtual_address);
 /* Atomically preflight and unmap a set of expected physical pages while the

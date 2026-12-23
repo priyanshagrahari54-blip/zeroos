@@ -7,6 +7,7 @@
 #define VMM_PRESENT 0x001ULL
 #define VMM_WRITABLE 0x002ULL
 #define VMM_USER 0x004ULL
+#define VMM_DIRTY 0x040ULL
 #define VMM_WRITE_THROUGH 0x008ULL
 #define VMM_CACHE_DISABLE 0x010ULL
 #define VMM_NO_EXECUTE (1ULL << 63)
@@ -40,7 +41,12 @@ int vmm_space_destroy(struct vmm_space *space);
 int vmm_space_map_page(struct vmm_space *space, uint64_t virtual_address,
                        uint64_t physical_address, uint64_t flags);
 int vmm_space_unmap_page(struct vmm_space *space, uint64_t virtual_address);
+int vmm_space_protect_page(struct vmm_space *space, uint64_t virtual_address,
+                           uint64_t flags);
 uint64_t vmm_space_translate(const struct vmm_space *space, uint64_t virtual_address);
+/* Read a leaf PTE's hardware dirty bit. */
+int vmm_space_page_dirty(const struct vmm_space *space,
+                         uint64_t virtual_address);
 int vmm_space_set_page_limit(struct vmm_space *space, uint64_t max_pages);
 uint64_t vmm_space_mapped_pages(const struct vmm_space *space);
 int vmm_space_is_user_range(const struct vmm_space *space,

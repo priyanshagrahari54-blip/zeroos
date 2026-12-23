@@ -151,9 +151,14 @@ int probe_main(void) {
     m[5000]=0x5A;
     CHECK(zeroos_msync((void *)(uint64_t)map)==0,"msync",0);
     CHECK(zeroos_pread(fd,check,1,100)==1 && check[0]==0xA5,"mmap store visible to read",check[0]);
+    m[101]=0xA6;
+    CHECK(zeroos_msync((void *)(uint64_t)map)==0,"second mmap msync",0);
+    CHECK(zeroos_pread(fd,check,1,101)==1 && check[0]==0xA6,"redirtied mapping store visible",check[0]);
     CHECK(zeroos_pwrite(fd,"\x11",1,6000)==1 && m[6000]==0x11,"write visible in mapping",m[6000]);
+    m[102]=0xA7;
     CHECK(zeroos_ftruncate(fd,0)==-ZEROOS_EBUSY,"truncate below mapping refused",0);
     CHECK(zeroos_munmap((void *)(uint64_t)map)==0,"munmap",0);
+    CHECK(zeroos_pread(fd,check,1,102)==1 && check[0]==0xA7,"munmap writes transferred",check[0]);
     CHECK(zeroos_munmap((void *)(uint64_t)map)==-ZEROOS_EINVAL,"double munmap",0);
     CHECK(zeroos_mmap(fd,1,4096,0)==-ZEROOS_EINVAL,"mmap unaligned",0);
     CHECK(zeroos_mmap(fd,65536,4096,0)==-ZEROOS_ENXIO,"mmap past EOF",0);

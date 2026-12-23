@@ -382,6 +382,8 @@ static void block_unmerge_locked(struct block_device *device,
     while (chain) {
         struct block_request *next=chain->merged_next;
         chain->merged_next=0;
+        chain->segment_count=chain->own_segment_count;
+        chain->sectors=chain->own_sectors;
         chain->state=BLOCK_REQ_QUEUED;
         block_queue_insert_locked(device,chain,1);
         ++device->queued;
@@ -554,34 +556,85 @@ static uint64_t block_barrier_sequence(struct block_device *device) {
     return barrier;
 }
 
-/* Back-merge `request` into a queued request of the same op/priority that
- * ends exactly where it starts. Never merges across a pending barrier. */
+/* Merge adjacent requests of the same op/priority. Both directions are
+ * supported, but neither may cross the earliest pending or in-flight FLUSH
+ * barrier: doing so would let a post-barrier write ride on a pre-barrier I/O. */
 static int block_try_merge_locked(struct block_device *device,
                                   struct block_request *request) {
-    uint64_t newest_barrier=0;
-    for (struct block_request *f=device->flush_waiting; f; f=f->next)
-        newest_barrier=f->sequence;
-    for (struct block_request *c=device->queue_head[request->priority]; c;
-         c=c->next) {
-        if (c->op!=request->op || c->sequence<newest_barrier ||
-            c->lba+c->sectors!=request->lba ||
-            c->sectors+request->sectors>device->max_sectors ||
-            (uint32_t)c->segment_count+request->segment_count>BLOCK_MAX_SEGMENTS)
+    uint64_t barrier=block_barrier_sequence(device);
+    if (request->sequence>=barrier)
+        return 0;
+
+    struct block_request **cursor=&device->queue_head[request->priority];
+    while (*cursor) {
+        struct block_request *c=*cursor;
+        if (c->op!=request->op || c->sequence>=barrier ||
+            c->sectors>device->max_sectors ||
+            request->sectors>device->max_sectors-c->sectors ||
+            (uint32_t)c->segment_count+request->segment_count>BLOCK_MAX_SEGMENTS) {
+            cursor=&c->next;
             continue;
-        if (device->flags&BLOCK_DEV_PRP_SEGMENTS) {
-            const struct block_segment *last=&c->segments[c->segment_count-1U];
-            if (((last->physical+last->length)&(ZEROOS_PAGE_SIZE-1ULL)) ||
-                (request->segments[0].physical&(ZEROOS_PAGE_SIZE-1ULL)))
-                continue;
         }
-        for (uint32_t i=0; i<request->segment_count; ++i)
-            c->segments[c->segment_count++]=request->segments[i];
-        c->sectors+=request->sectors;
-        struct block_request **tail=&c->merged_next;
-        while (*tail)
-            tail=&(*tail)->merged_next;
-        *tail=request;
-        request->merged_next=0;
+
+        int back=c->lba<=~0ULL-c->sectors &&
+                 c->lba+c->sectors==request->lba;
+        int front=request->lba<=~0ULL-request->sectors &&
+                  request->lba+request->sectors==c->lba;
+        if (!back && !front) {
+            cursor=&c->next;
+            continue;
+        }
+
+        if (device->flags&BLOCK_DEV_PRP_SEGMENTS) {
+            const struct block_segment *last;
+            const struct block_segment *first;
+            if (back) {
+                last=&c->segments[c->segment_count-1U];
+                first=&request->segments[0];
+            } else {
+                last=&request->segments[request->segment_count-1U];
+                first=&c->segments[0];
+            }
+            if (((last->physical+last->length)&(ZEROOS_PAGE_SIZE-1ULL)) ||
+                (first->physical&(ZEROOS_PAGE_SIZE-1ULL))) {
+                cursor=&c->next;
+                continue;
+            }
+        }
+
+        if (back) {
+            for (uint32_t i=0; i<request->segment_count; ++i)
+                c->segments[c->segment_count++]=request->segments[i];
+            c->sectors+=request->sectors;
+            struct block_request **tail=&c->merged_next;
+            while (*tail)
+                tail=&(*tail)->merged_next;
+            *tail=request;
+            request->merged_next=0;
+        } else {
+            /* The new request is the merged head, so its own segments remain
+             * the prefix restored by block_unmerge_locked() after an error. */
+            uint16_t request_count=request->segment_count;
+            uint16_t candidate_count=c->segment_count;
+            for (uint32_t i=0; i<candidate_count; ++i)
+                request->segments[request_count+i]=c->segments[i];
+            request->segment_count=(uint16_t)(request_count+candidate_count);
+            request->sectors+=c->sectors;
+            /* Keep the candidate's older merged requests after it. */
+            request->merged_next=c;
+
+            if (device->media==BLOCK_MEDIA_HDD) {
+                block_queue_remove_locked(device,c);
+                block_queue_insert_locked(device,request,0);
+            } else {
+                struct block_request *next=c->next;
+                request->next=next;
+                *cursor=request;
+                if (device->queue_tail[request->priority]==c)
+                    device->queue_tail[request->priority]=request;
+                c->next=0;
+            }
+        }
         request->state=BLOCK_REQ_QUEUED;
         ++device->stats.merges;
         return 1;

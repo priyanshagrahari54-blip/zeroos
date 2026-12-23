@@ -951,6 +951,45 @@ int process_address_space_map_page(struct process *process,
     return 0;
 }
 
+/* Change protection on an existing user page.  Resident-page accounting is
+ * untouched (same pages, new flags).  Returns -1 on any validation or
+ * mapping failure; the caller's range preflight makes partial applies
+ * impossible for well-formed requests. */
+int process_address_space_protect_page(struct process *process,
+                                       uint64_t virtual_address,
+                                       uint64_t flags) {
+    uint64_t irq_flags=spin_lock_irqsave(&process_lock);
+    if (!process_pointer_valid(process) || process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE ||
+        process->resident_pages!=
+            vmm_space_mapped_pages(&process->address_space) ||
+        process->resident_pages==~0ULL) {
+        spin_unlock_irqrestore(&process_lock,irq_flags);
+        return -1;
+    }
+    if (vmm_space_protect_page(&process->address_space,virtual_address,
+                               flags)!=0) {
+        spin_unlock_irqrestore(&process_lock,irq_flags);
+        return -1;
+    }
+    spin_unlock_irqrestore(&process_lock,irq_flags);
+    return 0;
+}
+
+int process_address_space_page_dirty(struct process *process,
+                                     uint64_t virtual_address) {
+    uint64_t irq_flags=spin_lock_irqsave(&process_lock);
+    if (!process_pointer_valid(process) ||
+        process_lookup_locked(process->pid)!=process ||
+        process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE) {
+        spin_unlock_irqrestore(&process_lock,irq_flags);
+        return -1;
+    }
+    int dirty=vmm_space_page_dirty(&process->address_space,virtual_address);
+    spin_unlock_irqrestore(&process_lock,irq_flags);
+    return dirty;
+}
+
 int process_address_space_unmap_page(struct process *process,
                                      uint64_t virtual_address) {
     uint64_t irq_flags=spin_lock_irqsave(&process_lock);

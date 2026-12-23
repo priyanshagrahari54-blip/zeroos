@@ -569,13 +569,17 @@ Provide isolated modern application compatibility without contaminating the nati
 5. Keep compatibility runtimes sandboxed and resource-governed.
 6. Maintain explicit unsupported diagnostics; never silently emulate unsupported behavior.
 7. Establish a real Windows application compatibility matrix before publishing support claims.
+8. Build ZEROOS-owned Windows and Android compatibility runtime cores from scratch (confirmed 2026-12-18); do not adopt Wine/Proton/Waydroid/AOSP/ART runtime code. Compiler/toolchain and applicable standard libraries are allowed; review any additional runtime dependency explicitly. Use existing projects as behavioral references only, and limit compatibility claims to exact tested rows.
 
 ### Android
-1. Maintain the selected baseline architecture: AOSP 14 / API 34, primary arm64-v8a baseline as already documented.
+1. Maintain AOSP 14 / API 34 and arm64-v8a as the primary ABI; the approved direction also targets x86_64 natively and ARM64 through a separately validated translation backend.
 2. Keep Android runtime isolated, resource-controlled and dormant when unused.
 3. Integrate graphics/audio/input/network adapters through documented service contracts.
 4. Define APK/package lifecycle, permissions, storage and launcher integration.
-5. Do not claim Android app/device support until CI or real-hardware evidence exists.
+5. Do not claim Android app/device support until actual ABI/runtime workloads pass CI or real-hardware evidence.
+
+### Per-app controls
+Expose supported resource/performance profile, graphics/fullscreen preference, notification controls, storage/network permission controls and reset-to-defaults. Safe defaults: Balanced profile, network and shared storage denied until the user grants them. Enforce policy below the UI; unsupported controls must be unavailable or return explicit diagnostics. Preserve ZEROOS Theme Studio customization, accessibility and Hindi/English localization.
 
 ### Gaming
 1. Build game process lifecycle and performance governor on top of real graphics/runtime capabilities.
@@ -1523,13 +1527,17 @@ Provide isolated modern application compatibility without contaminating the nati
 5. Keep compatibility runtimes sandboxed and resource-governed.
 6. Maintain explicit unsupported diagnostics; never silently emulate unsupported behavior.
 7. Establish a real Windows application compatibility matrix before publishing support claims.
+8. Build ZEROOS-owned Windows and Android compatibility runtime cores from scratch (confirmed 2026-12-18); do not adopt Wine/Proton/Waydroid/AOSP/ART runtime code. Compiler/toolchain and applicable standard libraries are allowed; review any additional runtime dependency explicitly. Use existing projects as behavioral references only, and limit compatibility claims to exact tested rows.
 
 ### Android
-1. Maintain the selected baseline architecture: AOSP 14 / API 34, primary arm64-v8a baseline as already documented.
+1. Maintain AOSP 14 / API 34 and arm64-v8a as the primary ABI; the approved direction also targets x86_64 natively and ARM64 through a separately validated translation backend.
 2. Keep Android runtime isolated, resource-controlled and dormant when unused.
 3. Integrate graphics/audio/input/network adapters through documented service contracts.
 4. Define APK/package lifecycle, permissions, storage and launcher integration.
-5. Do not claim Android app/device support until CI or real-hardware evidence exists.
+5. Do not claim Android app/device support until actual ABI/runtime workloads pass CI or real-hardware evidence.
+
+### Per-app controls
+Expose supported resource/performance profile, graphics/fullscreen preference, notification controls, storage/network permission controls and reset-to-defaults. Safe defaults: Balanced profile, network and shared storage denied until the user grants them. Enforce policy below the UI; unsupported controls must be unavailable or return explicit diagnostics. Preserve ZEROOS Theme Studio customization, accessibility and Hindi/English localization.
 
 ### Gaming
 1. Build game process lifecycle and performance governor on top of real graphics/runtime capabilities.
@@ -2816,7 +2824,7 @@ Real privilege/capability enforcement, sandboxing, firewall packet-path binding,
 GPU driver abstraction, accelerated backend/Vulkan where supported, damage/occlusion/frame pacing, hardware video decode, 1080p playback, browser engine integration, native app framework and core apps.
 
 ### Stage 8 — Compatibility/gaming
-Windows PE/Win32/Win64 layers, graphics translation where tested, Android AOSP 14/API 34 isolated runtime, app/package permissions, gaming performance governor. Publish only tested compatibility matrices. No controller support.
+Windows PE/Win32/Win64 layers with reuse audited before adoption; dual-ABI Android AOSP 14/API 34 (arm64-v8a primary, x86_64 native plus validated ARM64 translation); per-app controls; gaming performance governor. Publish only tested compatibility matrices. No controller support.
 
 ### Stage 9 — ZERO AI/ecosystem/performance
 Permission-brokered ZERO AI actions, automation, search/diagnostic context, dormant model lifecycle, service governor, observability, low-overhead background architecture, benchmark/regression system.
