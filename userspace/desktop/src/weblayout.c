@@ -1,0 +1,644 @@
+/* ZBrowser layout + display list.  See weblayout.h. */
+#include <zeroos/desktop/weblayout.h>
+#include <zeroos/desktop/draw.h>
+
+#define WL_RUN_MAX 256
+#define WL_GAP     4
+#define WL_PARA    6
+
+struct wl_ctx {
+    struct zd_weblayout *lo;
+    const struct zd_webdom *dom;
+    int32_t max_x;             /* content right edge */
+    int32_t x_left;            /* block indent */
+    int32_t cursor_x;          /* end of current run on the line */
+    int32_t y;                 /* baseline top of current line */
+    uint8_t base_scale;
+    /* current run being composed */
+    char run[WL_RUN_MAX];
+    uint32_t run_len;
+    int32_t run_x;
+    uint8_t run_scale, run_role, run_underline, run_active;
+    int32_t run_link;
+    uint8_t in_pre;
+};
+
+static uint32_t w_len(const char *s) {
+    uint32_t n = 0;
+    if (!s)
+        return 0;
+    while (s[n])
+        ++n;
+    return n;
+}
+
+static int w_is_ws(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+static struct zd_weblayout_op *w_op(struct wl_ctx *c) {
+    struct zd_weblayout *lo = c->lo;
+    if (lo->op_count >= ZD_WEBLAYOUT_OPS) {
+        lo->stats.overflow++;
+        return 0;
+    }
+    return &lo->ops[lo->op_count++];
+}
+
+static int32_t w_run_width(const struct wl_ctx *c) {
+    return (int32_t)c->run_len * 7 * c->run_scale;
+}
+
+/* Emit the pending run as one TEXT op; returns its width. */
+static int32_t w_flush_run(struct wl_ctx *c) {
+    struct zd_weblayout *lo = c->lo;
+    int32_t width;
+    uint32_t i;
+
+    if (!c->run_active || !c->run_len) {
+        c->run_len = 0;
+        c->run_active = 0;
+        return 0;
+    }
+    width = w_run_width(c);
+    if (lo->text_len + c->run_len + 1 <= ZD_WEBLAYOUT_TEXT_CAP) {
+        struct zd_weblayout_op *op = w_op(c);
+        if (op) {
+            for (i = 0; i < c->run_len; ++i)
+                lo->text[lo->text_len + i] = c->run[i];
+            lo->text[lo->text_len + c->run_len] = 0;
+            op->kind = ZD_WL_OP_TEXT;
+            op->role = c->run_role;
+            op->scale = c->run_scale;
+            op->underline = c->run_underline;
+            op->x = c->run_x;
+            op->y = c->y;
+            op->w = width;
+            op->h = 8 * c->run_scale;
+            op->text_off = lo->text_len;
+            op->link = c->run_link;
+            lo->text_len += c->run_len + 1;
+            lo->stats.runs++;
+            if (c->run_link >= 0)
+                lo->stats.links++;
+        }
+    } else {
+        lo->stats.overflow++;
+    }
+    c->run_len = 0;
+    c->run_active = 0;
+    return width;
+}
+
+static void w_newline(struct wl_ctx *c, uint8_t scale) {
+    w_flush_run(c);
+    c->y += 8 * scale + WL_GAP;
+    c->cursor_x = c->x_left;
+}
+
+static void w_run_begin(struct wl_ctx *c, uint8_t scale, uint8_t role,
+                        int32_t link, uint8_t underline) {
+    if (c->run_active &&
+        (c->run_scale != scale || c->run_role != role ||
+         c->run_link != link || c->run_underline != underline))
+        c->cursor_x = c->run_x + w_flush_run(c);
+    if (!c->run_active) {
+        c->run_active = 1;
+        c->run_x = c->cursor_x;
+        c->run_scale = scale;
+        c->run_role = role;
+        c->run_link = link;
+        c->run_underline = underline;
+        c->run_len = 0;
+    }
+}
+
+static void w_word(struct wl_ctx *c, const char *word, uint32_t len,
+                   uint8_t scale, uint8_t role, int32_t link,
+                   uint8_t underline) {
+    int32_t avail, need;
+
+    if (!len)
+        return;
+    w_run_begin(c, scale, role, link, underline);
+    avail = c->max_x - c->cursor_x;
+    need = (int32_t)len * 7 * scale +
+           (c->run_len ? 7 * scale : 0);
+    if (need > avail && c->run_len) {
+        w_flush_run(c);
+        c->y += 8 * scale + WL_GAP;
+        c->cursor_x = c->x_left;
+        c->lo->stats.wraps++;
+        w_run_begin(c, scale, role, link, underline);
+    } else if (need > avail && !c->run_len && c->cursor_x > c->x_left) {
+        w_flush_run(c);
+        c->y += 8 * scale + WL_GAP;
+        c->cursor_x = c->x_left;
+        c->lo->stats.wraps++;
+        w_run_begin(c, scale, role, link, underline);
+    }
+    /* copy the word (plus a separating space inside the run) */
+    {
+        uint32_t i;
+        if (c->run_len && c->run_len + 1 < WL_RUN_MAX)
+            c->run[c->run_len++] = ' ';
+        for (i = 0; i < len && c->run_len + 1 < WL_RUN_MAX; ++i)
+            c->run[c->run_len++] = word[i];
+        if (i < len) { /* run buffer full: flush, tail continues */
+            c->cursor_x = c->run_x + w_flush_run(c);
+            w_run_begin(c, scale, role, link, underline);
+            for (; i < len && c->run_len + 1 < WL_RUN_MAX; ++i)
+                c->run[c->run_len++] = word[i];
+        }
+        c->cursor_x = c->run_x + w_run_width(c);
+    }
+}
+
+static void w_text_words(struct wl_ctx *c, const char *s, uint32_t n,
+                         uint8_t scale, uint8_t role, int32_t link,
+                         uint8_t underline) {
+    uint32_t i = 0;
+    if (c->in_pre) {
+        /* verbatim: split on newlines only, hard-wrap long lines */
+        while (i < n) {
+            uint32_t start = i;
+            while (i < n && s[i] != '\n')
+                ++i;
+            {
+                uint32_t j = start;
+                while (j < i) {
+                    uint32_t take = i - j;
+                    uint32_t cap = (uint32_t)((c->max_x - c->x_left) /
+                                              (7 * scale));
+                    if (!cap)
+                        cap = 1;
+                    if (take > cap)
+                        take = cap;
+                    w_run_begin(c, scale, role, link, underline);
+                    {
+                        uint32_t k;
+                        for (k = 0; k < take && c->run_len + 1 < WL_RUN_MAX;
+                             ++k)
+                            c->run[c->run_len++] = s[j + k];
+                        c->cursor_x = c->run_x + w_run_width(c);
+                    }
+                    j += take;
+                    if (j < i) {
+                        w_flush_run(c);
+                        c->y += 8 * scale + WL_GAP;
+                        c->cursor_x = c->x_left;
+                        w_run_begin(c, scale, role, link, underline);
+                    }
+                }
+            }
+            if (i < n && s[i] == '\n') {
+                w_newline(c, scale);
+                ++i;
+            }
+        }
+        return;
+    }
+    while (i < n) {
+        uint32_t start;
+        while (i < n && w_is_ws(s[i]))
+            ++i;
+        start = i;
+        while (i < n && !w_is_ws(s[i]))
+            ++i;
+        if (i > start)
+            w_word(c, s + start, i - start, scale, role, link, underline);
+    }
+}
+
+static int32_t w_scale_for(const struct wl_ctx *c, uint16_t tag) {
+    switch (tag) {
+    case ZD_TAG_H1:
+        return c->base_scale + 2 <= 4 ? c->base_scale + 2 : 4;
+    case ZD_TAG_H2:
+        return c->base_scale + 1 <= 4 ? c->base_scale + 1 : 4;
+    default:
+        return c->base_scale;
+    }
+}
+
+static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
+                   uint8_t role, int32_t link, uint8_t underline);
+
+static void w_block_begin(struct wl_ctx *c, int32_t indent, uint8_t scale) {
+    w_flush_run(c);
+    c->y += WL_PARA;
+    c->x_left += indent;
+    c->cursor_x = c->x_left;
+    (void)scale;
+}
+
+static void w_block_end(struct wl_ctx *c, int32_t indent) {
+    w_flush_run(c);
+    c->x_left -= indent;
+    c->cursor_x = c->x_left;
+    c->y += WL_PARA;
+}
+
+static void w_walk_children(struct wl_ctx *c, uint16_t node, uint8_t scale,
+                            uint8_t role, int32_t link, uint8_t underline) {
+    const struct zd_webdom_node *n = zd_webdom_node(c->dom, node);
+    uint16_t child;
+    if (!n)
+        return;
+    child = n->first_child;
+    while (child != ZD_WEBDOM_NIL) {
+        w_walk(c, child, scale, role, link, underline);
+        child = zd_webdom_node(c->dom, child)->next;
+    }
+}
+
+static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
+                   uint8_t role, int32_t link, uint8_t underline) {
+    const struct zd_webdom_node *n = zd_webdom_node(c->dom, node);
+    struct zd_weblayout *lo = c->lo;
+
+    if (!n)
+        return;
+    if (n->kind == ZD_WEBDOM_TEXT) {
+        uint32_t len = 0;
+        const char *s = zd_webdom_text(c->dom, n, &len);
+        w_text_words(c, s, len, scale, role, link, underline);
+        return;
+    }
+    if (n->kind != ZD_WEBDOM_ELEMENT)
+        return;
+
+    switch (n->tag) {
+    case ZD_TAG_TITLE:
+    case ZD_TAG_HEAD:
+    case ZD_TAG_META:
+    case ZD_TAG_LINK:
+    case ZD_TAG_SCRIPT:
+    case ZD_TAG_STYLE:
+        return; /* never rendered */
+    case ZD_TAG_H1:
+    case ZD_TAG_H2:
+    case ZD_TAG_H3:
+    case ZD_TAG_H4:
+    case ZD_TAG_H5:
+    case ZD_TAG_H6: {
+        uint8_t hs = (uint8_t)w_scale_for(c, n->tag);
+        uint8_t hr = n->tag <= ZD_TAG_H2 ? ZD_WL_ROLE_ACCENT
+                                         : ZD_WL_ROLE_TEXT;
+        w_flush_run(c);
+        c->y += WL_PARA;
+        w_walk_children(c, node, hs, hr, -1, 0);
+        w_flush_run(c);
+        c->y += 8 * hs + WL_GAP + WL_PARA;
+        c->cursor_x = c->x_left;
+        break;
+    }
+    case ZD_TAG_P:
+    case ZD_TAG_DIV:
+    case ZD_TAG_SECTION:
+    case ZD_TAG_ARTICLE:
+    case ZD_TAG_HEADER:
+    case ZD_TAG_FOOTER:
+    case ZD_TAG_NAV:
+    case ZD_TAG_ASIDE:
+    case ZD_TAG_FORM:
+    case ZD_TAG_DL:
+        w_block_begin(c, 0, scale);
+        w_walk_children(c, node, scale, role, link, underline);
+        w_block_end(c, 0);
+        break;
+    case ZD_TAG_BR:
+        w_newline(c, scale);
+        break;
+    case ZD_TAG_HR: {
+        struct zd_weblayout_op *op;
+        w_flush_run(c);
+        c->y += WL_GAP;
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_FILL;
+            op->role = ZD_WL_ROLE_BORDER;
+            op->x = c->x_left;
+            op->y = c->y;
+            op->w = c->max_x - c->x_left;
+            op->h = 1;
+            op->link = -1;
+        }
+        c->y += 1 + WL_GAP * 2;
+        c->cursor_x = c->x_left;
+        break;
+    }
+    case ZD_TAG_UL:
+    case ZD_TAG_OL:
+        w_block_begin(c, 0, scale);
+        w_walk_children(c, node, scale, role, link, underline);
+        w_block_end(c, 0);
+        break;
+    case ZD_TAG_LI: {
+        struct zd_weblayout_op *op;
+        w_flush_run(c);
+        c->x_left += 16;
+        c->cursor_x = c->x_left;
+        /* bullet marker */
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_FILL;
+            op->role = ZD_WL_ROLE_ACCENT;
+            op->x = c->x_left - 10;
+            op->y = c->y + 3 * scale;
+            op->w = 4;
+            op->h = 4;
+            op->link = -1;
+        }
+        w_walk_children(c, node, scale, role, link, underline);
+        w_flush_run(c);
+        c->x_left -= 16;
+        c->cursor_x = c->x_left;
+        c->y += 2;
+        break;
+    }
+    case ZD_TAG_BLOCKQUOTE: {
+        int32_t start_y;
+        struct zd_weblayout_op *op;
+        w_flush_run(c);
+        start_y = c->y;
+        c->x_left += 16;
+        c->cursor_x = c->x_left;
+        w_walk_children(c, node, scale, ZD_WL_ROLE_MUTED, link, underline);
+        w_flush_run(c);
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_FILL;
+            op->role = ZD_WL_ROLE_ACCENT;
+            op->x = c->x_left - 12;
+            op->y = start_y;
+            op->w = 2;
+            op->h = c->y + 8 * scale - start_y;
+            op->link = -1;
+        }
+        c->x_left -= 16;
+        c->cursor_x = c->x_left;
+        c->y += WL_PARA;
+        break;
+    }
+    case ZD_TAG_PRE: {
+        uint8_t save = c->in_pre;
+        c->in_pre = 1;
+        w_flush_run(c);
+        c->y += WL_GAP;
+        w_walk_children(c, node, 1, ZD_WL_ROLE_MUTED, link, underline);
+        w_flush_run(c);
+        c->y += 8 + WL_GAP;
+        c->cursor_x = c->x_left;
+        c->in_pre = save;
+        break;
+    }
+    case ZD_TAG_A: {
+        const char *href = 0;
+        int32_t owner = (int32_t)node;
+        if (zd_webdom_attr_get(c->dom, node, "href", &href) != 0)
+            owner = link;
+        w_walk_children(c, node, scale, ZD_WL_ROLE_LINK, owner, 1);
+        break;
+    }
+    case ZD_TAG_U:
+        w_walk_children(c, node, scale, role, link, 1);
+        break;
+    case ZD_TAG_B:
+    case ZD_TAG_STRONG:
+        w_walk_children(c, node, scale, ZD_WL_ROLE_TEXT, link, underline);
+        break;
+    case ZD_TAG_IMG: {
+        const char *alt = 0;
+        struct zd_weblayout_op *op;
+        w_flush_run(c);
+        c->cursor_x = c->x_left;
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_IMAGE;
+            op->role = ZD_WL_ROLE_FILL;
+            op->x = c->cursor_x;
+            op->y = c->y;
+            op->w = 64;
+            op->h = 48;
+            op->link = link;
+        }
+        lo->stats.images++;
+        zd_webdom_attr_get(c->dom, node, "alt", &alt);
+        if (alt && alt[0])
+            w_text_words(c, alt, w_len(alt), scale, ZD_WL_ROLE_MUTED,
+                         link, underline);
+        c->y += 48 + WL_GAP;
+        c->cursor_x = c->x_left;
+        break;
+    }
+    case ZD_TAG_INPUT:
+    case ZD_TAG_BUTTON: {
+        struct zd_weblayout_op *op;
+        w_flush_run(c);
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_FILL;
+            op->role = ZD_WL_ROLE_FILL;
+            op->x = c->cursor_x;
+            op->y = c->y;
+            op->w = 96;
+            op->h = 8 * scale + 4;
+            op->link = -1;
+        }
+        c->cursor_x += 96 + 4;
+        break;
+    }
+    case ZD_TAG_SPAN:
+    case ZD_TAG_I:
+    case ZD_TAG_EM:
+    case ZD_TAG_CODE:
+    case ZD_TAG_LABEL:
+    default:
+        w_walk_children(c, node, scale, role, link, underline);
+        break;
+    }
+}
+
+/* ---- public API ---- */
+
+void zd_weblayout_init(struct zd_weblayout *lo) {
+    if (!lo)
+        return;
+    zd_memset(lo, 0, sizeof(*lo));
+}
+
+struct zd_weblayout_theme zd_weblayout_theme_light(void) {
+    struct zd_weblayout_theme t;
+    t.bg = 0x00f7f8fa;
+    t.fg = 0x001a1d24;
+    t.muted = 0x005a6270;
+    t.link = 0x000b63ce;
+    t.accent = 0x000b63ce;
+    t.border = 0x00d8dce4;
+    t.fill = 0x00e8ecf2;
+    return t;
+}
+
+struct zd_weblayout_theme zd_weblayout_theme_aurora(void) {
+    struct zd_weblayout_theme t;
+    t.bg = 0x000b1220;
+    t.fg = 0x00e8f1ff;
+    t.muted = 0x008fa3bf;
+    t.link = 0x0039d8ff;
+    t.accent = 0x0039d8ff;
+    t.border = 0x0022314a;
+    t.fill = 0x0016233a;
+    return t;
+}
+
+int zd_weblayout_run(struct zd_weblayout *lo, const struct zd_webdom *dom,
+                     const struct zd_weblayout_viewport *vp) {
+    struct wl_ctx c;
+
+    if (!lo || !dom || !vp || vp->width <= 0 || vp->height <= 0)
+        return -ZD_EINVAL;
+    zd_memset(lo, 0, sizeof(*lo));
+    zd_memset(&c, 0, sizeof(c));
+    c.lo = lo;
+    c.dom = dom;
+    c.base_scale = vp->base_scale >= 1 && vp->base_scale <= 4
+                       ? vp->base_scale
+                       : 2;
+    c.x_left = 8;
+    c.max_x = vp->width - 8;
+    c.cursor_x = c.x_left;
+    c.y = 8;
+    {
+        uint16_t root = zd_webdom_root(dom);
+        const struct zd_webdom_node *rn = zd_webdom_node(dom, root);
+        uint16_t child = rn ? rn->first_child : ZD_WEBDOM_NIL;
+        while (child != ZD_WEBDOM_NIL) {
+            w_walk(&c, child, c.base_scale, ZD_WL_ROLE_TEXT, -1, 0);
+            child = zd_webdom_node(dom, child)->next;
+        }
+    }
+    w_flush_run(&c);
+    lo->content_height = c.y + 8 * c.base_scale + 16;
+    lo->content_width = vp->width;
+    lo->op_count = lo->op_count; /* keep */
+    return 0;
+}
+
+int32_t zd_weblayout_content_height(const struct zd_weblayout *lo) {
+    return lo ? lo->content_height : 0;
+}
+
+static uint32_t w_role_color(const struct zd_weblayout_theme *t,
+                             uint8_t role) {
+    switch (role) {
+    case ZD_WL_ROLE_MUTED:
+        return t->muted;
+    case ZD_WL_ROLE_LINK:
+        return t->link;
+    case ZD_WL_ROLE_ACCENT:
+        return t->accent;
+    case ZD_WL_ROLE_BORDER:
+        return t->border;
+    case ZD_WL_ROLE_FILL:
+        return t->fill;
+    default:
+        return t->fg;
+    }
+}
+
+void zd_weblayout_paint(const struct zd_weblayout *lo, struct zd_bitmap *bm,
+                        int32_t scroll_y,
+                        const struct zd_weblayout_theme *theme) {
+    uint32_t i;
+    struct zd_weblayout_theme fallback;
+
+    if (!lo || !bm)
+        return;
+    if (!theme) {
+        fallback = zd_weblayout_theme_aurora();
+        theme = &fallback;
+    }
+    for (i = 0; i < lo->op_count; ++i) {
+        const struct zd_weblayout_op *op = &lo->ops[i];
+        int32_t y = op->y - scroll_y;
+        struct zd_rect r;
+        if (y + op->h < 0 || y > bm->height)
+            continue;
+        if (op->kind == ZD_WL_OP_TEXT) {
+            const char *s = lo->text + op->text_off;
+            zd_draw_text(bm, op->x, y, s, w_role_color(theme, op->role),
+                         op->scale);
+            if (op->underline) {
+                r.x = op->x;
+                r.y = y + 8 * op->scale - 1;
+                r.w = op->w;
+                r.h = 1;
+                zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
+            }
+        } else {
+            r.x = op->x;
+            r.y = y;
+            r.w = op->w;
+            r.h = op->h;
+            zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
+        }
+    }
+}
+
+int32_t zd_weblayout_hit_test(const struct zd_weblayout *lo, int32_t x,
+                              int32_t y, int32_t scroll_y) {
+    uint32_t i;
+    if (!lo)
+        return -1;
+    y += scroll_y;
+    for (i = 0; i < lo->op_count; ++i) {
+        const struct zd_weblayout_op *op = &lo->ops[i];
+        if (op->kind != ZD_WL_OP_TEXT || op->link < 0)
+            continue;
+        if (x >= op->x && x < op->x + op->w &&
+            y >= op->y && y < op->y + op->h)
+            return op->link;
+    }
+    return -1;
+}
+
+uint32_t zd_weblayout_find(struct zd_weblayout *lo,
+                           const struct zd_webdom *dom, const char *needle) {
+    uint32_t i, nlen;
+
+    if (!lo || !needle)
+        return 0;
+    lo->find_count = 0;
+    nlen = w_len(needle);
+    if (!nlen)
+        return 0;
+    for (i = 0; i < lo->op_count && lo->find_count < ZD_WEBLAYOUT_FIND_MAX;
+         ++i) {
+        const struct zd_weblayout_op *op = &lo->ops[i];
+        const char *s;
+        uint32_t j;
+        if (op->kind != ZD_WL_OP_TEXT)
+            continue;
+        s = lo->text + op->text_off;
+        for (j = 0; s[j]; ++j) {
+            uint32_t k = 0;
+            while (k < nlen && s[j + k] &&
+                   zd_lower_ascii(s[j + k]) == zd_lower_ascii(needle[k]))
+                ++k;
+            if (k == nlen) {
+                uint32_t m;
+                int dup = 0;
+                for (m = 0; m < lo->find_count; ++m)
+                    if (lo->find_y[m] == op->y)
+                        dup = 1;
+                if (!dup) {
+                    lo->find_y[lo->find_count++] = op->y;
+                }
+                break;
+            }
+        }
+    }
+    (void)dom;
+    return lo->find_count;
+}

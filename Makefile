@@ -43,6 +43,7 @@ check: iso completion-matrix kstring-test userspace-abi-check userspace-runtime-
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
+	python3 tools/test_iso_boot_extent.py
 
 # Stage certification gates. Every gate receives $(BUILD) and declares the
 # targets that produce the artifacts it consumes.
@@ -110,7 +111,7 @@ desktop-check: | $(BUILD)
 		$(CC) $(DESKTOP_CFLAGS) -ffreestanding -fno-builtin -m64 -c $$src \
 			-o $(BUILD)/fs_desktop_$$(basename $$src .c).o; \
 	done
-	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c
+	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c -lm
 	$(BUILD)/desktop-tests
 	@echo "desktop-check: PASS"
 
