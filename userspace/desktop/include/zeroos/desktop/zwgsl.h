@@ -184,6 +184,11 @@ struct zwgsl_vctx {
     int tex_wrap_s, tex_wrap_t; /* 0 = clamp, 1 = repeat */
 };
 
+/* SSE2 4-wide kernel (§4.2 second executor, same IR + same semantics;
+ * vec4 <-> __m128).  Falls back to zwgsl_run on non-SSE2 targets. */
+int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                   struct zwgsl_vctx *ctx);
+
 int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
               struct zwgsl_vctx *ctx);
 

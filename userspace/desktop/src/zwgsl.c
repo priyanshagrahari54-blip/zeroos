@@ -2282,3 +2282,466 @@ int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
     }
     return guard <= 0 ? -ZD_EOVERFLOW : 0;
 }
+
+/* ================= SSE2 4-wide kernel (§4.2 second executor) ================
+ * Executes the SAME IR with __m128 register lanes (vec4 <-> __m128).
+ * Hot vec4 ops run as packed single-precision SIMD; transcendentals use
+ * the scalar math kernel per lane.  On non-SSE2 targets this falls back
+ * to the interpreter so results are identical by construction. */
+
+#ifdef __SSE2__
+#include <emmintrin.h>
+
+#define ZGM_PERLANE1(opcall) \
+    { \
+        float x[4], o[4]; \
+        int i; \
+        _mm_storeu_ps(x, a); \
+        for (i = 0; i < 4; ++i) { opcall } \
+        d = _mm_loadu_ps(o); \
+        break; \
+    }
+
+int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                   struct zwgsl_vctx *ctx) {
+    __m128 r[ZWGSL_REGS];
+    uint32_t pc, end;
+    uint32_t i;
+    if (!ir || !ctx)
+        return -ZD_EINVAL;
+    for (i = 0; i < ZWGSL_REGS; ++i)
+        r[i] = _mm_loadu_ps(ctx->regs[i]);
+    end = start + len;
+    if (end > ir->used)
+        end = ir->used;
+    for (pc = start; pc < end; ++pc) {
+        const struct zwgsl_opq *q = &ir->ops[pc];
+        __m128 a = r[q->a], b = r[q->b], d;
+        if (q->a == 255) {
+            float fv;
+            zd_memcpy(&fv, &q->imm, 4);
+            a = _mm_set1_ps(fv);
+        }
+        if (q->b == 255) {
+            float fv;
+            zd_memcpy(&fv, &q->imm, 4);
+            b = _mm_set1_ps(fv);
+        }
+        d = r[q->dst];
+        switch ((int)q->op) {
+        case ZWGSL_OP_NOP:
+            if (q->a == 255) {
+                float fv;
+                zd_memcpy(&fv, &q->imm, 4);
+                d = _mm_setr_ps(fv, 0, 0, 0);
+            } else if ((q->imm & 0xff000000u) == 0x7e000000u) {
+                d = _mm_setzero_ps();
+            } else if ((q->imm & 0xff000000u) == 0x7f000000u) {
+                const float *m = &ctx->uniforms[q->imm & 0xffffffu];
+                float v[4], o[4];
+                int rr, k;
+                _mm_storeu_ps(v, a);
+                for (rr = 0; rr < 4; ++rr) {
+                    o[rr] = 0;
+                    for (k = 0; k < 4; ++k)
+                        o[rr] += m[k * 4 + rr] * v[k];
+                }
+                d = _mm_loadu_ps(o);
+            }
+            break;
+        case ZWGSL_OP_INS: {
+            float o[4], bv[4];
+            _mm_storeu_ps(o, a);
+            _mm_storeu_ps(bv, b);
+            o[q->imm & 3u] = bv[0];
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_MOV:
+            d = a;
+            break;
+        case ZWGSL_OP_ADD:
+            d = _mm_add_ps(a, b);
+            break;
+        case ZWGSL_OP_SUB:
+            d = _mm_sub_ps(a, b);
+            break;
+        case ZWGSL_OP_MUL:
+            d = _mm_mul_ps(a, b);
+            break;
+        case ZWGSL_OP_DIV: {
+            float x[4], y[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = y[i2] != 0 ? x[i2] / y[i2] : 0;
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_NEG:
+            d = _mm_sub_ps(_mm_setzero_ps(), a);
+            break;
+        case ZWGSL_OP_SWIZ: {
+            float x[4], o[4];
+            int i2, n = (int)(q->imm & 0xfu);
+            _mm_storeu_ps(x, a);
+            for (i2 = 0; i2 < 4; ++i2) {
+                if (i2 < n) {
+                    uint32_t s = (q->imm >> (8 + 2 * i2)) & 3u;
+                    o[i2] = x[s];
+                } else
+                    o[i2] = 0;
+            }
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_DOT: {
+            float x[4], y[4];
+            float s;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            s = x[0] * y[0] + x[1] * y[1] + x[2] * y[2] + x[3] * y[3];
+            d = _mm_set1_ps(s);
+            break;
+        }
+        case ZWGSL_OP_DOT3: {
+            float x[4], y[4];
+            float s;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            s = x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+            d = _mm_set1_ps(s);
+            break;
+        }
+        case ZWGSL_OP_NORM: {
+            float x[4];
+            float s;
+            _mm_storeu_ps(x, a);
+            s = x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3];
+            s = s > 0 ? 1.0f / zgm_sqrtf(s) : 0;
+            d = _mm_mul_ps(a, _mm_set1_ps(s));
+            break;
+        }
+        case ZWGSL_OP_LEN: {
+            float x[4];
+            float s;
+            _mm_storeu_ps(x, a);
+            s = x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3];
+            d = _mm_set1_ps(zgm_sqrtf(s));
+            break;
+        }
+        case ZWGSL_OP_MAX:
+            d = _mm_max_ps(a, b);
+            break;
+        case ZWGSL_OP_MIN:
+            d = _mm_min_ps(a, b);
+            break;
+        case ZWGSL_OP_ABS:
+            d = _mm_andnot_ps(_mm_set1_ps(-0.0f), a);
+            break;
+        case ZWGSL_OP_SQRT: {
+            float x[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = x[i2] >= 0 ? zgm_sqrtf(x[i2]) : 0;
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_FLOOR:
+            ZGM_PERLANE1(o[i] = zgm_floorf(x[i]);)
+        case ZWGSL_OP_CEIL:
+            ZGM_PERLANE1(o[i] = zgm_ceilf(x[i]);)
+        case ZWGSL_OP_MIX: {
+            float x[4], y[4], t[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            _mm_storeu_ps(t, r[q->imm]);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = x[i2] + (y[i2] - x[i2]) * t[0];
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_CLAMP: {
+            float x[4], y[4], h[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            _mm_storeu_ps(h, r[q->imm]);
+            for (i2 = 0; i2 < 4; ++i2) {
+                float v2 = x[i2];
+                if (v2 < y[0])
+                    v2 = y[0];
+                if (v2 > h[0])
+                    v2 = h[0];
+                o[i2] = v2;
+            }
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_STEP: {
+            float x[4], y[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = y[i2] < x[0] ? 0.0f : 1.0f;
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_CMP: {
+            float x[4], y[4];
+            float res;
+            int eq = (int)(q->imm & 1u), less = (int)((q->imm >> 1) & 1u);
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            if (less)
+                res = eq ? (x[0] <= y[0] ? 1.0f : 0.0f)
+                         : (x[0] < y[0] ? 1.0f : 0.0f);
+            else
+                res = (x[0] == y[0] ? 1.0f : 0.0f);
+            d = _mm_set1_ps(res);
+            break;
+        }
+        case ZWGSL_OP_LOAD_ATTR: {
+            const float *base = ctx->attrs[q->imm];
+            d = base ? _mm_loadu_ps(base) : _mm_setzero_ps();
+            break;
+        }
+        case ZWGSL_OP_LOAD_UNIF:
+            d = _mm_loadu_ps(&ctx->uniforms[q->imm]);
+            break;
+        case ZWGSL_OP_LOAD_SCAL:
+            d = _mm_set1_ps(ctx->uniforms[q->imm]);
+            break;
+        case ZWGSL_OP_LOAD_VARY:
+            d = _mm_loadu_ps(ctx->varyings[q->imm]);
+            break;
+        case ZWGSL_OP_STORE_VARY:
+            _mm_storeu_ps(ctx->varyings[q->imm], a);
+            break;
+        case ZWGSL_OP_STORE_POS:
+            _mm_storeu_ps(ctx->pos, a);
+            break;
+        case ZWGSL_OP_STORE_FRAG:
+            _mm_storeu_ps(ctx->frag, a);
+            break;
+        case ZWGSL_OP_TEX:
+        case ZWGSL_OP_TEXBIAS:
+        case ZWGSL_OP_TEXLOD: {
+            float x[4], o[4];
+            int px2, py2, i2;
+            float u, v2;
+            _mm_storeu_ps(x, a);
+            u = x[0];
+            v2 = x[1];
+            if (!ctx->tex || ctx->tex_w <= 0 || ctx->tex_h <= 0) {
+                o[0] = o[1] = o[2] = 0;
+                o[3] = 1;
+                d = _mm_loadu_ps(o);
+                break;
+            }
+            if (ctx->tex_wrap_s) {
+                if (u < 0)
+                    u = 0;
+                else if (u > 1)
+                    u = 1;
+            } else {
+                u -= (float)(int)u;
+                if (u < 0)
+                    u += 1;
+            }
+            if (ctx->tex_wrap_t) {
+                if (v2 < 0)
+                    v2 = 0;
+                else if (v2 > 1)
+                    v2 = 1;
+            } else {
+                v2 -= (float)(int)v2;
+                if (v2 < 0)
+                    v2 += 1;
+            }
+            px2 = (int)(u * (float)ctx->tex_w);
+            py2 = (int)(v2 * (float)ctx->tex_h);
+            if (px2 >= ctx->tex_w)
+                px2 = ctx->tex_w - 1;
+            if (py2 >= ctx->tex_h)
+                py2 = ctx->tex_h - 1;
+            if (px2 < 0)
+                px2 = 0;
+            if (py2 < 0)
+                py2 = 0;
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = (float)ctx->tex[(py2 * ctx->tex_w + px2) * 4 + i2] /
+                        255.0f;
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_RADIANS:
+            d = _mm_mul_ps(a, _mm_set1_ps(0.01745329251994329577f));
+            break;
+        case ZWGSL_OP_DEGREES:
+            d = _mm_mul_ps(a, _mm_set1_ps(57.295779513082320877f));
+            break;
+        case ZWGSL_OP_SIN:
+            ZGM_PERLANE1(o[i] = zgm_sinf(x[i]);)
+        case ZWGSL_OP_COS:
+            ZGM_PERLANE1(o[i] = zgm_cosf(x[i]);)
+        case ZWGSL_OP_TAN:
+            ZGM_PERLANE1(o[i] = zgm_sinf(x[i]) / zgm_cosf(x[i]);)
+        case ZWGSL_OP_ASIN:
+            ZGM_PERLANE1(o[i] = zgm_asinf(x[i]);)
+        case ZWGSL_OP_ACOS:
+            ZGM_PERLANE1(o[i] = zgm_acosf(x[i]);)
+        case ZWGSL_OP_ATAN:
+            ZGM_PERLANE1(o[i] = zgm_atanf(x[i]);)
+        case ZWGSL_OP_ATAN2: {
+            float x[4], y[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = zgm_atan2f(x[i2], y[i2]);
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_POW: {
+            float x[4], y[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = zgm_powf(x[i2], y[i2]);
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_EXP:
+            ZGM_PERLANE1(o[i] = zgm_expf(x[i]);)
+        case ZWGSL_OP_LOG:
+            ZGM_PERLANE1(o[i] = zgm_logf(x[i]);)
+        case ZWGSL_OP_EXP2:
+            ZGM_PERLANE1(o[i] = zgm_exp2f(x[i]);)
+        case ZWGSL_OP_LOG2:
+            ZGM_PERLANE1(o[i] = zgm_log2f(x[i]);)
+        case ZWGSL_OP_INVERSESQRT:
+            ZGM_PERLANE1(o[i] = x[i] > 0 ? 1.0f / zgm_sqrtf(x[i]) : 0.0f;)
+        case ZWGSL_OP_SIGN:
+            ZGM_PERLANE1(o[i] = x[i] > 0 ? 1.0f : (x[i] < 0 ? -1.0f : 0.0f);)
+        case ZWGSL_OP_FRACT:
+            ZGM_PERLANE1(o[i] = x[i] - zgm_floorf(x[i]);)
+        case ZWGSL_OP_MOD: {
+            float x[4], y[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            for (i2 = 0; i2 < 4; ++i2)
+                o[i2] = y[i2] == 0
+                            ? 0.0f
+                            : x[i2] - y[i2] * zgm_floorf(x[i2] / y[i2]);
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_SMOOTHSTEP: {
+            float x[4], y[4], t[4], o[4];
+            int i2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            _mm_storeu_ps(t, r[q->imm]);
+            for (i2 = 0; i2 < 4; ++i2) {
+                float e0 = x[i2], e1 = y[i2], xx = t[i2], u;
+                if (e1 == e0) {
+                    o[i2] = xx < e0 ? 0.0f : 1.0f;
+                    continue;
+                }
+                u = (xx - e0) / (e1 - e0);
+                if (u < 0)
+                    u = 0;
+                else if (u > 1)
+                    u = 1;
+                o[i2] = u * u * (3.0f - 2.0f * u);
+            }
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_DISTANCE: {
+            __m128 t = _mm_sub_ps(a, b);
+            t = _mm_mul_ps(t, t);
+            {
+                float x[4];
+                _mm_storeu_ps(x, t);
+                d = _mm_set1_ps(
+                    zgm_sqrtf(x[0] + x[1] + x[2] + x[3]));
+            }
+            break;
+        }
+        case ZWGSL_OP_CROSS: {
+            float x[4], y[4], o[4];
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            o[0] = x[1] * y[2] - x[2] * y[1];
+            o[1] = x[2] * y[0] - x[0] * y[2];
+            o[2] = x[0] * y[1] - x[1] * y[0];
+            o[3] = 0;
+            d = _mm_loadu_ps(o);
+            break;
+        }
+        case ZWGSL_OP_REFLECT: {
+            float x[4], y[4];
+            float dot2;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            dot2 = 2.0f * (y[0] * x[0] + y[1] * x[1] + y[2] * x[2] +
+                           y[3] * x[3]);
+            d = _mm_sub_ps(a, _mm_mul_ps(b, _mm_set1_ps(dot2)));
+            break;
+        }
+        case ZWGSL_OP_REFRACT: {
+            float x[4], y[4], e[4];
+            float eta, dotni, k;
+            _mm_storeu_ps(x, a);
+            _mm_storeu_ps(y, b);
+            _mm_storeu_ps(e, r[q->imm]);
+            eta = e[0];
+            dotni = y[0] * x[0] + y[1] * x[1] + y[2] * x[2] + y[3] * x[3];
+            k = 1.0f - eta * eta * (1.0f - dotni * dotni);
+            if (k < 0) {
+                d = _mm_setzero_ps();
+            } else {
+                float f = eta * dotni + zgm_sqrtf(k);
+                d = _mm_sub_ps(_mm_mul_ps(a, _mm_set1_ps(eta)),
+                               _mm_mul_ps(b, _mm_set1_ps(f)));
+            }
+            break;
+        }
+        case ZWGSL_OP_JZ: {
+            float x[4];
+            _mm_storeu_ps(x, a);
+            if (x[0] == 0)
+                pc = q->imm - 1;
+            break;
+        }
+        case ZWGSL_OP_JMP:
+            pc = q->imm - 1;
+            break;
+        case ZWGSL_OP_RET:
+            if (q->imm == 1)
+                ctx->discard = 1;
+            goto sse2_done;
+        default:
+            break;
+        }
+        r[q->dst] = d;
+    }
+sse2_done:
+    for (i = 0; i < ZWGSL_REGS; ++i)
+        _mm_storeu_ps(ctx->regs[i], r[i]);
+    return 0;
+}
+#else /* !__SSE2__ */
+int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                   struct zwgsl_vctx *ctx) {
+    return zwgsl_run(ir, start, len, ctx);
+}
+#endif

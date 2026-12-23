@@ -898,7 +898,7 @@ static int zgl_raster_triangle(struct zgl_ctx *c, struct zgl_prog *gp,
                                 lam[2] * tv[2].vary[vi2][k];
                         }
                     }
-                    if (zwgsl_run(&c->ir, gp->p.fs_start, gp->p.fs_len,
+                    if (zwgsl_run_sse2(&c->ir, gp->p.fs_start, gp->p.fs_len,
                                   vc) != 0)
                         return -ZD_EINVAL;
                     if (vc->discard)
@@ -971,7 +971,7 @@ static int shade_tri(struct zgl_ctx *c, struct zgl_prog *gp,
             vc->attrs[i] = (const float *)(c->attr_ptr[i] +
                 vi * c->attr_stride[i] * 4);
         }
-        if (zwgsl_run(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
+        if (zwgsl_run_sse2(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
             return -ZD_EINVAL;
         pos[0] = vc->pos[0];
         pos[1] = vc->pos[1];
@@ -1678,7 +1678,7 @@ static int shade_vert1(struct zgl_ctx *c, struct zgl_prog *gp,
         vc->attrs[i] = (const float *)(c->attr_ptr[i] +
             vi * c->attr_stride[i] * 4);
     }
-    if (zwgsl_run(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
+    if (zwgsl_run_sse2(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
         return -ZD_EINVAL;
     pos[0] = vc->pos[0];
     pos[1] = vc->pos[1];
@@ -1730,7 +1730,7 @@ static int fs_pixel(struct zgl_ctx *c, struct zgl_prog *gp,
         for (k = 0; k < 4; ++k)
             vc->varyings[vi2][k] = vary[vi2][k];
     }
-    if (zwgsl_run(&c->ir, gp->p.fs_start, gp->p.fs_len, vc) != 0)
+    if (zwgsl_run_sse2(&c->ir, gp->p.fs_start, gp->p.fs_len, vc) != 0)
         return -ZD_EINVAL;
     if (vc->discard)
         return 0;
