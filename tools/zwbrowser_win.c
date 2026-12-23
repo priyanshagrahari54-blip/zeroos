@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "zwbrowser_net.h"
+#include "zeroos/desktop/webcookie.h"
 #include "zwjs_bridge.h"
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
@@ -61,6 +62,7 @@ static struct zd_chrome g_chrome;
 static struct zd_theme g_theme;
 static struct zd_weblayout_theme g_wtheme;
 static struct zd_webhttp g_http;
+static struct zd_cookiejar g_cookies; /* RFC 6265 jar (persistent per run) */
 static struct zwb_net g_net;
 static struct zd_bitmap g_bm;
 static uint32_t *g_pixels;
@@ -1339,6 +1341,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     zd_webhttp_init(&g_http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &g_net);
     zd_webhttp_set_connect_ex(&g_http, zwb_http_connect_ex);
+    zd_cookiejar_init(&g_cookies, 0);
+    zd_webhttp_set_cookie_jar(&g_http, &g_cookies);
 
 #ifndef ZWB_TEST_SIM
     /* optional command-line start page: URL or .html file */

@@ -23,6 +23,8 @@
 #include <stdint.h>
 #include <zeroos/desktop/common.h>
 
+struct zd_cookiejar; /* webcookie.h */
+
 #define ZD_WEBHTTP_HOST_MAX    128
 #define ZD_WEBHTTP_URL_MAX     1024
 #define ZD_WEBHTTP_ORIGIN_MAX  (ZD_WEBHTTP_HOST_MAX + 8)
@@ -108,6 +110,8 @@ struct zd_webhttp {
     /* hooks */
     zd_webhttp_connect_fn connect;
     zd_webhttp_connect_ex_fn connect_ex; /* optional, wins over connect */
+    struct zd_cookiejar *cookie_jar; /* optional cookie store */
+    uint64_t cookie_now_ms;   /* clock latched at begin() for cookies */
     zd_webhttp_read_fn read;
     zd_webhttp_write_fn write;
     zd_webhttp_close_fn close;
@@ -124,6 +128,8 @@ struct zd_webhttp {
     /* active exchange */
     int state;                 /* enum zd_webhttp_state */
     int https;                 /* current request scheme is https */
+    int conn_reused;           /* current conn came from the keep-alive pool */
+    int conn_retries;          /* stale-connection retries used this request */
     int method;                /* enum zd_webhttp_method */
     char url[ZD_WEBHTTP_URL_MAX];
     char host[ZD_WEBHTTP_HOST_MAX];
@@ -213,6 +219,11 @@ int zd_webhttp_doh_resolve(struct zd_webhttp *h, const char *host,
 /* Register a scheme-aware connect hook (see zd_webhttp_connect_ex_fn). */
 void zd_webhttp_set_connect_ex(struct zd_webhttp *h,
                                zd_webhttp_connect_ex_fn connect_ex);
+/* Attach a cookie jar: Set-Cookie response headers are stored in it and
+ * matching Cookie request headers are sent (RFC 6265 subset, see
+ * webcookie.h).  NULL detaches. */
+void zd_webhttp_set_cookie_jar(struct zd_webhttp *h,
+                               struct zd_cookiejar *jar);
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,
                      zd_webhttp_close_fn close,

@@ -329,6 +329,8 @@ static int zwb_http_read(void *ctx, int conn, void *buf, uint32_t cap) {
     if (!c->tls) {
         int k = zwb_recv(c->s, (uint8_t *)buf, cap);
         if (n->verbose) fprintf(stderr, "[rd] plain recv -> %d\n", k);
+        if (k == 0)
+            return -ZD_ENOENT; /* orderly EOF */
         return k < 0 ? -1 : k;
     }
     /* serve decrypted plaintext first */
@@ -346,7 +348,7 @@ static int zwb_http_read(void *ctx, int conn, void *buf, uint32_t cap) {
         int k;
         if (n->verbose) fprintf(stderr, "[rd] next_record -> %d (staged %u)\n", total, c->raw_len - c->raw_off);
         if (total <= 0)
-            return total < 0 ? -1 : 0;
+            return total < 0 ? -1 : -ZD_ENOENT; /* 0 = server closed */
         type = c->raw[c->raw_off];
         if (type == 21) { /* alert */
             /* close_notify => clean EOF; anything else = error */

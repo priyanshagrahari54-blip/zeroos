@@ -117,6 +117,8 @@ int main(void) {
     zd_webhttp_init(&g_http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &g_net);
     zd_webhttp_set_connect_ex(&g_http, zwb_http_connect_ex);
+    zd_cookiejar_init(&g_cookies, 0);
+    zd_webhttp_set_cookie_jar(&g_http, &g_cookies);
     g_pixels = (uint32_t *)malloc((size_t)g_w * g_h * 4);
     zwb_resize(1024, 730);
     CK(g_ntabs == 0);
@@ -315,6 +317,51 @@ int main(void) {
         CK(g_tabs[0].lo.op_count > 0);
         g_zoom = z0;
         zwb_layout_content(&g_tabs[0]);
+    }
+
+    /* ---- H: cookie jar (RFC 6265 subset, no network needed) ---- */
+    {
+        struct zd_cookiejar jar;
+        char hdr[256];
+        uint32_t hl;
+        zd_cookiejar_init(&jar, 0);
+        CK(zd_cookiejar_set(&jar, "www.example.com", "/",
+                            "sid=xyz; Path=/; HttpOnly; Secure", 1000) == 0);
+        CK(zd_cookiejar_set(&jar, "www.example.com", "/app/x",
+                            "theme=dark; Path=/app; Max-Age=60", 1000) == 0);
+        /* super-cookie for a different domain must be rejected */
+        CK(zd_cookiejar_set(&jar, "evil.com", "/",
+                            "a=b; Domain=example.com", 1000) == 1);
+        /* https request sees both (sid is Secure, https ok) */
+        hl = zd_cookiejar_header(&jar, "www.example.com", "/app/y", 1,
+                                 2000, hdr, sizeof(hdr));
+        CK(hl > 0);
+        CK(strstr(hdr, "sid=xyz") != NULL);
+        CK(strstr(hdr, "theme=dark") != NULL);
+        /* http request must NOT see the Secure cookie */
+        hl = zd_cookiejar_header(&jar, "www.example.com", "/", 0, 2000,
+                                 hdr, sizeof(hdr));
+        CK(strstr(hdr, "sid=xyz") == NULL);
+        /* path scoping: /outside must not get theme */
+        hl = zd_cookiejar_header(&jar, "www.example.com", "/outside", 1,
+                                 2000, hdr, sizeof(hdr));
+        CK(strstr(hdr, "theme=dark") == NULL);
+        CK(strstr(hdr, "sid=xyz") != NULL);
+        /* Max-Age=60 expired at 2000ms+60000 */
+        hl = zd_cookiejar_header(&jar, "www.example.com", "/app/y", 1,
+                                 2000 + 61000, hdr, sizeof(hdr));
+        CK(strstr(hdr, "theme=dark") == NULL);
+        /* host-only cookie is not sent to a subdomain */
+        hl = zd_cookiejar_header(&jar, "sub.example.com", "/", 1, 2000,
+                                 hdr, sizeof(hdr));
+        CK(strstr(hdr, "sid=xyz") == NULL);
+        /* private mode stores nothing */
+        zd_cookiejar_set_private(&jar, 1);
+        CK(zd_cookiejar_set(&jar, "www.example.com", "/", "p=1", 3000) == 1);
+        CK(zd_cookiejar_header(&jar, "www.example.com", "/", 1, 3000,
+                               hdr, sizeof(hdr)) == 0);
+        CK(zd_cookiejar_count(&jar) == 0); /* enabling private wiped the jar */
+        zd_cookiejar_set_private(&jar, 0);
     }
 
     /* ---- history still intact ---- */

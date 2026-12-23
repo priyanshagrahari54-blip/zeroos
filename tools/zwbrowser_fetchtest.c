@@ -10,6 +10,7 @@
 #include "zwbrowser_net.h"
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
+#include "zeroos/desktop/webcookie.h"
 
 /* generated: real CA bundle (concatenated DER, from certifi) */
 #include "zwbrowser_ca.h"
@@ -21,21 +22,42 @@ int main(int argc, char **argv) {
     static struct zwb_net net;
     static struct zd_webdom dom;
     static struct zd_weblayout lo;
-    const char *url = argc > 1 ? argv[1] : "https://github.com/priyanshagrahari54-blip/zeroos";
+    /* argv: [url ...] [extraCA.der] — several urls share one http object
+     * (cookie jar + keep-alive persist across them) */
+    const char *urls[8];
+    int nurls = 0, ui;
+    const char *url;
     struct zd_webhttp_request req;
     int r, hops = 0;
+
+    for (ui = 1; ui < argc && nurls < 8; ++ui) {
+        size_t l = strlen(argv[ui]);
+        if (l > 4 && !strcmp(argv[ui] + l - 4, ".der"))
+            continue; /* handled below as extra CA */
+        urls[nurls++] = argv[ui];
+    }
+    if (nurls == 0) {
+        urls[0] = "https://github.com/priyanshagrahari54-blip/zeroos";
+        nurls = 1;
+    }
 
     /* optional extra trust anchor (sandbox MITM root): argv[2] = DER file */
     static uint8_t ca_pool[262144];
     uint32_t ca_len = zwb_ca_len;
     memcpy(ca_pool, zwb_ca_pool, zwb_ca_len);
-    if (argc > 2) {
-        FILE *cf = fopen(argv[2], "rb");
-        if (cf) {
-            size_t n = fread(ca_pool + ca_len, 1, sizeof(ca_pool) - ca_len, cf);
-            fclose(cf);
-            ca_len += (uint32_t)n;
-            printf("(added extra CA: %zu bytes)\n", n);
+    {
+        int ai;
+        for (ai = 1; ai < argc; ++ai) {
+            size_t l = strlen(argv[ai]);
+            if (l > 4 && !strcmp(argv[ai] + l - 4, ".der")) {
+                FILE *cf = fopen(argv[ai], "rb");
+                if (cf) {
+                    size_t n = fread(ca_pool + ca_len, 1, sizeof(ca_pool) - ca_len, cf);
+                    fclose(cf);
+                    ca_len += (uint32_t)n;
+                    printf("(added extra CA %s: %zu bytes)\n", argv[ai], n);
+                }
+            }
         }
     }
     zwb_net_init(&net, ca_pool, ca_len);
@@ -43,7 +65,15 @@ int main(int argc, char **argv) {
     zd_webhttp_init(&http, zwb_http_connect, zwb_http_read, zwb_http_write,
                     zwb_http_close, zwb_http_resolve, &net);
     zd_webhttp_set_connect_ex(&http, zwb_http_connect_ex);
+    {
+        static struct zd_cookiejar jar;
+        zd_cookiejar_init(&jar, 0);
+        zd_webhttp_set_cookie_jar(&http, &jar);
+    }
 
+    for (ui = 0; ui < nurls; ++ui) {
+    url = urls[ui];
+    hops = 0;
     for (;;) {
         memset(&req, 0, sizeof(req));
         req.url = url;
@@ -75,6 +105,10 @@ int main(int argc, char **argv) {
         if (r == ZD_WEBHTTP_P_DONE)
             break;
     }
+    if (ui + 1 < nurls) {
+        printf("--- next url ---\n");
+        continue;
+    }
     body[http.sink_len] = 0;
     printf("HTTP %d, %u bytes, content-type: %s\n", http.status, http.sink_len,
            zd_webhttp_header(&http, "Content-Type") ? zd_webhttp_header(&http, "Content-Type") : "?");
@@ -97,5 +131,6 @@ int main(int argc, char **argv) {
                dom.node_count, dom.attr_count, zd_webdom_link_count(&dom),
                lo.op_count, zd_weblayout_content_height(&lo));
     }
+    } /* url loop */
     return 0;
 }
