@@ -96,6 +96,7 @@ void zd_test_zwgsl_suite(void);
 void zd_test_zquic_flow_suite(void);
 void zd_test_zwebgl2_suite(void);
 void zd_test_zwebgpu_suite(void);
+void zd_test_zwgpu_wgsl_suite(void);
 void zd_test_zquic_pkt_suite(void);
 void zd_test_zquic_conn_suite(void);
 void zd_test_zquic_cc_suite(void);
@@ -192,6 +193,7 @@ int main(void) {
     zd_test_zquic_flow_suite();
     zd_test_zwebgl2_suite();
     zd_test_zwebgpu_suite();
+    zd_test_zwgpu_wgsl_suite();
     zd_test_zquic_pkt_suite();
     zd_test_zquic_conn_suite();
     zd_test_zquic_cc_suite();
