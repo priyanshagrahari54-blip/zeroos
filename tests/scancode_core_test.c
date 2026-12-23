@@ -110,5 +110,54 @@ int main(void) {
     assert(ev.code == ZEROOS_KEY_SUPER_R && ev.flags == 0);
     assert(d.down_codes[0xdc] == 0);
 
+    /* D-01 regression (HIGH, AUDIT_REPORT_V18 ledger): exhaustive
+     * make/break sweep over the full index namespace. The break bit is
+     * masked before index formation, so indices span 0x00..0xFF exactly
+     * (E0+0x48 -> 0xC8 was the reported out-of-bounds write when the
+     * table had only 128 entries). Any index escaping the 256-entry
+     * table aborts this sweep under ASan and corrupts the asserted
+     * bookkeeping in a plain build. */
+    scancode_decoder_init(&d);
+    for (unsigned base = 0; base < 0x80; ++base) {
+        struct zeroos_input_event mev;
+        struct zeroos_input_event bev;
+        int made = feed(&d, (unsigned char)base, &mev);
+        if (base == 0x3a) {
+            /* Caps lock toggles without down-code bookkeeping. */
+            assert(made == 1 && mev.code == ZEROOS_KEY_CAPS_LOCK);
+            assert(feed(&d, (unsigned char)(base | 0x80), &bev) == 1);
+            assert(bev.code == ZEROOS_KEY_CAPS_LOCK && bev.flags == 0);
+            continue;
+        }
+        if (made) {
+            assert(d.down_codes[base] != 0);
+            assert(feed(&d, (unsigned char)(base | 0x80), &bev) == 1);
+            assert(bev.code == mev.code && bev.flags == 0);
+            assert(d.down_codes[base] == 0);
+        } else {
+            assert(feed(&d, (unsigned char)(base | 0x80), &bev) == 0);
+            assert(d.down_codes[base] == 0);
+        }
+    }
+    for (unsigned base = 0; base < 0x80; ++base) {
+        struct zeroos_input_event mev;
+        struct zeroos_input_event bev;
+        struct zeroos_input_event pfx;
+        int made;
+        assert(feed(&d, 0xe0, &pfx) == 0);
+        made = feed(&d, (unsigned char)base, &mev);
+        if (made) {
+            assert(d.down_codes[0x80 | base] != 0);
+            assert(feed(&d, 0xe0, &pfx) == 0);
+            assert(feed(&d, (unsigned char)(base | 0x80), &bev) == 1);
+            assert(bev.code == mev.code && bev.flags == 0);
+            assert(d.down_codes[0x80 | base] == 0);
+        } else {
+            assert(d.down_codes[0x80 | base] == 0);
+            assert(feed(&d, 0xe0, &pfx) == 0);
+            assert(feed(&d, (unsigned char)(base | 0x80), &bev) == 0);
+        }
+    }
+
     return 0;
 }

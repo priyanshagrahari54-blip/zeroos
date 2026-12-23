@@ -211,6 +211,9 @@ jobs:
       - name: Verify guest controller capability gate fails closed
         run: python3 tools/test_controller_guest_gate_fail_closed.py
 
+      - name: Verify critical-audit (D-01/D-02) regressions fail closed
+        run: python3 tools/test_critical_audit_regressions.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 

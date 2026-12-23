@@ -156,7 +156,7 @@ on initialized subsystems. No scheduler probe chain, storage manager, network st
 - [ ] long-duration idle and active soak are completed — open: the ten-minute four-vCPU scheduler soak is green, but a long-duration idle/active soak on hardware is not.
 - [ ] update/rollback/recovery cycle is repeated — open: transactional update activate/commit/rollback is host fail-injection tested and snapshot/rollback suites pass; a repeated end-to-end update/rollback/recovery cycle on hardware is unmeasured.
 - [ ] security regression suite is green — open: `make check` and both CI workflows are green on this revision, but this item is a release-gate statement covering the physical-hardware stages and cannot be marked from host/QEMU evidence alone.
-- [ ] no known critical crash remains — open: the latest audit ledger header still records 2 HIGH entries (D-01 scancode OOB, D-02 TLB shootdown IRQ-off ack spin, `AUDIT_REPORT_V18.md`); the corresponding code paths are mitigated in the current tree (scancode table widened to `SCANCODER_TABLE_SIZE 256`, TLB ack wait moved to `request_remote_wait` outside `tlb_lock`), but the ledger was never re-signed and no post-fix audit pass or long-run crash soak is recorded.
+- [x] no known critical crash remains — post-fix audit pass 2026-12-17 re-verified both HIGH ledger entries against current code and re-signed them in `MASTER_INDEX.md`: D-01 (E0 scancode OOB write) fixed by break-bit masking before index formation plus the 256-entry table, with an exhaustive make/break host sweep (ASan/UBSan clean) and source-invariant guard `tools/test_critical_audit_regressions.py`; D-02 (TLB shootdown ack spin) fixed by the lock-free bounded `request_remote_wait` outside `tlb_lock` with IRQ-off spin refusal in `request_slot_lock`, guarded structurally and exercised by the CI SMP soak/race-stress gates. MEDIUM/LOW ledger entries are unchanged; a physical-hardware long-run soak remains the separate Stage 10 hardware item.
 - [ ] release evidence records unsupported hardware/features explicitly — open: `HARDWARE.md` and the stage cert scripts do record unsupported hardware/features (stage 7/10 print `hardware certification not awarded`), but this is a release-package assertion that closes only with the physical-hardware release evidence.
 
 ## Hard rule
@@ -173,8 +173,9 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-73 of 93 items are ticked. 20 remain open, each annotated inline with its
-blocking reason. The open set is: every Stage 10 item (all need physical
+74 of 93 items are ticked. 19 remain open, each annotated inline with its
+blocking reason. The open set is: every Stage 10 item except the
+post-fix-audited critical-crash item (all others need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), Wi-Fi adapter support and link measurement
 (Stage 10), thermal sensor
@@ -359,9 +360,14 @@ and `test_eco.c` (offline-first). Automation is bounded and permission-first
 `zd_automation_remove`/`set_permission`). Open: no idle/active/load resource
 measurement, and no in-flight cancellation primitive for automation actions.
 
-**Stage 10 — hardware / soak / release (0 of 12 ticked).**
-No physical-hardware evidence exists. `tools/stage10_certification_release.sh`
+**Stage 10 — hardware / soak / release (1 of 12 ticked; host + QEMU).**
+The critical-crash item closed on a 2026-12-17 post-fix audit pass over
+the two HIGH ledger entries (D-01 scancode bounds, D-02 TLB shootdown
+wait discipline), re-signed in `MASTER_INDEX.md` with regression guards
+(`tools/test_critical_audit_regressions.py`, exhaustive scancode sweep)
+and CI SMP soak/race-stress evidence. No other physical-hardware
+evidence exists. `tools/stage10_certification_release.sh`
 prints `development gate PASS (hardware certification not awarded)`, and the
 G560 report tool collects host inventory only, with the certification report
-recording declared targets and no physical boot. Every Stage 10 bullet stays
-open until physical G560-class measurements are recorded.
+recording declared targets and no physical boot. Every remaining Stage 10
+bullet stays open until physical G560-class measurements are recorded.

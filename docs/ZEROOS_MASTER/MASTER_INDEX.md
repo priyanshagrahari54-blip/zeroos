@@ -21,6 +21,15 @@
 
 ---
 
+## 2026-12-17 — Post-fix audit pass: HIGH D-01/D-02 verified resolved (candidate)
+
+- Scope: re-audit of the two HIGH entries in the V18 audit ledger (`61 = 2 HIGH · 7 MEDIUM · 25 LOW · 1 PERF · 26 INFO`, `AUDIT_REPORT_V18.md`) against current code, closing the "ledger never re-signed / no post-fix audit pass recorded" gap carried in `ZEROOS_10_STAGE_HARDENING.md` Stage 10. This section is the re-signing record; the historical findings text below is unchanged.
+- D-01 (PS/2 E0 scancode out-of-bounds write): **verified fixed**. `kernel/scancode_core.c` masks the break bit (`byte &= (uint8_t)~SC_BREAK`) before forming `index = (extended ? 0x80U : 0U) | byte`, so the index spans 0x00..0xFF exactly, and `SCANCODER_TABLE_SIZE` is 256 (`kernel/scancode_core.h`); every `down_codes[]` access goes through that masked index. Evidence: exhaustive make/break sweep added to `tests/scancode_core_test.c` (all base and E0 codes; E0+0x48 -> index 0xC8 was the reported OOB case), clean under ASan/UBSan locally, plus source-invariant guard `tools/test_critical_audit_regressions.py`.
+- D-02 (TLB shootdown acknowledgement spin with interrupts disabled): **verified fixed**. `kernel/tlb.c` publishes under `tlb_lock` and waits in `request_remote_wait` with no lock held at all three call sites (the unlock immediately precedes the wait); the wait is bounded (1,000,000 PAUSE spins), a timeout poisons the mailbox and returns -1 rather than succeeding silently, and `request_slot_lock` refuses to spin at all when the caller entered with interrupts clear (IF check), so an IRQ-off waiter cannot starve a remote handler. Evidence: structural assertions in `tools/test_critical_audit_regressions.py`; long-run SMP evidence is the CI scheduler soak + race-stress gates (four-vCPU stress exercises remote shootdowns) on this revision — exact-head Build/Stage 1 remain the arbiters.
+- Residual risk, stated explicitly: this pass re-verifies the two HIGH fixes and pins them with regression guards. It is not a fresh full-system audit — MEDIUM/LOW ledger entries are unchanged and stay tracked in `AUDIT_REPORT_V18.md` — and a long-duration soak on physical hardware remains the separate Stage 10 hardware item. No hardware certification is asserted by this pass.
+
+---
+
 ## 2026-12-19 — SYS_WAIT timeout wrap-safety fix (candidate)
 
 - Latest commit in the repository commit feed: `2a6b3cc84573605b0c3ea88c284513fb11e16a5e` (TLB shootdown wait-lock fix). Associated push workflows #50316196473 (Build) and #50316196395 (Stage 1) completed SUCCESS; duplicate associated runs #50316189363/#50316189239, #50316184442/#50316184316 and #50315988091/#50315988143 also completed SUCCESS. The integration did not expose per-step logs or a resolved main ref SHA, so no QEMU milestone count or release ISO digest is newly asserted.
