@@ -23,19 +23,41 @@
 
 /* Common HDA codec verbs (HD Audio Spec 1.0a). */
 #define HDA_VERB_GET_PARAM        0xF00U
+#define HDA_VERB_GET_CONN_ENTRY   0xF02U
 #define HDA_VERB_GET_CONFIG_DEF   0xF1CU
+#define HDA_VERB_SET_CONN_SELECT  0x701U
 #define HDA_VERB_SET_POWER_STATE  0x705U
 #define HDA_VERB_GET_PIN_SENSE    0xF09U
+#define HDA_VERB_SET_PIN_CTL      0x707U
 #define HDA_VERB_SET_UNSOL_ENABLE 0x708U
 #define HDA_VERB_SET_STREAM_CH    0x706U
 #define HDA_VERB_SET_EAPD_BTL     0x70CU
 #define HDA_VERB_SET_CONV_FORMAT  0x200U
+#define HDA_VERB4_SET_CONV_FORMAT 0x02U
+#define HDA_VERB4_SET_AMP_GAIN    0x03U
 
 /* Common HDA GET_PARAM IDs (HD Audio Spec 1.0a, Table 52). */
 #define HDA_PARAM_VENDOR_ID       0x00U
 #define HDA_PARAM_SUB_NODE_COUNT  0x04U
 #define HDA_PARAM_FUNC_GROUP_TYPE 0x05U
 #define HDA_PARAM_AUDIO_WIDGET_CAP 0x09U
+#define HDA_PARAM_CONN_LIST_LEN   0x0EU
+#define HDA_PARAM_OUT_AMP_CAP     0x12U
+
+/* Audio Widget Capabilities widget types (bits 23:20). */
+#define HDA_WIDGET_TYPE_AUDIO_OUT   0x00U
+#define HDA_WIDGET_TYPE_AUDIO_IN    0x01U
+#define HDA_WIDGET_TYPE_MIXER       0x02U
+#define HDA_WIDGET_TYPE_SELECTOR    0x03U
+#define HDA_WIDGET_TYPE_PIN_COMPLEX 0x04U
+
+/* Pin Widget Control register bits (SET_PIN_WIDGET_CONTROL 0x707). */
+#define HDA_PIN_CTRL_IN_EN        (1U << 5)
+#define HDA_PIN_CTRL_OUT_EN       (1U << 6)
+#define HDA_PIN_CTRL_HP_EN        (1U << 7)
+
+/* Pin Sense presence bit (GET_PIN_SENSE 0xF09 reply bit 31). */
+#define HDA_PIN_SENSE_PRESENCE    (1U << 31)
 
 /* Pin complex default roles classified from GET_CONFIG_DEFAULT (0xF1C). */
 enum hda_pin_role {
@@ -116,5 +138,15 @@ void hda_decode_sub_node_count(uint32_t param_val, uint8_t *start_nid,
                                uint8_t *count_out);
 uint8_t hda_decode_widget_type(uint32_t awc_param);
 enum hda_pin_role hda_classify_pin_default(uint32_t cfg_default);
+
+/* Stream, connection list, and amplifier gain/mute encoding helpers. */
+uint8_t hda_encode_stream_ch(uint8_t stream_tag, uint8_t channel_idx);
+uint16_t hda_encode_amp_payload(int set_out, int set_in,
+                                int set_left, int set_right,
+                                uint8_t index, int mute, uint8_t gain);
+uint8_t hda_decode_conn_list_len(uint32_t param_val, int *long_form_out);
+uint8_t hda_decode_conn_list_entry(uint32_t entry_word, uint8_t entry_idx,
+                                   int long_form);
+uint8_t hda_percent_to_amp_gain(uint32_t pct, uint8_t max_steps);
 
 #endif

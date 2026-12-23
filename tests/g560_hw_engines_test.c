@@ -66,6 +66,11 @@ int main(void) {
     assert(g560_hda_clamp_scan_count(200U) == G560_HDA_MAX_SCAN_NODES);
     assert(g560_hda_unsol_enable_param(0x10U) == 0x90U);
     assert(g560_hda_unsol_enable_param(0xFFU) == 0xBFU);
+    assert(g560_hda_clamp_pct(70U) == 70U);
+    assert(g560_hda_clamp_pct(150U) == 100U);
+    assert(g560_hda_sd_ctl0_encode(0, 0) == 0x00U);
+    assert(g560_hda_sd_ctl0_encode(1, 1) == (HDA_SD_CTL_RUN | HDA_SD_CTL_IOCE));
+    assert(g560_hda_sd_ctl2_encode(G560_HDA_STREAM_TAG) == 0x10U);
 
     puts("g560-hw-engines-test: PASS");
     return 0;

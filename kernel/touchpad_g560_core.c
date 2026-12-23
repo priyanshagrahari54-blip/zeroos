@@ -95,6 +95,42 @@ int touchpad_parse_elantech_v3_abs(const uint8_t pkt[6],
     return 0;
 }
 
+void touchpad_elantech_v3_init(struct touchpad_elantech_v3_decoder *dec) {
+    if (!dec)
+        return;
+    for (uint32_t i = 0; i < 6U; ++i)
+        dec->buf[i] = 0U;
+    dec->idx = 0U;
+    dec->reserved = 0U;
+    dec->resync_drops = 0U;
+}
+
+int touchpad_elantech_v3_feed(struct touchpad_elantech_v3_decoder *dec,
+                              uint8_t byte, struct touchpad_abs_packet *out) {
+    if (!dec || !out)
+        return 0;
+    /* Byte 0 sync: bits [3:2] == 10b (0x08). */
+    if (dec->idx == 0U && (byte & 0x0CU) != 0x08U) {
+        dec->resync_drops++;
+        return 0;
+    }
+    /* Byte 3 sync: bits [3:2] == 10b (0x08). */
+    if (dec->idx == 3U && (byte & 0x0CU) != 0x08U) {
+        dec->resync_drops++;
+        dec->idx = 0U;
+        return 0;
+    }
+    dec->buf[dec->idx++] = byte;
+    if (dec->idx < 6U)
+        return 0;
+    dec->idx = 0U;
+    if (touchpad_parse_elantech_v3_abs(dec->buf, out) != 0) {
+        dec->resync_drops++;
+        return 0;
+    }
+    return 1;
+}
+
 void touchpad_scroll_init(struct touchpad_scroll_state *st, int32_t step_threshold) {
     if (!st)
         return;

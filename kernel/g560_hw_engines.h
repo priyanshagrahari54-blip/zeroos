@@ -101,13 +101,19 @@ static inline const char *g560_hda_codec_name(uint32_t vendor_id) {
 }
 
 /* Output stream descriptor register offsets relative to OSS0. */
-#define HDA_SD_CTL            0x00U
+#define HDA_SD_CTL            0x00U /* 24-bit: CTL0/CTL1/CTL2 */
+#define HDA_SD_CTL2           0x02U
 #define HDA_SD_STS            0x03U
 #define HDA_SD_CBL            0x08U
 #define HDA_SD_LVI            0x0CU
 #define HDA_SD_FMT            0x12U
 #define HDA_SD_BDPL           0x18U
 #define HDA_SD_BDPU           0x1CU
+#define HDA_SD_CTL_RUN        (1U << 1)
+#define HDA_SD_CTL_IOCE       (1U << 2)
+#define G560_HDA_DEFAULT_VOL_PCT 70U
+#define G560_HDA_SAFE_AMP_STEPS  63U
+#define G560_HDA_STREAM_TAG      1U
 
 /* --- Intel EHCI operational offsets (relative to op_base = mmio + caplen) --- */
 #define EHCI_OP_USBCMD        0x00U
@@ -263,6 +269,21 @@ static inline uint8_t g560_hda_unsol_enable_param(uint8_t tag) {
     return (uint8_t)(0x80U | (tag & 0x3FU));
 }
 
+static inline uint8_t g560_hda_clamp_pct(uint32_t pct) {
+    return (uint8_t)(pct > 100U ? 100U : pct);
+}
+
+static inline uint8_t g560_hda_sd_ctl0_encode(int run, int ioce) {
+    uint8_t v = 0U;
+    if (run)  v |= HDA_SD_CTL_RUN;
+    if (ioce) v |= HDA_SD_CTL_IOCE;
+    return v;
+}
+
+static inline uint8_t g560_hda_sd_ctl2_encode(uint8_t stream_tag) {
+    return (uint8_t)((stream_tag & 0x0FU) << 4);
+}
+
 #ifndef ZEROOS_HOST_TEST
 struct usb_bot_cbw;
 struct uhci_td;
@@ -282,7 +303,13 @@ struct g560_hw_engines_state {
     uint8_t hda_pin_mic_int_nid;
     uint8_t hda_pin_mic_ext_nid;
     uint8_t hda_pin_hdmi_nid;
+    uint8_t hda_dac_nid;
     uint8_t hda_eapd_armed;
+    uint8_t hda_volume_pct;
+    uint8_t hda_muted;
+    uint8_t hda_hp_plugged;
+    uint8_t hda_stream_running;
+    uint8_t hda_pin_sense_pending;
     uint8_t ehci_active;
     uint8_t ehci_active_mask;
     uint8_t uhci_active_mask;
@@ -315,9 +342,13 @@ int g560_r8169_rx_poll(uint32_t budget, uint32_t *received_out);
 /* Start ultra-lean background runtime service (LAN/HDA/D3/PROCHOT). */
 void g560_runtime_service_start(void);
 
-/* Intel HDA active verb/RIRB helpers. */
+/* Intel HDA active verb/RIRB & CX20585 routing/volume/stream controls. */
 int g560_hda_submit_verb(uint32_t verb);
 int g560_hda_poll_rirb(uint32_t *response_out, int *is_unsol_out, uint8_t *tag_out);
+int g560_hda_set_master_volume_pct(uint32_t pct);
+int g560_hda_set_mute(int muted);
+int g560_hda_set_hp_route(int hp_plugged);
+int g560_hda_set_stream_run(int run);
 
 /* Intel UHCI HID boot keyboard + Mass-Storage BOT bridge helpers. */
 int g560_uhci_submit_hid_kbd_report(const uint8_t raw[8]);

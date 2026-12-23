@@ -63,6 +63,24 @@ int main(void) {
     assert(hda_classify_pin_default(0x02A11040U) == HDA_PIN_ROLE_MIC_EXT);
     assert(hda_classify_pin_default(0x411111F0U) == HDA_PIN_ROLE_OTHER); /* unconnected */
 
+    /* 8. Stream/ch, amp gain/mute, and connection-list decoding helpers. */
+    assert(hda_encode_stream_ch(1U, 0U) == 0x10U);
+    assert(hda_encode_stream_ch(0x12U, 0x03U) == 0x23U);
+    assert(hda_encode_amp_payload(1, 0, 1, 1, 0U, 0, 0x30U) == 0xB030U);
+    assert(hda_encode_amp_payload(1, 0, 1, 1, 0U, 1, 0x00U) == 0xB080U);
+    assert(hda_encode_verb4(0U, 0x10U, HDA_VERB4_SET_AMP_GAIN, 0xB080U) ==
+           ((0x10U << 20) | (0x03U << 16) | 0xB080U));
+    int long_form = 0;
+    assert(hda_decode_conn_list_len(0x04U, &long_form) == 4U && !long_form);
+    assert(hda_decode_conn_list_len(0x83U, &long_form) == 3U && long_form);
+    assert(hda_decode_conn_list_entry(0x00120B03U, 1U, 0) == 0x0BU);
+    assert(hda_decode_conn_list_entry(0x00120B03U, 2U, 0) == 0x12U);
+    assert(hda_decode_conn_list_entry(0x00240011U, 1U, 1) == 0x24U);
+    assert(hda_percent_to_amp_gain(0U, 63U) == 0U);
+    assert(hda_percent_to_amp_gain(100U, 63U) == 63U);
+    assert(hda_percent_to_amp_gain(150U, 63U) == 63U);
+    assert(hda_percent_to_amp_gain(50U, 64U) == 32U);
+
     puts("hda-core-test: PASS");
     return 0;
 }

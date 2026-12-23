@@ -164,3 +164,48 @@ enum hda_pin_role hda_classify_pin_default(uint32_t cfg_default) {
         return (location_hi == 0x10U) ? HDA_PIN_ROLE_MIC_INT : HDA_PIN_ROLE_MIC_EXT;
     return HDA_PIN_ROLE_OTHER;
 }
+
+uint8_t hda_encode_stream_ch(uint8_t stream_tag, uint8_t channel_idx) {
+    return (uint8_t)(((stream_tag & 0x0FU) << 4) | (channel_idx & 0x0FU));
+}
+
+uint16_t hda_encode_amp_payload(int set_out, int set_in,
+                                int set_left, int set_right,
+                                uint8_t index, int mute, uint8_t gain) {
+    uint16_t p = 0U;
+    if (set_out)   p |= (1U << 15);
+    if (set_in)    p |= (1U << 14);
+    if (set_left)  p |= (1U << 13);
+    if (set_right) p |= (1U << 12);
+    p |= (uint16_t)((uint16_t)(index & 0x0FU) << 8);
+    if (mute)      p |= (1U << 7);
+    p |= (uint16_t)(gain & 0x7FU);
+    return p;
+}
+
+uint8_t hda_decode_conn_list_len(uint32_t param_val, int *long_form_out) {
+    if (long_form_out)
+        *long_form_out = (param_val & 0x80U) != 0U;
+    return (uint8_t)(param_val & 0x7FU);
+}
+
+uint8_t hda_decode_conn_list_entry(uint32_t entry_word, uint8_t entry_idx,
+                                   int long_form) {
+    if (long_form) {
+        uint32_t shift = (uint32_t)(entry_idx & 1U) * 16U;
+        return (uint8_t)((entry_word >> shift) & 0x7FU);
+    }
+    uint32_t shift = (uint32_t)(entry_idx & 3U) * 8U;
+    return (uint8_t)((entry_word >> shift) & 0x7FU);
+}
+
+uint8_t hda_percent_to_amp_gain(uint32_t pct, uint8_t max_steps) {
+    if (pct == 0U || max_steps == 0U)
+        return 0U;
+    if (pct >= 100U)
+        return max_steps & 0x7FU;
+    uint32_t scaled = (pct * (uint32_t)max_steps + 50U) / 100U;
+    if (scaled > (uint32_t)max_steps)
+        scaled = max_steps;
+    return (uint8_t)(scaled & 0x7FU);
+}

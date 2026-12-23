@@ -72,6 +72,23 @@ int main(void) {
     epkt[3] = 0x00U; /* bad sync */
     assert(touchpad_parse_elantech_v3_abs(epkt, &p) == -1);
 
+    /* 6. Streaming Elantech v3 decoder with noise-byte resync recovery. */
+    struct touchpad_elantech_v3_decoder edec;
+    touchpad_elantech_v3_init(&edec);
+    epkt[3] = 0x08U; /* restore valid byte 3 sync */
+    assert(touchpad_elantech_v3_feed(&edec, 0x00U, &p) == 0); /* garbage dropped */
+    assert(edec.resync_drops == 1U && edec.idx == 0U);
+    for (int i = 0; i < 5; ++i)
+        assert(touchpad_elantech_v3_feed(&edec, epkt[i], &p) == 0);
+    assert(touchpad_elantech_v3_feed(&edec, epkt[5], &p) == 1);
+    assert(p.x == 0x420U && p.y == 0x210U && p.fingers == 1U && p.btn_left == 1U);
+    /* Corrupted byte 3 resets index immediately. */
+    assert(touchpad_elantech_v3_feed(&edec, epkt[0], &p) == 0);
+    assert(touchpad_elantech_v3_feed(&edec, epkt[1], &p) == 0);
+    assert(touchpad_elantech_v3_feed(&edec, epkt[2], &p) == 0);
+    assert(touchpad_elantech_v3_feed(&edec, 0x00U, &p) == 0);
+    assert(edec.idx == 0U && edec.resync_drops == 2U);
+
     puts("touchpad-g560-core-test: PASS");
     return 0;
 }

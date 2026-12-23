@@ -58,9 +58,20 @@ int touchpad_parse_synaptics_abs(const uint8_t pkt[6],
                                  struct touchpad_abs_packet *out);
 
 /* Elantech ETD0600 (HW v2/v3/v4) 6-byte absolute packet framing & decode. */
+struct touchpad_elantech_v3_decoder {
+    uint8_t buf[6];
+    uint8_t idx;
+    uint8_t reserved;
+    uint32_t resync_drops;
+};
+
 int touchpad_elantech_hw_version(uint8_t fw_byte0, uint8_t fw_byte1, uint8_t fw_byte2);
 int touchpad_parse_elantech_v3_abs(const uint8_t pkt[6],
                                    struct touchpad_abs_packet *out);
+void touchpad_elantech_v3_init(struct touchpad_elantech_v3_decoder *dec);
+/* Feed one IRQ12 byte; returns 1 when *out holds a valid 6-byte packet, 0 otherwise. */
+int touchpad_elantech_v3_feed(struct touchpad_elantech_v3_decoder *dec,
+                              uint8_t byte, struct touchpad_abs_packet *out);
 
 /* Returns 1 if contact looks like an accidental palm rest. */
 int touchpad_is_palm(uint16_t x, uint8_t z, uint8_t w);

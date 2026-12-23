@@ -306,6 +306,10 @@ static void start_hda_engine(struct g560_hw_state *hw,
     mmio_w16(va, oss + HDA_SD_FMT, fmt48);
 
     eng.hda_active = 1U;
+    eng.hda_volume_pct = G560_HDA_DEFAULT_VOL_PCT;
+    eng.hda_muted = 0U;
+    eng.hda_hp_plugged = 0U;
+    eng.hda_stream_running = 0U;
     if (hw->hda.statests != 0U) {
         eng.hda_scan_codec = 0U;
         for (uint8_t ca = 0U; ca < 4U; ++ca) {
@@ -410,8 +414,11 @@ int g560_hda_poll_rirb(uint32_t *response_out, int *is_unsol_out, uint8_t *tag_o
             }
             break;
         }
-        case HDA_SCAN_WAIT_AWC:
-            if (hda_decode_widget_type(payload) == 0x04U) {
+        case HDA_SCAN_WAIT_AWC: {
+            uint8_t wtype = hda_decode_widget_type(payload);
+            if (wtype == HDA_WIDGET_TYPE_AUDIO_OUT && !eng.hda_dac_nid)
+                eng.hda_dac_nid = cur_nid;
+            if (wtype == HDA_WIDGET_TYPE_PIN_COMPLEX) {
                 eng.hda_scan_state = HDA_SCAN_WAIT_PINCFG;
                 scan_next_state = HDA_SCAN_WAIT_PINCFG;
                 scan_next_verb = hda_encode_verb12(
@@ -429,6 +436,7 @@ int g560_hda_poll_rirb(uint32_t *response_out, int *is_unsol_out, uint8_t *tag_o
                 }
             }
             break;
+        }
         case HDA_SCAN_WAIT_PINCFG: {
             enum hda_pin_role role = hda_classify_pin_default(payload);
             if (role == HDA_PIN_ROLE_SPEAKER_INT && !eng.hda_pin_spk_nid)
@@ -463,11 +471,28 @@ int g560_hda_poll_rirb(uint32_t *response_out, int *is_unsol_out, uint8_t *tag_o
     uint8_t mic_int_nid = eng.hda_pin_mic_int_nid;
     uint8_t mic_ext_nid = eng.hda_pin_mic_ext_nid;
     uint8_t hdmi_nid = eng.hda_pin_hdmi_nid;
+    uint8_t dac_nid = eng.hda_dac_nid;
+    int pin_sense_reply = 0;
+    if (!unsol && eng.hda_scan_state == HDA_SCAN_DONE &&
+        eng.hda_pin_sense_pending) {
+        eng.hda_pin_sense_pending = 0U;
+        pin_sense_reply = 1;
+    }
     spin_unlock_irqrestore(&g560_hda_lock, flags);
 
     if (unsol) {
         kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x53U,
                                 ((uint64_t)codec << 8) | tag, payload);
+        if (tag == G560_HDA_HP_UNSOL_TAG && hp_nid) {
+            uint64_t f2 = spin_lock_irqsave(&g560_hda_lock);
+            eng.hda_pin_sense_pending = 1U;
+            spin_unlock_irqrestore(&g560_hda_lock, f2);
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, hp_nid, HDA_VERB_GET_PIN_SENSE, 0x00U));
+        }
+    } else if (pin_sense_reply) {
+        int plugged = (payload & HDA_PIN_SENSE_PRESENCE) != 0U;
+        (void)g560_hda_set_hp_route(plugged);
     } else if (first_vendor) {
         klog("ZEROOS: HDA codec%u vendor_id=0x%08x (%s).",
              codec, payload, g560_hda_codec_name(payload));
@@ -475,12 +500,33 @@ int g560_hda_poll_rirb(uint32_t *response_out, int *is_unsol_out, uint8_t *tag_o
     if (scan_next_state != HDA_SCAN_IDLE && scan_next_verb != 0U)
         (void)g560_hda_submit_verb(scan_next_verb);
     if (scan_finished) {
-        /* Wake EAPD amp on Speaker/HP pins & enable HP jack-sense unsol. */
-        if (spk_nid)
+        /* Wake DAC (D0, stream 1 ch 0, 48 kHz 16-bit stereo) & pin controls. */
+        if (dac_nid) {
+            uint16_t fmt48 = 0U;
+            (void)hda_encode_format_48k(16U, 2U, &fmt48);
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, dac_nid, HDA_VERB_SET_POWER_STATE,
+                                  HDA_POWER_D0));
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, dac_nid, HDA_VERB_SET_STREAM_CH,
+                                  hda_encode_stream_ch(G560_HDA_STREAM_TAG, 0U)));
+            (void)g560_hda_submit_verb(
+                hda_encode_verb4(codec, dac_nid, HDA_VERB4_SET_CONV_FORMAT, fmt48));
+            (void)g560_hda_set_master_volume_pct(eng.hda_volume_pct);
+        }
+        /* Wake EAPD amp & pin directions on Speaker/HP/Mic pins. */
+        if (spk_nid) {
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, spk_nid, HDA_VERB_SET_PIN_CTL,
+                                  HDA_PIN_CTRL_OUT_EN));
             (void)g560_hda_submit_verb(
                 hda_encode_verb12(codec, spk_nid, HDA_VERB_SET_EAPD_BTL,
                                   G560_HDA_EAPD_ENABLE));
+        }
         if (hp_nid) {
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, hp_nid, HDA_VERB_SET_PIN_CTL,
+                                  HDA_PIN_CTRL_OUT_EN | HDA_PIN_CTRL_HP_EN));
             (void)g560_hda_submit_verb(
                 hda_encode_verb12(codec, hp_nid, HDA_VERB_SET_EAPD_BTL,
                                   G560_HDA_EAPD_ENABLE));
@@ -488,19 +534,85 @@ int g560_hda_poll_rirb(uint32_t *response_out, int *is_unsol_out, uint8_t *tag_o
                 hda_encode_verb12(codec, hp_nid, HDA_VERB_SET_UNSOL_ENABLE,
                                   g560_hda_unsol_enable_param(G560_HDA_HP_UNSOL_TAG)));
         }
+        if (mic_int_nid)
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, mic_int_nid, HDA_VERB_SET_PIN_CTL,
+                                  HDA_PIN_CTRL_IN_EN));
+        if (mic_ext_nid)
+            (void)g560_hda_submit_verb(
+                hda_encode_verb12(codec, mic_ext_nid, HDA_VERB_SET_PIN_CTL,
+                                  HDA_PIN_CTRL_IN_EN));
         eng.hda_eapd_armed = (uint8_t)((spk_nid || hp_nid) ? 1U : 0U);
-        klog("ZEROOS: HDA pin map codec%u spk=0x%x hp=0x%x mic_int=0x%x mic_ext=0x%x hdmi=0x%x eapd=%u.",
-             codec, spk_nid, hp_nid, mic_int_nid, mic_ext_nid, hdmi_nid,
-             eng.hda_eapd_armed);
+        klog("ZEROOS: HDA map codec%u dac=0x%x spk=0x%x hp=0x%x mic_int=0x%x mic_ext=0x%x hdmi=0x%x eapd=%u vol=%u%%.",
+             codec, dac_nid, spk_nid, hp_nid, mic_int_nid, mic_ext_nid,
+             hdmi_nid, eng.hda_eapd_armed, eng.hda_volume_pct);
         kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x57U,
                                 ((uint64_t)codec << 24) | ((uint64_t)spk_nid << 16) |
                                 ((uint64_t)hp_nid << 8) | mic_int_nid,
+                                ((uint64_t)dac_nid << 16) |
                                 ((uint64_t)mic_ext_nid << 8) | hdmi_nid);
     }
     if (response_out) *response_out = payload;
     if (is_unsol_out) *is_unsol_out = unsol;
     if (tag_out) *tag_out = tag;
     return 1;
+}
+
+static int hda_apply_dac_amp(void) {
+    if (!eng.hda_active || !eng.hda_dac_nid)
+        return -1;
+    uint8_t gain = hda_percent_to_amp_gain(eng.hda_volume_pct,
+                                           G560_HDA_SAFE_AMP_STEPS);
+    uint16_t amp = hda_encode_amp_payload(1, 0, 1, 1, 0U,
+                                          eng.hda_muted != 0U, gain);
+    return g560_hda_submit_verb(
+        hda_encode_verb4(eng.hda_scan_codec, eng.hda_dac_nid,
+                         HDA_VERB4_SET_AMP_GAIN, amp));
+}
+
+int g560_hda_set_master_volume_pct(uint32_t pct) {
+    eng.hda_volume_pct = g560_hda_clamp_pct(pct);
+    return hda_apply_dac_amp();
+}
+
+int g560_hda_set_mute(int muted) {
+    eng.hda_muted = muted ? 1U : 0U;
+    return hda_apply_dac_amp();
+}
+
+int g560_hda_set_hp_route(int hp_plugged) {
+    if (!eng.hda_active)
+        return -1;
+    eng.hda_hp_plugged = hp_plugged ? 1U : 0U;
+    uint8_t ca = eng.hda_scan_codec;
+    if (eng.hda_pin_spk_nid) {
+        uint8_t ctl = eng.hda_hp_plugged ? 0x00U : HDA_PIN_CTRL_OUT_EN;
+        (void)g560_hda_submit_verb(
+            hda_encode_verb12(ca, eng.hda_pin_spk_nid, HDA_VERB_SET_PIN_CTL, ctl));
+    }
+    if (eng.hda_pin_hp_nid) {
+        uint8_t ctl = eng.hda_hp_plugged
+                          ? (HDA_PIN_CTRL_OUT_EN | HDA_PIN_CTRL_HP_EN)
+                          : 0x00U;
+        (void)g560_hda_submit_verb(
+            hda_encode_verb12(ca, eng.hda_pin_hp_nid, HDA_VERB_SET_PIN_CTL, ctl));
+    }
+    klog("ZEROOS: HDA route -> %s.", eng.hda_hp_plugged ? "headphones" : "speakers");
+    kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x58U,
+                            eng.hda_hp_plugged, eng.hda_pin_hp_nid);
+    return 0;
+}
+
+int g560_hda_set_stream_run(int run) {
+    const struct g560_hw_state *hw = g560_hw_state_get();
+    if (!eng.hda_active || !hw->hda.mmio_va || !eng.hda_oss0_off)
+        return -1;
+    uint64_t va = hw->hda.mmio_va;
+    uint32_t oss = eng.hda_oss0_off;
+    mmio_w8(va, oss + HDA_SD_CTL2, g560_hda_sd_ctl2_encode(G560_HDA_STREAM_TAG));
+    mmio_w8(va, oss + HDA_SD_CTL, g560_hda_sd_ctl0_encode(run, run));
+    eng.hda_stream_running = run ? 1U : 0U;
+    return 0;
 }
 
 static void start_ehci_engine(const struct g560_hw_state *hw,
