@@ -1,6 +1,9 @@
 # ZEROOS — AGENTS.md
 Version: 1.0 | Agent Operating Contract
 
+> Start at [`/AGENTS.md`](../../AGENTS.md) for setup, commands and current work. This
+> document holds the detailed per-subsystem rules.
+
 ## 1. Purpose
 This document defines how AI coding agents, automation agents and human contributors must work inside ZEROOS. Agents are implementers and investigators, not permission to bypass engineering discipline.
 
@@ -10,10 +13,10 @@ A green-looking demo that hides a scheduler, memory, security or data-integrity 
 
 ## 3. Repository Orientation
 Before changing code, inspect:
-- docs/ARCHITECTURE.md
-- docs/TECHSPEC.md
-- docs/RULES.md
-- docs/PHASES.md
+- docs/ZEROOS_MASTER/ARCHITECTURE.md
+- docs/ZEROOS_MASTER/TECHSPEC.md
+- docs/ZEROOS_MASTER/RULES.md
+- docs/ZEROOS_MASTER/PHASES.md
 - relevant subsystem documentation
 - current CI workflow
 - current test failures

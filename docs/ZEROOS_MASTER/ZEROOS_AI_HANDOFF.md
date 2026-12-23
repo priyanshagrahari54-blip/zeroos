@@ -1,5 +1,9 @@
 # ZEROOS — AI Handoff / Continuation Ledger
 
+> **Historical (October 2026).** The PR, CI-run and "next actions" details below are
+> out of date. Start at [`/AGENTS.md`](../../AGENTS.md) and take work from
+> [`WORK_QUEUE.md`](./WORK_QUEUE.md). The product requirements below still apply.
+
 This file is the compact source-of-truth handoff for another AI continuing ZEROOS. It is reconstructed from the retained engineering conversation context, not a verbatim transcript. Do not invent missing history; inspect current GitHub state before changing anything.
 
 ## Project
