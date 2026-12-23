@@ -23,6 +23,18 @@ int main(void) {
     g560.user_force_4k = 1U; /* proxy 4K capped safely to 1080p30 on P6100 */
     assert(zvideo_select_yt_profile(&g560) == ZVIDEO_TIER_1080P30);
 
+    /* Best-effort opt-in 1080p60 H.264 attempt on G560 + instant auto-fallback. */
+    g560.user_force_4k = 0U;
+    g560.allow_1080p60_hw_attempt = 1U;
+    g560.net_kbps = 15000U;
+    g560.decode_ema_us = 12000U;
+    assert(zvideo_select_yt_profile(&g560) == ZVIDEO_TIER_1080P60);
+    g560.drop_rate_pct = 10U; /* live drops -> automatic step-down to 1080p30 */
+    assert(zvideo_select_yt_profile(&g560) == ZVIDEO_TIER_1080P30);
+    g560.drop_rate_pct = 0U;
+    g560.decode_ema_us = 19000U; /* over 16.6ms budget -> automatic step-down */
+    assert(zvideo_select_yt_profile(&g560) == ZVIDEO_TIER_1080P30);
+
     struct zvideo_select_input modern = {
         .hw_cap = ZVIDEO_CAP_MODERN_HWDEC_4K60,
         .panel_w = 3840U, .panel_h = 2160U, .panel_hz = 60U,

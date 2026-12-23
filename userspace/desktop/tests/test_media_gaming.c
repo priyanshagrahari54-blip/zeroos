@@ -228,6 +228,14 @@ static void test_media_zvideo_policy(void) {
     ZD_CHECK_EQ(plan.selected_tier, ZVIDEO_TIER_2160P60);
     ZD_CHECK_EQ(plan.target_fps, 60U);
 
+    /* Opt-in G560 best-effort H.264 1080p60 unlock attempt (DRM still refused!). */
+    g560 = zd_media_g560_1080p60_attempt_input(15000U, 12000U, 0U);
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 1U, &g560, 1920U, 1080U, &plan), 0);
+    ZD_CHECK_EQ(plan.selected_tier, ZVIDEO_TIER_1080P60);
+    ZD_CHECK_EQ(plan.target_fps, 60U);
+    ZD_CHECK_EQ(plan.prefers_h264, 1U);
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 2U, &g560, 1920U, 1080U, &plan), -1);
+
     /* Null / missing item validation. */
     ZD_CHECK_EQ(zd_media_plan_playback(&m, 99U, &g560, 1280U, 720U, &plan), -2);
     ZD_CHECK_EQ(zd_media_plan_playback(&m, 1U, NULL, 1280U, 720U, &plan), -22);

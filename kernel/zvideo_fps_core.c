@@ -27,9 +27,12 @@ enum zvideo_tier zvideo_select_yt_profile(const struct zvideo_select_input *in) 
     enum zvideo_tier cap = ZVIDEO_TIER_720P60;
     if (in->hw_cap == ZVIDEO_CAP_G560_IRONLAKE) {
         /* P6100 + Ironlake cannot SW-decode VP9/AV1 4K60 natively.
-         * Default cap is 720p60 (matches 1366x768@59Hz smoothly!) or 1080p30
-         * when user forces higher detail; 4K only allowed for remote/proxy. */
-        if (in->user_force_4k && in->net_kbps >= zvideo_profiles[ZVIDEO_TIER_2160P60].min_kbps)
+         * Default cap is 720p60 H.264 (guaranteed silicon headroom).
+         * Opt-in `allow_1080p60_hw_attempt` tries H.264 1080p60 best-effort
+         * with instant automatic step-down on drops >= 8% or decode > 16.6 ms. */
+        if (in->allow_1080p60_hw_attempt && in->allow_60fps)
+            cap = ZVIDEO_TIER_1080P60;
+        else if (in->user_force_4k && in->net_kbps >= zvideo_profiles[ZVIDEO_TIER_2160P60].min_kbps)
             cap = ZVIDEO_TIER_1080P30; /* safe local cap even with 4K proxy */
         else if (in->allow_60fps)
             cap = ZVIDEO_TIER_720P60;
@@ -41,8 +44,9 @@ enum zvideo_tier zvideo_select_yt_profile(const struct zvideo_select_input *in) 
         cap = in->allow_60fps ? ZVIDEO_TIER_2160P60 : ZVIDEO_TIER_1080P30;
     }
 
-    /* Do not waste bandwidth/CPU above panel height (unless forced 4K downscale). */
-    if (!in->user_force_4k && in->panel_h > 0U) {
+    /* Do not waste bandwidth/CPU above panel height (unless forced 4K or
+     * explicit opt-in 1080p60 H.264 unlock attempt). */
+    if (!in->user_force_4k && !in->allow_1080p60_hw_attempt && in->panel_h > 0U) {
         while (cap > ZVIDEO_TIER_360P30 &&
                zvideo_profiles[cap].height > in->panel_h) {
             cap = (enum zvideo_tier)((uint32_t)cap - 1U);

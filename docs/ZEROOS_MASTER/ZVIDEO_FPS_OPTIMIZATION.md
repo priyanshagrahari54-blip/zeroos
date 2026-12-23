@@ -33,6 +33,22 @@
 - **Audio Sync Bridge (`kernel/g560_hw_engines.c`):** `audio_core` PCM ring → 4×10 ms HDA BDL cyclic DMA refill (`g560_hda_write_pcm()` / `g560_hda_service_bdl()`) with zero-fill underrun protection.
 - **Desktop Compositor & Damage Culling (`userspace/desktop/src/compositor.c`):** occlusion culling + damage-only present verified by `desktop-tests` (`checks=125563 failures=0`).
 
+## G560 (`Model 20042` / `29CN38WW`) `1080p60` Reality & Unlock Matrix
+
+| Target | Silicon Reality | ZeroOS Status |
+| --- | --- | --- |
+| **YouTube `720p60` (H.264)** | `216,000 MB/s` <= `245,760 MB/s` nominal Ironlake BSD limit | **`ILK_DECODE_HW_GUARANTEED`** (default locked path) |
+| **YouTube `1080p30` (H.264)** | `244,800 MB/s` <= `245,760 MB/s` nominal Level 4.1 limit | **`ILK_DECODE_HW_GUARANTEED`** |
+| **YouTube `1080p60` (H.264)** | `489,600 MB/s` (2× nominal Level 4.1). **Single-channel 2 GB DDR3** cannot sustain reliably; **dual-channel DDR3 (4 GB)** + zero `BD PROCHOT` is borderline best-effort. | Opt-in **`zd_media_g560_1080p60_attempt_input()`** (`ILK_DECODE_BORDERLINE_BEST_EFFORT` w/ dual-channel RAM) with instant auto-fallback on `drop >= 8%` or `decode > 16.6 ms`. **NOT guaranteed in silicon.** |
+| **YouTube `1080p60` / `4K60` (VP9 / AV1)** | No VP9/AV1 hardware decoder on Gen5 Ironlake; P6100 has no AVX/SSE4.2. | **`ILK_DECODE_UNSUPPORTED_SW_ONLY`** (force H.264 negotiation instead!) |
+| **Netflix `1080p60` (DRM)** | Requires **Widevine L1 / PlayReady CDM + HDCP hardware chain + certified browser**. | **Explicitly refused by ZeroOS DRM policy** (`zd_media_play` / `zd_media_plan_playback` return `-1`, `refusals_drm++`). Zero DRM bypass code exists. |
+
+### Biggest Real-Hardware Boosts on Lenovo G560
+1. **Add a 2nd matching 2 GB DDR3-1066 SO-DIMM (4 GB Dual-Channel):** doubles Ironlake UMA memory bandwidth (largest real hardware jump possible for `1080p60` H.264 attempts and desktop FPS).
+2. **Force H.264 (`avc1`) over VP9/AV1:** matches Ironlake Gen5 BSD silicon instead of burning both P6100 cores.
+3. **Check `BD PROCHOT` (`MSR 0x1FC` bit 0):** prevents stuck `800 MHz` throttling on aging chargers/ECs.
+4. **Use PAT `WC` + fullscreen direct-scanout bypass:** removes CPU cache-miss stalls and compositor copy passes.
+
 ## Remaining External Wiring (Requires Userspace Browser/Player + Real Hardware)
 - Userspace H.264/VP9/AV1 decoder & YouTube DASH/HLS client hooked into `zvideo_select_yt_profile()` + `zvideo_pace_*()`.
 - Live Ironlake page-flip / overlay plane ioctl & physical G560 frame-time measurements (`boot-test` serial log).

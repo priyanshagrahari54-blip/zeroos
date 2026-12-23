@@ -85,6 +85,12 @@ struct zvideo_select_input zd_media_g560_default_input(uint32_t net_kbps,
                                                        uint32_t decode_ema_us,
                                                        uint8_t drop_rate_pct);
 
+/* Opt-in best-effort G560 H.264 1080p60 attempt (NOT guaranteed on P6100;
+ * automatically falls back on drops >= 8% or decode > 16.6 ms). DRM refused. */
+struct zvideo_select_input zd_media_g560_1080p60_attempt_input(uint32_t net_kbps,
+                                                               uint32_t decode_ema_us,
+                                                               uint8_t drop_rate_pct);
+
 /* Plan adaptive stream tier + crisp scaling ONLY after passing DRM/rights gate.
  * Returns 0 on success, -22 invalid args, -2 missing item, -1 refused by policy. */
 int zd_media_plan_playback(struct zd_media *m, uint32_t item_id,

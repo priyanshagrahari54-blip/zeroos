@@ -59,3 +59,33 @@ uint32_t ilk_gamma_lut_entry(uint32_t index, uint32_t r_pct,
     uint32_t b = (index * clamp_pct(b_pct)) / 100U;
     return (r << 16) | (g << 8) | b;
 }
+
+uint32_t ilk_calc_mbs_per_sec(uint32_t width, uint32_t height, uint32_t fps) {
+    if (!width || !height || !fps)
+        return 0U;
+    uint32_t mb_w = (width + 15U) / 16U;
+    uint32_t mb_h = (height + 15U) / 16U;
+    uint64_t total = (uint64_t)mb_w * (uint64_t)mb_h * (uint64_t)fps;
+    return total > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)total;
+}
+
+enum ilk_decode_tier ilk_classify_decode_headroom(uint32_t width,
+                                                  uint32_t height,
+                                                  uint32_t fps,
+                                                  enum ilk_video_codec codec,
+                                                  int dual_channel_ram) {
+    if (codec != ILK_CODEC_MPEG2 && codec != ILK_CODEC_VC1 &&
+        codec != ILK_CODEC_H264)
+        return ILK_DECODE_UNSUPPORTED_SW_ONLY; /* VP9/AV1 have no Gen5 silicon */
+    if (width > ILK_MAX_WIDTH || height > ILK_MAX_HEIGHT)
+        return ILK_DECODE_UNSUPPORTED_SW_ONLY; /* 4K exceeds Gen5 MFX/BSD */
+    uint32_t mbs = ilk_calc_mbs_per_sec(width, height, fps);
+    if (!mbs)
+        return ILK_DECODE_UNSUPPORTED_SW_ONLY;
+    if (mbs <= ILK_VCS_H264_NOMINAL_MBS_SEC)
+        return ILK_DECODE_HW_GUARANTEED; /* e.g. 720p60, 1080p30 H.264 */
+    if (dual_channel_ram && codec == ILK_CODEC_H264 &&
+        mbs <= ILK_VCS_H264_UNLOCK_MBS_SEC)
+        return ILK_DECODE_BORDERLINE_BEST_EFFORT; /* 1080p60 H.264 attempt */
+    return ILK_DECODE_UNSUPPORTED_SW_ONLY;
+}

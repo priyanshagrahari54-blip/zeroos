@@ -28,6 +28,25 @@ int main(void) {
     assert(((warm >> 8) & 0xFFU) == 170U);
     assert((warm & 0xFFU) == 130U);
 
+    /* 5. Honest Gen5 VCS/BSD H.264 macroblock throughput classifier. */
+    assert(ilk_calc_mbs_per_sec(1280U, 720U, 60U) == 216000U);
+    assert(ilk_calc_mbs_per_sec(1920U, 1080U, 30U) == 244800U);
+    assert(ilk_calc_mbs_per_sec(1920U, 1080U, 60U) == 489600U);
+    assert(ilk_classify_decode_headroom(1280U, 720U, 60U, ILK_CODEC_H264, 0) ==
+           ILK_DECODE_HW_GUARANTEED);
+    assert(ilk_classify_decode_headroom(1920U, 1080U, 30U, ILK_CODEC_H264, 0) ==
+           ILK_DECODE_HW_GUARANTEED);
+    /* 1080p60 H.264: single-channel 2 GB = unsupported; dual-channel = best-effort. */
+    assert(ilk_classify_decode_headroom(1920U, 1080U, 60U, ILK_CODEC_H264, 0) ==
+           ILK_DECODE_UNSUPPORTED_SW_ONLY);
+    assert(ilk_classify_decode_headroom(1920U, 1080U, 60U, ILK_CODEC_H264, 1) ==
+           ILK_DECODE_BORDERLINE_BEST_EFFORT);
+    /* VP9 / AV1 / 4K always SW-only on Gen5. */
+    assert(ilk_classify_decode_headroom(1280U, 720U, 60U, ILK_CODEC_VP9, 1) ==
+           ILK_DECODE_UNSUPPORTED_SW_ONLY);
+    assert(ilk_classify_decode_headroom(3840U, 2160U, 60U, ILK_CODEC_H264, 1) ==
+           ILK_DECODE_UNSUPPORTED_SW_ONLY);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

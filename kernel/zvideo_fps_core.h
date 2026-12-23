@@ -58,6 +58,7 @@ struct zvideo_select_input {
     uint8_t panel_hz;       /* e.g. 59 on G560, 60 standard */
     uint8_t allow_60fps;
     uint8_t user_force_4k;  /* 1 = user requested 4K source (proxy/downscale) */
+    uint8_t allow_1080p60_hw_attempt; /* 1 = opt-in best-effort H.264 1080p60 */
     uint8_t drop_rate_pct;  /* 0..100 recent dropped frames */
     uint32_t net_kbps;      /* measured throughput */
     uint32_t decode_ema_us; /* measured avg decode time per frame */

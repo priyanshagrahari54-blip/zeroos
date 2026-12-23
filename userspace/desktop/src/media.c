@@ -220,9 +220,20 @@ struct zvideo_select_input zd_media_g560_default_input(uint32_t net_kbps,
     in.panel_hz = 59U;
     in.allow_60fps = 1U;
     in.user_force_4k = 0U;
+    in.allow_1080p60_hw_attempt = 0U;
     in.drop_rate_pct = drop_rate_pct;
     in.net_kbps = net_kbps;
     in.decode_ema_us = decode_ema_us;
+    return in;
+}
+
+struct zvideo_select_input zd_media_g560_1080p60_attempt_input(uint32_t net_kbps,
+                                                               uint32_t decode_ema_us,
+                                                               uint8_t drop_rate_pct) {
+    struct zvideo_select_input in = zd_media_g560_default_input(net_kbps,
+                                                                decode_ema_us,
+                                                                drop_rate_pct);
+    in.allow_1080p60_hw_attempt = 1U;
     return in;
 }
 

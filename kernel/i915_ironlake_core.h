@@ -38,6 +38,32 @@
 #define ILK_MAX_WIDTH            2048U
 #define ILK_MAX_HEIGHT           1536U
 
+/* Ironlake Gen5 VCS / BSD (BitStream Decoder) ring offsets (BAR0 MMIO). */
+#define ILK_VCS_RING_BASE        0x04000U
+#define ILK_VCS_RING_TAIL        0x04030U
+#define ILK_VCS_RING_HEAD        0x04034U
+#define ILK_VCS_RING_START       0x04038U
+#define ILK_VCS_RING_CTL         0x0403CU
+
+/* Macroblock/s limits for Ironlake H.264/MPEG-2/VC-1 BSD engine (no VP9/AV1). */
+#define ILK_VCS_H264_NOMINAL_MBS_SEC 245760U /* 1920x1088@30 (Level 4.1 spec) */
+#define ILK_VCS_H264_UNLOCK_MBS_SEC  491520U /* 1920x1088@60 best-effort ceiling */
+
+enum ilk_video_codec {
+    ILK_CODEC_UNKNOWN = 0,
+    ILK_CODEC_MPEG2   = 1,
+    ILK_CODEC_VC1     = 2,
+    ILK_CODEC_H264    = 3,
+    ILK_CODEC_VP9     = 4, /* No HW decode on Gen5 */
+    ILK_CODEC_AV1     = 5  /* No HW decode on Gen5 */
+};
+
+enum ilk_decode_tier {
+    ILK_DECODE_UNSUPPORTED_SW_ONLY = 0,
+    ILK_DECODE_BORDERLINE_BEST_EFFORT,
+    ILK_DECODE_HW_GUARANTEED
+};
+
 /* Validate display dimensions & refresh rate (honest Ironlake envelope). */
 int ilk_mode_valid(uint32_t width, uint32_t height, uint32_t refresh_hz,
                    uint32_t stride_bytes);
@@ -52,5 +78,15 @@ uint16_t ilk_pwm_duty_encode(uint16_t max_period, uint32_t brightness_pct);
  * (r_pct/g_pct/b_pct clamped to 0..100, e.g. Warm/Night = 100/86/68). */
 uint32_t ilk_gamma_lut_entry(uint32_t index, uint32_t r_pct,
                              uint32_t g_pct, uint32_t b_pct);
+
+/* Compute video macroblocks/sec (ceil(w/16) * ceil(h/16) * fps) without FP. */
+uint32_t ilk_calc_mbs_per_sec(uint32_t width, uint32_t height, uint32_t fps);
+
+/* Honest Ironlake Gen5 VCS/BSD decode headroom classifier (no fake claims). */
+enum ilk_decode_tier ilk_classify_decode_headroom(uint32_t width,
+                                                  uint32_t height,
+                                                  uint32_t fps,
+                                                  enum ilk_video_codec codec,
+                                                  int dual_channel_ram);
 
 #endif
