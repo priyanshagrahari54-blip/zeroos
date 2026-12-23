@@ -30,6 +30,9 @@
 #include "random.h"
 #include "aslr.h"
 #include "net_socket_bridge.h"
+#ifdef ZEROOS_TEST_AUDIO_PROBE
+#include "audio_ac97.h"
+#endif
 #include "elf_dynload.h"
 #include "access.h"
 #include "shutdown.h"
@@ -1872,6 +1875,13 @@ static void scheduler_probe_monitor(void *argument) {
                  * storage task) and brings up IPv4. Absent hardware only
                  * yields a diagnostic; it never blocks or fails the boot. */
                 net_start();
+#ifdef ZEROOS_TEST_AUDIO_PROBE
+                /* Stage 4: QEMU AC97 playback measurement task. It runs
+                 * concurrently with the surface/session paths and only
+                 * touches the AC97 device; absent hardware is a
+                 * diagnostic, never a boot failure. */
+                audio_probe_start();
+#endif
                 /* Ring-3 socket table: bind the shared UDP socket table to
                  * the live NIC path. Failure is diagnostic only; the socket
                  * syscalls fail closed when the bridge is unavailable. */

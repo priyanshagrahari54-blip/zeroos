@@ -362,6 +362,13 @@ ALLOW = {
         "explicit guest network test gate (Stage 4 DNS/TCP probe in the "
         "driver task); default build has it off and the production stack "
         "path is unchanged",
+    ("bypass-flag", "kernel/audio_ac97.c", "ZEROOS_TEST_AUDIO_PROBE", None):
+        "explicit guest audio test gate (Stage 4 AC97 playback "
+        "measurement task); default build compiles an empty translation "
+        "unit and carries no audio device driver",
+    ("bypass-flag", "kernel/kernel.c", "ZEROOS_TEST_AUDIO_PROBE", None):
+        "launch site paired with the audio_ac97.c gate; default build has "
+        "it off",
     ("bypass-flag", "kernel/sync.c", "ZEROOS_HOST_TEST", None):
         "host-test portability shim (Ring-3 cannot execute CLI/STI); the "
         "kernel build compiles the real implementation",

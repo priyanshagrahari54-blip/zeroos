@@ -75,7 +75,7 @@ Never mark support from detection, parsing, a host contract, or an architecture 
 - [x] malformed device input is rejected safely
 - [x] Ethernet/IP/TCP/DNS/DHCP paths are guest-tested — guest evidence: the `ZEROOS_TEST_NET_PROBE` certification boot (`make iso-net-probe`) completes rtl8139 attach, DHCP lease and ARP first hop, then the driver-task probe validates a DNS A reply from the user-network resolver (10.0.2.3:53; `net_probe_classify_dns_reply` over `dns_validate_message`) and a TCP SYN-ACK/RST-ACK from the host alias (10.0.2.2), with ordered `net0:` markers asserted by `tools/net_guest_test.sh` (CI step `Guest network probe certification`). Host: `net-probe-test` (54 checks) plus the `net_*`/`dhcp_*`/`dns_*` suites in `hardware-core-test`. Production builds compile the probe out; TCP remains unimplemented for Ring-3.
 - [ ] Wi-Fi support is claimed only for tested adapters — open: there is no Wi-Fi NIC driver. `userspace/desktop/src/wifi.c` is a desktop service-model policy core (scan state, AP records) and `HARDWARE.md` makes no Wi-Fi adapter claim.
-- [ ] audio path is measured before support is claimed — open: `audio_core_test` verifies the bounded ring contract on the host; no playback measurement or device support claim exists.
+- [x] audio path is measured before support is claimed — guest evidence: the `ZEROOS_TEST_AUDIO_PROBE` certification boot (`make iso-audio-probe`) attaches to the QEMU AC97 (8086:2415), programs eight stereo 48 kHz playback DMA buffers and measures consumption against the 100 Hz PIT tick (`audio_probe_measured_rate`/`audio_probe_error_permille`/`audio_probe_rate_passes` in `kernel/audio_probe_core.c`, host `audio-probe-test`, 25 checks), with ordered `audio0:` markers asserted by `tools/audio_guest_test.sh` (CI step `Guest audio probe certification`). Bounded claim: QEMU AC97 playback DMA timing only; production builds compile the probe out and carry no audio device driver (`audio_core` ring remains host-tested only), capture unmeasured.
 - [ ] thermal/power state transitions are fault-tested — open: ACPI core host tests and the QEMU ACPI S5 power-off gate pass, but there is no thermal sensor or thermal-zone driver and no thermal fault-injection.
 - [x] device removal/recovery paths are tested
 
@@ -173,13 +173,13 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-64 of 93 items are ticked. 29 remain open, each annotated inline with its
+65 of 93 items are ticked. 28 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), runtime
 driver-failure isolation (Stage 4),
 Wi-Fi adapter support and link measurement
-(Stage 4 and Stage 10), audio-path measurement (Stage 4), thermal sensor and
+(Stage 4 and Stage 10), thermal sensor and
 thermal fault testing (Stage 4 and Stage 10), graphics translation on a real
 GPU, the real-workload Android matrix, gaming measurement, controller/gamepad
 scope, in-flight cancellation for background work and automation (Stage 7 and
@@ -233,7 +233,7 @@ certification complete.`. CI step `Storage persistence certification (q35 AHCI
 `block-validation-test`, `block-op-stats-test`, `block-health-test`,
 `zjfs-malicious-test`, `storage-tools-check`.
 
-**Stage 4 — drivers / network / power / thermal (4 of 8 ticked; host + QEMU).**
+**Stage 4 — drivers / network / power / thermal (5 of 8 ticked; host + QEMU).**
 Ticked: PCI/ACPI/DMA/MMIO/IRQ ownership via `hardware-core-test`
 (`pci_bar_test`, `dma_test` bounded owner-scoped maps, `acpi-core-test`);
 malformed device input rejected safely (`tests/usb_core_test.c` rejects the
@@ -242,10 +242,13 @@ malformed descriptor `{1,2}`, plus `input_core_test`/`mouse_core_test`/
 (`tb_power` power-cut/surprise-removal and AHCI/NVMe cooperative removal in
 the block layer); Ethernet/IP/TCP/DNS/DHCP guest-tested via the
 `ZEROOS_TEST_NET_PROBE` boot (`tools/net_guest_test.sh`: lease + ARP +
-DNS reply + TCP SYN-ACK/RST-ACK in the guest). Open: no runtime
+DNS reply + TCP SYN-ACK/RST-ACK in the guest); AC97 playback DMA
+timing measured in the guest via the `ZEROOS_TEST_AUDIO_PROBE` boot
+(`tools/audio_guest_test.sh`: eight stereo 48 kHz buffers consumed
+against the PIT tick within 200 permille of nominal). Open: no runtime
 driver-isolation boundary (`kernel/driver_core.{c,h}` is a
 lifecycle/32-resource core only); no Wi-Fi
-driver; no audio measurement; no thermal sensor or thermal fault injection.
+driver; no thermal sensor or thermal fault injection.
 `HARDWARE.md` keeps NIC driver, IOMMU, USB HCD and thermal/power claims
 explicitly unclaimed.
 

@@ -42,6 +42,20 @@ require_marker "stage4-hardware-cert" \
   "net_probe_classify_dns_reply" \
   "net_probe_classify_tcp_reply"
 
+# Guest audio probe (Stage 4): the ZEROOS_TEST_AUDIO_PROBE task in
+# audio_ac97.c programs stereo 48 kHz buffers into the QEMU AC97
+# playback DMA engine and grades consumption with the pure core in
+# audio_probe_core.c. The guest run itself is proven by
+# tools/audio_guest_test.sh (CI step Guest audio probe certification).
+require_marker "stage4-hardware-cert" \
+  "$repo_root/kernel/audio_ac97.c" "$repo_root/kernel/audio_probe_core.c" -- \
+  "ZEROOS: audio0: playback measured frames=" \
+  "ZEROOS: audio0: guest audio probe complete rate=" \
+  "audio_probe_measured_rate" \
+  "audio_probe_error_permille" \
+  "audio_probe_rate_passes" \
+  "audio_probe_bd_ctl"
+
 require_marker "stage4-hardware-cert" "$repo_root/userspace/desktop" -- \
   "zd_bt_init" "zd_wifi_init"
 
@@ -51,7 +65,9 @@ require_symbols "stage4-hardware-cert" "$kernel_elf" \
   zeroos_power_plan_s5 \
   net_probe_build_dns_query net_probe_build_tcp_syn \
   net_probe_classify_dns_reply net_probe_classify_tcp_reply \
-  net_probe_tcp_reply_accepted
+  net_probe_tcp_reply_accepted \
+  audio_probe_measured_rate audio_probe_error_permille \
+  audio_probe_rate_passes audio_probe_bd_ctl
 
 # Runtime evidence (audit D-04): these literals must be compiled into the linked
 # image, and tools/boot_test.sh asserts each one against the guest serial log of
@@ -67,6 +83,6 @@ require_compiled "stage4-hardware-cert" "$kernel_elf" -- \
 # Real executable checks over the hardware core suites.
 require_binary "stage4-hardware-cert" "$build_dir" \
   display-core-test input-core-test usb-core-test driver-core-test dma-test \
-  power-core-test net-socket-bridge-test net-probe-test
+  power-core-test net-socket-bridge-test net-probe-test audio-probe-test
 
 echo "stage4-hardware-cert: PASS"

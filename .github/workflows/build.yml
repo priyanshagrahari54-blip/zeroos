@@ -196,6 +196,9 @@ jobs:
       - name: Verify guest network probe gate fails closed
         run: python3 tools/test_net_guest_gate_fail_closed.py
 
+      - name: Verify guest audio probe gate fails closed
+        run: python3 tools/test_audio_guest_gate_fail_closed.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
@@ -783,6 +786,22 @@ jobs:
           grep -q "ZEROOS: net0: dns probe passed" build-netprobe/serial.log
           grep -q "ZEROOS: net0: tcp probe passed" build-netprobe/serial.log
           grep -q "ZEROOS: net0: guest network probe complete dns=1 tcp=1." build-netprobe/serial.log
+
+      - name: Guest audio probe certification
+        run: |
+          # Stage 4: boot the certification kernel built with
+          # ZEROOS_TEST_AUDIO_PROBE against a QEMU AC97 device. The probe
+          # task programs eight stereo 48 kHz buffers into the playback
+          # DMA engine, times consumption against the PIT tick and
+          # grades the implied rate against the nominal 48000 Hz. The
+          # guest stays alive, so the gate stops QEMU with the timeout
+          # supervisor like the boot matrix.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-audioprobe/serial.log' ERR
+          make iso-audio-probe
+          bash tools/audio_guest_test.sh --build-dir build-audioprobe --timeout 90
+          grep -q "ZEROOS: audio0: playback measured frames=" build-audioprobe/serial.log
+          grep -q "ZEROOS: audio0: guest audio probe complete rate=" build-audioprobe/serial.log
 
       - name: Build production release image
         run: |
