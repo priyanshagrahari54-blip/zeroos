@@ -311,6 +311,111 @@ static void test_shader_discard_and_depth(void) {
     ZD_CHECK_ERR(zwgl2_draw_triangles(&g_c, g_quad, 6), ZD_ESTATE);
 }
 
+/* ---- textures and varyings ---------------------------------------------- */
+
+static const char g_vs_uv[] =
+    "#version 300 es\n"
+    "in vec4 pos;\n"
+    "in vec2 uv;\n"
+    "out vec2 v_uv;\n"
+    "void main() { gl_Position = pos; v_uv = uv; }\n";
+
+static const char g_fs_tex[] =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "uniform sampler2D tex;\n"
+    "in vec2 v_uv;\n"
+    "out vec4 color;\n"
+    "void main() { color = texture(tex, v_uv); }\n";
+
+static const char g_fs_uvcol[] =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "in vec2 v_uv;\n"
+    "out vec4 color;\n"
+    "void main() { color = vec4(v_uv, 0.0, 1.0); }\n";
+
+static const char g_vs_novary[] =
+    "#version 300 es\n"
+    "in vec4 pos;\n"
+    "void main() { gl_Position = pos; }\n";
+
+static const char g_fs_vec2out[] =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "in vec2 v_uv;\n"
+    "out vec2 color;\n"
+    "void main() { color = v_uv; }\n";
+
+/* uv per vertex of g_quad: ((x + 1) / 2, (y + 1) / 2) */
+static const float g_quad_uv[6 * 2] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+
+/* 2x2 texels: row 0 is red, green; row 1 is blue, white */
+static uint8_t g_tex_px[2 * 2 * 4] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+static struct zwgl2_tex g_tex;
+
+static void test_texture_draw(void) {
+    static const uint8_t black[4] = {0, 0, 0, 255};
+    static const uint8_t white[4] = {255, 255, 255, 255};
+    static const uint8_t red[4] = {255, 0, 0, 255};
+    static const uint8_t green[4] = {0, 255, 0, 255};
+    static const uint8_t blue[4] = {0, 0, 255, 255};
+    uint8_t small[8];
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    /* texture storage is checked: 2x2 needs 16 bytes */
+    ZD_CHECK_ERR(zwgl2_tex_init(&g_tex, small, sizeof(small), 2, 2), ZD_EOVERFLOW);
+    ZD_CHECK_ERR(zwgl2_tex_init(&g_tex, g_tex_px, sizeof(g_tex_px), 0, 2), ZD_EINVAL);
+    ZD_CHECK_OK(zwgl2_tex_init(&g_tex, g_tex_px, sizeof(g_tex_px), 2, 2));
+    ZD_CHECK_ERR(zwgl2_bind_texture(&g_c, ZWGL2_TEX_UNITS, &g_tex), ZD_EINVAL);
+    ZD_CHECK_OK(zwgl2_bind_texture(&g_c, 0, &g_tex));
+    ZD_CHECK_OK(compile_stage(&g_vs, g_vs_uv, ZWGSL_STAGE_VERTEX));
+    ZD_CHECK_OK(compile_stage(&g_fs, g_fs_tex, ZWGSL_STAGE_FRAGMENT));
+    ZD_CHECK_OK(zwgl2_use_program(&g_c, &g_vs, &g_fs));
+    zwgl2_clear(&g_c, white);
+    ZD_CHECK_OK(zwgl2_draw_triangles_uv(&g_c, g_quad, g_quad_uv, 6));
+    /* nearest texel, row 0 at the bottom of the quad (v = 0), row 1 at the top */
+    ZD_CHECK(px_is(0, 0, blue) && px_is(7, 0, white));
+    ZD_CHECK(px_is(0, 7, red) && px_is(7, 7, green));
+    ZD_CHECK(px_is(3, 3, blue) && px_is(4, 3, white));
+    ZD_CHECK(px_is(3, 4, red) && px_is(4, 4, green));
+    ZD_CHECK(count_color(blue, 8, 8) == 16 && count_color(green, 8, 8) == 16);
+    /* an unbound unit samples (0, 0, 0, 1) */
+    ZD_CHECK_OK(zwgl2_bind_texture(&g_c, 0, NULL));
+    zwgl2_clear(&g_c, white);
+    ZD_CHECK_OK(zwgl2_draw_triangles_uv(&g_c, g_quad, g_quad_uv, 6));
+    ZD_CHECK(count_color(black, 8, 8) == 64);
+    /* a draw without uv data still works: the varying is zero, the texel is (0,0) */
+    ZD_CHECK_OK(zwgl2_bind_texture(&g_c, 0, &g_tex));
+    zwgl2_clear(&g_c, white);
+    ZD_CHECK_OK(zwgl2_draw_triangles_uv(&g_c, g_quad, NULL, 6));
+    ZD_CHECK(count_color(red, 8, 8) == 64);
+}
+
+static void test_varying_and_program_rules(void) {
+    static const uint8_t black[4] = {0, 0, 0, 255};
+    ZD_CHECK_OK(zwgl2_init(&g_c, g_fb, sizeof(g_fb), 8, 8));
+    zwgl2_clear(&g_c, black);
+    /* the varying at a pixel centre: u = 1/16, v = 15/16, affine across the quad */
+    ZD_CHECK_OK(compile_stage(&g_vs, g_vs_uv, ZWGSL_STAGE_VERTEX));
+    ZD_CHECK_OK(compile_stage(&g_fs, g_fs_uvcol, ZWGSL_STAGE_FRAGMENT));
+    ZD_CHECK_OK(zwgl2_use_program(&g_c, &g_vs, &g_fs));
+    ZD_CHECK_OK(zwgl2_draw_triangles_uv(&g_c, g_quad, g_quad_uv, 6));
+    {
+        const uint8_t *p = g_fb;
+        int du = (int)p[0] - 16, dv = (int)p[1] - 239;
+        ZD_CHECK(du >= -1 && du <= 1 && dv >= -1 && dv <= 1 && p[2] == 0 && p[3] == 255);
+    }
+    /* a varying must have a matching vertex output, and gl_Position is required */
+    ZD_CHECK_OK(compile_stage(&g_vs, g_vs_novary, ZWGSL_STAGE_VERTEX));
+    ZD_CHECK_ERR(zwgl2_use_program(&g_c, &g_vs, &g_fs), ZD_EINVAL);
+    /* the fragment colour must be vec4 */
+    ZD_CHECK_OK(compile_stage(&g_vs, g_vs_uv, ZWGSL_STAGE_VERTEX));
+    ZD_CHECK_OK(compile_stage(&g_fs, g_fs_vec2out, ZWGSL_STAGE_FRAGMENT));
+    ZD_CHECK_ERR(zwgl2_use_program(&g_c, &g_vs, &g_fs), ZD_EINVAL);
+    ZD_CHECK_OK(compile_stage(&g_fs, g_fs_tex, ZWGSL_STAGE_FRAGMENT));
+    ZD_CHECK_OK(zwgl2_use_program(&g_c, &g_vs, &g_fs));
+}
+
 void zd_test_zwebgl2_suite(void) {
     ZD_RUN(test_context_routing);
     ZD_RUN(test_init_and_clear);
@@ -323,4 +428,6 @@ void zd_test_zwebgl2_suite(void) {
     ZD_RUN(test_blend);
     ZD_RUN(test_shader_draw);
     ZD_RUN(test_shader_discard_and_depth);
+    ZD_RUN(test_texture_draw);
+    ZD_RUN(test_varying_and_program_rules);
 }

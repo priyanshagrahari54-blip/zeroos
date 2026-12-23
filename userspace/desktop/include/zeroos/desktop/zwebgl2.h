@@ -14,9 +14,13 @@
  * of the fill colour onto the framebuffer with the GL factors.  Depth values
  * are interpolated linearly across the triangle from pt.z (0..65535).
  *
- * Not in this slice: vertex and fragment shaders (zwgsl only checks them),
- * varyings, textures, stencil, and the GL object model.  The caller owns the
- * framebuffer and depth memory; nothing here allocates. */
+ * Shaders run through zwgsl (see the shader draw path below).  Textures are
+ * RGBA8, sampled with the nearest texel and clamp-to-edge; a texel row 0 is the
+ * first row of the texture buffer.  One vec2 varying is interpolated across the
+ * triangle with affine (screen-space) weights, not perspective-correct ones.
+ * Not in this slice: stencil, the GL object model, mipmaps, and near-plane
+ * clipping.  The caller owns the framebuffer, depth, and texture memory;
+ * nothing here allocates. */
 
 #include <zeroos/desktop/common.h>
 #include <zeroos/desktop/zwgsl.h>
@@ -44,6 +48,14 @@ enum zwgl2_factor {
     ZWGL2_ONE_MINUS_DST_ALPHA
 };
 
+#define ZWGL2_TEX_UNITS 4
+
+/* RGBA8 texture, caller-owned storage. */
+struct zwgl2_tex {
+    uint8_t *rgba; /* w * h * 4 bytes, row 0 first */
+    uint32_t w, h;
+};
+
 struct zwgl2_ctx {
     uint8_t *rgba;     /* w * h * 4 bytes, row-major, top row first */
     uint32_t w, h;
@@ -62,6 +74,10 @@ struct zwgl2_ctx {
     int32_t gl_pos_var; /* vertex gl_Position */
     int32_t frag_var;   /* fragment gl_FragCoord */
     int32_t color_var;  /* fragment output colour */
+    int32_t uv_attr;    /* vertex vec2 input fed by zwgl2_draw_triangles_uv, -1 none */
+    int32_t uv_vs;      /* vertex vec2 output (the varying), -1 none */
+    int32_t uv_fs;      /* fragment vec2 input (the varying), -1 none */
+    struct zwgl2_tex *units[ZWGL2_TEX_UNITS]; /* bound textures, NULL unbound */
 };
 
 struct zwgl2_pt {
@@ -83,6 +99,12 @@ void zwgl2_fill_triangle(struct zwgl2_ctx *c, const struct zwgl2_pt v[3]);
  * fragment shader gets gl_FragCoord and has one vec4 output, the colour.  No
  * varyings or textures yet.  vs and fs must come from zwgsl_compile with the
  * matching stage; NULL, NULL detaches.  -ZD_EINVAL for a bad stage or type. */
+/* Program interface, found by type and direction (names are not used):
+ *   vertex in:  one vec4 (position, optional), one vec2 (texcoord, optional)
+ *   vertex out: gl_Position (required), one vec2 varying (optional)
+ *   fragment in:  one vec2 varying (must match the vertex out, both or neither)
+ *   fragment out: one vec4 colour (required)
+ * Anything else is -ZD_EINVAL.  Both programs get the texture hook. */
 int zwgl2_use_program(struct zwgl2_ctx *c, struct zwgsl_prog *vs, struct zwgsl_prog *fs);
 /* Draws nverts triangles.  pos holds 4 floats per vertex (clip space), nverts
  * is a multiple of 3.  Each vertex runs the vertex shader; each covered pixel
@@ -90,6 +112,15 @@ int zwgl2_use_program(struct zwgl2_ctx *c, struct zwgsl_prog *vs, struct zwgsl_p
  * Triangles with a vertex at w <= 0 are skipped (no near-plane clipping).
  * -ZD_ESTATE without a program, -ZD_EINVAL for a bad count. */
 int zwgl2_draw_triangles(struct zwgl2_ctx *c, const float *pos, uint32_t nverts);
+/* As zwgl2_draw_triangles, with uv (2 floats per vertex, may be NULL) feeding
+ * the vertex vec2 input when the program has one. */
+int zwgl2_draw_triangles_uv(struct zwgl2_ctx *c, const float *pos, const float *uv, uint32_t nverts);
+
+/* Textures.  tex_init checks the buffer holds w * h * 4 bytes (w, h in
+ * 1..ZWGL2_MAX_DIM).  bind_texture attaches a texture to a unit (NULL unbinds);
+ * -ZD_EINVAL for a unit out of range.  An unbound unit samples (0, 0, 0, 1). */
+int zwgl2_tex_init(struct zwgl2_tex *t, uint8_t *buf, size_t buf_len, uint32_t w, uint32_t h);
+int zwgl2_bind_texture(struct zwgl2_ctx *c, uint32_t unit, struct zwgl2_tex *t);
 
 /* Sets the depth buffer (w * h uint16 values, buf_len in bytes must cover it).
  * buf NULL detaches it and turns the depth test off.  -ZD_EOVERFLOW when short. */

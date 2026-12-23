@@ -17,13 +17,17 @@ target; that hardware has not been measured.
 - zwebgl2: framebuffer, clear, scissor, solid triangle fill with top-left rule,
   depth buffer with the GL comparison functions and interpolated depth, blending
   with the GL factors, and a shader draw path (zwgl2_use_program,
-  zwgl2_draw_triangles): one vec4 vertex attribute, gl_Position, gl_FragCoord,
-  one vec4 fragment output, discard.  Not yet: varyings, textures, stencil, the
-  GL object model (buffers, VAOs), and near-plane clipping.
+  zwgl2_draw_triangles, zwgl2_draw_triangles_uv): vec4 position and vec2
+  texcoord attributes, gl_Position, one vec2 varying (affine interpolation),
+  gl_FragCoord, one vec4 fragment output, discard, RGBA8 textures (nearest,
+  clamp-to-edge, 4 units).  Not yet: stencil, the GL object model (buffers,
+  VAOs), mipmaps, linear filtering, perspective-correct varyings, and
+  near-plane clipping.
 - zwgsl: GLSL ES 3.00 front end (lexer, parser, type checker) and an AST
   interpreter (zwgsl_compile / zwgsl_run): locals, globals, user functions,
-  control flow, discard, swizzles, constructors, and the built-ins. Values are
-  floats; no bytecode. Not wired into zwebgl2 draw calls yet.
+  control flow, discard, swizzles, constructors, the built-ins, and
+  uniform sampler2D with texture() through a host fetch hook
+  (zwgsl_set_texture_fn). Values are floats; no bytecode.
 - zquic: CRYPTO/TLS bridge, packet, ACK, loss, flow control and stream state
   (zquic_flow), packet-number spaces with handshake and 1-RTT keys taken from
   ztls13, short-header packets, and a 64-packet replay window (zquic_pkt).
