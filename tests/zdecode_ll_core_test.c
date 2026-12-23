@@ -1,0 +1,123 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "zdecode_ll_core.h"
+
+static void put_bit(uint8_t *buf, uint32_t *bit_pos, uint8_t bit) {
+    uint32_t byte = *bit_pos >> 3;
+    uint32_t off = 7U - (*bit_pos & 7U);
+    if (bit)
+        buf[byte] |= (uint8_t)(1U << off);
+    (*bit_pos)++;
+}
+
+static void put_bits(uint8_t *buf, uint32_t *bit_pos, uint32_t val, uint8_t n) {
+    for (int i = (int)n - 1; i >= 0; --i)
+        put_bit(buf, bit_pos, (uint8_t)((val >> i) & 1U));
+}
+
+static void put_ue(uint8_t *buf, uint32_t *bit_pos, uint32_t val) {
+    uint32_t code = val + 1U;
+    uint8_t bits = 0U;
+    uint32_t tmp = code;
+    while (tmp) { bits++; tmp >>= 1; }
+    for (uint8_t i = 0U; i < bits - 1U; ++i)
+        put_bit(buf, bit_pos, 0U);
+    put_bits(buf, bit_pos, code, bits);
+}
+
+int main(void) {
+    /* 1. Annex-B start-code scanning & AVCC length-prefix parsing. */
+    const uint8_t annexb[] = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F,
+        0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80
+    };
+    uint32_t ns = 0U, nl = 0U;
+    assert(zdec_find_annexb_nal(annexb, sizeof(annexb), 0U, &ns, &nl) == 0);
+    assert(ns == 4U && nl == 4U && annexb[ns] == 0x67U);
+    assert(zdec_find_annexb_nal(annexb, sizeof(annexb), ns + nl, &ns, &nl) == 0);
+    assert(ns == 11U && nl == 4U && annexb[ns] == 0x68U);
+
+    const uint8_t avcc[] = { 0x00, 0x00, 0x00, 0x03, 0x65, 0x88, 0x84 };
+    uint32_t pos = 0U;
+    const uint8_t *nalp = 0;
+    assert(zdec_avcc_next_nal(avcc, sizeof(avcc), &pos, 4U, &nalp, &nl) == 0);
+    assert(nl == 3U && nalp[0] == 0x65U && pos == sizeof(avcc));
+    assert(zdec_avcc_next_nal(avcc, sizeof(avcc), &pos, 4U, &nalp, &nl) == -1);
+
+    /* 2. EBSP -> RBSP emulation prevention removal. */
+    const uint8_t ebsp[] = { 0x00, 0x00, 0x03, 0x01, 0xAA, 0x00, 0x00, 0x03, 0x00 };
+    uint8_t rbsp[16];
+    uint32_t rlen = 0U;
+    assert(zdec_ebsp_to_rbsp(ebsp, sizeof(ebsp), rbsp, sizeof(rbsp), &rlen) == 0);
+    assert(rlen == 7U && rbsp[2] == 0x01U && rbsp[3] == 0xAAU && rbsp[6] == 0x00U);
+
+    /* 3. Bitstream & Exp-Golomb roundtrip + real H.264 1280x720 SPS parse. */
+    uint8_t sps_buf[32];
+    memset(sps_buf, 0, sizeof(sps_buf));
+    uint32_t bp = 0U;
+    put_bits(sps_buf, &bp, 66U, 8U);   /* Baseline profile_idc */
+    put_bits(sps_buf, &bp, 0xE0U, 8U); /* constraint flags */
+    put_bits(sps_buf, &bp, 31U, 8U);   /* level 3.1 */
+    put_ue(sps_buf, &bp, 0U);          /* sps_id */
+    put_ue(sps_buf, &bp, 0U);          /* log2_max_frame_num_minus4 */
+    put_ue(sps_buf, &bp, 0U);          /* poc_type = 0 */
+    put_ue(sps_buf, &bp, 0U);          /* log2_max_poc_lsb_minus4 */
+    put_ue(sps_buf, &bp, 2U);          /* max_num_ref_frames */
+    put_bit(sps_buf, &bp, 0U);         /* gaps_allowed */
+    put_ue(sps_buf, &bp, 79U);         /* pic_w_mbs = 80 (1280 px) */
+    put_ue(sps_buf, &bp, 44U);         /* pic_h_map_units = 45 (720 px) */
+    put_bit(sps_buf, &bp, 1U);         /* frame_mbs_only = 1 */
+    put_bit(sps_buf, &bp, 1U);         /* direct_8x8_inference */
+    put_bit(sps_buf, &bp, 0U);         /* no cropping */
+    struct zdec_sps_info sps;
+    assert(zdec_parse_sps_rbsp(sps_buf, (bp + 7U) / 8U, &sps) == 0);
+    assert(sps.profile_idc == 66U && sps.level_idc == 31U);
+    assert(sps.width == 1280U && sps.height == 720U);
+
+    /* 4. Exact 4x4 integer IDCT DC test: c[0] = 64 -> +1 across all 16 pixels. */
+    uint8_t blk[16];
+    memset(blk, 100, sizeof(blk));
+    int16_t coeffs[16] = { 64 };
+    zdec_h264_idct4x4_add(blk, 4U, coeffs);
+    for (int i = 0; i < 16; ++i)
+        assert(blk[i] == 101U);
+
+    /* 5. Fused YUV420 -> XRGB8888 (BT.709) + scale + CAS-lite sharpen. */
+    uint8_t y[16], u[4], v[4];
+    memset(y, 16, sizeof(y));  /* black Y=16, U=128, V=128 -> ~0x000000 */
+    memset(u, 128, sizeof(u));
+    memset(v, 128, sizeof(v));
+    struct zdec_yuv420_frame yf = { y, u, v, 4U, 2U, 4U, 4U };
+    uint32_t fb[8 * 8];
+    memset(fb, 0xFF, sizeof(fb));
+    assert(zdec_yuv420_to_xrgb_scaled(&yf, fb, 8U, 0U, 0U, 8U, 8U,
+                                      ZDEC_COLOR_BT709, 64U) == 0);
+    assert(fb[0] == 0x00000000U && fb[7 * 8 + 7] == 0x00000000U);
+    memset(y, 235, sizeof(y)); /* white Y=235 -> bright gray/white */
+    assert(zdec_yuv420_to_xrgb_scaled(&yf, fb, 8U, 0U, 0U, 8U, 8U,
+                                      ZDEC_COLOR_BT709, 0U) == 0);
+    assert(((fb[0] >> 16) & 0xFFU) >= 250U);
+
+    /* 6. Fast SAD & sparse static-frame skip detector. */
+    uint8_t p1[64], p2[64];
+    memset(p1, 100, sizeof(p1));
+    memset(p2, 100, sizeof(p2));
+    assert(zdec_sad_8x8(p1, 8U, p2, 8U) == 0U);
+    assert(zdec_y_frame_is_static(p1, p2, 8U, 8U, 8U, 1U) == 1);
+    p2[0] = 200U;
+    assert(zdec_sad_8x8(p1, 8U, p2, 8U) == 100U);
+    assert(zdec_y_frame_is_static(p1, p2, 8U, 8U, 8U, 0U) == 0);
+
+    /* 7. In-loop vertical 4-pixel luma deblocking reduces block seam jump. */
+    uint8_t dblk[4 * 8];
+    for (int r = 0; r < 4; ++r) {
+        dblk[r * 8 + 0] = 100U; dblk[r * 8 + 1] = 100U; dblk[r * 8 + 2] = 100U; dblk[r * 8 + 3] = 100U;
+        dblk[r * 8 + 4] = 112U; dblk[r * 8 + 5] = 112U; dblk[r * 8 + 6] = 112U; dblk[r * 8 + 7] = 112U;
+    }
+    zdec_deblock_edge_v4(&dblk[4], 8U, 20U, 10U, 1U);
+    assert(dblk[3] > 100U && dblk[4] < 112U); /* seam smoothed cleanly! */
+
+    puts("zdecode-ll-core-test: PASS");
+    return 0;
+}
