@@ -315,6 +315,17 @@ void vp8_dequant_idct_add(short *input, short *dq, unsigned char *dest,
 void vp8_dc_only_idct_add(short input_dc, unsigned char *pred_ptr,
                           int pred_stride, unsigned char *dst_ptr,
                           int dst_stride);
+void vp8_dc_only_idct_add_c(short input_dc, unsigned char *pred_ptr,
+                            int pred_stride, unsigned char *dst_ptr,
+                            int dst_stride);
+#if defined(__SSE2__)
+void vp8_short_idct4x4llm_sse2(short *input, unsigned char *pred_ptr,
+                               int pred_stride, unsigned char *dst_ptr,
+                               int dst_stride);
+void vp8_dc_only_idct_add_sse2(short input_dc, unsigned char *pred_ptr,
+                               int pred_stride, unsigned char *dst_ptr,
+                               int dst_stride);
+#endif
 void vp8_short_idct4x4llm(short *input, unsigned char *pred_ptr,
                           int pred_stride, unsigned char *dst_ptr,
                           int dst_stride);

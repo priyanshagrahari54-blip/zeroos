@@ -384,9 +384,49 @@ static void test_zvpx_frames(void) {
   }
 }
 
+static void test_zvpx_idct_sse2(void) {
+#if defined(__SSE2__)
+  /* SSE2 IDCT must be BYTE-identical to the C reference.  Coefficients
+   * bounded to |c| <= 1024 (VP8 post-dequant class) and preds any byte
+   * values; deterministic LCG so failures reproduce exactly.  Covers
+   * vp8_short_idct4x4llm and the dc-only path. */
+  unsigned int seed = 0x9e3779b9u;
+  int trial, i;
+  for (trial = 0; trial < 512; ++trial) {
+    short in16[16], dc;
+    unsigned char pred[16], dst_c[16], dst_s[16];
+    for (i = 0; i < 16; ++i) {
+      seed = seed * 1664525u + 1013904223u;
+      in16[i] = (short)((int)((seed >> 8) % 2049u) - 1024);
+      pred[i] = (unsigned char)(seed >> 24);
+    }
+    zd_memset(dst_c, 0xcd, sizeof(dst_c));
+    zd_memset(dst_s, 0xcd, sizeof(dst_s));
+    vp8_short_idct4x4llm(in16, pred, 4, dst_c, 4);
+    vp8_short_idct4x4llm_sse2(in16, pred, 4, dst_s, 4);
+    for (i = 0; i < 16; ++i)
+      ZD_CHECK(dst_c[i] == dst_s[i]);
+    seed = seed * 1664525u + 1013904223u;
+    dc = (short)((int)((seed >> 8) % 2049u) - 1024);
+    zd_memset(dst_c, 0xcd, sizeof(dst_c));
+    zd_memset(dst_s, 0xcd, sizeof(dst_s));
+    vp8_dc_only_idct_add_c(dc, pred, 4, dst_c, 4);
+    vp8_dc_only_idct_add_sse2(dc, pred, 4, dst_s, 4);
+    for (i = 0; i < 16; ++i)
+      ZD_CHECK(dst_c[i] == dst_s[i]);
+    /* dispatch entry must agree too */
+    zd_memset(dst_s, 0xcd, sizeof(dst_s));
+    vp8_dc_only_idct_add(dc, pred, 4, dst_s, 4);
+    for (i = 0; i < 16; ++i)
+      ZD_CHECK(dst_c[i] == dst_s[i]);
+  }
+#endif
+}
+
 static void suite(void) {
   ZD_RUN(test_zvpx_bool);
   ZD_RUN(test_zvpx_dsp);
+  ZD_RUN(test_zvpx_idct_sse2);
   ZD_RUN(test_zvpx_frames);
 }
 
