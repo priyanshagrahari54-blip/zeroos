@@ -524,6 +524,57 @@ static void gl_raster_mat4_corner(void) {
     ZD_CHECK(px[0] == 0);
 }
 
+static void gl_raster_mat3_uniform(void) {
+    /* mat3 via uniform_matrix3fv: IR layout is 3 vec4 columns (stride-4).
+     * m9 column-major {0.5,0,0, 0,0.5,0, 0,0,1} = scale 0.5.  With the
+     * old 9-packed write the compiler's col1 load at loc+4 would read
+     * (0.5,0,0) instead of (0,0.5,0) -> skew -> pixel golden fails. */
+    static const char VSM3[] =
+        "layout(location=0) in vec2 pos;\n"
+        "uniform mat3 m3;\n"
+        "uniform float scale;\n"
+        "void main() {\n"
+        "  gl_Position = vec4(m3 * vec3(pos * scale, 1.0), 1.0);\n"
+        "}";
+    const float tri[6] = {1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f};
+    const float m9[9] = {0.5f, 0, 0, 0, 0.5f, 0, 0, 0, 1};
+    uint8_t px[4];
+    int prog, vs, fs, buf, locp, locm, locs;
+    raster_setup();
+    prog = zgl_create_program(&g_c);
+    vs = zgl_create_shader(&g_c, ZGL_VERTEX_SHADER);
+    fs = zgl_create_shader(&g_c, ZGL_FRAGMENT_SHADER);
+    ZD_CHECK_OK(zgl_shader_source(&g_c, vs, VSM3,
+                                  (uint32_t)zd_str_length(VSM3)));
+    ZD_CHECK_OK(zgl_shader_source(&g_c, fs, FS_RED,
+                                  (uint32_t)zd_str_length(FS_RED)));
+    ZD_CHECK_OK(zgl_compile_shader(&g_c, vs));
+    ZD_CHECK_OK(zgl_compile_shader(&g_c, fs));
+    ZD_CHECK_OK(zgl_attach_shader(&g_c, prog, vs));
+    ZD_CHECK_OK(zgl_attach_shader(&g_c, prog, fs));
+    ZD_CHECK_OK(zgl_link_program(&g_c, prog));
+    ZD_CHECK_OK(zgl_use_program(&g_c, prog));
+    locp = zgl_get_attrib_location(&g_c, prog, "pos");
+    locm = zgl_get_uniform_location(&g_c, prog, "m3");
+    locs = zgl_get_uniform_location(&g_c, prog, "scale");
+    ZD_CHECK(locm >= 0 && locs >= 0);
+    ZD_CHECK_OK(zgl_uniform_matrix3fv(&g_c, locm, m9));
+    ZD_CHECK_OK(zgl_uniform1f(&g_c, locs, 1.0f));
+    buf = zgl_create_buffer(&g_c);
+    ZD_CHECK_OK(zgl_bind_buffer(&g_c, buf));
+    ZD_CHECK_OK(zgl_buffer_data(&g_c, tri, sizeof(tri)));
+    ZD_CHECK_OK(zgl_enable_vertex_array_attrib(&g_c, locp));
+    ZD_CHECK_OK(zgl_vertex_attrib_pointer(&g_c, locp, 2, 0, 0));
+    ZD_CHECK_OK(zgl_draw_arrays(&g_c, 0, 3));
+    /* scale-0.5 tri: (1440,270) (480,810) (480,270) — same as mat4 */
+    read_px(700, 400, px);
+    ZD_CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0);
+    read_px(600, 600, px);
+    ZD_CHECK(px[0] == 255);
+    read_px(1800, 200, px);
+    ZD_CHECK(px[0] == 0);
+}
+
 static void gl_tex65_error(void) {
     /* pools hold 64 textures: 65th create returns error flag + no handle */
     int i, t;
@@ -550,5 +601,6 @@ void zd_test_zglsl_suite(void) {
     ZD_RUN(gl_raster_blend_pair);
     ZD_RUN(gl_raster_scissor);
     ZD_RUN(gl_raster_mat4_corner);
+    ZD_RUN(gl_raster_mat3_uniform);
     ZD_RUN(gl_tex65_error);
 }

@@ -1483,11 +1483,18 @@ int zgl_uniform4fv(struct zgl_ctx *c, int loc, const float *v,
 }
 
 int zgl_uniform_matrix3fv(struct zgl_ctx *c, int loc, const float *m9) {
-    uint32_t i;
-    if (!c || !m9 || c->cur_prog < 0 || loc < 0 || loc + 9 > 256)
+    struct zgl_prog *gp;
+    uint32_t k;
+    if (!c || !m9 || c->cur_prog < 0 || loc < 0 || loc + 12 > 256)
         return -ZD_EINVAL;
-    for (i = 0; i < 9; ++i)
-        c->progs[c->cur_prog].uniforms[loc + i] = m9[i];
+    gp = &c->progs[c->cur_prog];
+    /* IR mat3 = 3 vec4 columns (stride-4, pad 0); m9 is column-major 3x3 */
+    for (k = 0; k < 3; ++k) {
+        gp->uniforms[loc + k * 4 + 0] = m9[k * 3 + 0];
+        gp->uniforms[loc + k * 4 + 1] = m9[k * 3 + 1];
+        gp->uniforms[loc + k * 4 + 2] = m9[k * 3 + 2];
+        gp->uniforms[loc + k * 4 + 3] = 0.0f;
+    }
     return 0;
 }
 
