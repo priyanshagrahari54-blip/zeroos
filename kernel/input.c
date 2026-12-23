@@ -2,6 +2,9 @@
 #include "input_core.h"
 #include "scancode_core.h"
 #include "mouse_core.h"
+#include "touchpad_g560_core.h"
+#include "g560_hw_bind.h"
+#include "zblackbox.h"
 #include "interrupts.h"
 #include "apic.h"
 #include "pic.h"
@@ -48,6 +51,8 @@ static struct input_queue queue;
 static struct input_registry registry;
 static struct scancode_decoder decoder;
 static struct mouse_decoder mouse_decoder;
+static struct touchpad_scroll_state tp_scroll;
+static enum touchpad_vendor tp_vendor = TP_VENDOR_UNKNOWN;
 static uint32_t keyboard_device_id;
 static uint32_t mouse_device_id;
 static uint8_t live;
@@ -226,6 +231,41 @@ static int mouse_command(uint8_t command, uint8_t *response) {
     return -1;
 }
 
+static void touchpad_probe_g560(void) {
+    uint8_t ack = 0;
+    uint8_t id[3] = {0, 0, 0};
+    tp_vendor = TP_VENDOR_UNKNOWN;
+    touchpad_scroll_init(&tp_scroll, 64);
+
+    /* Standard non-destructive E8 00 x4 + E9 status query (Synaptics/ALPS/Elan). */
+    for (uint32_t i = 0; i < 4U; ++i) {
+        if (mouse_command(0xe8U, &ack) != 0 || mouse_command(0x00U, &ack) != 0)
+            return;
+    }
+    if (mouse_command(0xe9U, &ack) != 0)
+        return;
+    for (uint32_t i = 0; i < 3U; ++i) {
+        if (wait_buffer_full() != 0)
+            return;
+        id[i] = input_inb(I8042_DATA);
+    }
+    tp_vendor = touchpad_classify_id(id[0], id[1], id[2]);
+    serial_write_public("ZEROOS: PS/2 aux touchpad probe: ");
+    if (tp_vendor == TP_VENDOR_SYNAPTICS)
+        serial_write_public("synaptics\n");
+    else if (tp_vendor == TP_VENDOR_ALPS)
+        serial_write_public("alps\n");
+    else if (tp_vendor == TP_VENDOR_ELAN)
+        serial_write_public("elan\n");
+    else
+        serial_write_public("standard-ps2\n");
+    if (tp_vendor != TP_VENDOR_UNKNOWN)
+        kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x40U,
+                                (uint64_t)tp_vendor,
+                                ((uint64_t)id[0] << 16) |
+                                ((uint64_t)id[1] << 8) | id[2]);
+}
+
 /* Enable the auxiliary device and IRQ12. Failures are reported but never
  * fail the input stack: keyboard input and certification stay authoritative. */
 static const char *mouse_setup(void) {
@@ -254,6 +294,8 @@ static const char *mouse_setup(void) {
 
     if (mouse_command(0xf6U, &ack) != 0)
         return "mouse defaults ACK";
+    touchpad_probe_g560();
+    (void)mouse_command(0xf6U, &ack); /* restore safe standard PS/2 defaults */
     if (mouse_command(0xf4U, &ack) != 0)
         return "mouse enable ACK";
 

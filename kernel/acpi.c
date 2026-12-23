@@ -112,8 +112,124 @@ static int table_valid(uint64_t physical, const char *signature,
     return 1;
 }
 
-static int find_madt(uint64_t root_physical, uint8_t xsdt,
-                     uint64_t *madt_out) {
+static int parse_aml_int_byte(const uint8_t *b, uint64_t len, uint64_t *pos,
+                              uint16_t *out) {
+    if (*pos >= len)
+        return 0;
+    uint8_t op = b[*pos];
+    if (op == 0x00U) { /* ZeroOp */
+        *out = 0U;
+        (*pos)++;
+        return 1;
+    }
+    if (op == 0x01U) { /* OneOp */
+        *out = 1U;
+        (*pos)++;
+        return 1;
+    }
+    if (op == 0x0AU && len - *pos >= 2U) { /* BytePrefix */
+        *out = (uint16_t)b[*pos + 1U];
+        *pos += 2U;
+        return 1;
+    }
+    return 0;
+}
+
+static void parse_dsdt_s5(uint64_t dsdt_physical) {
+    const struct acpi_sdt_header *header;
+    if (!table_valid(dsdt_physical, "DSDT", &header) ||
+        header->length <= ACPI_HEADER_SIZE + 8U)
+        return;
+    const uint8_t *b = (const uint8_t *)(uint64_t)dsdt_physical;
+    uint64_t len = header->length;
+    /* Scan bounded AML payload for `_S5_` NameObject PackageOp pattern. */
+    for (uint64_t i = ACPI_HEADER_SIZE; i + 8U < len; ++i) {
+        if (b[i] == '_' && b[i + 1U] == 'S' &&
+            b[i + 2U] == '5' && b[i + 3U] == '_' &&
+            b[i + 4U] == 0x12U) {
+            uint64_t pos = i + 5U;
+            if (pos >= len)
+                return;
+            uint8_t lead = b[pos++];
+            uint64_t extra = (uint64_t)(lead >> 6);
+            if (extra > 3U || extra > len - pos)
+                continue;
+            pos += extra;
+            if (pos >= len || b[pos++] < 2U) /* NumElements >= 2 */
+                continue;
+            uint16_t typ_a = 0U, typ_b = 0U;
+            if (parse_aml_int_byte(b, len, &pos, &typ_a) &&
+                parse_aml_int_byte(b, len, &pos, &typ_b)) {
+                state.fadt.s5_typa = typ_a;
+                state.fadt.s5_typb = typ_b;
+                state.fadt.s5_valid = 1U;
+                return;
+            }
+        }
+    }
+}
+
+static void parse_fadt(uint64_t physical) {
+    const struct acpi_sdt_header *header;
+    if (!table_valid(physical,"FACP",&header) || header->length<116U)
+        return;
+    const uint8_t *b=(const uint8_t *)(uint64_t)physical;
+    state.fadt.dsdt_physical=*(const uint32_t *)(b+40U);
+    state.fadt.sci_interrupt=*(const uint16_t *)(b+46U);
+    state.fadt.pm1a_cnt_blk=*(const uint32_t *)(b+64U);
+    state.fadt.pm1b_cnt_blk=*(const uint32_t *)(b+68U);
+    state.fadt.pm_tmr_blk=*(const uint32_t *)(b+76U);
+    state.fadt.flags=*(const uint32_t *)(b+112U);
+    if (header->length>=148U) {
+        uint64_t x_dsdt=*(const uint64_t *)(b+140U);
+        if (x_dsdt!=0ULL)
+            state.fadt.dsdt_physical=x_dsdt;
+    }
+    if (header->length>=129U) {
+        /* ACPI Generic Address Structure (RESET_REG) starts at offset 116. */
+        state.fadt.reset_space_id=b[116U];
+        state.fadt.reset_address=*(const uint64_t *)(b+120U);
+        state.fadt.reset_value=b[128U];
+    }
+    state.fadt.valid=1U;
+    if (state.fadt.dsdt_physical!=0ULL)
+        parse_dsdt_s5(state.fadt.dsdt_physical);
+}
+
+static void parse_mcfg(uint64_t physical) {
+    const struct acpi_sdt_header *header;
+    if (!table_valid(physical,"MCFG",&header) ||
+        header->length<ACPI_HEADER_SIZE+8U)
+        return;
+    const uint8_t *b=(const uint8_t *)(uint64_t)physical;
+    uint64_t cursor=ACPI_HEADER_SIZE+8U;
+    while (header->length-cursor>=16U &&
+           state.mcfg_count<ZEROOS_ACPI_MAX_MCFG) {
+        struct acpi_mcfg_entry *e=&state.mcfg[state.mcfg_count++];
+        e->base_address=*(const uint64_t *)(b+cursor);
+        e->segment_group=*(const uint16_t *)(b+cursor+8U);
+        e->start_bus=b[cursor+10U];
+        e->end_bus=b[cursor+11U];
+        cursor+=16U;
+    }
+}
+
+static void parse_hpet(uint64_t physical) {
+    const struct acpi_sdt_header *header;
+    if (!table_valid(physical,"HPET",&header) || header->length<56U)
+        return;
+    const uint8_t *b=(const uint8_t *)(uint64_t)physical;
+    uint32_t event_timer_block=*(const uint32_t *)(b+36U);
+    state.hpet.comparator_count=(uint8_t)(((event_timer_block>>8)&0x1fU)+1U);
+    state.hpet.counter_64bit=(uint8_t)((event_timer_block>>13)&1U);
+    state.hpet.space_id=b[40U];
+    state.hpet.base_address=*(const uint64_t *)(b+44U);
+    state.hpet.min_tick=*(const uint16_t *)(b+53U);
+    state.hpet.valid=1U;
+}
+
+static int scan_root_tables(uint64_t root_physical, uint8_t xsdt,
+                            uint64_t *madt_out) {
     const struct acpi_sdt_header *root;
     if (!table_valid(root_physical,xsdt ? "XSDT" : "RSDT",&root))
         return 0;
@@ -125,6 +241,7 @@ static int find_madt(uint64_t root_physical, uint8_t xsdt,
 
     const uint8_t *entries=(const uint8_t *)root+ACPI_HEADER_SIZE;
     uint64_t count=payload/entry_bytes;
+    int found_madt=0;
     for (uint64_t i=0; i<count; ++i) {
         uint64_t table_physical;
         if (xsdt)
@@ -135,12 +252,18 @@ static int find_madt(uint64_t root_physical, uint8_t xsdt,
         const struct acpi_sdt_header *header;
         if (!table_valid(table_physical,0,&header))
             return 0;
-        if (signature_is(header->signature,"APIC")) {
+        if (signature_is(header->signature,"APIC") && !found_madt) {
             *madt_out=table_physical;
-            return 1;
+            found_madt=1;
+        } else if (signature_is(header->signature,"FACP")) {
+            parse_fadt(table_physical);
+        } else if (signature_is(header->signature,"MCFG")) {
+            parse_mcfg(table_physical);
+        } else if (signature_is(header->signature,"HPET")) {
+            parse_hpet(table_physical);
         }
     }
-    return 0;
+    return found_madt;
 }
 
 static int parse_madt(uint64_t physical) {
@@ -303,7 +426,7 @@ int acpi_discover(uint64_t multiboot_info) {
     }
 
     uint64_t madt_physical=0;
-    if (!find_madt(root_physical,xsdt,&madt_physical)) {
+    if (!scan_root_tables(root_physical,xsdt,&madt_physical)) {
         state.error=ZEROOS_ACPI_ERROR_BAD_ROOT;
         return 0;
     }
@@ -320,4 +443,48 @@ int acpi_discover(uint64_t multiboot_info) {
 
 const struct acpi_info *acpi_info(void) {
     return &state;
+}
+
+static inline void acpi_outw(uint16_t port, uint16_t value) {
+    __asm__ volatile ("outw %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline void acpi_outb(uint16_t port, uint8_t value) {
+    __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+int acpi_power_off_s5(uint16_t slp_typa, uint16_t slp_typb) {
+    if (!state.fadt.valid || state.fadt.pm1a_cnt_blk == 0U ||
+        state.fadt.pm1a_cnt_blk > 0xFFFFU)
+        return -1;
+    uint16_t cmd_a = (uint16_t)(((slp_typa & 0x7U) << 10) | (1U << 13));
+    acpi_outw((uint16_t)state.fadt.pm1a_cnt_blk, cmd_a);
+    if (state.fadt.pm1b_cnt_blk != 0U && state.fadt.pm1b_cnt_blk <= 0xFFFFU) {
+        uint16_t cmd_b = (uint16_t)(((slp_typb & 0x7U) << 10) | (1U << 13));
+        acpi_outw((uint16_t)state.fadt.pm1b_cnt_blk, cmd_b);
+    }
+    return 0;
+}
+
+int acpi_shutdown_s5(void) {
+    if (!state.fadt.valid || !state.fadt.s5_valid)
+        return -1;
+    return acpi_power_off_s5(state.fadt.s5_typa, state.fadt.s5_typb);
+}
+
+void acpi_reset_system(void) {
+    if (state.fadt.valid && state.fadt.reset_address != 0ULL) {
+        if (state.fadt.reset_space_id == 1U &&
+            state.fadt.reset_address <= 0xFFFFULL) {
+            acpi_outb((uint16_t)state.fadt.reset_address, state.fadt.reset_value);
+        } else if (state.fadt.reset_space_id == 0U &&
+                   physical_range_valid(state.fadt.reset_address, 1U)) {
+            *(volatile uint8_t *)(uint64_t)state.fadt.reset_address =
+                state.fadt.reset_value;
+        }
+    }
+    /* Safe fallback: legacy i8042 keyboard-controller CPU reset pulse. */
+    acpi_outb(0x64U, 0xFEU);
+    for (;;)
+        __asm__ volatile ("cli; hlt");
 }

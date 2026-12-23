@@ -2,6 +2,7 @@
 #include "memory.h"
 #include "tlb.h"
 #include "cpu.h"
+#include "pat_wc.h"
 
 #define ENTRY_COUNT 512ULL
 #define PAGE_MASK 0x000ffffffffff000ULL
@@ -446,6 +447,39 @@ int vmm_map_mmio_page(uint64_t virtual_address, uint64_t physical_address,
 
     pt[pt_index]=(physical_address&PHYS_MASK)|VMM_PRESENT|
                  hardware_leaf_flags(flags);
+    if (active_root_for_cpu()==root_physical)
+        invalidate_page(virtual_address);
+    return 0;
+}
+
+int vmm_map_wc_page(uint64_t virtual_address, uint64_t physical_address,
+                    uint64_t flags) {
+    /* Only allowed after IA32_PAT slot 4 has been verified as WC (0x01).
+     * Never permits user access or executable WC mappings; leaves
+     * vmm_map_mmio_page() strictly UC for control registers. */
+    if (!cpu_pat_wc_active() || !root_table ||
+        !canonical_address(virtual_address) ||
+        (virtual_address & (VMM_PAGE_SIZE-1ULL)) ||
+        (physical_address & (VMM_PAGE_SIZE-1ULL)) ||
+        (physical_address & ~PHYS_MASK) ||
+        (flags & VMM_USER) || !(flags & VMM_NO_EXECUTE) ||
+        !mapping_flags_valid(flags))
+        return -1;
+
+    uint64_t pml4_index=(virtual_address>>39)&0x1ffULL;
+    uint64_t pdpt_index=(virtual_address>>30)&0x1ffULL;
+    uint64_t pd_index=(virtual_address>>21)&0x1ffULL;
+    uint64_t pt_index=(virtual_address>>12)&0x1ffULL;
+    uint64_t *pdpt=ensure_table(root_table,pml4_index,0);
+    if (!pdpt) return -1;
+    uint64_t *pd=ensure_table(pdpt,pdpt_index,0);
+    if (!pd || (pd[pd_index]&HUGE_PAGE_2M)) return -1;
+    uint64_t *pt=ensure_table(pd,pd_index,0);
+    if (!pt || (pt[pt_index]&VMM_PRESENT)) return -1;
+
+    uint64_t leaf=hardware_leaf_flags(flags);
+    pt[pt_index]=(physical_address&PHYS_MASK)|VMM_PRESENT|
+                 pat_wc_pte_flags_4k(leaf);
     if (active_root_for_cpu()==root_physical)
         invalidate_page(virtual_address);
     return 0;

@@ -21,6 +21,10 @@
 #include "net_nic.h"
 #include "fb.h"
 #include "input.h"
+#include "g560_profile.h"
+#include "pat_wc.h"
+#include "zblackbox.h"
+#include "zboottrace.h"
 
 #define COM1 0x3F8
 #define VMM_SELF_TEST_VA 0x00007f0000000000ULL
@@ -1415,6 +1419,95 @@ static void scheduler_self_test(void) {
     serial_write_public("ZEROOS: scheduler control transfer returned to bootstrap.\n");
 }
 
+static struct g560_boot_flags g560_flags;
+static struct zblackbox_ring g560_blackbox;
+static struct zboottrace_plan g560_boottrace;
+static struct spinlock g560_boottrace_lock;
+
+const struct g560_boot_flags *kernel_g560_flags(void) {
+    return &g560_flags;
+}
+
+void kernel_zblackbox_record(uint16_t kind, uint16_t code,
+                             uint64_t data0, uint64_t data1) {
+    if (!zblackbox_header_valid(&g560_blackbox))
+        return;
+    (void)zblackbox_record(&g560_blackbox,kind,code,timer_ticks()*1000000ULL,
+                           data0,data1);
+}
+
+void kernel_zblackbox_mark_healthy(void) {
+    if (!zblackbox_header_valid(&g560_blackbox))
+        return;
+    (void)zblackbox_mark_boot_healthy(&g560_blackbox,timer_ticks()*1000000ULL);
+    serial_write_public("ZEROOS: zblackbox marked boot healthy (Z-SafeRevert streak reset).\n");
+}
+
+const struct zblackbox_ring *kernel_zblackbox_ring(void) {
+    return &g560_blackbox;
+}
+
+int kernel_zblackbox_merge_persisted(const struct zblackbox_ring *saved) {
+    int rc=zblackbox_apply_persisted(&g560_blackbox,saved);
+    if (rc==0) {
+        serial_write_public("ZEROOS: zblackbox merged ZJFS state (streak=");
+        serial_write_u64(g560_blackbox.failed_boot_streak);
+        serial_write_public(", safe_revert=");
+        serial_write_u64((uint64_t)zblackbox_should_safe_revert(&g560_blackbox));
+        serial_write_public(").\n");
+    }
+    return rc;
+}
+
+void kernel_zboottrace_record(uint64_t lba, uint32_t sectors) {
+    uint64_t flags=spin_lock_irqsave(&g560_boottrace_lock);
+    if (!g560_boottrace.finalized)
+        (void)zboottrace_record(&g560_boottrace,lba,sectors);
+    spin_unlock_irqrestore(&g560_boottrace_lock,flags);
+}
+
+int kernel_zboottrace_finalize(void) {
+    uint64_t flags=spin_lock_irqsave(&g560_boottrace_lock);
+    int rc=zboottrace_finalize_sorted(&g560_boottrace);
+    spin_unlock_irqrestore(&g560_boottrace_lock,flags);
+    return rc;
+}
+
+const struct zboottrace_plan *kernel_zboottrace_plan(void) {
+    return &g560_boottrace;
+}
+
+static const char *mb2_find_cmdline(uint64_t multiboot_info, uint32_t *len_out) {
+    if (len_out)
+        *len_out=0;
+    if (!multiboot_info || multiboot_info>=0x40000000ULL)
+        return 0;
+    uint32_t total=*(const uint32_t *)(uint64_t)multiboot_info;
+    if (total<16U || total>0x01000000ULL ||
+        multiboot_info>0x40000000ULL-total)
+        return 0;
+    uint64_t cur=multiboot_info+8ULL;
+    uint64_t end=multiboot_info+total;
+    while (cur+8ULL<=end) {
+        uint32_t type=*(const uint32_t *)cur;
+        uint32_t size=*(const uint32_t *)(cur+4ULL);
+        if (size<8ULL || size>end-cur)
+            return 0;
+        if (type==1U && size>8U) { /* Multiboot2 tag type 1: boot cmdline */
+            if (len_out)
+                *len_out=size-8U;
+            return (const char *)(cur+8ULL);
+        }
+        if (type==0U)
+            break;
+        uint64_t adv=((uint64_t)size+7ULL)&~7ULL;
+        if (!adv || adv>end-cur)
+            return 0;
+        cur+=adv;
+    }
+    return 0;
+}
+
 void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     if (!boot_stack_guard_ok())
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1442,6 +1535,37 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     else
         kernel_panic("unexpected Multiboot2 boot magic");
 
+    {
+        uint32_t cmd_len=0;
+        int recovered=0;
+        const char *cmdline=mb2_find_cmdline(multiboot_info,&cmd_len);
+        (void)g560_parse_cmdline(cmdline,cmd_len,&g560_flags);
+        (void)zblackbox_init_or_recover(&g560_blackbox,&recovered);
+        (void)zblackbox_begin_boot(&g560_blackbox,0ULL);
+        spinlock_init(&g560_boottrace_lock);
+        zboottrace_init(&g560_boottrace,1U);
+        serial_write_public("ZEROOS: G560 profile flags initialized (safe=");
+        serial_write_u64((g560_flags.mask & G560_FLAG_SAFE_MODE)!=0);
+        serial_write_public(", no_wc=");
+        serial_write_u64((g560_flags.mask & G560_FLAG_NO_WC)!=0);
+        serial_write_public(", zblackbox=");
+        serial_write_public(recovered ? "recovered" : "fresh");
+        serial_write_public(", safe_revert=");
+        serial_write_u64((uint64_t)zblackbox_should_safe_revert(&g560_blackbox));
+        serial_write_public(").\n");
+        {
+            int prochot_active=0;
+            if (cpu_read_bd_prochot(&prochot_active)==0) {
+                serial_write_public("ZEROOS: BD PROCHOT (read-only MSR 0x1FC)=");
+                serial_write_u64((uint64_t)prochot_active);
+                serial_write_public(".\n");
+                if (prochot_active)
+                    (void)zblackbox_record(&g560_blackbox,ZBB_EVT_MSR_PROCHOT,
+                                           1U,0ULL,0x1FCULL,1ULL);
+            }
+        }
+    }
+
     serial_write_public("ZEROOS: Multiboot info address: ");
     serial_write_u64(multiboot_info);
     serial_write_public("\n");
@@ -1466,6 +1590,14 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     serial_write_public("ZEROOS: virtual memory manager initialized.\n");
     vmm_self_test();
     vmm_space_self_test();
+
+    /* Enable IA32_PAT slot-4 Write-Combining before framebuffer mapping so
+     * scanout blits bypass UC bus serialization while register MMIO stays UC. */
+    if (g560_feature_enabled(&g560_flags,G560_FLAG_NO_WC) &&
+        cpu_enable_pat_wc()==0)
+        serial_write_public("ZEROOS: PAT Write-Combining (slot 4) enabled for framebuffer.\n");
+    else
+        serial_write_public("ZEROOS: PAT Write-Combining inactive; framebuffer uses UC fallback.\n");
 
     /* Stage 5 display primitive: discover/reserve/verify the firmware
      * framebuffer. Active or degraded, the boot continues — userspace
@@ -1493,6 +1625,13 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
         serial_write_public(", error=");
         serial_write_u64(firmware->error);
         serial_write_public(").\n");
+        serial_write_public("ZEROOS: ACPI extended tables: FADT=");
+        serial_write_u64(firmware->fadt.valid);
+        serial_write_public(" MCFG=");
+        serial_write_u64(firmware->mcfg_count);
+        serial_write_public(" HPET=");
+        serial_write_u64(firmware->hpet.valid);
+        serial_write_public(".\n");
         serial_write_public("ZEROOS: IRQ controller capability: ");
         serial_write_public(info->local_apic_present ?
                             "LAPIC detected, IOAPIC activation pending.\n" :

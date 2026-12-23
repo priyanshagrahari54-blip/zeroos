@@ -10,6 +10,7 @@
 #include "elf.h"
 #include "user.h"
 #include "syscall.h"
+#include "g560_hw_bind.h"
 
 extern void serial_write_public(const char *text);
 
@@ -99,6 +100,7 @@ static void session_main(void *argument) {
         session_fail("session exit status");
     }
     serial_write_public("ZEROOS: session shell process reaped cleanly.\n");
+    kernel_zblackbox_mark_healthy();
     session_done = 1;
     task_exit();
 #else
@@ -107,6 +109,7 @@ static void session_main(void *argument) {
      * reclaiming the live session address space. */
     (void)thread;
     (void)process;
+    kernel_zblackbox_mark_healthy();
     session_done = 1;
     task_exit();
 #endif

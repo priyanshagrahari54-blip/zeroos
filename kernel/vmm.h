@@ -23,6 +23,8 @@ int vmm_unmap_range(uint64_t virtual_address, uint64_t page_count);
 int vmm_protect_page(uint64_t virtual_address, uint64_t flags);
 int vmm_map_mmio_page(uint64_t virtual_address, uint64_t physical_address,
                       uint64_t flags);
+int vmm_map_wc_page(uint64_t virtual_address, uint64_t physical_address,
+                    uint64_t flags);
 int vmm_unmap_mmio_page(uint64_t virtual_address);
 int vmm_is_user_range(uint64_t virtual_address, uint64_t length, uint64_t write);
 uint64_t vmm_translate(uint64_t virtual_address);

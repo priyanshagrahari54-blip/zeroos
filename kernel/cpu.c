@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include "pat_wc.h"
 #include "interrupts.h"
 
 #define CPUID_VENDOR 0x00000000U
@@ -95,6 +96,7 @@ int cpu_init(void) {
 
     cpuid(CPUID_VENDOR,0,&max_basic,&ebx,&ecx,&edx);
     boot_cpu.max_basic_leaf=max_basic;
+    boot_cpu.is_intel=(ebx==0x756e6547U && edx==0x49656e69U && ecx==0x6c65746eU); /* GenuineIntel */
     if (max_basic < CPUID_FEATURES)
         return -1;
 
@@ -111,6 +113,7 @@ int cpu_init(void) {
     boot_cpu.bootstrap_apic_id=(ebx >> 24) & 0xffU;
 
     if (edx & (1U << 26)) boot_cpu.features |= ZEROOS_CPU_FEATURE_SSE2;
+    if (edx & (1U << 16)) boot_cpu.features |= ZEROOS_CPU_FEATURE_PAT;
     if (edx & (1U << 9)) boot_cpu.features |= ZEROOS_CPU_FEATURE_APIC;
     if (ecx & (1U << 30)) boot_cpu.features |= ZEROOS_CPU_FEATURE_RDRAND;
     if (ecx & (1U << 17)) boot_cpu.features |= ZEROOS_CPU_FEATURE_PCID;
@@ -270,6 +273,39 @@ void cpu_interrupt_gs_restore(const struct interrupt_frame *original_frame,
 
 int cpu_has(uint64_t feature) {
     return boot_cpu.initialized && (boot_cpu.features & feature)!=0;
+}
+
+static uint8_t pat_wc_enabled;
+
+int cpu_enable_pat_wc(void) {
+    if (!cpu_has(ZEROOS_CPU_FEATURE_PAT))
+        return -1;
+    uint64_t current=cpu_read_msr(ZEROOS_IA32_PAT_MSR);
+    uint64_t desired=pat_build_wc_msr(current);
+    if (desired!=current)
+        cpu_write_msr(ZEROOS_IA32_PAT_MSR,desired);
+    if (!pat_msr_has_wc_slot4(cpu_read_msr(ZEROOS_IA32_PAT_MSR)))
+        return -1;
+    pat_wc_enabled=1U;
+    return 0;
+}
+
+int cpu_pat_wc_active(void) {
+    return pat_wc_enabled ? 1 : 0;
+}
+
+int cpu_read_bd_prochot(int *active_out) {
+    if (active_out)
+        *active_out=0;
+    if (!boot_cpu.initialized ||
+        !pat_cpu_supports_power_ctl_msr(boot_cpu.is_intel,
+                                        boot_cpu.family,
+                                        boot_cpu.model))
+        return -1;
+    uint64_t val=cpu_read_msr(ZEROOS_IA32_POWER_CTL_MSR);
+    if (active_out)
+        *active_out=power_ctl_bd_prochot_active(val);
+    return 0;
 }
 
 uint64_t cpu_tsc_frequency_hz(void) {

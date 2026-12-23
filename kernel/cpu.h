@@ -19,6 +19,7 @@ struct interrupt_frame;
 #define ZEROOS_CPU_FEATURE_OSXSAVE    (1ULL << 9)
 #define ZEROOS_CPU_FEATURE_1G_PAGES   (1ULL << 10)
 #define ZEROOS_CPU_FEATURE_RDRAND     (1ULL << 11)
+#define ZEROOS_CPU_FEATURE_PAT        (1ULL << 12)
 #define ZEROOS_MAX_CPUS               64U
 
 struct cpu_info {
@@ -31,6 +32,7 @@ struct cpu_info {
     uint8_t physical_address_bits;
     uint8_t virtual_address_bits;
     uint8_t logical_processors;
+    uint8_t is_intel;
     uint8_t initialized;
     uint64_t tsc_frequency_hz;
     uint64_t features;
@@ -63,6 +65,9 @@ void cpu_interrupt_gs_restore(const struct interrupt_frame *original_frame,
 void cpu_interrupt_gs_prepare_frame(
     const struct interrupt_frame *target_frame);
 int cpu_has(uint64_t feature);
+int cpu_enable_pat_wc(void);
+int cpu_pat_wc_active(void);
+int cpu_read_bd_prochot(int *active_out);
 uint64_t cpu_tsc_frequency_hz(void);
 uint64_t cpu_read_tsc(void);
 uint64_t cpu_read_tscp(uint32_t *aux);

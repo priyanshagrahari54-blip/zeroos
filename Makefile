@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -214,6 +214,48 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/net-socket-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/crypto_test.c kernel/crypto.c -o $(BUILD)/crypto-core-test
 	$(BUILD)/crypto-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/g560_profile_test.c kernel/g560_profile.c -o $(BUILD)/g560-profile-test
+	$(BUILD)/g560-profile-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zblackbox_test.c kernel/zblackbox.c -o $(BUILD)/zblackbox-test
+	$(BUILD)/zblackbox-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zbench_test.c kernel/zbench.c -o $(BUILD)/zbench-test
+	$(BUILD)/zbench-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zboottrace_test.c kernel/zboottrace.c -o $(BUILD)/zboottrace-test
+	$(BUILD)/zboottrace-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/hda_core_test.c kernel/hda_core.c -o $(BUILD)/hda-core-test
+	$(BUILD)/hda-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_g560_core_test.c kernel/net_g560_core.c -o $(BUILD)/net-g560-core-test
+	$(BUILD)/net-g560-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/ehci_core_test.c kernel/ehci_core.c -o $(BUILD)/ehci-core-test
+	$(BUILD)/ehci-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zdoorbell_test.c kernel/zdoorbell.c -o $(BUILD)/zdoorbell-test
+	$(BUILD)/zdoorbell-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zamf_lz4_test.c kernel/zamf_lz4.c -o $(BUILD)/zamf-lz4-test
+	$(BUILD)/zamf-lz4-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zcachex_test.c kernel/zcachex.c -o $(BUILD)/zcachex-test
+	$(BUILD)/zcachex-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/i915_ironlake_core_test.c kernel/i915_ironlake_core.c -o $(BUILD)/i915-ironlake-core-test
+	$(BUILD)/i915-ironlake-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zshield_dns_test.c kernel/zshield_dns.c kernel/net_g560_core.c -o $(BUILD)/zshield-dns-test
+	$(BUILD)/zshield-dns-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zramfs_core_test.c kernel/zramfs_core.c kernel/zamf_lz4.c kernel/net_g560_core.c -o $(BUILD)/zramfs-core-test
+	$(BUILD)/zramfs-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/g560_hw_bind_test.c -o $(BUILD)/g560-hw-bind-test
+	$(BUILD)/g560-hw-bind-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/g560_hw_dma_test.c kernel/i915_ironlake_core.c -o $(BUILD)/g560-hw-dma-test
+	$(BUILD)/g560-hw-dma-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/touchpad_g560_core_test.c kernel/touchpad_g560_core.c -o $(BUILD)/touchpad-g560-core-test
+	$(BUILD)/touchpad-g560-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/g560_hw_engines_test.c kernel/i915_ironlake_core.c -o $(BUILD)/g560-hw-engines-test
+	$(BUILD)/g560-hw-engines-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/bcm4313_g560_core_test.c kernel/bcm4313_g560_core.c -o $(BUILD)/bcm4313-g560-core-test
+	$(BUILD)/bcm4313-g560-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/ec_g560_core_test.c kernel/ec_g560_core.c -o $(BUILD)/ec-g560-core-test
+	$(BUILD)/ec-g560-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/r8169_netif_glue_test.c kernel/r8169_netif_glue.c kernel/netif.c kernel/net_l2.c -o $(BUILD)/r8169-netif-glue-test
+	$(BUILD)/r8169-netif-glue-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/uhci_usb_hid_bot_test.c kernel/uhci_usb_hid_bot.c -o $(BUILD)/uhci-usb-hid-bot-test
+	$(BUILD)/uhci-usb-hid-bot-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
@@ -223,7 +265,7 @@ block-op-stats-test: | $(BUILD)
 # compiler-generated dependency files so header changes rebuild dependants.
 STORAGE_SRCS := $(wildcard kernel/storage/*.c)
 STORAGE_OBJS := $(patsubst kernel/storage/%.c,$(BUILD)/storage/%.o,$(STORAGE_SRCS))
-INFRA_OBJS := $(BUILD)/ksync.o $(BUILD)/crc.o $(BUILD)/kstring.o $(BUILD)/pci.o $(BUILD)/sandbox.o
+INFRA_OBJS := $(BUILD)/ksync.o $(BUILD)/crc.o $(BUILD)/kstring.o $(BUILD)/pci.o $(BUILD)/sandbox.o $(BUILD)/g560_hw_bind.o $(BUILD)/g560_hw_dma.o $(BUILD)/g560_hw_engines.o
 PROBE_OBJ := $(BUILD)/storage_probe_image.o
 SESSION_OBJ := $(BUILD)/session_probe_image.o
 EXTRA_OBJS := $(STORAGE_OBJS) $(INFRA_OBJS) $(PROBE_OBJ) $(SESSION_OBJ)
