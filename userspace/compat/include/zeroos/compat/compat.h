@@ -4,9 +4,11 @@
  * real before any loader work: explicit process lifecycle where
  * INSTALLED != RUNNING, path and registry translation with explicit
  * diagnostics for anything unsupported, and DLL bookkeeping with
- * refcounts and named failures.  Nothing here executes foreign code;
- * the loader (PE parsing, imports, syscalls translation) is a later
- * layer that will consume these contracts.
+ * refcounts and named failures.  PE header validation, import
+ * parsing/binding (pe.h, zcompat_bind_imports) and the Win32 thread
+ * model below are implemented against these contracts; nothing here
+ * executes foreign code — instruction execution and syscall
+ * translation remain a later layer consuming the same contracts.
  *
  * Policy carried by the design:
  *  - INSTALLED != RUNNING: install registers files/registry only;
@@ -16,6 +18,7 @@
  *    diagnostic reason — never silently emulated or dropped.
  *  - Fixed capacity, zero heap, host-tested. */
 #include <stdint.h>
+#include <zeroos/compat/pe.h>
 
 #define ZCOMPAT_OK 0
 #define ZCOMPAT_ERR (-1)
@@ -76,6 +79,34 @@ struct zcompat_dll {
     uint8_t loaded;
 };
 
+/* --- Win32 thread model (Stage 8) --------------------------------------
+ * Bounded per-process thread table with Win32 semantics: creation
+ * requires a RUNNING app (INSTALLED != RUNNING), suspend is counted
+ * (ResumeThread decrements and reports the previous count), exit and
+ * terminate are terminal and record an exit code, and wait reaps the
+ * slot.  Stopping or crashing an app terminates its live threads
+ * (exit code ZCOMPAT_PROCESS_EXIT_CODE); handles to already-exited
+ * threads stay valid until waited or the app is uninstalled. */
+#define ZCOMPAT_MAX_THREADS 8
+#define ZCOMPAT_MAX_SUSPEND 127
+#define ZCOMPAT_PROCESS_EXIT_CODE 0u
+
+enum zcompat_thread_state {
+    ZCOMPAT_THREAD_RUNNING = 1,
+    ZCOMPAT_THREAD_SUSPENDED = 2,
+    ZCOMPAT_THREAD_EXITED = 3
+};
+
+struct zcompat_thread {
+    uint32_t tid;
+    uint32_t app;           /* owning app slot index + 1 (0 = none) */
+    uint32_t state;         /* enum zcompat_thread_state */
+    uint32_t suspend_count;
+    uint32_t exit_code;
+    uint8_t used;
+    uint8_t terminated;     /* killed, not a voluntary exit */
+};
+
 struct zcompat_stats {
     uint32_t installed;
     uint32_t started;
@@ -90,6 +121,13 @@ struct zcompat_stats {
     uint32_t dll_loads;
     uint32_t dll_unloads;
     uint32_t dll_missing;
+    uint32_t import_binds;    /* fully satisfied binds */
+    uint32_t import_refused;  /* binds refused (a DLL was missing) */
+    uint32_t threads_created;
+    uint32_t thread_suspends;
+    uint32_t thread_resumes;
+    uint32_t threads_exited;
+    uint32_t threads_terminated;
 };
 
 struct zcompat {
@@ -97,6 +135,8 @@ struct zcompat {
     struct zcompat_drive drives[ZCOMPAT_MAX_DRIVES];
     struct zcompat_hive hives[ZCOMPAT_MAX_HIVES];
     struct zcompat_dll dlls[ZCOMPAT_MAX_DLLS];
+    struct zcompat_thread threads[ZCOMPAT_MAX_THREADS];
+    uint32_t next_tid;
     struct zcompat_stats stats;
 };
 
@@ -152,5 +192,48 @@ int zcompat_dll_load(struct zcompat *c, const char *name, uint32_t *handle);
 int zcompat_dll_unload(struct zcompat *c, const char *name);
 int zcompat_dll_refcount(const struct zcompat *c, const char *name,
                          uint32_t *out);
+
+/* --- import binding (Stage 8) --------------------------------------------
+ * Resolve parsed imports (zpe_parse_imports) against the DLL
+ * registry: a DLL is present iff it is loaded (case-insensitive);
+ * binding pins each resolved DLL with one refcount.  If any DLL is
+ * missing the whole bind is refused (ZCOMPAT_NOTFOUND) and every pin
+ * taken by this call is unwound — a refused bind leaves the registry
+ * exactly as it found it, like a Win32 loader failing a load.  The
+ * report (zpe_import_report) is filled either way. */
+int zcompat_bind_imports(struct zcompat *c,
+                         const struct zpe_import_dll *imports,
+                         uint32_t count, struct zpe_import_report *out);
+
+/* --- threads (Stage 8) ---------------------------------------------------
+ * create: app must exist (NOTFOUND) and be RUNNING (BADSTATE); the
+ *         table holds ZCOMPAT_MAX_THREADS threads (NOSPACE beyond).
+ * suspend/resume: Win32 counted semantics — each returns the previous
+ *         suspend count through prev_out (NULL allowed).  Suspending
+ *         an exited thread, resuming a running one, or exceeding
+ *         ZCOMPAT_MAX_SUSPEND fails with BADSTATE.
+ * exit (ExitThread) / terminate (TerminateThread): terminal; record
+ *         the exit code.  Acting on an exited thread is BADSTATE.
+ * wait: non-blocking poll — returns 1 and copies the exit code when
+ *         the thread has exited (the slot is reaped; the tid is then
+ *         NOTFOUND), 0 while still running.
+ * query: state/suspend-count/exit-code snapshot; NOTFOUND once
+ *         reaped.  Stopping/crashing an app terminates its live
+ *         threads with ZCOMPAT_PROCESS_EXIT_CODE; uninstall reaps
+ *         any thread slots the app still owns. */
+int zcompat_thread_create(struct zcompat *c, const char *app,
+                          uint32_t *tid_out);
+int zcompat_thread_suspend(struct zcompat *c, uint32_t tid,
+                           uint32_t *prev_out);
+int zcompat_thread_resume(struct zcompat *c, uint32_t tid,
+                          uint32_t *prev_out);
+int zcompat_thread_exit(struct zcompat *c, uint32_t tid, uint32_t exit_code);
+int zcompat_thread_terminate(struct zcompat *c, uint32_t tid,
+                             uint32_t exit_code);
+int zcompat_thread_wait(struct zcompat *c, uint32_t tid,
+                        uint32_t *exit_code_out);
+int zcompat_thread_query(const struct zcompat *c, uint32_t tid,
+                         uint32_t *state_out, uint32_t *suspend_count_out,
+                         uint32_t *exit_code_out);
 
 #endif

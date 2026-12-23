@@ -111,6 +111,63 @@ int zcompat_add_hive(struct zcompat *c, const char *hive,
 
 /* --- lifecycle --------------------------------------------------------- */
 
+/* --- thread table helpers (Stage 8) ---------------------------------- */
+static struct zcompat_thread *thread_find(struct zcompat *c, uint32_t tid) {
+    uint32_t i;
+    if (!c || !tid)
+        return 0;
+    for (i = 0; i < ZCOMPAT_MAX_THREADS; ++i)
+        if (c->threads[i].used && c->threads[i].tid == tid)
+            return &c->threads[i];
+    return 0;
+}
+
+static const struct zcompat_thread *thread_find_const(
+    const struct zcompat *c, uint32_t tid) {
+    uint32_t i;
+    if (!c || !tid)
+        return 0;
+    for (i = 0; i < ZCOMPAT_MAX_THREADS; ++i)
+        if (c->threads[i].used && c->threads[i].tid == tid)
+            return &c->threads[i];
+    return 0;
+}
+
+/* Process teardown: every live thread of the app is terminated with
+ * the process exit code.  Already-exited threads keep their handles
+ * (state/exit code) until waited or the app is uninstalled. */
+static void threads_kill_app(struct zcompat *c, uint32_t app_tag) {
+    uint32_t i;
+    for (i = 0; i < ZCOMPAT_MAX_THREADS; ++i) {
+        struct zcompat_thread *t = &c->threads[i];
+        if (t->used && t->app == app_tag &&
+            t->state != ZCOMPAT_THREAD_EXITED) {
+            t->state = ZCOMPAT_THREAD_EXITED;
+            t->exit_code = ZCOMPAT_PROCESS_EXIT_CODE;
+            t->suspend_count = 0;
+            t->terminated = 1;
+            c->stats.threads_terminated++;
+        }
+    }
+}
+
+/* Uninstall reaps every slot the app still owns; its tids go away. */
+static void threads_reap_app(struct zcompat *c, uint32_t app_tag) {
+    uint32_t i;
+    for (i = 0; i < ZCOMPAT_MAX_THREADS; ++i) {
+        struct zcompat_thread *t = &c->threads[i];
+        if (t->used && t->app == app_tag) {
+            t->used = 0;
+            t->tid = 0;
+            t->app = 0;
+            t->state = 0;
+            t->suspend_count = 0;
+            t->exit_code = 0;
+            t->terminated = 0;
+        }
+    }
+}
+
 int zcompat_install(struct zcompat *c, const char *name, uint32_t files) {
     uint32_t i;
 
@@ -159,6 +216,7 @@ int zcompat_stop(struct zcompat *c, const char *name) {
         return ZCOMPAT_BADSTATE;
     a->state = ZCOMPAT_APP_STOPPED;
     a->resident_bytes = 0; /* dormant when unused: no residue */
+    threads_kill_app(c, (uint32_t)(a - c->apps) + 1);
     c->stats.stopped++;
     return ZCOMPAT_OK;
 }
@@ -172,6 +230,7 @@ int zcompat_crash(struct zcompat *c, const char *name) {
         return ZCOMPAT_BADSTATE;
     a->state = ZCOMPAT_APP_STOPPED;
     a->resident_bytes = 0;
+    threads_kill_app(c, (uint32_t)(a - c->apps) + 1); /* crash kills threads */
     a->crashes++;
     c->stats.crashed++;
     return ZCOMPAT_OK; /* recovery = explicit start, never auto */
@@ -184,6 +243,7 @@ int zcompat_uninstall(struct zcompat *c, const char *name) {
         return ZCOMPAT_NOTFOUND;
     if (a->state == ZCOMPAT_APP_RUNNING)
         return ZCOMPAT_BADSTATE; /* must stop first */
+    threads_reap_app(c, (uint32_t)(a - c->apps) + 1);
     a->used = 0;
     a->name[0] = 0;
     a->state = ZCOMPAT_APP_INSTALLING;
@@ -401,4 +461,199 @@ int zcompat_dll_refcount(const struct zcompat *c, const char *name,
             return ZCOMPAT_OK;
         }
     return ZCOMPAT_NOTFOUND;
+}
+
+/* --- import binding (Stage 8) ------------------------------------------
+ * The resolver pins each present DLL (one refcount) and journals the
+ * registry slot so a refused bind can unwind exactly the pins it
+ * took.  The journal bounds count at ZPE_MAX_IMPORT_DLLS. */
+struct zcompat_bind_ctx {
+    struct zcompat *c;
+    uint32_t pinned[ZPE_MAX_IMPORT_DLLS]; /* registry slots, in order */
+    uint32_t npinned;
+};
+
+static int zcompat_resolve_pin(void *vctx, const char *dll_name) {
+    struct zcompat_bind_ctx *bx = vctx;
+    uint32_t i;
+
+    for (i = 0; i < ZCOMPAT_MAX_DLLS; ++i) {
+        if (bx->c->dlls[i].loaded &&
+            zc_eq_ci(bx->c->dlls[i].name, dll_name)) {
+            bx->c->dlls[i].refcount++; /* the bind holds this DLL */
+            if (bx->npinned < ZPE_MAX_IMPORT_DLLS)
+                bx->pinned[bx->npinned++] = i;
+            return 1;
+        }
+    }
+    return 0; /* not in the registry: the loader would refuse */
+}
+
+static void zcompat_bind_unwind(struct zcompat_bind_ctx *bx) {
+    while (bx->npinned) {
+        struct zcompat_dll *d = &bx->c->dlls[bx->pinned[--bx->npinned]];
+        if (d->loaded && d->refcount && --d->refcount == 0) {
+            d->loaded = 0; /* mirror zcompat_dll_unload eviction */
+            d->name[0] = 0;
+        }
+    }
+}
+
+int zcompat_bind_imports(struct zcompat *c,
+                         const struct zpe_import_dll *imports,
+                         uint32_t count, struct zpe_import_report *out) {
+    struct zcompat_bind_ctx bx;
+    int rc;
+
+    if (!c || !out)
+        return ZCOMPAT_BADARG;
+    if (count && !imports)
+        return ZCOMPAT_BADARG;
+    if (count > ZPE_MAX_IMPORT_DLLS)
+        return ZCOMPAT_NOSPACE; /* pin journal bound; refuse, don't leak */
+    bx.c = c;
+    bx.npinned = 0;
+    rc = zpe_bind_imports(imports, count, zcompat_resolve_pin, &bx, out);
+    if (rc == ZPE_NOTFOUND) {
+        zcompat_bind_unwind(&bx); /* refused bind leaves no pin behind */
+        c->stats.import_refused++;
+        c->stats.dll_missing += out->missing_dlls;
+        return ZCOMPAT_NOTFOUND;
+    }
+    if (rc != ZPE_OK)
+        return ZCOMPAT_BADARG;
+    c->stats.import_binds++;
+    return ZCOMPAT_OK;
+}
+
+/* --- threads (Stage 8) ------------------------------------------------- */
+int zcompat_thread_create(struct zcompat *c, const char *app,
+                          uint32_t *tid_out) {
+    struct zcompat_app *a;
+    uint32_t i;
+
+    if (!c || !app)
+        return ZCOMPAT_BADARG;
+    a = app_find(c, app);
+    if (!a)
+        return ZCOMPAT_NOTFOUND;
+    if (a->state != ZCOMPAT_APP_RUNNING)
+        return ZCOMPAT_BADSTATE; /* INSTALLED != RUNNING */
+    for (i = 0; i < ZCOMPAT_MAX_THREADS; ++i) {
+        struct zcompat_thread *t = &c->threads[i];
+        if (!t->used) {
+            t->used = 1;
+            t->tid = ++c->next_tid;
+            if (!t->tid)
+                t->tid = ++c->next_tid; /* tid 0 is never issued */
+            t->app = (uint32_t)(a - c->apps) + 1;
+            t->state = ZCOMPAT_THREAD_RUNNING;
+            t->suspend_count = 0;
+            t->exit_code = 0;
+            t->terminated = 0;
+            c->stats.threads_created++;
+            if (tid_out)
+                *tid_out = t->tid;
+            return ZCOMPAT_OK;
+        }
+    }
+    return ZCOMPAT_NOSPACE;
+}
+
+int zcompat_thread_suspend(struct zcompat *c, uint32_t tid,
+                           uint32_t *prev_out) {
+    struct zcompat_thread *t = thread_find(c, tid);
+
+    if (!t)
+        return ZCOMPAT_NOTFOUND;
+    if (t->state == ZCOMPAT_THREAD_EXITED)
+        return ZCOMPAT_BADSTATE;
+    if (t->suspend_count >= ZCOMPAT_MAX_SUSPEND)
+        return ZCOMPAT_BADSTATE; /* Win32 suspend-count ceiling */
+    if (prev_out)
+        *prev_out = t->suspend_count;
+    t->suspend_count++;
+    t->state = ZCOMPAT_THREAD_SUSPENDED;
+    c->stats.thread_suspends++;
+    return ZCOMPAT_OK;
+}
+
+int zcompat_thread_resume(struct zcompat *c, uint32_t tid,
+                          uint32_t *prev_out) {
+    struct zcompat_thread *t = thread_find(c, tid);
+
+    if (!t)
+        return ZCOMPAT_NOTFOUND;
+    if (t->state == ZCOMPAT_THREAD_EXITED || !t->suspend_count)
+        return ZCOMPAT_BADSTATE; /* nothing suspended to resume */
+    if (prev_out)
+        *prev_out = t->suspend_count;
+    if (--t->suspend_count == 0)
+        t->state = ZCOMPAT_THREAD_RUNNING;
+    c->stats.thread_resumes++;
+    return ZCOMPAT_OK;
+}
+
+static int thread_finish(struct zcompat *c, uint32_t tid, uint32_t exit_code,
+                         int terminated) {
+    struct zcompat_thread *t = thread_find(c, tid);
+
+    if (!t)
+        return ZCOMPAT_NOTFOUND;
+    if (t->state == ZCOMPAT_THREAD_EXITED)
+        return ZCOMPAT_BADSTATE; /* already finished */
+    t->state = ZCOMPAT_THREAD_EXITED;
+    t->exit_code = exit_code;
+    t->suspend_count = 0;
+    t->terminated = terminated ? 1 : 0;
+    if (terminated)
+        c->stats.threads_terminated++;
+    else
+        c->stats.threads_exited++;
+    return ZCOMPAT_OK;
+}
+
+int zcompat_thread_exit(struct zcompat *c, uint32_t tid, uint32_t exit_code) {
+    return thread_finish(c, tid, exit_code, 0);
+}
+
+int zcompat_thread_terminate(struct zcompat *c, uint32_t tid,
+                             uint32_t exit_code) {
+    return thread_finish(c, tid, exit_code, 1);
+}
+
+int zcompat_thread_wait(struct zcompat *c, uint32_t tid,
+                        uint32_t *exit_code_out) {
+    struct zcompat_thread *t = thread_find(c, tid);
+
+    if (!t)
+        return ZCOMPAT_NOTFOUND;
+    if (t->state != ZCOMPAT_THREAD_EXITED)
+        return 0; /* still running: non-blocking poll, nothing reaped */
+    if (exit_code_out)
+        *exit_code_out = t->exit_code;
+    t->used = 0; /* reaped: the tid is NOTFOUND from here on */
+    t->tid = 0;
+    t->app = 0;
+    t->suspend_count = 0;
+    t->exit_code = 0;
+    t->terminated = 0;
+    t->state = 0;
+    return 1;
+}
+
+int zcompat_thread_query(const struct zcompat *c, uint32_t tid,
+                         uint32_t *state_out, uint32_t *suspend_count_out,
+                         uint32_t *exit_code_out) {
+    const struct zcompat_thread *t = thread_find_const(c, tid);
+
+    if (!t)
+        return ZCOMPAT_NOTFOUND;
+    if (state_out)
+        *state_out = t->state;
+    if (suspend_count_out)
+        *suspend_count_out = t->suspend_count;
+    if (exit_code_out)
+        *exit_code_out = t->exit_code;
+    return ZCOMPAT_OK;
 }

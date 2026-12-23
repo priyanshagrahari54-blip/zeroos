@@ -122,7 +122,7 @@ on initialized subsystems. No scheduler probe chain, storage manager, network st
 
 - [x] PE/COFF loading is validated against malformed inputs
 - [x] Win32/Win64 compatibility APIs are implemented only where tested
-- [ ] DLL/import/thread/filesystem/registry semantics have executable evidence — open: DLL load/refcount, registry resolve/value validation, drive/hive mapping and path translation are host-tested, but PE import binding and Win32 thread semantics are not implemented (`userspace/compat/include/zeroos/compat/compat.h` states the loader/imports/syscall-translation layer is later work).
+- [x] DLL/import/thread/filesystem/registry semantics have executable evidence — PE import-directory parser/binder (`zpe_parse_imports`/`zpe_bind_imports`/`zcompat_bind_imports`: descriptor/thunk walk with bounds checks, registry resolution pinning each dependency and unwinding every pin on refusal), Win32 thread model (`zcompat_thread_*`: counted suspend/resume, exit/terminate codes, non-blocking wait/reap, stop/crash kills threads), plus host-tested DLL load/refcount, registry resolve/value validation, drive/hive mapping and path translation (`compat-tests`, 574 checks). Foreign-code execution/syscall translation remains later work and is not claimed.
 - [ ] graphics translation path is tested on a real supported GPU — open: no GPU driver and no real supported GPU is targeted; no graphics translation path exists.
 - [x] Android runtime is isolated and dormant when unused
 - [x] APK lifecycle/permissions/storage are enforced
@@ -173,7 +173,7 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-71 of 93 items are ticked. 22 remain open, each annotated inline with its
+72 of 93 items are ticked. 21 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), Wi-Fi adapter support and link measurement
@@ -321,16 +321,21 @@ contracts are covered by `test_lifecycle.c`, `test_package.c` and the
 sustained load, and cancellation/suspension of in-flight background work (only
 registration/caps/throttling exist).
 
-**Stage 8 — Windows / Android / gaming (4 of 10 ticked; host).**
-`stage8-windows-android-gaming-cert` passes with `compat-check`, exercising
-`zpe_validate` (bad magic / bad layout / truncated / bad arg), `zcompat_dll_load`
+**Stage 8 — Windows / Android / gaming (5 of 10 ticked; host).**
+`stage8-windows-android-gaming-cert` passes with `compat-check` (574 checks),
+exercising `zpe_validate` (bad magic / bad layout / truncated / bad arg),
+`zpe_parse_imports`/`zpe_bind_imports`/`zcompat_bind_imports` (synthetic PE
+fixture: OFT/FT thunk paths, ordinal + hint/name symbols, malformed-table
+refusals, registry pin-on-bind with full unwind on a missing DLL),
+`zcompat_thread_*` (counted suspend/resume with Win32 previous-count
+semantics, exit/terminate codes, non-blocking wait/reap, stop/crash thread
+kill, table bound, uninstall reap), `zcompat_dll_load`
 (case-insensitive, bad arg, refcount), `zcompat_translate_path`,
 `zcompat_reg_resolve`, and the Android runtime
 (`zandroid_runtime_wake/install_apk/translate_path/grant_permission`) with the
 permission matrix and fault isolation in `userspace/compat/tests/test_android.c`. The guest
 runtime-policy block (`userspace/session/session.c`) covers dormancy, startup
-budget, process isolation and W^X. Open: no PE import or Win32 thread
-implementation (header states it is later work), no GPU graphics translation,
+budget, process isolation and W^X. Open: no GPU graphics translation,
 the compatibility matrix is a policy table with no real tested workloads, and
 gaming is policy-only with no measurement. Controller/gamepad support remains
 out of scope until explicitly re-authorized.

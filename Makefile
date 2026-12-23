@@ -795,7 +795,7 @@ network-offline-check: offline-check
 completion-matrix: elf hardware-core-test desktop-check aslr-core-test \
 	recovery-boot-core-test \
 	abi-policy-test block-health-test deferred-work-test ipc-fuzz-test \
-	lock-core-test shutdown-activity-test
+	lock-core-test shutdown-activity-test compat-check
 	python3 tools/completion_matrix.py --build-dir $(BUILD) --write \
 		--strict Boot=IMPLEMENTED \
 		--strict Memory=IMPLEMENTED \

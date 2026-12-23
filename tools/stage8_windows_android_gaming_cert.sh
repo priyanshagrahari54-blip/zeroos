@@ -11,9 +11,18 @@ build_root="$(cert_resolve_build "$build_dir")"
 
 required_patterns=(
   "zpe_validate"
+  "zpe_parse_imports"
+  "zpe_bind_imports"
   "zcompat_translate_path"
   "zcompat_reg_resolve"
   "zcompat_dll_load"
+  "zcompat_bind_imports"
+  "zcompat_thread_create"
+  "zcompat_thread_suspend"
+  "zcompat_thread_resume"
+  "zcompat_thread_exit"
+  "zcompat_thread_terminate"
+  "zcompat_thread_wait"
   "zandroid_runtime_wake"
   "zandroid_install_apk"
   "zandroid_translate_path"
@@ -32,7 +41,11 @@ done
 # (audit D-61), not merely appear as text in a header or comment.
 compat_tests="$build_root/compat-tests"
 require_symbols "stage8-compat-cert" "$compat_tests" \
-  zpe_validate zcompat_translate_path zcompat_reg_resolve zcompat_dll_load \
+  zpe_validate zpe_parse_imports zpe_bind_imports \
+  zcompat_translate_path zcompat_reg_resolve zcompat_dll_load \
+  zcompat_bind_imports zcompat_thread_create zcompat_thread_suspend \
+  zcompat_thread_resume zcompat_thread_exit zcompat_thread_terminate \
+  zcompat_thread_wait \
   zandroid_runtime_wake zandroid_install_apk zandroid_translate_path \
   zandroid_grant_permission
 

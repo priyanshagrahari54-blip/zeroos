@@ -60,7 +60,8 @@ assert '"${required_patterns[@]}"' in seven, (
     "stage7 must require every marker as a linked symbol, not a sample")
 eight = texts[8]
 assert 'require_symbols "stage8-compat-cert" "$compat_tests"' in eight
-assert "zpe_validate zcompat_translate_path" in eight
+assert "zpe_validate zpe_parse_imports zpe_bind_imports" in eight
+assert "zcompat_thread_create zcompat_thread_suspend" in eight
 six = texts[6]
 assert "net_fw_check_ipv6" in six and "sandbox_enforce_all" in six
 assert "zd_update_verify_payload" in six

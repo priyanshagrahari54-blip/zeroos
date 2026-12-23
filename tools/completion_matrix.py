@@ -339,7 +339,13 @@ AREA = [
                   "userspace/desktop/src/runtime_policy.c"],
          linked=[],
          boot=["runtime operational policy passed"],
-         host=["desktop-tests"],
+         host=["desktop-tests", "compat-tests"],
+         implementation_note=("PE import-directory parser + registry binder "
+                              "(zpe_parse_imports/zcompat_bind_imports, pin/unwind "
+                              "on refusal) and the Win32 thread model "
+                              "(zcompat_thread_*) are implemented and host-tested; "
+                              "foreign-code execution/syscall translation is not "
+                              "implemented and not claimed"),
          docs=["docs/ZEROOS_MASTER/RUNTIME_COMPAT_POLICY.md"]),
     dict(area="Android",
          sources=["userspace/compat/src/android.c",
