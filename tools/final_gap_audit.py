@@ -389,6 +389,12 @@ ALLOW = {
      None):
         "explicit guest thermal fault-injection test gate (Stage 4); "
         "default build compiles an empty translation unit",
+    ("bypass-flag", "kernel/wifi_probe.c", "ZEROOS_TEST_WIFI_PROBE", None):
+        "explicit guest Wi-Fi capability-claim test gate (Stage 4); "
+        "default build compiles an empty translation unit",
+    ("bypass-flag", "kernel/kernel.c", "ZEROOS_TEST_WIFI_PROBE", None):
+        "launch site paired with the wifi_probe.c gate; default build "
+        "has it off",
     ("bypass-flag", "kernel/sync.c", "ZEROOS_HOST_TEST", None):
         "host-test portability shim (Ring-3 cannot execute CLI/STI); the "
         "kernel build compiles the real implementation",

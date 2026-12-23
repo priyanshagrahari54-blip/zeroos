@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 net_icmp netif net_stack net_socket net_socket_bridge firewall dns_core net_probe_core audio_probe_core driver_probe_core thermal_core dhcp_core input_core usb_core audio_core display_core gpu_core driver_core dma resource_core scancode_core mouse_core crypto random_core random aslr_core aslr net_nic power_core elf_dynamic verify_core access_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 net_icmp netif net_stack net_socket net_socket_bridge firewall dns_core net_probe_core audio_probe_core driver_probe_core thermal_core wifi_core dhcp_core input_core usb_core audio_core display_core gpu_core driver_core dma resource_core scancode_core mouse_core crypto random_core random aslr_core aslr net_nic power_core elf_dynamic verify_core access_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -19,7 +19,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test iso-recovery recovery-boot-test iso-net-probe net-probe-test iso-audio-probe audio-probe-guest-test iso-driver-probe driver-probe-guest-test iso-thermal-probe thermal-probe-guest-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test dhcp-recovery-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test aslr-core-test aslr-contract-test recovery-boot-core-test
+.PHONY: all clean elf iso iso-test iso-poweroff poweroff-test iso-reboot-active reboot-active-test iso-recovery recovery-boot-test iso-net-probe net-probe-test iso-audio-probe audio-probe-guest-test iso-driver-probe driver-probe-guest-test iso-thermal-probe thermal-probe-guest-test iso-wifi-probe wifi-probe-guest-test final-gap-audit zjfs-malicious-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check sbom release-symbols offline-check network-offline-check release-hygiene stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test block-health-test desktop-check compat-check proc-accounting-test network-security-test dhcp-recovery-test gpu-policy-test ux-policy-test desktop-reliability-policy-test package-sandbox-policy-test browser-policy-test runtime-policy-test gaming-policy-test privacy-policy-test portability-policy-test observability-policy-test testmeta-policy-test formal-invariants-policy-test documentation-consistency-policy-test release-supply-chain-policy-test installer-policy-test crash-dump-policy-test time-calendar-policy-test boot-chain-policy-test cpu-isa-policy-test ui-render kstring-test deadline-test block-validation-test stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress ipc-pipe-test fpu-core-test memory-core-test acpi-core-test aslr-core-test aslr-contract-test recovery-boot-core-test
 
 all: iso
 
@@ -332,6 +332,9 @@ $(BUILD)/thermal.o: kernel/thermal.c | $(BUILD)
 $(BUILD)/thermal_probe.o: kernel/thermal_probe.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
 
+$(BUILD)/wifi_probe.o: kernel/wifi_probe.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
+
 $(BUILD)/hardware-%.o: kernel/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
 
@@ -393,6 +396,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/driver-probe-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/thermal_core_test.c kernel/thermal_core.c -o $(BUILD)/thermal-core-test
 	$(BUILD)/thermal-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/wifi_core_test.c kernel/wifi_core.c -o $(BUILD)/wifi-core-test
+	$(BUILD)/wifi-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_l2_test.c kernel/net_l2.c -o $(BUILD)/net-l2-test
 	$(BUILD)/net-l2-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/net_arp_test.c kernel/net_arp.c kernel/net_l2.c -o $(BUILD)/net-arp-test
@@ -654,7 +659,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(BUILD)/recovery_boot_core.o $(BUILD)/recovery_boot.o $(EXTRA_OBJS) $(BUILD)/audio_ac97.o $(BUILD)/driver_probe.o $(BUILD)/thermal.o $(BUILD)/thermal_probe.o $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(BUILD)/recovery_boot_core.o $(BUILD)/recovery_boot.o $(EXTRA_OBJS) $(BUILD)/audio_ac97.o $(BUILD)/driver_probe.o $(BUILD)/thermal.o $(BUILD)/thermal_probe.o $(BUILD)/wifi_probe.o $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -954,9 +959,22 @@ iso-thermal-probe:
 thermal-probe-guest-test:
 	bash tools/thermal_guest_test.sh --build-dir $(THERMAL_PROBE_BUILD)
 
+# Guest Wi-Fi capability gate image (Stage 4): certification kernel plus
+# the ZEROOS_TEST_WIFI_PROBE capability-claim task. Built in its own tree
+# so it never overwrites build/zeroos.iso.
+WIFI_PROBE_BUILD := $(BUILD)-wifiprobe
+iso-wifi-probe:
+	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 \
+		EXTRA_CFLAGS=-DZEROOS_TEST_WIFI_PROBE BUILD=$(WIFI_PROBE_BUILD) iso
+	@echo "iso-wifi-probe: guest wifi capability gate image at $(WIFI_PROBE_BUILD)/zeroos.iso"
+
+# Guest Wi-Fi capability test. See tools/wifi_guest_test.sh.
+wifi-probe-guest-test:
+	bash tools/wifi_guest_test.sh --build-dir $(WIFI_PROBE_BUILD)
+
 clean:
 	rm -rf $(BUILD) $(TEST_BUILD) $(POWEROFF_BUILD) $(REBOOT_ACTIVE_BUILD) \
-	       $(RECOVERY_BUILD) $(NET_PROBE_BUILD) $(AUDIO_PROBE_BUILD) $(DRIVER_PROBE_BUILD) $(THERMAL_PROBE_BUILD) $(STAGE1_SOAK_BUILD) $(STAGE1_RACE_BUILD)
+	       $(RECOVERY_BUILD) $(NET_PROBE_BUILD) $(AUDIO_PROBE_BUILD) $(DRIVER_PROBE_BUILD) $(THERMAL_PROBE_BUILD) $(WIFI_PROBE_BUILD) $(STAGE1_SOAK_BUILD) $(STAGE1_RACE_BUILD)
 
 # ZEROOS_CERTIFICATION=1 builds the finite-probe certification flavour of both
 # the kernel and the embedded session. It must be a command-line variable so

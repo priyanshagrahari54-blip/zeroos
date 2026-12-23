@@ -39,6 +39,9 @@
 #ifdef ZEROOS_TEST_THERMAL_PROBE
 #include "thermal_probe.h"
 #endif
+#ifdef ZEROOS_TEST_WIFI_PROBE
+#include "wifi_probe.h"
+#endif
 #include "elf_dynload.h"
 #include "access.h"
 #include "shutdown.h"
@@ -1901,6 +1904,12 @@ static void scheduler_probe_monitor(void *argument) {
                  * the controlled S5 shutdown (this gate image is the
                  * one that powers itself off). */
                 thermal_probe_start();
+#endif
+#ifdef ZEROOS_TEST_WIFI_PROBE
+                /* Stage 4: Wi-Fi capability-claim probe. Exercises
+                 * the driver-core claim gate in the guest; no adapter
+                 * is bound (none is testable in this environment). */
+                wifi_probe_start();
 #endif
                 /* Ring-3 socket table: bind the shared UDP socket table to
                  * the live NIC path. Failure is diagnostic only; the socket

@@ -87,6 +87,22 @@ require_marker "stage4-hardware-cert" \
   "thermal_zone_update" \
   "thermal_report"
 
+# Guest Wi-Fi capability probe (Stage 4): the ZEROOS_TEST_WIFI_PROBE task
+# in wifi_probe.c exercises the kernel Wi-Fi driver core claim gate: an
+# adapter is claimed only when registered AND tested, the capability
+# report is explicit, and zero adapters are claimed (no WLAN device
+# model exists in QEMU 8.2-10.0 to test one against). The guest run
+# itself is proven by tools/wifi_guest_test.sh (CI step Guest Wi-Fi
+# capability certification).
+require_marker "stage4-hardware-cert" \
+  "$repo_root/kernel/wifi_probe.c" "$repo_root/kernel/wifi_core.c" -- \
+  "ZEROOS: wifi0: capability adapters_registered=" \
+  "ZEROOS: wifi0: untested adapter refused vendor=" \
+  "ZEROOS: wifi0: wifi capability probe complete" \
+  "wifi_adapter_claimed" \
+  "wifi_capability_report" \
+  "wifi_assoc_next"
+
 require_marker "stage4-hardware-cert" "$repo_root/userspace/desktop" -- \
   "zd_bt_init" "zd_wifi_init"
 
@@ -103,7 +119,9 @@ require_symbols "stage4-hardware-cert" "$kernel_elf" \
   driver_probe_witness_ok driver_probe_verdict \
   driver_transition driver_cleanup \
   thermal_zone_init thermal_zone_update thermal_report \
-  thermal_zone0_state thermal_zone0_temp_mc
+  thermal_zone0_state thermal_zone0_temp_mc \
+  wifi_register_adapter wifi_claimed_count wifi_adapter_claimed \
+  wifi_capability_report wifi_assoc_next wifi_reconnect_backoff_ms
 
 # Runtime evidence (audit D-04): these literals must be compiled into the linked
 # image, and tools/boot_test.sh asserts each one against the guest serial log of
@@ -120,6 +138,6 @@ require_compiled "stage4-hardware-cert" "$kernel_elf" -- \
 require_binary "stage4-hardware-cert" "$build_dir" \
   display-core-test input-core-test usb-core-test driver-core-test dma-test \
   power-core-test net-socket-bridge-test net-probe-test audio-probe-test \
-  driver-probe-test thermal-core-test
+  driver-probe-test thermal-core-test wifi-core-test
 
 echo "stage4-hardware-cert: PASS"

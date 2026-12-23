@@ -205,6 +205,9 @@ jobs:
       - name: Verify guest thermal fault gate fails closed
         run: python3 tools/test_thermal_guest_gate_fail_closed.py
 
+      - name: Verify guest Wi-Fi capability gate fails closed
+        run: python3 tools/test_wifi_guest_gate_fail_closed.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
@@ -842,6 +845,25 @@ jobs:
           bash tools/thermal_guest_test.sh --build-dir build-thermalprobe --timeout 90
           grep -q "ZEROOS: thermal0: warning handled state=" build-thermalprobe/serial.log
           grep -q "ZEROOS: thermal0: critical; initiating controlled shutdown." build-thermalprobe/serial.log
+
+      - name: Guest Wi-Fi capability certification
+        run: |
+          # Stage 4: boot the certification kernel built with
+          # ZEROOS_TEST_WIFI_PROBE. The probe exercises the kernel
+          # Wi-Fi driver core in the guest and proves the claim
+          # discipline for "Wi-Fi support is claimed only for tested
+          # adapters": the explicit capability report shows zero
+          # claimed adapters and an untested registration is refused.
+          # No adapter is bound: QEMU contains no WLAN device model
+          # to test one against. The guest stays alive, so the gate
+          # stops QEMU with the timeout supervisor like the boot
+          # matrix.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-wifiprobe/serial.log' ERR
+          make iso-wifi-probe
+          bash tools/wifi_guest_test.sh --build-dir build-wifiprobe --timeout 90
+          grep -q "ZEROOS: wifi0: capability adapters_registered=0" build-wifiprobe/serial.log
+          grep -q "ZEROOS: wifi0: wifi capability probe complete" build-wifiprobe/serial.log
 
       - name: Build production release image
         run: |
