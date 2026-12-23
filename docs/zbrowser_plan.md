@@ -62,6 +62,16 @@ Exit: benchmark-class JIT; WASM apps run.
 - TLS 1.2+1.3 audited lib, HTTP/2 (HPACK), HTTP/3 (QUIC), DoH
 - WebGL2 software ES3.0 raster + WebGPU/WGSL; hybrid GPU process
 - Certificates: CT + OCSP stapling + CRLite
+- DONE S5B M4 (network): ztls_io raw-mode feed/pull, zquic v1 (RFC 9001
+  KATs), zhttp3 frames + QPACK static table; webhttp h3/DoH caps +
+  Alt-Svc parse. Bench: quic_pps 24.7k (target 20k).
+- DONE S5B M5 (graphics): zwgsl WGSL-subset -> flat IR compiler/interp,
+  zwebgl2 software raster (top-left rule, perspective-correct, depth/
+  cull/discard), zwebgpu + zgpu_proc + zgpu_ipc (64x256KB TLV rings,
+  handles+offsets, bogus-offset battery). Bench: gl_fill 5234 Mpx/s
+  (target 300), gl_tri50k 9.5 Mvertex/s (target 5M); numbers in
+  docs/s5_bench.md. stage7 cert markers live.
+- NEXT S5B M6: Windows demo + G560 profiling pass (Sprint 6).
 
 ### Sprint 6 — UI + polish + ports
 - Arc chrome, cookie manager UI, incognito, reader, speed dial,
