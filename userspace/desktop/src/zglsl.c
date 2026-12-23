@@ -540,7 +540,8 @@ static struct gval bin_cmp(struct gc *g, int rel, struct gval *a,
     uint8_t d = alloc_temp(g);
     uint8_t ra = a->reg, rb = b->reg;
     int swap = rel == 3 || rel == 4;
-    int kind = (rel == 1 || rel == 5) ? 1 : (rel == 2 || rel == 4 ? 2 : 0);
+    /* CMP imm: bit0 = eq, bit1 = less -> '=='=1, '<'=2, '<='=3 */
+    int kind = rel == 1 ? 1 : ((rel == 2 || rel == 4) ? 3 : 2);
     if (ty_width(a->ty) == 1 && ty_width(b->ty) > 1)
         ra = splat(g, ra);
     if (ty_width(b->ty) == 1 && ty_width(a->ty) > 1)

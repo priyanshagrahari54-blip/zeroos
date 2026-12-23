@@ -1715,7 +1715,7 @@ static float zgm_cosf(float x) {
 }
 
 static float zgm_atanf(float x) {
-    float a, y;
+    float a, y, z2;
     int inv = 0, neg = 0;
     if (x < 0) {
         x = -x;
@@ -1725,10 +1725,20 @@ static float zgm_atanf(float x) {
         x = 1.0f / x;
         inv = 1;
     }
-    y = x * x;
-    a = x * (1.0f + y * (-1.0f / 3.0f +
-        y * (1.0f / 5.0f + y * (-1.0f / 7.0f +
-        y * (1.0f / 9.0f + y * (-1.0f / 11.0f))))));
+    if (x > 0.5f) {
+        /* shift around 1: atan(x) = pi/4 + atan((x-1)/(x+1)), arg <= 1/3 */
+        z2 = (x - 1.0f) / (x + 1.0f);
+        y = z2 * z2;
+        a = 0.7853981633974483f + z2 * (1.0f + y * (-1.0f / 3.0f +
+            y * (1.0f / 5.0f + y * (-1.0f / 7.0f +
+            y * (1.0f / 9.0f + y * (-1.0f / 11.0f))))));
+    } else {
+        y = x * x;
+        a = x * (1.0f + y * (-1.0f / 3.0f +
+            y * (1.0f / 5.0f + y * (-1.0f / 7.0f +
+            y * (1.0f / 9.0f + y * (-1.0f / 11.0f +
+            y * (-1.0f / 13.0f)))))));
+    }
     if (inv)
         a = 1.5707963267948966f - a;
     return neg ? -a : a;
@@ -2164,7 +2174,7 @@ int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
                     r = x <= -1.0f ? 3.1415926535897932f :
                         x >= 1.0f ? 0.0f : zgm_acosf(x); break;
                 case ZWGSL_OP_ATAN:
-                    r = zgm_sinf(x) / zgm_cosf(x); break;
+                    r = zgm_atanf(x); break;
                 case ZWGSL_OP_EXP:
                     r = zgm_expf(x); break;
                 case ZWGSL_OP_LOG:

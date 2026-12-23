@@ -22,6 +22,7 @@ void zgl_init(struct zgl_ctx *c) {
     c->idx_buf = -1;
     c->err = 0;
     zwgsl_ir_reset(&c->ir);
+    c->depth_clear = 0xffff; /* glClearDepth(1.0) */
     for (i = 0; i < ZGL_W * ZGL_H; ++i) {
         c->depth[i] = 0xffffu;
         c->stencil[i] = 0;
@@ -162,7 +163,7 @@ int zgl_create_texture(struct zgl_ctx *c) {
             return i + 1;
         }
     }
-    return -ZD_EOVERFLOW;
+    return gl_err(c, -ZD_EOVERFLOW);
 }
 
 int zgl_tex_image2d(struct zgl_ctx *c, int tex, uint32_t w, uint32_t h,
@@ -177,7 +178,7 @@ int zgl_tex_image2d(struct zgl_ctx *c, int tex, uint32_t w, uint32_t h,
         return -ZD_EINVAL;
     bytes = w * h * 4;
     if (t->off + bytes > ZGL_TEX_MEM)
-        return -ZD_EOVERFLOW;
+        return gl_err(c, -ZD_EOVERFLOW);
     zd_memcpy(g_texmem + t->off, rgba, bytes);
     t->w = (uint16_t)w;
     t->h = (uint16_t)h;
@@ -205,7 +206,7 @@ int zgl_create_buffer(struct zgl_ctx *c) {
             return i + 1;
         }
     }
-    return -ZD_EOVERFLOW;
+    return gl_err(c, -ZD_EOVERFLOW);
 }
 
 static int g_cur_buf = -1;
@@ -264,7 +265,7 @@ int zgl_create_program(struct zgl_ctx *c) {
             return i + 1;
         }
     }
-    return -ZD_EOVERFLOW;
+    return gl_err(c, -ZD_EOVERFLOW);
 }
 
 int zgl_compile_program(struct zgl_ctx *c, int prog, const char *wgsl,
@@ -1191,7 +1192,7 @@ int zgl_buffer_sub_data(struct zgl_ctx *c, uint32_t offset,
     if (bytes == 0)
         return 0;
     if (offset > ZGL_BUF_BYTES || bytes > ZGL_BUF_BYTES - offset)
-        return -ZD_EOVERFLOW;
+        return gl_err(c, -ZD_EOVERFLOW);
     zd_memcpy(c->bufs[g_cur_buf].data + offset, data, bytes);
     if (offset + bytes > c->bufs[g_cur_buf].used)
         c->bufs[g_cur_buf].used = offset + bytes;
@@ -1246,11 +1247,26 @@ int zgl_compile_shader(struct zgl_ctx *c, int shader) {
     if (!sh->used || sh->src_len == 0)
         return -ZD_ESTATE;
     {
-        /* validation compile into a scratch IR window; the real compile
-         * happens at link time from the attached sources */
+        /* WGSL: validation compile into a scratch IR window.  GLSL:
+         * syntax is validated at link time by zglsl_compile2 (needs both
+         * stages), so compile just checks for an entry point here. */
         static struct zwgsl_ir scratch;
         struct zwgsl_prog tmp;
         int r;
+        uint32_t i;
+        int is_glsl = 0;
+        for (i = 0; i + 7 < sh->src_len; ++i) {
+            if (sh->src[i] == 'v' && sh->src[i + 1] == 'o' &&
+                sh->src[i + 2] == 'i' && sh->src[i + 3] == 'd' &&
+                sh->src[i + 4] == ' ' && sh->src[i + 5] == 'm') {
+                is_glsl = 1;
+                break;
+            }
+        }
+        if (is_glsl) {
+            sh->compiled = 1;
+            return 0;
+        }
         zwgsl_ir_reset(&scratch);
         zd_memset(&tmp, 0, sizeof(tmp));
         r = zwgsl_compile(&scratch, &tmp, sh->src, sh->src_len);

@@ -295,4 +295,76 @@ int zgl_tex_sub_image2d(struct zgl_ctx *c, int tex, uint32_t x, uint32_t y,
 /* Read back a texture's full rgba8 data (cap >= w*h*4). */
 int zgl_get_tex_image(struct zgl_ctx *c, int tex, uint8_t *out, uint32_t cap);
 
+/* ---- full WebGL2-style API (S5B §4.1) ---- */
+
+void zgl_clear(struct zgl_ctx *c, uint32_t mask);
+
+void zgl_enable(struct zgl_ctx *c, int cap);
+void zgl_disable(struct zgl_ctx *c, int cap);
+void zgl_blend_func(struct zgl_ctx *c, int src, int dst);
+void zgl_blend_func_separate(struct zgl_ctx *c, int src_rgb, int dst_rgb,
+                             int src_a, int dst_a);
+void zgl_blend_equation(struct zgl_ctx *c, int eq);
+void zgl_blend_color(struct zgl_ctx *c, float r, float g, float b, float a);
+void zgl_depth_func(struct zgl_ctx *c, int func);
+void zgl_depth_mask(struct zgl_ctx *c, int on);
+void zgl_cull_face(struct zgl_ctx *c, int mode);
+void zgl_front_face(struct zgl_ctx *c, int mode);
+void zgl_scissor(struct zgl_ctx *c, int x, int y, uint32_t w, uint32_t h);
+void zgl_stencil_func(struct zgl_ctx *c, int func, int ref, uint32_t mask);
+void zgl_stencil_op(struct zgl_ctx *c, int fail, int zfail, int zpass);
+void zgl_stencil_mask(struct zgl_ctx *c, uint32_t mask);
+void zgl_finish(struct zgl_ctx *c);
+void zgl_flush(struct zgl_ctx *c);
+int zgl_get_parameter(struct zgl_ctx *c, int pname, float out[4]);
+
+int zgl_create_vertex_array(struct zgl_ctx *c);
+int zgl_bind_vertex_array(struct zgl_ctx *c, int vao);
+int zgl_enable_vertex_array_attrib(struct zgl_ctx *c, int loc);
+int zgl_disable_vertex_array_attrib(struct zgl_ctx *c, int loc);
+int zgl_buffer_sub_data(struct zgl_ctx *c, uint32_t offset,
+                        const void *data, uint32_t bytes);
+
+int zgl_create_shader(struct zgl_ctx *c, int type);
+int zgl_shader_source(struct zgl_ctx *c, int shader, const char *src,
+                      uint32_t len);
+int zgl_compile_shader(struct zgl_ctx *c, int shader);
+int zgl_attach_shader(struct zgl_ctx *c, int prog, int shader);
+int zgl_detach_shader(struct zgl_ctx *c, int prog, int shader);
+int zgl_link_program(struct zgl_ctx *c, int prog);
+int zgl_get_shader_parameter(struct zgl_ctx *c, int shader, int pname,
+                             int *out);
+int zgl_get_program_parameter(struct zgl_ctx *c, int prog, int pname,
+                              int *out);
+
+int zgl_uniform1i(struct zgl_ctx *c, int loc, int x);
+int zgl_uniform2f(struct zgl_ctx *c, int loc, float x, float y);
+int zgl_uniform3f(struct zgl_ctx *c, int loc, float x, float y, float z);
+int zgl_uniform1fv(struct zgl_ctx *c, int loc, const float *v,
+                   uint32_t count);
+int zgl_uniform4fv(struct zgl_ctx *c, int loc, const float *v,
+                   uint32_t count);
+int zgl_uniform_matrix3fv(struct zgl_ctx *c, int loc, const float *m9);
+
+int zgl_tex_parameteri(struct zgl_ctx *c, int pname, int value);
+int zgl_generate_mipmap(struct zgl_ctx *c, int target);
+
+int zgl_create_framebuffer(struct zgl_ctx *c);
+int zgl_bind_framebuffer(struct zgl_ctx *c, int target, int fbo);
+int zgl_framebuffer_texture2d(struct zgl_ctx *c, int target, int attachment,
+                              int textarget, int tex, int level);
+int zgl_create_renderbuffer(struct zgl_ctx *c);
+int zgl_bind_renderbuffer(struct zgl_ctx *c, int target, int rb);
+int zgl_renderbuffer_storage(struct zgl_ctx *c, int format, uint32_t w,
+                             uint32_t h);
+int zgl_framebuffer_renderbuffer(struct zgl_ctx *c, int target,
+                                 int attachment, int rbt, int rb);
+
+/* draw modes for zgl_draw_mode */
+#define ZGL_POINTS   0x0000
+#define ZGL_LINES    0x0001
+#define ZGL_TRIANGLES 0x0004
+int zgl_draw_mode(struct zgl_ctx *c, int mode, uint32_t first,
+                  uint32_t count);
+
 #endif
