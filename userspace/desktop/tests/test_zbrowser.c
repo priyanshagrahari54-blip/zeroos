@@ -2,6 +2,7 @@
  * webpolicy + webengine end-to-end (fake transport). */
 #include <string.h>
 #include "test_harness.h"
+#include <zeroos/desktop/zreader.h>
 #include <zeroos/desktop/webhttp.h>
 #include <zeroos/desktop/webcache.h>
 #include <zeroos/desktop/webdom.h>
@@ -729,6 +730,80 @@ static void zt_incognito(void) {
     ZD_CHECK(e.policy.private_mode == 1);
 }
 
+static void zt_reader(void) {
+    struct zd_webdom dom;
+    struct zd_reader_doc doc;
+    struct zd_weblayout lo;
+    struct zd_weblayout_viewport vp;
+    int r;
+    uint32_t i, junk = 0;
+    static const char *page =
+        "<html><head><title>Reader Test Page</title></head><body>"
+        "<nav><a href=\"/\">Home</a><a href=\"/a\">About</a></nav>"
+        "<article>"
+        "<h1>Big Headline Worth Reading</h1>"
+        "<p>First paragraph of the article body which is long enough to "
+        "matter for extraction scoring purposes in the reader.</p>"
+        "<p>Second paragraph also with plenty of prose text so the scorer "
+        "picks this container as the article root for the reader.</p>"
+        "</article>"
+        "<aside><p>Related junk links that must never appear in the "
+        "extracted reader document output at all.</p></aside>"
+        "<footer><p>Copyright junk that must not be selected ever.</p>"
+        "</footer>"
+        "<script>var secret = \"deadbeef\";</script>"
+        "</body></html>";
+
+    zd_webdom_init(&dom);
+    r = zd_webdom_parse(&dom, page, (uint32_t)strlen(page), 1u << 20);
+    ZD_CHECK(r == 1);
+
+    ZD_CHECK_ERR(zd_reader_extract(NULL, &doc), ZD_EINVAL);
+    ZD_CHECK_ERR(zd_reader_extract(&dom, NULL), ZD_EINVAL);
+    ZD_CHECK_OK(zd_reader_extract(&dom, &doc));
+    ZD_CHECK(zd_str_equal(doc.title, "Reader Test Page"));
+    ZD_CHECK(doc.block_count == 3); /* h1 heading + two paragraphs */
+    ZD_CHECK(doc.blocks[0].heading == 1);
+    ZD_CHECK(doc.blocks[1].heading == 0);
+    ZD_CHECK(zd_str_equal(doc.blocks[0].text, "Big Headline Worth Reading"));
+    for (i = 0; i < doc.block_count; ++i) {
+        if (zd_str_equal(doc.blocks[i].text,
+                         "Copyright junk that must not be selected ever."))
+            ++junk;
+        if (zd_str_equal(doc.blocks[i].text,
+                         "Related junk links that must never appear in the "
+                         "extracted reader document output at all."))
+            ++junk;
+        if (zd_str_equal(doc.blocks[i].text, "deadbeef"))
+            ++junk;
+    }
+    ZD_CHECK(junk == 0);
+    ZD_CHECK(doc.words >= 20);
+
+    /* clean DOM rebuild feeds the normal layout pipeline */
+    ZD_CHECK_ERR(zd_reader_to_dom(NULL, &dom), ZD_EINVAL);
+    ZD_CHECK_OK(zd_reader_to_dom(&doc, &dom));
+    ZD_CHECK(dom.node_count == 9); /* root + (title + 3 blocks) x (el + text) */
+    zd_weblayout_init(&lo);
+    vp.width = 800;
+    vp.height = 600;
+    vp.base_scale = 2;
+    ZD_CHECK_OK(zd_weblayout_run(&lo, &dom, &vp));
+    ZD_CHECK(zd_weblayout_content_height(&lo) > 0);
+
+    /* no article -> -ENOENT */
+    zd_webdom_init(&dom);
+    ZD_CHECK_ERR(zd_reader_extract(&dom, &doc), ZD_ENOENT);
+    {
+        static const char *tiny =
+            "<html><body><p>too small</p></body></html>";
+        zd_webdom_init(&dom);
+        ZD_CHECK(zd_webdom_parse(&dom, tiny, (uint32_t)strlen(tiny),
+                                 1u << 20) == 1);
+        ZD_CHECK_ERR(zd_reader_extract(&dom, &doc), ZD_ENOENT);
+    }
+}
+
 void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_http_basics);
     ZD_RUN(zt_http_chunked_and_redirect);
@@ -738,6 +813,7 @@ void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_policy);
     ZD_RUN(zt_engine);
     ZD_RUN(zt_incognito);
+    ZD_RUN(zt_reader);
     ZD_RUN(zt_h3_doh_flags);
     ZD_RUN(zt_policy_transport);
     ZD_RUN(zt_doh_resolve);
