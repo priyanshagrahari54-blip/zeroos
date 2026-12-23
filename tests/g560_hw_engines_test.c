@@ -58,10 +58,14 @@ int main(void) {
     assert(rn == 1U && rel[0] == 0x04U); /* A released */
     assert(pn == 1U && prs[0] == 0x06U); /* C pressed */
 
-    /* 8. Real Lenovo G560 (20042) HDA codec identification. */
+    /* 8. Real Lenovo G560 (20042) HDA codec identification & scan bounds. */
     assert(g560_hda_codec_name(G560_CODEC_CONEXANT_CX20585)[0] == 'C');
     assert(g560_hda_codec_name(G560_CODEC_INTEL_HDMI_ILK)[0] == 'I');
     assert(g560_hda_codec_name(0xDEADBEEFU)[0] == 'U');
+    assert(g560_hda_clamp_scan_count(24U) == 24U);
+    assert(g560_hda_clamp_scan_count(200U) == G560_HDA_MAX_SCAN_NODES);
+    assert(g560_hda_unsol_enable_param(0x10U) == 0x90U);
+    assert(g560_hda_unsol_enable_param(0xFFU) == 0xBFU);
 
     puts("g560-hw-engines-test: PASS");
     return 0;

@@ -255,9 +255,36 @@ static void touchpad_probe_g560(void) {
         serial_write_public("synaptics\n");
     else if (tp_vendor == TP_VENDOR_ALPS)
         serial_write_public("alps\n");
-    else if (tp_vendor == TP_VENDOR_ELAN)
-        serial_write_public("elan\n");
-    else
+    else if (tp_vendor == TP_VENDOR_ELAN) {
+        int hw_ver = 0;
+        uint8_t fw[3] = {0, 0, 0};
+        /* Standard non-destructive Elantech ETD0600 GET_FW_VERSION (0x01). */
+        if (mouse_command(0xe6U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x00U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x00U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x00U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x01U, &ack) == 0 &&
+            mouse_command(0xe9U, &ack) == 0) {
+            int ok = 1;
+            for (uint32_t j = 0; j < 3U; ++j) {
+                if (wait_buffer_full() != 0) {
+                    ok = 0;
+                    break;
+                }
+                fw[j] = input_inb(I8042_DATA);
+            }
+            if (ok)
+                hw_ver = touchpad_elantech_hw_version(fw[0], fw[1], fw[2]);
+        }
+        serial_write_public(hw_ver == 3 ? "elan-v3 (ETD0600)\n" :
+                            hw_ver == 4 ? "elan-v4\n" :
+                            hw_ver == 2 ? "elan-v2\n" : "elan\n");
+        if (hw_ver > 0)
+            kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x41U,
+                                    (uint64_t)hw_ver,
+                                    ((uint64_t)fw[0] << 16) |
+                                    ((uint64_t)fw[1] << 8) | fw[2]);
+    } else
         serial_write_public("standard-ps2\n");
     if (tp_vendor != TP_VENDOR_UNKNOWN)
         kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x40U,

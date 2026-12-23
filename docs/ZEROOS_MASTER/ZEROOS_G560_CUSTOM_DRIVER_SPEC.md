@@ -39,7 +39,7 @@ Target: **Lenovo G560 (Core i3 Arrandale, 2 GB DDR3, 5400-RPM SATA HDD, Intel HD
 | Q27 | Idle RAM Target | **140–220 MB warm-cache idle** (~1.8 GB FREE on 2 GB RAM; discardable `Z-CacheX` auto-shrinks under ZVAE/heavy pressure!) |
 | Q28 | Latency Targets | **`<15 µs` IRQ→wake target, `<8 ms` input→pixel (active/immediate flip), `<10 ms` Alt+Tab, `<80 ms` cached app wake** |
 | Q29 | Sustained Perf / Thermal | **Max sustained speed bias** (early fan ramp `<75°C` load target, whisper-quiet idle `<50°C`, louder fan allowed under sustained load) |
-| Q30 | UI Theme (Pending Visual Pick) | Repo mockups awaiting user visual selection: `design/ui/refresh/11-desktop-dark.png` (Dark), `design/ui/refresh/01-desktop.png` (Light Glass), `design/ui/rendered/01-desktop-hero.png` (Solid Soft Light) |
+| Q30 | UI Theme (Resolved — PR #77 MERGED) | **"Clean Custom Premium"** light/dark theme stack (`userspace/desktop/src/theme.c`, `design/ui/11-desktop-dark.png`) |
 | Q31 | Browser | **User's own custom native browser** (extending existing `userspace/desktop/src/browser.c` logic core — no bulky external engine forced) |
 | Q32 | Gaming / Emulators | **No special retro/emulator profile** — keep standard desktop priority clean |
 | Q33 | Install / Boot Media | **Live USB / ISO First** (zero risk to internal HDD until physical G560 hardware test passes) |
@@ -133,7 +133,8 @@ Target: **Lenovo G560 (Core i3 Arrandale, 2 GB DDR3, 5400-RPM SATA HDD, Intel HD
   - Fixed spec-exact HDA `CORBRP.RST` (`1→wait→0→wait`) handshake, EHCI `ASE/PSE=0` halt ordering, and removed const-cast UB (`g560_hw_state_mut()`).
   - Added Intel UHCI companion controller discovery (`class 0C.03.00`, I/O BAR4) in `g560_hw_bind.c`.
   - Wired ultra-lean event/timer-driven `g560_runtime_service_start()` kernel task (250 ms idle sleep, ~0% CPU) handling `Z-NAPI` RX drain, PHY link transitions, HDA RIRB/jack-sense drain, HDA D0↔D3 idle sleep, and `BD PROCHOT` transitions.
-- Still needs external hardware/inputs before completion: under-load `EC6662` dump (to prove writable fan byte safely), `brcmsmac` firmware blob for BCM4313 RF TX/RX, physical G560 Live USB serial-log test (to confirm ALC269 pin/amp NIDs & Synaptics absolute mode), custom native browser wiring, and `ZVAE` 1080p30/1080p60-best-effort playback validation.
+- Verified physical Lenovo G560 (`Model 20042`, BIOS `29CN38WW V2.15`) silicon lock — see `docs/ZEROOS_MASTER/G560_20042_SILICON_LOCK.md` (Pentium P6100 `0x00020655`, 2 GB RAM, Conexant CX20585 `14F1:5069` + Ironlake HDMI `8086:2804`, Elantech `ETD0600`, Realtek `10EC:8136 REV_02` BAR2 `0x92410000`, Broadcom BCM4313 `14E4:4727`, dual HM55 RMH EHCI `3B3C`/`3B34` with 0 UHCI, Seagate `ST9500325AS`, `1366×768@59Hz`, DSDT `_S5_=0x07` on `PM1a=0x0404`, `HPET=0xFED00000`, `MCFG=0xE0000000`, DSDT-proven `EC0.ERAM` read-only map).
+- Remaining external inputs: physical G560 Live USB serial-log test (verify live CX20585 pin map & EAPD amp wake + `ETD0600` absolute-mode probe), `brcmsmac` firmware blob for BCM4313 RF TX/RX, custom native browser wiring, and `ZVAE` 1080p30/1080p60-best-effort playback validation.
 
 ### Phase 5 — Physical Lenovo G560 Certification & Wi-Fi/BT
 - Record real PCI/USB/HDA codec dumps and benchmark logs under `docs/ZEROOS_MASTER/hardware/`.

@@ -241,6 +241,28 @@ static inline void g560_uhci_kbd_diff(const uint8_t prev[6], uint8_t prev_n,
     if (prs_n) *prs_n = pn;
 }
 
+/* Bounded AFG widget scan cap (prevents runaway CORB storms on broken codecs). */
+#define G560_HDA_MAX_SCAN_NODES 64U
+#define G560_HDA_EAPD_ENABLE    0x02U
+#define G560_HDA_HP_UNSOL_TAG   0x10U
+
+enum g560_hda_scan_state {
+    HDA_SCAN_IDLE = 0,
+    HDA_SCAN_WAIT_VENDOR,
+    HDA_SCAN_WAIT_SUBNODES,
+    HDA_SCAN_WAIT_AWC,
+    HDA_SCAN_WAIT_PINCFG,
+    HDA_SCAN_DONE
+};
+
+static inline uint8_t g560_hda_clamp_scan_count(uint8_t count) {
+    return count > G560_HDA_MAX_SCAN_NODES ? G560_HDA_MAX_SCAN_NODES : count;
+}
+
+static inline uint8_t g560_hda_unsol_enable_param(uint8_t tag) {
+    return (uint8_t)(0x80U | (tag & 0x3FU));
+}
+
 #ifndef ZEROOS_HOST_TEST
 struct usb_bot_cbw;
 struct uhci_td;
@@ -250,6 +272,17 @@ struct g560_hw_engines_state {
     uint8_t r8169_active;
     uint8_t r8169_link_up;
     uint8_t hda_active;
+    uint8_t hda_scan_state;
+    uint8_t hda_afg_start_nid;
+    uint8_t hda_afg_node_count;
+    uint8_t hda_scan_idx;
+    uint8_t hda_scan_codec;
+    uint8_t hda_pin_spk_nid;
+    uint8_t hda_pin_hp_nid;
+    uint8_t hda_pin_mic_int_nid;
+    uint8_t hda_pin_mic_ext_nid;
+    uint8_t hda_pin_hdmi_nid;
+    uint8_t hda_eapd_armed;
     uint8_t ehci_active;
     uint8_t ehci_active_mask;
     uint8_t uhci_active_mask;
