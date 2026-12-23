@@ -17158,3 +17158,310 @@ M-17156	API	userspace/session/session.c	105	PARAMS=4-5	n=4
 M-17157	API	userspace/session/session.c	112	PARAMS=4-5	n=4
 M-17158	API	userspace/session/session.c	126	PARAMS=4-5	n=5
 M-17159	API	userspace/session/session.c	345	PARAMS=4-5	n=5
+M-17160	LITERAL	.github/workflows/build.yml	182	decimal	3800
+M-17161	LITERAL	.github/workflows/build.yml	224	decimal	3800
+M-17162	STYLE	.github/workflows/build.yml	395	long-line	124 chars
+M-17163	STYLE	.github/workflows/build.yml	413	long-line	123 chars
+M-17164	STYLE	.github/workflows/build.yml	430	long-line	344 chars
+M-17165	STYLE	.github/workflows/build.yml	486	long-line	363 chars
+M-17166	STYLE	.github/workflows/build.yml	490	long-line	121 chars
+M-17167	STYLE	.github/workflows/build.yml	521	long-line	127 chars
+M-17168	STYLE	.github/workflows/build.yml	522	long-line	144 chars
+M-17169	STYLE	.github/workflows/build.yml	525	long-line	126 chars
+M-17170	STYLE	.github/workflows/build.yml	592	long-line	153 chars
+M-17171	STYLE	.github/workflows/build.yml	634	long-line	130 chars
+M-17172	STYLE	.github/workflows/build.yml	636	long-line	124 chars
+M-17173	STYLE	.github/workflows/build.yml	638	long-line	121 chars
+M-17174	STYLE	.github/workflows/build.yml	640	long-line	127 chars
+M-17175	LITERAL	.github/workflows/build.yml	671	decimal	6000
+M-17176	LITERAL	.github/workflows/build.yml	677	decimal	2200
+M-17177	LITERAL	.github/workflows/build.yml	681	decimal	2200
+M-17178	LITERAL	.github/workflows/build.yml	685	decimal	2200
+M-17179	LITERAL	.github/workflows/build.yml	689	decimal	2000
+M-17180	LITERAL	.github/workflows/build.yml	693	decimal	2000
+M-17181	LITERAL	.github/workflows/build.yml	697	decimal	2000
+M-17182	DUPLICATION	.github/workflows/build.yml	148	dup	x2: source tools/ci/boot_gate_failure.sh
+M-17183	DUPLICATION	.github/workflows/build.yml	158	dup	x3: if timeout 45s qemu-system-x86_64 \
+M-17184	DUPLICATION	.github/workflows/build.yml	160	dup	x2: -cdrom build/zeroos.iso \
+M-17185	DUPLICATION	.github/workflows/build.yml	166	dup	x4: -global isa-debugcon.iobase=0xe9 \
+M-17186	DUPLICATION	.github/workflows/build.yml	167	dup	x4: -d int,guest_errors,cpu_reset \
+M-17187	DUPLICATION	.github/workflows/build.yml	173	dup	x5: if [ "$qemu_status" -ne 124 ]; then
+M-17188	DUPLICATION	.github/workflows/build.yml	179	dup	x2: if grep -q "ZEROOS PANIC:" build/serial-smp4.log; then
+M-17189	DUPLICATION	.github/workflows/build.yml	181	dup	x2: grep "ZEROOS PANIC:" build/serial-smp4.log
+M-17190	MAGIC-DEC	.github/workflows/build.yml	182	repeated	3800 x2
+M-17191	DUPLICATION	.github/workflows/build.yml	182	dup	x2: smp4_summary=$(tail -c 3800 build/serial-smp4.log | tr '\r\n' ' ')
+M-17192	DUPLICATION	.github/workflows/build.yml	183	dup	x2: echo "::error title=four-vCPU serial tail::$smp4_summary"
+M-17193	DUPLICATION	.github/workflows/build.yml	448	dup	x3: uses: actions/upload-artifact@v4
+M-17194	DUPLICATION	.github/workflows/build.yml	452	dup	x2: build-production/zeroos.elf
+M-17195	DUPLICATION	.github/workflows/build.yml	453	dup	x2: build-production/zeroos.map
+M-17196	DUPLICATION	.github/workflows/build.yml	454	dup	x2: build-production/zeroos.iso
+M-17197	DUPLICATION	.github/workflows/build.yml	455	dup	x2: build-production/serial.log
+M-17198	DUPLICATION	.github/workflows/build.yml	456	dup	x2: build-production/qemu.log
+M-17199	DUPLICATION	.github/workflows/build.yml	457	dup	x2: build-production/debug.log
+M-17200	DUPLICATION	.github/workflows/build.yml	458	dup	x2: if-no-files-found: ignore
+M-17201	DUPLICATION	.github/workflows/build.yml	577	dup	x3: rollback_stable || exit 1
+M-17202	DUPLICATION	.github/workflows/build.yml	598	dup	x2: if test -f build/serial.log; then
+M-17203	DUPLICATION	.github/workflows/build.yml	601	dup	x2: echo "serial.log was not produced"
+M-17204	MAGIC-DEC	.github/workflows/build.yml	677	repeated	2200 x3
+M-17205	MAGIC-DEC	.github/workflows/build.yml	689	repeated	2000 x3
+M-17206	STYLE	Makefile	4	long-line	262 chars
+M-17207	STYLE	Makefile	18	long-line	186 chars
+M-17208	STYLE	Makefile	23	long-line	513 chars
+M-17209	STYLE	Makefile	42	long-line	420 chars
+M-17210	STYLE	Makefile	170	long-line	124 chars
+M-17211	STYLE	Makefile	172	long-line	121 chars
+M-17212	STYLE	Makefile	176	long-line	127 chars
+M-17213	STYLE	Makefile	190	long-line	125 chars
+M-17214	STYLE	Makefile	194	long-line	127 chars
+M-17215	STYLE	Makefile	196	long-line	127 chars
+M-17216	STYLE	Makefile	198	long-line	127 chars
+M-17217	STYLE	Makefile	204	long-line	260 chars
+M-17218	STYLE	Makefile	206	long-line	246 chars
+M-17219	STYLE	Makefile	281	long-line	193 chars
+M-17220	STYLE	Makefile	315	long-line	651 chars
+M-17221	STYLE	Makefile	325	long-line	146 chars
+M-17222	DUPLICATION	Makefile	144	dup	x5: $(AS) $(ASFLAGS) -c $< -o $@
+M-17223	DUPLICATION	Makefile	159	dup	x3: $(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
+M-17224	DUPLICATION	Makefile	249	dup	x2: -fno-pic -fno-pie -nostdlib -mno-red-zone -mgeneral-regs-only -mcmodel
+M-17225	STYLE	tools/boot_test.sh	146	long-line	143 chars
+M-17226	STYLE	tools/boot_test.sh	157	long-line	176 chars
+M-17227	DUPLICATION	tools/boot_test.sh	147	dup	x2: tail -40 "$build_root/timeout.log" 2>/dev/null || true
+M-17228	DUPLICATION	tools/boot_test.sh	148	dup	x2: tail -40 "$build_root/serial.log" 2>/dev/null || true
+M-17229	DUPLICATION	tools/boot_test.sh	149	dup	x2: tail -40 "$build_root/qemu.log" 2>/dev/null || true
+M-17230	LITERAL	tools/build_iso.py	5	decimal	9660
+M-17231	LITERAL	tools/build_iso.py	29	decimal	2048
+M-17232	LITERAL	tools/build_iso.py	69	decimal	9660
+M-17233	LITERAL	tools/build_iso.py	83	decimal	9660
+M-17234	LITERAL	tools/build_iso.py	131	decimal	9660
+M-17235	LITERAL	tools/build_iso.py	174	decimal	1900
+M-17236	MAGIC-HEX	tools/build_iso.py	273	hex	0x10000
+M-17237	MAGIC-HEX	tools/build_iso.py	273	hex	0xFFFF
+M-17238	MAGIC-HEX	tools/build_iso.py	278	hex	0x7C00
+M-17239	LITERAL	tools/build_iso.py	484	decimal	9660
+M-17240	MAGIC-DEC	tools/build_iso.py	5	repeated	9660 x5
+M-17241	DUPLICATION	tools/build_iso.py	126	dup	x4: for node in iter_dirs(root):
+M-17242	DUPLICATION	tools/build_iso.py	128	dup	x4: for child in node.children:
+M-17243	DUPLICATION	tools/build_iso.py	198	dup	x2: rec += bytes([0]) # extended attribute record length
+M-17244	DUPLICATION	tools/build_iso.py	316	dup	x4: if boot_image is not None:
+M-17245	API	tools/build_iso.py	191	py-params	dir_record(5 params)
+M-17246	API	tools/build_iso.py	286	py-params	build_iso(6 params)
+M-17247	COMPLEXITY	tools/build_iso.py	286	py-complexity	build_iso: 35 branch keywords
+M-17248	LITERAL	tools/check_release_hygiene.sh	77	decimal	1700000000
+M-17249	LITERAL	tools/check_release_hygiene.sh	80	decimal	1700000000
+M-17250	MAGIC-DEC	tools/check_release_hygiene.sh	77	repeated	1700000000 x2
+M-17251	DUPLICATION	tools/check_release_hygiene.sh	77	dup	x2: SOURCE_DATE_EPOCH=1700000000 python3 "$repo_root/tools/build_iso.py" \
+M-17252	DUPLICATION	tools/completion_matrix.py	70	dup	x2: boot=["foundation milestone reached"],
+M-17253	DUPLICATION	tools/completion_matrix.py	72	dup	x3: docs=["docs/ZEROOS_MASTER/BUILD.md"]),
+M-17254	DUPLICATION	tools/completion_matrix.py	78	dup	x3: host=["resource-core-test"],
+M-17255	DUPLICATION	tools/completion_matrix.py	108	dup	x2: boot=["userspace init process published"],
+M-17256	DUPLICATION	tools/completion_matrix.py	424	dup	x2: present = [b for b in spec["host"] if b in binaries]
+M-17257	DUPLICATION	tools/completion_matrix.py	426	dup	x2: ev.append(f"host-tested by {', '.join(present)}")
+M-17258	DUPLICATION	tools/completion_matrix.py	428	dup	x2: return status, "; ".join(ev)
+M-17259	API	tools/completion_matrix.py	400	py-params	classify(5 params)
+M-17260	COMPLEXITY	tools/completion_matrix.py	400	py-complexity	classify: 31 branch keywords
+M-17261	COMPLEXITY	tools/completion_matrix.py	495	py-complexity	main: 16 branch keywords
+M-17262	LITERAL	tools/g560_benchmark.py	62	decimal	2048
+M-17263	LITERAL	tools/g560_benchmark.py	66	decimal	5400
+M-17264	LITERAL	tools/g560_benchmark.py	80	decimal	1366
+M-17265	DUPLICATION	tools/g560_benchmark.py	42	dup	x2: value = report[section][key]
+M-17266	DUPLICATION	tools/g560_benchmark.py	44	dup	x2: report[section][flag] = ok
+M-17267	COMPLEXITY	tools/g560_benchmark.py	54	py-complexity	generate_report: 18 branch keywords
+M-17268	DUPLICATION	tools/release.sh	58	dup	x2: for t in "${bootable_toolchain[@]}"; do
+M-17269	DUPLICATION	tools/release.sh	59	dup	x2: command -v "$t" >/dev/null 2>&1 || missing_boot+=("$t")
+M-17270	DUPLICATION	tools/release.sh	62	dup	x2: if [ "${#missing_boot[@]}" -gt 0 ]; then
+M-17271	MAGIC-HEX	tools/storage/gpt.py	39	hex	0xFFFFFFFF
+M-17272	MAGIC-HEX	tools/storage/gpt.py	44	hex	0x00010000
+M-17273	MAGIC-HEX	tools/storage/gpt.py	83	hex	0xFFFFFFFF
+M-17274	MAGIC-HEX	tools/storage/gpt.py	111	hex	0x00010000
+M-17275	LITERAL	tools/storage/gpt.py	115	decimal	1024
+M-17276	MAGIC-HEX	tools/storage/gpt.py	39	repeated	0xffffffff x2
+M-17277	MAGIC-HEX	tools/storage/gpt.py	44	repeated	0x00010000 x2
+M-17278	DUPLICATION	tools/storage/gpt.py	85	dup	x2: with open(path, "r+b") as f:
+M-17279	DUPLICATION	tools/storage/gpt.py	131	dup	x2: sectors = os.path.getsize(path) // ss
+M-17280	DUPLICATION	tools/storage/gpt.py	240	dup	x2: print("gpt.py: error: %s" % e, file=sys.stderr)
+M-17281	API	tools/storage/gpt.py	42	py-params	_header(8 params)
+M-17282	COMPLEXITY	tools/storage/gpt.py	97	py-complexity	_load: 18 branch keywords
+M-17283	SIZE	tools/storage/zjfs.py	0	long-file	1148 lines >800
+M-17284	LITERAL	tools/storage/zjfs.py	34	decimal	4096
+M-17285	MAGIC-HEX	tools/storage/zjfs.py	35	hex	0x53464A5A
+M-17286	LITERAL	tools/storage/zjfs.py	39	decimal	4088
+M-17287	MAGIC-HEX	tools/storage/zjfs.py	40	hex	0x4D424A5A
+M-17288	MAGIC-HEX	tools/storage/zjfs.py	41	hex	0x52444A5A
+M-17289	MAGIC-HEX	tools/storage/zjfs.py	42	hex	0x534A4A5A
+M-17290	MAGIC-HEX	tools/storage/zjfs.py	43	hex	0x44544A5A
+M-17291	MAGIC-HEX	tools/storage/zjfs.py	44	hex	0x43544A5A
+M-17292	LITERAL	tools/storage/zjfs.py	45	decimal	1022
+M-17293	MAGIC-HEX	tools/storage/zjfs.py	52	hex	0xF000
+M-17294	MAGIC-HEX	tools/storage/zjfs.py	52	hex	0x8000
+M-17295	MAGIC-HEX	tools/storage/zjfs.py	52	hex	0x4000
+M-17296	MAGIC-HEX	tools/storage/zjfs.py	62	hex	0x82F63B78
+M-17297	MAGIC-HEX	tools/storage/zjfs.py	67	hex	0xFFFFFFFF
+M-17298	MAGIC-HEX	tools/storage/zjfs.py	71	hex	0xFFFFFFFF
+M-17299	LITERAL	tools/storage/zjfs.py	74	decimal	123456789
+M-17300	MAGIC-HEX	tools/storage/zjfs.py	74	hex	0xE3069283
+M-17301	LITERAL	tools/storage/zjfs.py	78	decimal	4092
+M-17302	MAGIC-HEX	tools/storage/zjfs.py	78	hex	0xFFFFFFFF
+M-17303	MAGIC-HEX	tools/storage/zjfs.py	83	hex	0xFFFFFFFF
+M-17304	MAGIC-HEX	tools/storage/zjfs.py	87	hex	0xFFFFFFFF
+M-17305	MAGIC-HEX	tools/storage/zjfs.py	95	hex	0xFFFFFFFF
+M-17306	LITERAL	tools/storage/zjfs.py	196	decimal	4092
+M-17307	MAGIC-HEX	tools/storage/zjfs.py	202	hex	0xFFFFFFFF
+M-17308	MAGIC-HEX	tools/storage/zjfs.py	205	hex	0xFFFFFFFF
+M-17309	LITERAL	tools/storage/zjfs.py	227	decimal	4092
+M-17310	MAGIC-HEX	tools/storage/zjfs.py	233	hex	0xFFFFFFFF
+M-17311	LITERAL	tools/storage/zjfs.py	241	decimal	1024
+M-17312	LITERAL	tools/storage/zjfs.py	241	decimal	1024
+M-17313	LITERAL	tools/storage/zjfs.py	269	decimal	4092
+M-17314	LITERAL	tools/storage/zjfs.py	278	decimal	4088
+M-17315	LITERAL	tools/storage/zjfs.py	279	decimal	4092
+M-17316	LITERAL	tools/storage/zjfs.py	288	decimal	4088
+M-17317	LITERAL	tools/storage/zjfs.py	289	decimal	4092
+M-17318	LITERAL	tools/storage/zjfs.py	393	decimal	4092
+M-17319	LITERAL	tools/storage/zjfs.py	398	decimal	4092
+M-17320	LITERAL	tools/storage/zjfs.py	403	decimal	4092
+M-17321	LITERAL	tools/storage/zjfs.py	438	decimal	4092
+M-17322	LITERAL	tools/storage/zjfs.py	477	decimal	4088
+M-17323	LITERAL	tools/storage/zjfs.py	477	decimal	4092
+M-17324	LITERAL	tools/storage/zjfs.py	554	decimal	4088
+M-17325	LITERAL	tools/storage/zjfs.py	554	decimal	4092
+M-17326	LITERAL	tools/storage/zjfs.py	557	decimal	4088
+M-17327	LITERAL	tools/storage/zjfs.py	565	decimal	4092
+M-17328	LITERAL	tools/storage/zjfs.py	575	decimal	4092
+M-17329	MAGIC-HEX	tools/storage/zjfs.py	597	hex	0xFFFFFFFF
+M-17330	LITERAL	tools/storage/zjfs.py	606	decimal	4088
+M-17331	LITERAL	tools/storage/zjfs.py	607	decimal	4092
+M-17332	LITERAL	tools/storage/zjfs.py	797	decimal	4088
+M-17333	LITERAL	tools/storage/zjfs.py	797	decimal	4092
+M-17334	LITERAL	tools/storage/zjfs.py	810	decimal	4092
+M-17335	LITERAL	tools/storage/zjfs.py	948	decimal	4088
+M-17336	LITERAL	tools/storage/zjfs.py	948	decimal	4092
+M-17337	LITERAL	tools/storage/zjfs.py	977	decimal	4092
+M-17338	MAGIC-DEC	tools/storage/zjfs.py	39	repeated	4088 x9
+M-17339	MAGIC-HEX	tools/storage/zjfs.py	67	repeated	0xffffffff x10
+M-17340	MAGIC-DEC	tools/storage/zjfs.py	78	repeated	4092 x19
+M-17341	DUPLICATION	tools/storage/zjfs.py	180	dup	x2: self.f.seek(self.offset + n * BS)
+M-17342	MAGIC-DEC	tools/storage/zjfs.py	241	repeated	1024 x2
+M-17343	DUPLICATION	tools/storage/zjfs.py	277	dup	x4: b[bit >> 3] |= 1 << (bit & 7)
+M-17344	DUPLICATION	tools/storage/zjfs.py	278	dup	x2: wr32(b, 4088, BITMAP_MAGIC)
+M-17345	DUPLICATION	tools/storage/zjfs.py	518	dup	x3: for idx in range(d_inode.size // BS):
+M-17346	DUPLICATION	tools/storage/zjfs.py	519	dup	x3: n = self.bmap(d_inode, idx)
+M-17347	DUPLICATION	tools/storage/zjfs.py	525	dup	x3: rec_len = self.rec_valid(d, off)
+M-17348	DUPLICATION	tools/storage/zjfs.py	527	dup	x3: raise Corrupt("malformed directory block %d" % n)
+M-17349	DUPLICATION	tools/storage/zjfs.py	536	dup	x2: parts = [p for p in path.split("/") if p]
+M-17350	DUPLICATION	tools/storage/zjfs.py	553	dup	x4: b = bytearray(self.read(n))
+M-17351	DUPLICATION	tools/storage/zjfs.py	554	dup	x3: if rd32(b, 4088) != BITMAP_MAGIC or rd32(b, 4092) != meta_csum(b, n):
+M-17352	DUPLICATION	tools/storage/zjfs.py	565	dup	x5: wr32(b, 4092, meta_csum(b, n))
+M-17353	DUPLICATION	tools/storage/zjfs.py	568	dup	x2: raise OSError(28, "No space left on device")
+M-17354	DUPLICATION	tools/storage/zjfs.py	574	dup	x3: b[bit >> 3] &= ~(1 << (bit & 7)) & 0xFF
+M-17355	DUPLICATION	tools/storage/zjfs.py	654	dup	x2: d = bytearray(self.dir_block(d_inode.ino, n))
+M-17356	DUPLICATION	tools/storage/zjfs.py	663	dup	x4: self.put(n, seal_dir(d, n))
+M-17357	DUPLICATION	tools/storage/zjfs.py	729	dup	x2: parent, name = self.split(path)
+M-17358	DUPLICATION	tools/storage/zjfs.py	736	dup	x2: raise OSError(21, "is a directory")
+M-17359	DUPLICATION	tools/storage/zjfs.py	746	dup	x2: ino, gen = self.alloc_inode()
+M-17360	DUPLICATION	tools/storage/zjfs.py	760	dup	x2: parent.mtime = parent.ctime = now
+M-17361	DUPLICATION	tools/storage/zjfs.py	795	dup	x2: n = s["inode_bitmap_start"] + ino // BITS
+M-17362	DUPLICATION	tools/storage/zjfs.py	815	dup	x7: r["structure_errors"] += 1
+M-17363	DUPLICATION	tools/storage/zjfs.py	832	dup	x4: r["checksum_errors"] += 1
+M-17364	DUPLICATION	tools/storage/zjfs.py	1098	dup	x2: inode = fs.lookup(a.path)
+M-17365	API	tools/storage/zjfs.py	139	py-params	new(6 params)
+M-17366	COMPLEXITY	tools/storage/zjfs.py	194	py-complexity	super_valid: 27 branch keywords
+M-17367	API	tools/storage/zjfs.py	232	py-params	mkfs(5 params)
+M-17368	COMPLEXITY	tools/storage/zjfs.py	232	py-complexity	mkfs: 22 branch keywords
+M-17369	API	tools/storage/zjfs.py	325	py-params	rec_fill(6 params)
+M-17370	COMPLEXITY	tools/storage/zjfs.py	388	py-complexity	_journal: 22 branch keywords
+M-17371	COMPLEXITY	tools/storage/zjfs.py	782	py-complexity	fsck: 76 branch keywords
+M-17372	COMPLEXITY	tools/storage/zjfs.py	1003	py-complexity	main: 42 branch keywords
+M-17373	MAGIC-HEX	tools/test_block_buffer_range.py	78	hex	0xfffffffffffffffC
+M-17374	COMPLEXITY	tools/test_block_op_stats_bounds.py	8	py-complexity	body: 28 branch keywords
+M-17375	LITERAL	tools/test_block_partition_args.py	37	decimal	2048
+M-17376	LITERAL	tools/test_block_partition_args.py	38	decimal	2048
+M-17377	MAGIC-DEC	tools/test_block_partition_args.py	37	repeated	2048 x2
+M-17378	STYLE	tools/test_block_priority_bounds.py	62	long-line	123 chars
+M-17379	COMPLEXITY	tools/test_block_priority_bounds.py	6	py-complexity	body: 27 branch keywords
+M-17380	COMPLEXITY	tools/test_block_request_lifecycle.py	6	py-complexity	body: 34 branch keywords
+M-17381	STYLE	tools/test_block_watchdog_reuse.py	83	long-line	121 chars
+M-17382	DUPLICATION	tools/test_boot_gate_fail_closed.py	27	dup	x2: """#!/usr/bin/env python3
+M-17383	DUPLICATION	tools/test_boot_gate_fail_closed.py	115	dup	x5: self.assertNotEqual(result.returncode, 0, result.stdout)
+M-17384	DUPLICATION	tools/test_boot_gate_fail_closed.py	120	dup	x2: self.assertNotIn("boot_test: PASS", result.stdout)
+M-17385	DUPLICATION	tools/test_boot_gate_fail_closed.py	132	dup	x2: self.assertIn(": FAIL -", result.stdout)
+M-17386	DUPLICATION	tools/test_boot_gate_fail_closed.py	133	dup	x2: self.assertNotIn("QEMU exited unexpectedly", result.stdout)
+M-17387	DUPLICATION	tools/test_boot_gate_fail_closed.py	169	dup	x2: workflow = WORKFLOW.read_text(encoding="utf-8")
+M-17388	DUPLICATION	tools/test_boot_gate_fail_closed.py	183	dup	x2: source "{BOOT_FAILURE_HELPER}"
+M-17389	COMPLEXITY	tools/test_boot_gate_fail_closed.py	62	py-complexity	output_path: 22 branch keywords
+M-17390	DUPLICATION	tools/test_interrupt_gs_entry.py	55	dup	x2: entry = function_body(self.cpu, "int cpu_interrupt_gs_enter(")
+M-17391	DUPLICATION	tools/test_interrupt_gs_entry.py	79	dup	x2: body = self.isr.split("isr_common:", 1)[1].split(".section .rodata", 1
+M-17392	DUPLICATION	tools/test_interrupt_gs_entry.py	90	dup	x2: handoff = body.index("call task_handoff_complete")
+M-17393	DUPLICATION	tools/test_interrupt_gs_entry.py	92	dup	x2: iret = body.index("iretq")
+M-17394	DUPLICATION	tools/test_multiboot_info_range.py	67	dup	x2: self.assertNotIn("multiboot_info>ZEROOS_MAX_MULTIBOOT_INFO_SIZE", body
+M-17395	DUPLICATION	tools/test_multiboot_info_range.py	84	dup	x2: body = function_body(self.memory, "void memory_init(")
+M-17396	DUPLICATION	tools/test_multiboot_info_range.py	107	dup	x2: "reserve_range(multiboot_info,multiboot_info+(uint64_t)total_size)"
+M-17397	DUPLICATION	tools/test_multiboot_info_range.py	109	dup	x2: self.assertGreaterEqual(parse_end, 0)
+M-17398	DUPLICATION	tools/test_multiboot_info_range.py	110	dup	x2: self.assertGreater(reserve, parse_end)
+M-17399	MAGIC-HEX	tools/test_pci_bar_mapping.py	77	hex	0xffffffff
+M-17400	MAGIC-HEX	tools/test_pci_bar_mapping.py	78	hex	0xffffffff
+M-17401	MAGIC-HEX	tools/test_pci_bar_mapping.py	77	repeated	0xffffffff x2
+M-17402	DUPLICATION	tools/test_process_address_space_unmap_atomic.py	49	dup	x2: self.process, "int process_address_space_unmap_range("
+M-17403	DUPLICATION	tools/test_process_address_space_unmap_atomic.py	51	dup	x2: lock = body.find("spin_lock_irqsave(&process_lock)")
+M-17404	DUPLICATION	tools/test_process_address_space_unmap_atomic.py	54	dup	x2: self.assertGreaterEqual(lock, 0)
+M-17405	STYLE	tools/test_process_child_list_integrity.py	108	long-line	131 chars
+M-17406	DUPLICATION	tools/test_process_child_list_integrity.py	40	dup	x2: "int process_child_wait_prepare(",
+M-17407	DUPLICATION	tools/test_process_child_list_integrity.py	44	dup	x2: self.assertNotIn("while (child)", body)
+M-17408	DUPLICATION	tools/test_process_child_list_integrity.py	95	dup	x2: "ZEROOS: process child-list corruption guards passed.",
+M-17409	DUPLICATION	tools/test_process_child_reap_claim.py	29	dup	x2: "int process_child_reap_claim(",
+M-17410	DUPLICATION	tools/test_process_child_reap_claim.py	30	dup	x3: "int process_reap_cancel(",
+M-17411	DUPLICATION	tools/test_process_child_reap_claim.py	59	dup	x2: "int process_child_wait_prepare(",
+M-17412	DUPLICATION	tools/test_process_child_reap_claim.py	104	dup	x2: self.assertNotIn("process_find_child", body)
+M-17413	DUPLICATION	tools/test_process_child_reap_claim.py	109	dup	x3: "static int syscall_reap_claimed_child(",
+M-17414	DUPLICATION	tools/test_process_child_reap_claim.py	110	dup	x2: "static void syscall_create_channel(",
+M-17415	DUPLICATION	tools/test_process_child_reap_claim.py	119	dup	x2: "ZEROOS: child process reap claim is exclusive and cancellable.",
+M-17416	DUPLICATION	tools/test_process_child_reap_claim.py	182	dup	x2: self.assertLess(claim, thread_reap)
+M-17417	DUPLICATION	tools/test_process_child_reap_claim.py	183	dup	x2: self.assertLess(thread_reap, process_reap)
+M-17418	MAGIC-HEX	tools/test_process_parent_validation.py	62	hex	0xfeed
+M-17419	DUPLICATION	tools/test_process_thread_attachment.py	64	dup	x2: compact = "".join(body.split())
+M-17420	DUPLICATION	tools/test_process_thread_attachment.py	90	dup	x2: body.index("process_thread_unreserve_locked(process)"),
+M-17421	DUPLICATION	tools/test_process_thread_attachment.py	102	dup	x2: body = function_body(PROCESS, signature)
+M-17422	DUPLICATION	tools/test_process_thread_attachment.py	103	dup	x2: with self.subTest(function=signature):
+M-17423	MAGIC-HEX	tools/test_process_thread_pointer_validation.py	127	hex	0xfeed
+M-17424	STYLE	tools/test_release_publish_guard.py	53	long-line	126 chars
+M-17425	STYLE	tools/test_release_publish_guard.py	57	long-line	144 chars
+M-17426	STYLE	tools/test_release_publish_guard.py	58	long-line	153 chars
+M-17427	STYLE	tools/test_release_publish_guard.py	59	long-line	136 chars
+M-17428	STYLE	tools/test_release_publish_guard.py	87	long-line	124 chars
+M-17429	STYLE	tools/test_release_publish_guard.py	90	long-line	130 chars
+M-17430	COMPLEXITY	tools/test_release_publish_guard.py	97	py-complexity	git: 24 branch keywords
+M-17431	STYLE	tools/test_storage_persistence_gate_fail_closed.py	19	long-line	139 chars
+M-17432	DUPLICATION	tools/test_task_affinity_offline_race.py	59	dup	x2: self.task, "static int task_scheduler_policy_self_test("
+M-17433	MAGIC-HEX	tools/test_thread_create_invalid_owner.py	102	hex	0xfeed
+M-17434	MAGIC-HEX	tools/test_thread_create_invalid_owner.py	103	hex	0xbeef
+M-17435	LITERAL	tools/test_verify_iso_summary.py	19	decimal	9660
+M-17436	LITERAL	tools/test_verify_iso_summary.py	54	decimal	9660
+M-17437	DUPLICATION	tools/test_verify_iso_summary.py	17	dup	x3: summary = summary_line(report)
+M-17438	MAGIC-DEC	tools/test_verify_iso_summary.py	19	repeated	9660 x2
+M-17439	DUPLICATION	tools/test_verify_iso_summary.py	24	dup	x2: report = Report(allow_unbootable=True)
+M-17440	DUPLICATION	tools/test_verify_iso_summary.py	25	dup	x2: report.fail("NO El Torito boot record", bootability=True)
+M-17441	DUPLICATION	tools/test_verify_iso_summary.py	30	dup	x2: self.assertIn("bootability NOT certified", summary)
+M-17442	DUPLICATION	tools/test_verify_iso_summary.py	36	dup	x2: report.warn("optional parser unavailable")
+M-17443	STYLE	tools/test_zjfs_ordered_writeback.py	100	long-line	125 chars
+M-17444	DUPLICATION	tools/test_zjfs_ordered_writeback.py	113	dup	x2: "after.aborts==before.aborts+1U",
+M-17445	DUPLICATION	tools/test_zjfs_ordered_writeback.py	114	dup	x2: "after.commits==before.commits",
+M-17446	LITERAL	tools/verify_iso.py	4	decimal	9660
+M-17447	LITERAL	tools/verify_iso.py	27	decimal	2048
+M-17448	LITERAL	tools/verify_iso.py	49	decimal	9660
+M-17449	LITERAL	tools/verify_iso.py	67	decimal	9660
+M-17450	MAGIC-HEX	tools/verify_iso.py	229	hex	0xFFFF
+M-17451	LITERAL	tools/verify_iso.py	319	decimal	9660
+M-17452	LITERAL	tools/verify_iso.py	325	decimal	9660
+M-17453	LITERAL	tools/verify_iso.py	327	decimal	9660
+M-17454	MAGIC-DEC	tools/verify_iso.py	4	repeated	9660 x6
+M-17455	DUPLICATION	tools/verify_iso.py	43	dup	x2: self.warnings.append(msg)
+M-17456	COMPLEXITY	tools/verify_iso.py	168	py-complexity	walk: 25 branch keywords
+M-17457	MAGIC-HEX	tools/verify_multiboot2.py	10	hex	0xE85250D6
+M-17458	LITERAL	tools/verify_multiboot2.py	13	decimal	32768
+M-17459	MAGIC-HEX	tools/verify_multiboot2.py	27	hex	0xE85250D6
+M-17460	LITERAL	tools/verify_multiboot2.py	28	decimal	32768
+M-17461	MAGIC-HEX	tools/verify_multiboot2.py	151	hex	0xFFFFFFFF
+M-17462	MAGIC-HEX	tools/verify_multiboot2.py	204	hex	0xFFFFFFFF
+M-17463	MAGIC-HEX	tools/verify_multiboot2.py	10	repeated	0xe85250d6 x2
+M-17464	MAGIC-DEC	tools/verify_multiboot2.py	13	repeated	32768 x2
+M-17465	MAGIC-HEX	tools/verify_multiboot2.py	151	repeated	0xffffffff x2
+M-17466	COMPLEXITY	tools/verify_multiboot2.py	122	py-complexity	main: 24 branch keywords
