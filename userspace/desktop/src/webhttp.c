@@ -1,6 +1,7 @@
 /* ZBrowser HTTP/1.1 fetch engine.  See webhttp.h. */
 #include <zeroos/desktop/webhttp.h>
 #include <zeroos/desktop/webpolicy.h>
+#include <zeroos/desktop/zdoh.h>
 #include <zeroos/desktop/url.h>
 
 /* ---- small helpers (freestanding: no libc) ---- */
@@ -364,7 +365,15 @@ static int h_build_request(struct zd_webhttp *h) {
     }
     r = req_append(h->request, ZD_WEBHTTP_REQ_MAX, &len,
                    "\r\nUser-Agent: ZBrowser/1.0 (ZEROOS; G560)"
-                   "\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8"
+                   "\r\nAccept: ");
+    if (r < 0)
+        return r;
+    r = req_append(h->request, ZD_WEBHTTP_REQ_MAX, &len,
+                   h->accept_hdr ? h->accept_hdr
+                                 : "text/html,application/xhtml+xml,*/*;q=0.8");
+    if (r < 0)
+        return r;
+    r = req_append(h->request, ZD_WEBHTTP_REQ_MAX, &len,
                    "\r\nAccept-Encoding: identity"
                    "\r\nConnection: keep-alive\r\n");
     if (r < 0)
@@ -703,6 +712,7 @@ int zd_webhttp_begin(struct zd_webhttp *h,
                        req->url[6] == '/' && req->url[7] == '/';
         h->prefer_h3 = req->prefer_h3;
         h->use_doh = req->use_doh;
+        h->accept_hdr = req->accept;
         if (h->policy) {
             if (is_https && h->policy->use_http3 &&
                 (zd_webhttp_caps() & ZD_WEBHTTP_CAP_H3))
@@ -1135,4 +1145,96 @@ void zd_webhttp_set_policy(struct zd_webhttp *h,
     if (!h)
         return;
     h->policy = policy;
+}
+
+/* ---- RFC 8484 DoH over the fetch engine ---- */
+
+static uint32_t b64url(const uint8_t *in, uint32_t n, char *out,
+                       uint32_t cap) {
+    static const char tab[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    uint32_t i = 0, o = 0;
+    while (i < n) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        uint32_t left = n - i;
+        if (left > 1)
+            v |= (uint32_t)in[i + 1] << 8;
+        if (left > 2)
+            v |= in[i + 2];
+        if (o + 4 >= cap)
+            return 0;
+        out[o++] = tab[(v >> 18) & 63];
+        out[o++] = tab[(v >> 12) & 63];
+        if (left > 1)
+            out[o++] = tab[(v >> 6) & 63];
+        if (left > 2)
+            out[o++] = tab[v & 63];
+        i += 3;
+    }
+    out[o] = 0;
+    return o;
+}
+
+int zd_webhttp_doh_resolve(struct zd_webhttp *h, const char *host,
+                           uint32_t *addr_out, uint64_t now_ms) {
+    uint8_t query[512], rsp[1024];
+    char enc[1024];
+    struct zd_webhttp_request req;
+    struct zdoh_response resp;
+    uint32_t qlen, elen, i, ulen;
+    int r, guard = 0;
+    if (!h || !host || !addr_out)
+        return -ZD_EINVAL;
+    if (!h->policy || !h->policy->doh_endpoint[0] || !h->use_doh)
+        return -ZD_EPERM;
+    qlen = (uint32_t)zdoh_build_query(host, ZDOH_TYPE_A, query,
+                                      sizeof(query));
+    if (qlen == 0)
+        return -ZD_EINVAL;
+    elen = b64url(query, qlen, enc, sizeof(enc));
+    if (elen == 0)
+        return -ZD_EOVERFLOW;
+    ulen = 0;
+    while (h->policy->doh_endpoint[ulen] && ulen + 1 < ZD_WEBHTTP_URL_MAX) {
+        h->doh_url[ulen] = h->policy->doh_endpoint[ulen];
+        ++ulen;
+    }
+    if (ulen + elen + 6 >= ZD_WEBHTTP_URL_MAX)
+        return -ZD_EOVERFLOW;
+    h->doh_url[ulen++] = '?';
+    h->doh_url[ulen++] = 'd';
+    h->doh_url[ulen++] = 'n';
+    h->doh_url[ulen++] = 's';
+    h->doh_url[ulen++] = '=';
+    for (i = 0; i < elen; ++i)
+        h->doh_url[ulen++] = enc[i];
+    h->doh_url[ulen] = 0;
+
+    zd_memset(&req, 0, sizeof(req));
+    req.url = h->doh_url;
+    req.method = ZD_WEBHTTP_M_GET;
+    req.sink = rsp;
+    req.sink_cap = sizeof(rsp);
+    req.accept = "application/dns-message";
+    r = zd_webhttp_begin(h, &req, now_ms);
+    if (r != 0)
+        return r;
+    do {
+        r = zd_webhttp_pump(h, now_ms);
+        now_ms += 1;
+    } while (r == 0 && ++guard < 10000);
+    if (r != ZD_WEBHTTP_P_DONE)
+        return r < 0 ? r : -ZD_ESTATE;
+    if (zdoh_parse_response(rsp, (uint32_t)h->sink_len, &resp) != 0)
+        return -ZD_EINVAL;
+    for (i = 0; i < resp.stored; ++i) {
+        if (resp.rr[i].type == ZDOH_TYPE_A && resp.rr[i].data_len == 4) {
+            *addr_out = (uint32_t)resp.rr[i].data[0] |
+                        ((uint32_t)resp.rr[i].data[1] << 8) |
+                        ((uint32_t)resp.rr[i].data[2] << 16) |
+                        ((uint32_t)resp.rr[i].data[3] << 24);
+            return 0;
+        }
+    }
+    return -ZD_ENOENT;
 }

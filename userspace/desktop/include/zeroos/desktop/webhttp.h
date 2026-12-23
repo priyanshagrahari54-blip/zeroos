@@ -112,6 +112,8 @@ struct zd_webhttp {
     const struct zd_webpolicy *policy;
     uint8_t prefer_h3;
     uint8_t use_doh;
+    const char *accept_hdr;
+    char doh_url[ZD_WEBHTTP_URL_MAX]; /* DoH request scratch */
 
     /* active exchange */
     int state;                 /* enum zd_webhttp_state */
@@ -170,6 +172,7 @@ struct zd_webhttp_request {
     uint8_t hops;              /* redirect hops already taken */
     uint8_t prefer_h3;         /* flag: try HTTP/3 when Alt-Svc offers */
     uint8_t use_doh;           /* flag: resolve names via DoH (zdoh)   */
+    const char *accept;        /* override Accept header (may be NULL) */
 };
 
 /* Transport capability flags — which network stacks are linked into this
@@ -190,6 +193,15 @@ int zd_webhttp_alt_svc_h3(const char *value);
 struct zd_webpolicy;
 void zd_webhttp_set_policy(struct zd_webhttp *h,
                            const struct zd_webpolicy *policy);
+
+/* RFC 8484 DNS-over-HTTPS resolution: GET <policy->doh_endpoint>?dns=
+ * <base64url(query)> with Accept: application/dns-message.  Requires the
+ * policy binding and a non-empty doh_endpoint.  Synchronous convenience:
+ * drives the fetch to completion through the injected transport.  Returns
+ * 0 and the first A record, -ZD_ENOENT when the name has no A answer,
+ * -ZD_EPERM when DoH is not configured, or the fetch error. */
+int zd_webhttp_doh_resolve(struct zd_webhttp *h, const char *host,
+                           uint32_t *addr_out, uint64_t now_ms);
 
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,

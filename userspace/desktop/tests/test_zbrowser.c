@@ -17,6 +17,7 @@
 
 struct fake_io {
     char resp[FAKE_MAX_RESP][FAKE_RESP_LEN];
+    uint32_t resp_len[FAKE_MAX_RESP];
     uint32_t read_pos[FAKE_MAX_RESP];
     int resp_count;
     int cur_resp;          /* response index for the live connection */
@@ -50,7 +51,7 @@ static int fake_read(void *ctx, int conn, void *buf, uint32_t cap) {
     if (f->cur_resp >= f->resp_count)
         return -2; /* EOF */
     src = f->resp[f->cur_resp];
-    left = (uint32_t)strlen(src) - f->read_pos[f->cur_resp];
+    left = f->resp_len[f->cur_resp] - f->read_pos[f->cur_resp];
     if (!left)
         return -2;
     take = want < cap ? want : cap;
@@ -81,6 +82,16 @@ static void fake_add(struct fake_io *f, const char *resp) {
     if (f->resp_count < FAKE_MAX_RESP) {
         strncpy(f->resp[f->resp_count], resp, FAKE_RESP_LEN - 1);
         f->resp[f->resp_count][FAKE_RESP_LEN - 1] = 0;
+        f->resp_len[f->resp_count] = (uint32_t)strlen(f->resp[f->resp_count]);
+        f->resp_count++;
+    }
+}
+
+/* binary-safe scripted response (e.g. DNS wire bodies with NUL bytes) */
+static void fake_add_bin(struct fake_io *f, const void *data, uint32_t len) {
+    if (f->resp_count < FAKE_MAX_RESP && len < FAKE_RESP_LEN) {
+        memcpy(f->resp[f->resp_count], data, len);
+        f->resp_len[f->resp_count] = len;
         f->resp_count++;
     }
 }
@@ -565,6 +576,62 @@ static void zt_policy_transport(void) {
     f.cur_resp++;
 }
 
+static void zt_doh_resolve(void) {
+    /* DNS response for test.example A 1.2.3.4 (query ID is deterministic
+     * 0x0000: zdoh_build_query zeroes the header ID) */
+    static const uint8_t dns_resp[] = {
+        0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00,
+        0x04, 't', 'e', 's', 't', 0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        0x00, 0x00, 0x01, 0x00, 0x01,
+        0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c,
+        0x00, 0x04, 0x01, 0x02, 0x03, 0x04
+    };
+    struct fake_io f;
+    struct zd_webhttp h;
+    struct zd_webpolicy pol;
+    uint8_t msg[128];
+    uint32_t addr = 0;
+    int i;
+
+    for (i = 0; i < 52; ++i)
+        msg[i] = 0;
+    /* http head + binary dns body */
+    {
+        static const char head[] =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n"
+            "Content-Length: 46\r\n\r\n";
+        uint32_t hl = (uint32_t)strlen(head);
+        for (i = 0; i < (int)hl; ++i)
+            msg[i] = (uint8_t)head[i];
+        for (i = 0; i < (int)sizeof(dns_resp); ++i)
+            msg[hl + i] = dns_resp[i];
+        memset(&f, 0, sizeof(f));
+        fake_add_bin(&f, msg, hl + (uint32_t)sizeof(dns_resp));
+        fake_add_bin(&f, msg, hl + (uint32_t)sizeof(dns_resp));
+    }
+    zd_webhttp_init(&h, fake_connect, fake_read, fake_write, fake_close,
+                    fake_resolve, &f);
+    zd_webpolicy_init(&pol);
+    memcpy(pol.doh_endpoint, "https://dns.example/dns-query", 29);
+    pol.doh_endpoint[29] = 0;
+    zd_webhttp_set_policy(&h, &pol);
+    /* not latched yet: use_doh is set at begin; the helper checks it */
+    ZD_CHECK_ERR(zd_webhttp_doh_resolve(&h, "test.example", &addr, 5000),
+                 ZD_EPERM);
+    h.use_doh = 1; /* as a begin() with the policy would latch */
+    ZD_CHECK_OK(zd_webhttp_doh_resolve(&h, "test.example", &addr, 5000));
+    ZD_CHECK(addr == 0x04030201u); /* little-endian 1.2.3.4 */
+    /* the request carried the base64url query + the DoH Accept header */
+    ZD_CHECK(strstr(f.captured, "GET /dns-query?dns=") != 0);
+    ZD_CHECK(strstr(f.captured, "Accept: application/dns-message") != 0);
+    /* second resolve consumes the next scripted response cleanly */
+    f.cur_resp++;
+    addr = 0;
+    ZD_CHECK_OK(zd_webhttp_doh_resolve(&h, "test.example", &addr, 6000));
+    ZD_CHECK(addr == 0x04030201u);
+}
+
 static void zt_get_context(void) {
     struct zd_browser b;
     uint32_t id = 0;
@@ -601,5 +668,6 @@ void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_engine);
     ZD_RUN(zt_h3_doh_flags);
     ZD_RUN(zt_policy_transport);
+    ZD_RUN(zt_doh_resolve);
     ZD_RUN(zt_get_context);
 }
