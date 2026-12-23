@@ -1,4 +1,5 @@
 #include "fb.h"
+#include "cpu.h"
 #include "memory.h"
 #include "vmm.h"
 #include "sync.h"
@@ -144,11 +145,19 @@ static int fb_map_and_verify(struct zeroos_display_info *info) {
     uint8_t probe_saved;
     volatile uint8_t *probe;
 
+    int use_wc = cpu_pat_wc_active();
     for (; mapped<page_count; ++mapped) {
-        if (vmm_map_mmio_page(virtual_base+mapped*ZEROOS_PAGE_SIZE,
-                              info->physical_address+mapped*ZEROOS_PAGE_SIZE,
-                              VMM_WRITABLE|VMM_CACHE_DISABLE|
-                              VMM_NO_EXECUTE)!=0)
+        int rc;
+        if (use_wc)
+            rc=vmm_map_wc_page(virtual_base+mapped*ZEROOS_PAGE_SIZE,
+                               info->physical_address+mapped*ZEROOS_PAGE_SIZE,
+                               VMM_WRITABLE|VMM_NO_EXECUTE);
+        else
+            rc=vmm_map_mmio_page(virtual_base+mapped*ZEROOS_PAGE_SIZE,
+                                 info->physical_address+mapped*ZEROOS_PAGE_SIZE,
+                                 VMM_WRITABLE|VMM_CACHE_DISABLE|
+                                 VMM_NO_EXECUTE);
+        if (rc!=0)
             break;
     }
     if (mapped!=page_count) {
@@ -170,6 +179,8 @@ static int fb_map_and_verify(struct zeroos_display_info *info) {
     probe=(volatile uint8_t *)virtual_base;
     probe_saved=probe[0];
     probe[0]=probe_saved;
+    if (use_wc)
+        __asm__ volatile ("sfence" ::: "memory");
     for (uint64_t flush=0; flush<ZEROOS_PAGE_SIZE; flush+=64ULL)
         (void)*(volatile uint8_t *)(virtual_base+flush);
     if (probe[0]!=probe_saved) {

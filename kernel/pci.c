@@ -1,7 +1,9 @@
 #include "pci.h"
 #include "pci_bar_math.h"
+#include "acpi.h"
 #include "apic.h"
 #include "cpu.h"
+#include "g560_profile.h"
 #include "kstring.h"
 #include "sync.h"
 #include "vmm.h"
@@ -17,6 +19,49 @@ static uint32_t pci_overflow;
 static struct spinlock pci_lock;
 static uint64_t pci_mmio_next=PCI_MMIO_WINDOW_BASE;
 static int pci_ready;
+static uint64_t pci_ecam_va;
+static uint8_t pci_ecam_start_bus;
+static uint8_t pci_ecam_end_bus;
+static uint8_t pci_ecam_active;
+
+#define PCI_ECAM_MAX_BYTES (16ULL * 1024ULL * 1024ULL) /* up to 16 buses */
+
+static void pci_try_enable_ecam(void) {
+    const struct acpi_info *fw=acpi_info();
+    if (!fw || !fw->initialized || fw->mcfg_count==0U)
+        return;
+    const struct acpi_mcfg_entry *m=&fw->mcfg[0];
+    if (m->base_address==0ULL || (m->base_address & (VMM_PAGE_SIZE-1ULL)) ||
+        m->end_bus<m->start_bus)
+        return;
+    uint32_t buses=(uint32_t)(m->end_bus-m->start_bus)+1U;
+    if (buses>16U)
+        buses=16U; /* bounded MMIO slice; higher buses fall back to CF8/CFC */
+    uint64_t bytes=(uint64_t)buses*(1ULL<<20);
+    if (bytes>PCI_ECAM_MAX_BYTES || pci_mmio_next>PCI_MMIO_WINDOW_LIMIT-bytes-VMM_PAGE_SIZE)
+        return;
+    uint64_t va=pci_mmio_next;
+    uint64_t pages=bytes/VMM_PAGE_SIZE;
+    uint64_t mapped=0;
+    for (; mapped<pages; ++mapped) {
+        if (vmm_map_mmio_page(va+mapped*VMM_PAGE_SIZE,
+                              m->base_address+mapped*VMM_PAGE_SIZE,
+                              VMM_WRITABLE|VMM_CACHE_DISABLE|VMM_NO_EXECUTE)!=0)
+            break;
+    }
+    if (mapped!=pages) {
+        while (mapped) {
+            --mapped;
+            (void)vmm_unmap_mmio_page(va+mapped*VMM_PAGE_SIZE);
+        }
+        return;
+    }
+    pci_mmio_next=va+bytes+VMM_PAGE_SIZE;
+    pci_ecam_va=va;
+    pci_ecam_start_bus=m->start_bus;
+    pci_ecam_end_bus=(uint8_t)(m->start_bus+buses-1U);
+    pci_ecam_active=1U;
+}
 
 static inline void outl(uint16_t port, uint32_t value) {
     __asm__ volatile ("outl %0, %1" : : "a"(value), "Nd"(port));
@@ -30,6 +75,13 @@ static inline uint32_t inl(uint16_t port) {
 
 static uint32_t pci_raw_read(uint8_t bus, uint8_t slot, uint8_t function,
                              uint8_t offset) {
+    if (pci_ecam_active && bus>=pci_ecam_start_bus && bus<=pci_ecam_end_bus) {
+        uint64_t rel=((uint64_t)(bus-pci_ecam_start_bus)<<20)|
+                     ((uint64_t)(slot&0x1fU)<<15)|
+                     ((uint64_t)(function&0x07U)<<12)|
+                     (uint64_t)(offset&0xfcU);
+        return *(volatile uint32_t *)(pci_ecam_va+rel);
+    }
     uint32_t address=0x80000000U|((uint32_t)bus<<16)|((uint32_t)slot<<11)|
                      ((uint32_t)function<<8)|(offset&0xfcU);
     uint64_t flags=spin_lock_irqsave(&pci_lock);
@@ -41,6 +93,14 @@ static uint32_t pci_raw_read(uint8_t bus, uint8_t slot, uint8_t function,
 
 static void pci_raw_write(uint8_t bus, uint8_t slot, uint8_t function,
                           uint8_t offset, uint32_t value) {
+    if (pci_ecam_active && bus>=pci_ecam_start_bus && bus<=pci_ecam_end_bus) {
+        uint64_t rel=((uint64_t)(bus-pci_ecam_start_bus)<<20)|
+                     ((uint64_t)(slot&0x1fU)<<15)|
+                     ((uint64_t)(function&0x07U)<<12)|
+                     (uint64_t)(offset&0xfcU);
+        *(volatile uint32_t *)(pci_ecam_va+rel)=value;
+        return;
+    }
     uint32_t address=0x80000000U|((uint32_t)bus<<16)|((uint32_t)slot<<11)|
                      ((uint32_t)function<<8)|(offset&0xfcU);
     uint64_t flags=spin_lock_irqsave(&pci_lock);
@@ -223,6 +283,7 @@ int pci_init(void) {
     if (pci_ready)
         return 0;
     spinlock_init(&pci_lock);
+    pci_try_enable_ecam();
     for (uint32_t bus=0; bus<256U; ++bus) {
         for (uint8_t slot=0; slot<32U; ++slot) {
             uint32_t id=pci_raw_read((uint8_t)bus,slot,0,0x00);
@@ -235,10 +296,16 @@ int pci_init(void) {
         }
     }
     pci_ready=1;
-    klog("ZEROOS: PCI enumeration: functions=%u overflow=%u msi=%s.",
-         pci_count,pci_overflow,pci_msi_supported() ? "available" : "unavailable");
+    klog("ZEROOS: PCI enumeration: functions=%u overflow=%u msi=%s ecam=%s.",
+         pci_count,pci_overflow,pci_msi_supported() ? "available" : "unavailable",
+         pci_ecam_active ? "active" : "cf8-fallback");
     for (uint32_t i=0; i<pci_count; ++i) {
         struct pci_device *d=&pci_devices[i];
+        const char *g560_name=0;
+        enum g560_device_role role=g560_classify_pci(d->vendor,d->device,&g560_name);
+        if (role!=G560_DEV_UNKNOWN)
+            klog("ZEROOS: PCI G560-match %02x:%02x.%u %04x:%04x -> %s.",
+                 d->bus,d->slot,d->function,d->vendor,d->device,g560_name);
         if (d->class_code==0x01U)
             klog("ZEROOS: PCI storage %02x:%02x.%u %04x:%04x class=%02x.%02x.%02x msi=%u msix=%u.",
                  d->bus,d->slot,d->function,d->vendor,d->device,d->class_code,

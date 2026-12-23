@@ -21,6 +21,7 @@
  * timeouts use the same restart path with -SE_TIMEDOUT.
  */
 #include "ahci.h"
+#include "../g560_hw_bind.h"
 #include "../interrupts.h"
 #include "../kstring.h"
 #include "../memory.h"
@@ -30,7 +31,7 @@
 
 #define AHCI_MAX_HBAS 2U
 #define AHCI_MAX_PORTS 32U
-#define AHCI_PRDT_ENTRIES 32U
+#define AHCI_PRDT_ENTRIES 64U
 #define AHCI_TABLE_SIZE (0x80U + AHCI_PRDT_ENTRIES * 16U)
 
 /* HBA registers */
@@ -369,6 +370,8 @@ static int ahci_submit(struct block_device *device, struct block_request *reques
     else
         port->non_queued|=1U<<slot;
     spin_unlock_irqrestore(&port->lock,flags);
+    if (request->op==BLOCK_OP_READ && request->sectors>0U)
+        kernel_zboottrace_record(request->lba,(uint32_t)request->sectors);
     return 0;
 }
 
@@ -604,15 +607,15 @@ static int ahci_port_init(struct ahci_hba *hba, uint32_t index) {
         klog("ZEROOS: ahci%u port %u: engine did not stop.",hba->index,index);
         return -SE_IO;
     }
-    /* 1 page: command list (1 KiB) + received FIS (256 B); 5 pages of
-     * command tables (32 x 640 B). All identity mapped, below 4 GiB. */
-    port->clb=(uint8_t *)page_alloc_contiguous(6);
+    /* 1 page: command list (1 KiB) + received FIS (256 B); 9 pages of
+     * command tables (32 x 1152 B, 128-byte aligned). Below 4 GiB. */
+    port->clb=(uint8_t *)page_alloc_contiguous(10);
     if (!port->clb)
         return -SE_NOMEM;
-    memset(port->clb,0,6U*ZEROOS_PAGE_SIZE);
+    memset(port->clb,0,10U*ZEROOS_PAGE_SIZE);
     port->fis=port->clb+2048U;
     port->tables=port->clb+ZEROOS_PAGE_SIZE;
-    if (!(hba->cap&CAP_S64A) && (uint64_t)port->clb+6U*ZEROOS_PAGE_SIZE>0x100000000ULL)
+    if (!(hba->cap&CAP_S64A) && (uint64_t)port->clb+10U*ZEROOS_PAGE_SIZE>0x100000000ULL)
         return -SE_NOMEM;
     port_write(port,PX_CLB,(uint32_t)(uint64_t)port->clb);
     port_write(port,PX_CLBU,(uint32_t)((uint64_t)port->clb>>32));

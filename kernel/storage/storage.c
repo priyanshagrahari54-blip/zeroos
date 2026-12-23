@@ -23,6 +23,11 @@
 #include "../user.h"
 #include "../vmm.h"
 #include "../pci.h"
+#include "../g560_hw_bind.h"
+#include "../g560_hw_dma.h"
+#include "../g560_hw_engines.h"
+#include "../zblackbox.h"
+#include "../zboottrace.h"
 #include "../task.h"
 #include "../timer.h"
 
@@ -47,6 +52,50 @@ static void storage_worker_kick(void) {
 /* Mount policy: only partitions whose GPT type is ZEROOS-ZJFS and whose
  * superblock validates are mounted; the first at /data, others at
  * /diskN. Nothing on persistent media is ever formatted implicitly. */
+static void storage_blackbox_load_and_flush(void) {
+    static struct zblackbox_ring saved_blackbox;
+    const struct vfs_cred *cred=&storage_root_cred;
+    struct vfs_file *f=0;
+    int merged=0;
+    if (vfs_open(cred,"/data/.zeroos-blackbox",VFS_O_RDONLY,0,&f)==0) {
+        int64_t n=vfs_read(f,&saved_blackbox,sizeof(saved_blackbox));
+        vfs_file_put(f);
+        if (n==(int64_t)sizeof(saved_blackbox) &&
+            kernel_zblackbox_merge_persisted(&saved_blackbox)==0)
+            merged=1;
+    }
+    const struct zblackbox_ring *live=kernel_zblackbox_ring();
+    if (!live || !zblackbox_header_valid(live))
+        return;
+    if (vfs_open(cred,"/data/.zeroos-blackbox",
+                 VFS_O_CREAT|VFS_O_TRUNC|VFS_O_WRONLY,0600,&f)==0) {
+        int64_t n=vfs_write(f,live,sizeof(*live));
+        int rc=n==(int64_t)sizeof(*live) ? vfs_fsync(f,0) : (n<0 ? (int)n : -SE_IO);
+        vfs_file_put(f);
+        klog("ZEROOS: zblackbox ZJFS sync (/data/.zeroos-blackbox): merged=%d rc=%d bytes=%llu.",
+             merged,rc,(unsigned long long)sizeof(*live));
+    } else {
+        klog("ZEROOS: zblackbox ZJFS sync skipped (no writable /data volume).");
+    }
+}
+
+static void storage_boottrace_finalize_and_save(void) {
+    if (kernel_zboottrace_finalize()!=0)
+        return;
+    const struct zboottrace_plan *plan=kernel_zboottrace_plan();
+    if (!plan || plan->count==0U)
+        return;
+    struct vfs_file *f=0;
+    if (vfs_open(&storage_root_cred,"/data/.zeroos-boottrace",
+                 VFS_O_CREAT|VFS_O_TRUNC|VFS_O_WRONLY,0600,&f)==0) {
+        int64_t n=vfs_write(f,plan,sizeof(*plan));
+        int rc=n==(int64_t)sizeof(*plan) ? vfs_fsync(f,0) : (n<0 ? (int)n : -SE_IO);
+        vfs_file_put(f);
+        klog("ZEROOS: zboottrace saved (/data/.zeroos-boottrace): extents=%u sectors=%u rc=%d.",
+             plan->count,plan->total_sectors,rc);
+    }
+}
+
 static void storage_mount_policy(void) {
     uint32_t mounted=0;
     uint32_t count=block_device_count();
@@ -295,6 +344,9 @@ static void storage_main(void *argument) {
         storage_fail("crash-consistency self-test");
     klog("ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed.");
     pci_init();
+    (void)g560_hw_bind_all(kernel_g560_flags());
+    (void)g560_hw_dma_init_all(kernel_g560_flags());
+    (void)g560_hw_engines_start_all(kernel_g560_flags());
     int sata=ahci_probe_all();
     int nvme=nvme_probe_all();
     klog("ZEROOS: storage discovery: sata_disks=%d nvme_namespaces=%d.",sata,nvme);
@@ -319,6 +371,8 @@ static void storage_main(void *argument) {
             storage_fail("hardware driver self-test");
     }
     storage_mount_policy();
+    storage_blackbox_load_and_flush();
+    storage_boottrace_finalize_and_save();
     storage_mount_ram();
     vfs_set_worker_event(&storage_event);
     zjfs_set_txn_hook(storage_worker_kick);

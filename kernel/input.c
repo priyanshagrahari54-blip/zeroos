@@ -2,6 +2,9 @@
 #include "input_core.h"
 #include "scancode_core.h"
 #include "mouse_core.h"
+#include "touchpad_g560_core.h"
+#include "g560_hw_bind.h"
+#include "zblackbox.h"
 #include "interrupts.h"
 #include "apic.h"
 #include "pic.h"
@@ -48,6 +51,15 @@ static struct input_queue queue;
 static struct input_registry registry;
 static struct scancode_decoder decoder;
 static struct mouse_decoder mouse_decoder;
+static struct touchpad_scroll_state tp_scroll;
+static struct touchpad_elantech_v3_decoder tp_elan_dec;
+static enum touchpad_vendor tp_vendor = TP_VENDOR_UNKNOWN;
+static uint8_t tp_elan_hw_ver;
+static uint8_t tp_elan_v3_abs_mode;
+static uint8_t tp_elan_have_prev;
+static uint8_t tp_elan_prev_btns;
+static uint16_t tp_elan_prev_x;
+static uint16_t tp_elan_prev_y;
 static uint32_t keyboard_device_id;
 static uint32_t mouse_device_id;
 static uint8_t live;
@@ -173,28 +185,94 @@ static void mouse_irq(uint8_t irq, struct interrupt_frame *frame,
     byte = input_inb(I8042_DATA);
 
     flags = spin_lock_irqsave(&input_lock);
-    (void)mouse_decoder_feed(&mouse_decoder, byte);
-    while (mouse_decoder_next(&mouse_decoder, &pointer)) {
-        struct input_event native;
-        native.timestamp = timer_ticks();
-        native.device_id = mouse_device_id;
-        native.x = 0;
-        native.y = 0;
-        native.value = 0;
-        native.code = 0;
-        native.kind = INPUT_POINTER;
-        native.flags = 0;
-        if (pointer.kind == MOUSE_EV_MOTION) {
-            /* Relative deltas in device orientation (y up). */
-            native.x = pointer.dx;
-            native.y = pointer.dy;
-            native.value = pointer.buttons;
-        } else {
-            native.code = pointer.button;
-            native.value = pointer.pressed;
+    if (tp_elan_v3_abs_mode) {
+        struct touchpad_abs_packet pkt;
+        if (touchpad_elantech_v3_feed(&tp_elan_dec, byte, &pkt)) {
+            uint64_t ts = timer_ticks();
+            uint8_t btns = (uint8_t)((pkt.btn_left ? 1U : 0U) |
+                                     (pkt.btn_right ? 2U : 0U));
+            if (pkt.fingers == 2U) {
+                int32_t sdx = 0, sdy = 0;
+                touchpad_scroll_step(&tp_scroll, &pkt, &sdx, &sdy);
+                if (sdx != 0 || sdy != 0) {
+                    struct input_event native = {0};
+                    native.timestamp = ts;
+                    native.device_id = mouse_device_id;
+                    native.kind = INPUT_POINTER;
+                    native.x = sdx;
+                    native.y = sdy;
+                    native.flags = 1U; /* scroll delta flag */
+                    native.value = btns;
+                    if (input_queue_push(&queue, &native) == 0)
+                        pushed = 1;
+                }
+                tp_elan_have_prev = 0U;
+            } else if (pkt.fingers == 1U) {
+                touchpad_scroll_init(&tp_scroll, 64);
+                if (tp_elan_have_prev) {
+                    int32_t dx = (int32_t)pkt.x - (int32_t)tp_elan_prev_x;
+                    int32_t dy = (int32_t)pkt.y - (int32_t)tp_elan_prev_y;
+                    if (dx >= -64 && dx <= 64 && dy >= -64 && dy <= 64 &&
+                        (dx != 0 || dy != 0)) {
+                        struct input_event native = {0};
+                        native.timestamp = ts;
+                        native.device_id = mouse_device_id;
+                        native.kind = INPUT_POINTER;
+                        native.x = dx;
+                        native.y = dy;
+                        native.value = btns;
+                        if (input_queue_push(&queue, &native) == 0)
+                            pushed = 1;
+                    }
+                }
+                tp_elan_prev_x = pkt.x;
+                tp_elan_prev_y = pkt.y;
+                tp_elan_have_prev = 1U;
+            } else {
+                touchpad_scroll_init(&tp_scroll, 64);
+                tp_elan_have_prev = 0U;
+            }
+            if (btns != tp_elan_prev_btns) {
+                uint8_t diff = (uint8_t)(btns ^ tp_elan_prev_btns);
+                for (uint8_t b = 0U; b < 2U; ++b) {
+                    if (diff & (uint8_t)(1U << b)) {
+                        struct input_event native = {0};
+                        native.timestamp = ts;
+                        native.device_id = mouse_device_id;
+                        native.kind = INPUT_POINTER;
+                        native.code = b;
+                        native.value = (btns >> b) & 1U;
+                        if (input_queue_push(&queue, &native) == 0)
+                            pushed = 1;
+                    }
+                }
+                tp_elan_prev_btns = btns;
+            }
         }
-        if (input_queue_push(&queue, &native) == 0)
-            pushed = 1;
+    } else {
+        (void)mouse_decoder_feed(&mouse_decoder, byte);
+        while (mouse_decoder_next(&mouse_decoder, &pointer)) {
+            struct input_event native;
+            native.timestamp = timer_ticks();
+            native.device_id = mouse_device_id;
+            native.x = 0;
+            native.y = 0;
+            native.value = 0;
+            native.code = 0;
+            native.kind = INPUT_POINTER;
+            native.flags = 0;
+            if (pointer.kind == MOUSE_EV_MOTION) {
+                /* Relative deltas in device orientation (y up). */
+                native.x = pointer.dx;
+                native.y = pointer.dy;
+                native.value = pointer.buttons;
+            } else {
+                native.code = pointer.button;
+                native.value = pointer.pressed;
+            }
+            if (input_queue_push(&queue, &native) == 0)
+                pushed = 1;
+        }
     }
     spin_unlock_irqrestore(&input_lock, flags);
     if (pushed)
@@ -226,6 +304,75 @@ static int mouse_command(uint8_t command, uint8_t *response) {
     return -1;
 }
 
+static void touchpad_probe_g560(void) {
+    uint8_t ack = 0;
+    uint8_t id[3] = {0, 0, 0};
+    tp_vendor = TP_VENDOR_UNKNOWN;
+    tp_elan_hw_ver = 0U;
+    tp_elan_v3_abs_mode = 0U;
+    tp_elan_have_prev = 0U;
+    tp_elan_prev_btns = 0U;
+    touchpad_elantech_v3_init(&tp_elan_dec);
+    touchpad_scroll_init(&tp_scroll, 64);
+
+    /* Standard non-destructive E8 00 x4 + E9 status query (Synaptics/ALPS/Elan). */
+    for (uint32_t i = 0; i < 4U; ++i) {
+        if (mouse_command(0xe8U, &ack) != 0 || mouse_command(0x00U, &ack) != 0)
+            return;
+    }
+    if (mouse_command(0xe9U, &ack) != 0)
+        return;
+    for (uint32_t i = 0; i < 3U; ++i) {
+        if (wait_buffer_full() != 0)
+            return;
+        id[i] = input_inb(I8042_DATA);
+    }
+    tp_vendor = touchpad_classify_id(id[0], id[1], id[2]);
+    serial_write_public("ZEROOS: PS/2 aux touchpad probe: ");
+    if (tp_vendor == TP_VENDOR_SYNAPTICS)
+        serial_write_public("synaptics\n");
+    else if (tp_vendor == TP_VENDOR_ALPS)
+        serial_write_public("alps\n");
+    else if (tp_vendor == TP_VENDOR_ELAN) {
+        int hw_ver = 0;
+        uint8_t fw[3] = {0, 0, 0};
+        /* Standard non-destructive Elantech ETD0600 GET_FW_VERSION (0x01). */
+        if (mouse_command(0xe6U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x00U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x00U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x00U, &ack) == 0 &&
+            mouse_command(0xe8U, &ack) == 0 && mouse_command(0x01U, &ack) == 0 &&
+            mouse_command(0xe9U, &ack) == 0) {
+            int ok = 1;
+            for (uint32_t j = 0; j < 3U; ++j) {
+                if (wait_buffer_full() != 0) {
+                    ok = 0;
+                    break;
+                }
+                fw[j] = input_inb(I8042_DATA);
+            }
+            if (ok)
+                hw_ver = touchpad_elantech_hw_version(fw[0], fw[1], fw[2]);
+        }
+        serial_write_public(hw_ver == 3 ? "elan-v3 (ETD0600)\n" :
+                            hw_ver == 4 ? "elan-v4\n" :
+                            hw_ver == 2 ? "elan-v2\n" : "elan\n");
+        if (hw_ver > 0) {
+            tp_elan_hw_ver = (uint8_t)hw_ver;
+            kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x41U,
+                                    (uint64_t)hw_ver,
+                                    ((uint64_t)fw[0] << 16) |
+                                    ((uint64_t)fw[1] << 8) | fw[2]);
+        }
+    } else
+        serial_write_public("standard-ps2\n");
+    if (tp_vendor != TP_VENDOR_UNKNOWN)
+        kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x40U,
+                                (uint64_t)tp_vendor,
+                                ((uint64_t)id[0] << 16) |
+                                ((uint64_t)id[1] << 8) | id[2]);
+}
+
 /* Enable the auxiliary device and IRQ12. Failures are reported but never
  * fail the input stack: keyboard input and certification stay authoritative. */
 static const char *mouse_setup(void) {
@@ -254,6 +401,8 @@ static const char *mouse_setup(void) {
 
     if (mouse_command(0xf6U, &ack) != 0)
         return "mouse defaults ACK";
+    touchpad_probe_g560();
+    (void)mouse_command(0xf6U, &ack); /* restore safe standard PS/2 defaults */
     if (mouse_command(0xf4U, &ack) != 0)
         return "mouse enable ACK";
 
@@ -452,4 +601,50 @@ uint32_t input_drain(void) {
         ++dropped;
     spin_unlock_irqrestore(&input_lock, flags);
     return dropped;
+}
+
+int input_set_elantech_abs_mode(int enable) {
+    uint8_t ack = 0;
+    if (!enable) {
+        uint64_t flags = spin_lock_irqsave(&input_lock);
+        tp_elan_v3_abs_mode = 0U;
+        tp_elan_have_prev = 0U;
+        tp_elan_prev_btns = 0U;
+        mouse_decoder_init(&mouse_decoder);
+        spin_unlock_irqrestore(&input_lock, flags);
+        (void)mouse_command(0xf6U, &ack);
+        (void)mouse_command(0xf4U, &ack);
+        return 0;
+    }
+    if (!live || tp_vendor != TP_VENDOR_ELAN || tp_elan_hw_ver != 3U)
+        return -1;
+
+    /* Pause data reporting, program Elantech v3 reg 0x10 = 0x03 (abs mode),
+     * then resume reporting. Any failed ACK cleanly restores PS/2 defaults. */
+    (void)mouse_command(0xf5U, &ack);
+    if (mouse_command(0xf8U, &ack) != 0 || mouse_command(0x01U, &ack) != 0 ||
+        mouse_command(0xf8U, &ack) != 0 || mouse_command(0x10U, &ack) != 0 ||
+        mouse_command(0xf8U, &ack) != 0 || mouse_command(0x03U, &ack) != 0 ||
+        mouse_command(0xe6U, &ack) != 0) {
+        (void)mouse_command(0xf6U, &ack);
+        (void)mouse_command(0xf4U, &ack);
+        return -1;
+    }
+    uint64_t flags = spin_lock_irqsave(&input_lock);
+    touchpad_elantech_v3_init(&tp_elan_dec);
+    touchpad_scroll_init(&tp_scroll, 64);
+    tp_elan_have_prev = 0U;
+    tp_elan_prev_btns = 0U;
+    tp_elan_v3_abs_mode = 1U;
+    spin_unlock_irqrestore(&input_lock, flags);
+    if (mouse_command(0xf4U, &ack) != 0) {
+        uint64_t f2 = spin_lock_irqsave(&input_lock);
+        tp_elan_v3_abs_mode = 0U;
+        spin_unlock_irqrestore(&input_lock, f2);
+        (void)mouse_command(0xf6U, &ack);
+        (void)mouse_command(0xf4U, &ack);
+        return -1;
+    }
+    kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x42U, 3U, 1U);
+    return 0;
 }

@@ -42,4 +42,9 @@ uint64_t input_waiter_count(void);
 /* Discard every queued event (pre-Ring-3 drain). Returns count dropped. */
 uint32_t input_drain(void);
 
+/* Opt-in Elantech ETD0600 (HW v3) 6-byte absolute IRQ12 mode toggle.
+ * Default boot keeps safe 0xF6 standard PS/2 relative mode. Returns 0 on
+ * success, -1 if unavailable or ACK fails (always falls back cleanly). */
+int input_set_elantech_abs_mode(int enable);
+
 #endif
