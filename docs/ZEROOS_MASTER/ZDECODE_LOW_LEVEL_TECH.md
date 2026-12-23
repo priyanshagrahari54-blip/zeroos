@@ -18,8 +18,20 @@ Designed to complement PR #104's userspace `zdemux`/`zavc` H.264 decoder with ze
    - Fixed-point (`>> 10`) **BT.601** and **BT.709** (YouTube HD) matrices + optional horizontal edge sharpening.
 6. **Sparse Static-Frame Skip (`zdec_y_frame_is_static`, `zdec_sad_8x8`) + Stride Copy (`zdec_copy_stride_rows`)**
    - Skips redundant framebuffer blits when successive video frames are visually identical (free FPS & thermal headroom).
-7. **In-Loop 4-Pixel Luma Deblocking Filter (`zdec_deblock_edge_v4`)**
-   - Pure integer vertical edge smoother (`strong` BS=4 & `normal` BS=1..3 paths) removing macroblock seams on low-bitrate `720p60`/`1080p60` streams.
+7. **In-Loop 4-Pixel H.264 Vertical & Horizontal Luma Deblocking (`zdec_deblock_edge_v4`, `zdec_deblock_edge_h4`)**
+   - `strong` (BS=4) & `normal` (BS=1..3) pure-integer edge smoothers removing macroblock seams on low-bitrate `720p60`/`1080p60` streams.
+8. **Real H.264 PPS (`nal_type=8`) Parser (`zdec_parse_pps_rbsp`)**
+   - Extracts `pps_id`, `sps_id`, `cabac` flag, `pic_init_qp`, `deblock_ctrl_present`, `transform_8x8`.
+9. **H.264 Intra 4×4 Spatial Prediction (`zdec_intra4x4_pred`) & 6-Tap Half-Pel MC (`zdec_mc_6tap_h`)**
+   - Pure-integer shift/add Vertical, Horizontal, DC, Diagonal-Down-Left, Diagonal-Down-Right intra kernels + ITU-T `(1,-5,20,20,-5,1+16)>>5` motion compensation.
+
+## Companion Low-Level CPU / Memory Fast-Path (`kernel/zmem_fast_core.{h,c}`)
+- `zmem_fast_copy()`: 64-bit chunked bulk copy with unaligned head/tail handling.
+- `zmem_fast_fill32()`: dual-pixel 64-bit packed XRGB8888 clear (2× throughput).
+- `zmem_copy_dirty_rect32()`: clamped dirty-rect framebuffer blit (minimal UMA/PCIe traffic).
+- `zmem_blend_alpha32()`: branchless packed R+B/G alpha blend (2 multiplies total).
+- `zmem_hash_tile32()`: FNV-1a dirty-tile hash (0 VRAM write on unchanged desktop tiles).
+- `zmem_rdtsc_read()` / `zmem_cycles_*()`: `x86_64` `rdtsc` min/max/avg cycle profiler.
 
 ## Integration Note
 - `origin/main` already contains `userspace/desktop/src/{zdemux,zavc,zmediasource}.c` (PR #104, merged after this branch's base `99910bb`).

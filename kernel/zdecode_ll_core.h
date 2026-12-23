@@ -93,8 +93,37 @@ void zdec_copy_stride_rows(uint8_t *dst, uint32_t dst_stride,
                            const uint8_t *src, uint32_t src_stride,
                            uint32_t row_bytes, uint32_t rows);
 
-/* 7. Pure-integer 4-pixel H.264 vertical luma deblocking edge filter. */
+/* 7. Pure-integer 4-pixel H.264 vertical & horizontal luma deblocking edges. */
 void zdec_deblock_edge_v4(uint8_t *edge, uint32_t stride,
                           uint8_t alpha, uint8_t beta, uint8_t strong);
+void zdec_deblock_edge_h4(uint8_t *edge, uint32_t stride,
+                          uint8_t alpha, uint8_t beta, uint8_t strong);
+
+/* 8. H.264 PPS RBSP header parser (excludes NAL header byte). */
+struct zdec_pps_info {
+    uint8_t pps_id;
+    uint8_t sps_id;
+    uint8_t cabac;               /* 0 = CAVLC, 1 = CABAC */
+    uint8_t deblock_ctrl_present;
+    int8_t pic_init_qp;          /* 26 + pic_init_qp_minus26 */
+    int8_t chroma_qp_offset;
+    uint8_t transform_8x8;
+    uint8_t reserved;
+};
+int zdec_parse_pps_rbsp(const uint8_t *rbsp, uint32_t rbsp_len,
+                        struct zdec_pps_info *out);
+
+/* 9. H.264 Intra 4x4 spatial prediction modes (ITU-T H.264 8.3.1.2). */
+#define ZDEC_INTRA4_VERT 0U
+#define ZDEC_INTRA4_HORZ 1U
+#define ZDEC_INTRA4_DC   2U
+#define ZDEC_INTRA4_DDL  3U
+#define ZDEC_INTRA4_DDR  4U
+int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4],
+                       uint8_t top_left, int has_top, int has_left,
+                       uint8_t *dst, uint32_t stride);
+
+/* 10. H.264 half-pel 6-tap horizontal luma interpolation filter. */
+uint8_t zdec_mc_6tap_h(const uint8_t src[6]);
 
 #endif

@@ -437,3 +437,155 @@ void zdec_deblock_edge_v4(uint8_t *edge, uint32_t stride,
         }
     }
 }
+
+void zdec_deblock_edge_h4(uint8_t *edge, uint32_t stride,
+                          uint8_t alpha, uint8_t beta, uint8_t strong) {
+    if (!edge || !stride)
+        return;
+    int32_t s = (int32_t)stride;
+    for (int32_t c = 0; c < 4; ++c) {
+        int32_t p2 = edge[c - 3 * s];
+        int32_t p1 = edge[c - 2 * s];
+        int32_t p0 = edge[c - 1 * s];
+        int32_t q0 = edge[c];
+        int32_t q1 = edge[c + 1 * s];
+        int32_t q2 = edge[c + 2 * s];
+        if (abs_i32(p0 - q0) >= (int32_t)alpha ||
+            abs_i32(p1 - p0) >= (int32_t)beta ||
+            abs_i32(q1 - q0) >= (int32_t)beta)
+            continue;
+        if (strong) {
+            edge[c - 2 * s] = clamp_u8((p2 + p1 + p0 + q0 + 2) >> 2);
+            edge[c - 1 * s] = clamp_u8((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
+            edge[c]         = clamp_u8((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
+            edge[c + 1 * s] = clamp_u8((p0 + q0 + q1 + q2 + 2) >> 2);
+        } else {
+            int32_t delta = clamp_i32(((q0 - p0) * 4 + (p1 - q1) + 4) >> 3, -2, 2);
+            edge[c - 1 * s] = clamp_u8(p0 + delta);
+            edge[c]         = clamp_u8(q0 - delta);
+        }
+    }
+}
+
+/* --- 8. Real H.264 PPS RBSP parser --- */
+
+int zdec_parse_pps_rbsp(const uint8_t *rbsp, uint32_t rbsp_len,
+                        struct zdec_pps_info *out) {
+    if (!rbsp || !out || rbsp_len < 1U)
+        return -1;
+    struct zdec_bitreader br;
+    zdec_br_init(&br, rbsp, rbsp_len);
+
+    uint32_t pps_id = zdec_br_read_ue(&br);
+    uint32_t sps_id = zdec_br_read_ue(&br);
+    uint32_t cabac = zdec_br_read_bits(&br, 1U);
+    (void)zdec_br_read_bits(&br, 1U); /* bottom_field_pic_order_in_frame_present */
+    uint32_t num_slice_groups = zdec_br_read_ue(&br) + 1U;
+    if (num_slice_groups != 1U)
+        return -1; /* FMO rare on YouTube/modern H.264; fail closed */
+    (void)zdec_br_read_ue(&br); /* num_ref_idx_l0_default_active_minus1 */
+    (void)zdec_br_read_ue(&br); /* num_ref_idx_l1_default_active_minus1 */
+    (void)zdec_br_read_bits(&br, 1U); /* weighted_pred_flag */
+    (void)zdec_br_read_bits(&br, 2U); /* weighted_bipred_idc */
+    int32_t init_qp = 26 + zdec_br_read_se(&br);
+    (void)zdec_br_read_se(&br); /* pic_init_qs_minus26 */
+    int32_t chroma_qp = zdec_br_read_se(&br);
+    uint32_t deblock_ctrl = zdec_br_read_bits(&br, 1U);
+    (void)zdec_br_read_bits(&br, 1U); /* constrained_intra_pred_flag */
+    (void)zdec_br_read_bits(&br, 1U); /* redundant_pic_cnt_present_flag */
+    uint8_t t8x8 = 0U;
+    if (zdec_br_bits_left(&br) >= 1U)
+        t8x8 = (uint8_t)zdec_br_read_bits(&br, 1U);
+    if (br.error || pps_id > 255U || sps_id > 31U)
+        return -1;
+
+    out->pps_id = (uint8_t)pps_id;
+    out->sps_id = (uint8_t)sps_id;
+    out->cabac = (uint8_t)cabac;
+    out->deblock_ctrl_present = (uint8_t)deblock_ctrl;
+    out->pic_init_qp = (int8_t)clamp_i32(init_qp, 0, 51);
+    out->chroma_qp_offset = (int8_t)clamp_i32(chroma_qp, -12, 12);
+    out->transform_8x8 = t8x8;
+    out->reserved = 0U;
+    return 0;
+}
+
+/* --- 9. H.264 Intra 4x4 spatial prediction --- */
+
+int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4],
+                       uint8_t top_left, int has_top, int has_left,
+                       uint8_t *dst, uint32_t stride) {
+    if (!dst || stride < 4U)
+        return -1;
+    switch (mode) {
+    case ZDEC_INTRA4_VERT:
+        if (!has_top || !top) return -1;
+        for (uint32_t r = 0U; r < 4U; ++r)
+            for (uint32_t c = 0U; c < 4U; ++c)
+                dst[r * stride + c] = top[c];
+        return 0;
+    case ZDEC_INTRA4_HORZ:
+        if (!has_left || !left) return -1;
+        for (uint32_t r = 0U; r < 4U; ++r)
+            for (uint32_t c = 0U; c < 4U; ++c)
+                dst[r * stride + c] = left[r];
+        return 0;
+    case ZDEC_INTRA4_DC: {
+        uint32_t dc = 128U;
+        if (has_top && top && has_left && left) {
+            dc = ((uint32_t)top[0] + top[1] + top[2] + top[3] +
+                  left[0] + left[1] + left[2] + left[3] + 4U) >> 3;
+        } else if (has_top && top) {
+            dc = ((uint32_t)top[0] + top[1] + top[2] + top[3] + 2U) >> 2;
+        } else if (has_left && left) {
+            dc = ((uint32_t)left[0] + left[1] + left[2] + left[3] + 2U) >> 2;
+        }
+        for (uint32_t r = 0U; r < 4U; ++r)
+            for (uint32_t c = 0U; c < 4U; ++c)
+                dst[r * stride + c] = (uint8_t)dc;
+        return 0;
+    }
+    case ZDEC_INTRA4_DDL:
+        if (!has_top || !top) return -1;
+        for (uint32_t r = 0U; r < 4U; ++r) {
+            for (uint32_t c = 0U; c < 4U; ++c) {
+                if (r == 3U && c == 3U) {
+                    dst[r * stride + c] = (uint8_t)(((uint32_t)top[6] + 3U * top[7] + 2U) >> 2);
+                } else {
+                    uint32_t i = r + c;
+                    dst[r * stride + c] = (uint8_t)(((uint32_t)top[i] + 2U * top[i + 1U] +
+                                                     top[i + 2U] + 2U) >> 2);
+                }
+            }
+        }
+        return 0;
+    case ZDEC_INTRA4_DDR: {
+        if (!has_top || !top || !has_left || !left) return -1;
+        uint8_t t[9];
+        t[0] = left[3]; t[1] = left[2]; t[2] = left[1]; t[3] = left[0];
+        t[4] = top_left;
+        t[5] = top[0];  t[6] = top[1];  t[7] = top[2];  t[8] = top[3];
+        for (uint32_t r = 0U; r < 4U; ++r) {
+            for (uint32_t c = 0U; c < 4U; ++c) {
+                uint32_t i = 4U + c - r;
+                dst[r * stride + c] = (uint8_t)(((uint32_t)t[i - 1U] + 2U * t[i] +
+                                                 t[i + 1U] + 2U) >> 2);
+            }
+        }
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
+/* --- 10. H.264 6-tap half-pel luma interpolation --- */
+
+uint8_t zdec_mc_6tap_h(const uint8_t src[6]) {
+    if (!src)
+        return 0U;
+    /* ITU-T H.264 8.4.2.2.1 6-tap filter: [1, -5, 20, 20, -5, 1] (sum=32). */
+    int32_t sum = (int32_t)src[0] - 5 * (int32_t)src[1] + 20 * (int32_t)src[2] +
+                  20 * (int32_t)src[3] - 5 * (int32_t)src[4] + (int32_t)src[5];
+    return clamp_u8((sum + 16) >> 5);
+}

@@ -118,6 +118,58 @@ int main(void) {
     zdec_deblock_edge_v4(&dblk[4], 8U, 20U, 10U, 1U);
     assert(dblk[3] > 100U && dblk[4] < 112U); /* seam smoothed cleanly! */
 
+    /* 8. Horizontal 4-pixel luma deblocking smooths horizontal seam. */
+    uint8_t hblk[8 * 4];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            hblk[r * 4 + c] = 90U;
+    for (int r = 4; r < 8; ++r)
+        for (int c = 0; c < 4; ++c)
+            hblk[r * 4 + c] = 104U;
+    zdec_deblock_edge_h4(&hblk[4 * 4], 4U, 20U, 10U, 1U);
+    assert(hblk[3 * 4] > 90U && hblk[4 * 4] < 104U);
+
+    /* 9. Real H.264 PPS RBSP parse (CABAC=1, init_qp=26, deblock=1, t8x8=1). */
+    uint8_t pps_buf[16];
+    memset(pps_buf, 0, sizeof(pps_buf));
+    uint32_t pbp = 0U;
+    put_ue(pps_buf, &pbp, 0U);      /* pps_id = 0 */
+    put_ue(pps_buf, &pbp, 0U);      /* sps_id = 0 */
+    put_bit(pps_buf, &pbp, 1U);     /* cabac = 1 */
+    put_bit(pps_buf, &pbp, 0U);     /* bottom_field_poc */
+    put_ue(pps_buf, &pbp, 0U);      /* num_slice_groups_minus1 = 0 */
+    put_ue(pps_buf, &pbp, 0U);      /* ref_l0 */
+    put_ue(pps_buf, &pbp, 0U);      /* ref_l1 */
+    put_bit(pps_buf, &pbp, 0U);     /* weighted_pred */
+    put_bits(pps_buf, &pbp, 0U, 2U);/* weighted_bipred */
+    put_ue(pps_buf, &pbp, 0U);      /* init_qp_minus26 = 0 */
+    put_ue(pps_buf, &pbp, 0U);      /* init_qs_minus26 = 0 */
+    put_ue(pps_buf, &pbp, 0U);      /* chroma_qp_off = 0 */
+    put_bit(pps_buf, &pbp, 1U);     /* deblock_ctrl_present */
+    put_bit(pps_buf, &pbp, 0U);     /* constrained_intra */
+    put_bit(pps_buf, &pbp, 0U);     /* redundant_pic */
+    put_bit(pps_buf, &pbp, 1U);     /* transform_8x8 */
+    struct zdec_pps_info pps;
+    assert(zdec_parse_pps_rbsp(pps_buf, (pbp + 7U) / 8U, &pps) == 0);
+    assert(pps.pps_id == 0U && pps.cabac == 1U && pps.pic_init_qp == 26);
+    assert(pps.deblock_ctrl_present == 1U && pps.transform_8x8 == 1U);
+
+    /* 10. Intra 4x4 prediction (VERT/HORZ/DC/DDL/DDR) & 6-tap half-pel MC. */
+    uint8_t top[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
+    uint8_t left[4] = { 100, 110, 120, 130 };
+    uint8_t pred[16];
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_VERT, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 10U && pred[15] == 40U);
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_HORZ, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 100U && pred[12] == 130U);
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_DC, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 70U); /* (10+20+30+40+100+110+120+130+4)/8 = 564/8 = 70 */
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_DDL, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 20U);
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_DDR, top, left, 50U, 1, 1, pred, 4U) == 0);
+    const uint8_t mc_flat[6] = { 80, 80, 80, 80, 80, 80 };
+    assert(zdec_mc_6tap_h(mc_flat) == 80U);
+
     puts("zdecode-ll-core-test: PASS");
     return 0;
 }
