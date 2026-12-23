@@ -517,6 +517,8 @@ static uint32_t net_probe_tcp_attempts;
 static uint32_t net_probe_tcp_sequence;
 static uint64_t net_probe_retry_at;
 static uint16_t net_probe_dns_id;
+static uint32_t net_probe_dns_seen;
+static uint32_t net_probe_icmp_seen;
 
 /* net_nic_route_mac() is defined with the device accessors below. */
 int net_nic_route_mac(uint32_t destination_ipv4, uint8_t mac_out[6]);
@@ -546,17 +548,32 @@ static int net_probe_handle_dns(const uint8_t *frame, uint32_t length) {
         return 0;
     udp = ip + header_length;
     source_ip = get_be32(ip + 12U);
-    if (source_ip != NET_PROBE_DNS_SERVER_IPV4 ||
-        get_be16(udp + 0U) != NET_PROBE_DNS_PORT ||
-        get_be16(udp + 2U) != NET_PROBE_DNS_SOURCE_PORT)
+    if (get_be16(udp + 2U) != NET_PROBE_DNS_SOURCE_PORT)
         return 0;
+    /* Anything arriving at the probe port is probe traffic. Log the
+     * first few candidates (source, port, verdict) so a failed run shows
+     * whether a reply arrived mis-sourced or failed validation. */
+    ++net_probe_dns_seen;
     udp_length = get_be16(udp + 4U);
+    if (source_ip != NET_PROBE_DNS_SERVER_IPV4 ||
+        get_be16(udp + 0U) != NET_PROBE_DNS_PORT) {
+        if (net_probe_dns_seen <= 4U)
+            klog("ZEROOS: net0: dns probe candidate src=%u.%u.%u.%u sport=%u len=%u (source mismatch).",
+                 (source_ip >> 24) & 0xFFU, (source_ip >> 16) & 0xFFU,
+                 (source_ip >> 8) & 0xFFU, source_ip & 0xFFU,
+                 get_be16(udp + 0U), udp_length);
+        return 1;
+    }
     if (udp_length < 8U || 14U + header_length + udp_length > length)
         return 1;
     rc = net_probe_classify_dns_reply(udp + 8U, (uint32_t)udp_length - 8U,
                                        net_probe_dns_id, &summary);
-    if (rc != 0)
+    if (rc != 0) {
+        if (net_probe_dns_seen <= 4U)
+            klog("ZEROOS: net0: dns probe candidate src=10.0.2.3 sport=53 len=%u verdict=%d (id=0x%x).",
+                 udp_length, rc, net_probe_dns_id);
         return 1; /* not the outstanding transaction: stay waiting */
+    }
     net_probe_dns_done = 1;
     net_probe_dns_passed = 1;
     net_probe_retry_at = 0;
@@ -717,6 +734,22 @@ static void net_handle_ipv4(const uint8_t *frame, uint32_t length) {
 #ifdef ZEROOS_TEST_NET_PROBE
     if (ip[9] == 6U) {
         (void)net_probe_handle_tcp(frame, length);
+        return;
+    }
+    if (ip[9] == 1U && net_probe_icmp_seen < 3U &&
+        14U + header_length + 2U <= length) {
+        uint32_t icmp_src = get_be32(ip + 12U);
+
+        if (icmp_src == NET_PROBE_DNS_SERVER_IPV4 ||
+            icmp_src == NET_PROBE_TCP_PEER_IPV4) {
+            const uint8_t *icmp = ip + header_length;
+
+            ++net_probe_icmp_seen;
+            klog("ZEROOS: net0: icmp from %u.%u.%u.%u type=%u code=%u.",
+                 (icmp_src >> 24) & 0xFFU, (icmp_src >> 16) & 0xFFU,
+                 (icmp_src >> 8) & 0xFFU, icmp_src & 0xFFU,
+                 icmp[0], icmp[1]);
+        }
         return;
     }
 #endif

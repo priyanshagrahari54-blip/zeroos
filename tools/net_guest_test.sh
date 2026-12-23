@@ -52,7 +52,7 @@ esac
 dump_net0_lines() {
   local log="$1"
   local lines
-  lines=$(grep "ZEROOS: net0:" "$log" 2>/dev/null | tr '\r\n' ' ' | cut -c1-3500)
+  lines=$(grep "ZEROOS: net0:" "$log" 2>/dev/null | tr '\r\n' ' ' | cut -c1-4500)
   echo "::error title=net0 serial lines::${lines:-none}" >&2
 }
 
