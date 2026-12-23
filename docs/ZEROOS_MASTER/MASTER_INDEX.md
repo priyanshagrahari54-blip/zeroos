@@ -1,3 +1,23 @@
+## 2026-12-22 — current main evidence and engineering queue
+
+- Reviewed main `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) are exact-head SUCCESS. Build job steps include native x86-64, reproducible release, kernel/ISO verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication.
+- No QEMU milestone count or stable ISO digest was available in the returned job summary; no values are inferred.
+- First code queue item: rebase and validate PR #103 (SYS_WAIT wrap-safe finite timeout, audit D-47). It is stale-base/non-mergeable and must not be merged before exact-head checks. Main currently retains the vulnerable signed deadline-delta path.
+- Next: validate storage-integrity PR #101 and PR #105's read-ahead/mmap/stack work on exact-head QEMU; review remaining D-05, D-34 and D-41; then scheduler soak and physical G560/device/recovery/desktop gates.
+- Keep branch protection, installer/recovery, ACPI S5, power-loss recovery, physical display/input, Stage 2 IPC lifecycle and all Stage 0–10 product requirements visible. Do not change UI or claim completion from CI/docs.
+
+---
+
+## 2026-12-21 — El Torito boot-image extent validation merged; post-merge gates pending
+
+- Main includes squash merge `e9f52c9bc517fc5582932b43b5c898967d7dbe2b` (PR #102), based on `2a6b3cc84573605b0c3ea88c284513fb11e16a5e`. The fix makes ISO creation reject El Torito load counts outside 1..65535 and any requested load extent larger than the supplied boot image. ISO verification rejects zero load counts, catalog locations outside the declared volume, and boot-image extents outside either the declared volume or actual ISO bytes; it checks the complete 512-byte virtual-sector extent.
+- Exact PR-head `b70840cea4fee9f5cc8256b58d8da99402031fe0`: Build run [50316439934](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50316439934) SUCCESS; Stage 1 Scheduler run [50316440038](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50316440038) SUCCESS. Build job steps confirm source/extent regression, native build, clean reproducible release gate, kernel/ISO verification, QEMU boot test, scheduler panic-diagnostics certification, q35 AHCI+NVMe two-boot persistence, production ISO build and production boot smoke all passed. The PR-event GitHub Release publication step was skipped by policy.
+- The post-merge main push run lookup returned no workflow runs at this check. Therefore post-merge main QEMU, storage, production ISO and release publication are PENDING; do not transfer PR-head evidence to the merge commit. No new stable release digest is asserted.
+- Open release blockers remain: fresh post-merge main Build and Stage 1/QEMU/persistence/production ISO validation; branch protection and required checks; 600-second four-vCPU scheduler soak; physical Lenovo G560/device matrix; physical interrupted-write/power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop input/display certification; Stage 2 IPC lifecycle semantics; remaining audit findings D-05, D-34 and D-41. These are not closed by this ISO validation.
+- Scope remains unchanged. This is a boot-artifact integrity fix, not evidence that every product stage is complete. No completion percentage increase.
+
+---
+
 ## 2026-12-18 — extended PS/2 scancode index bounds fix (candidate)
 
 - Current main remains `668b82bb6af7c91433ddbb1e87acf2a1a2e6316c`; latest main Build #2247 (run 49205272746) and Stage 1 #668 (run 49205272659) passed on 2026-12-14. Build job steps confirm native build, reproducible release gate, kernel verification, QEMU boot test, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO, production boot smoke, diagnostic retention and release publication all succeeded. No newer main push run was returned by the repository API at this review.
@@ -786,3 +806,11 @@ Latest main documentation HEAD `1a947f8343055f2578470c3103924e66d5f20757` is bac
 
 
 > **2026-12-09 current-main refresh:** `c8539cb` exact-head Build #2215 [47972637569] and Stage 1 #636 [47972637512] passed. Build reports QEMU 3/3 with every required milestone, AHCI/NVMe persistence, production ISO/smoke and release publication. Stable ISO `zeroos.iso`: 12,392,448 bytes; SHA-256 `7441b018389f14237a32e6b86574e1cc9066a70570bb8834509d23f99ce0497b`, byte-matched to the boot-tested production image. Local runtime edit was blocked by DNS (`github.com` unresolved); no unrun code fix is represented as complete. Branch protection, soak, physical G560/device/power-loss, ACPI S5, installer/recovery, physical desktop and Stage 2 pipe review remain open.
+
+
+## 2026-12-23 — GPT mirror integrity fix merged
+
+- PR #101 merged as `8c7592117387d9bc2d5b4972382c4b6d040570d7`: detect CRC-valid divergence in primary/backup GPT partition-entry arrays, while preserving a valid primary as the selected source.
+- Candidate head `e7c2217d97cda2b7b6b16b53319196ca5f3241ab` passed Build #2526 [50316310589] and Stage 1 #947 [50316310771]. Build steps confirm native x86-64 build, reproducible gate, kernel verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and production boot smoke.
+- No push-triggered workflow run was returned for merge commit `8c7592117387d9bc2d5b4972382c4b6d040570d7`; post-merge main evidence remains pending. Do not infer a release digest or promote PR evidence to main.
+- Remaining priority: fresh post-merge Build/Stage 1/QEMU/persistence/ISO; then current-main kernel lifecycle (PR #100/#103), storage and security audit findings. Branch protection, scheduler soak, physical G560/device/power-loss, ACPI, installer/recovery and physical desktop certification remain open. UI/media/AI scope unchanged; no completion percentage adjustment.

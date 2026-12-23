@@ -43,6 +43,7 @@ check: iso completion-matrix kstring-test userspace-abi-check userspace-runtime-
 
 storage-tools-check:
 	bash tools/storage/host_selftest.sh
+	python3 tools/test_iso_boot_extent.py
 
 # Stage certification gates. Every gate receives $(BUILD) and declares the
 # targets that produce the artifacts it consumes.

@@ -72,6 +72,26 @@ def both_endian_16(buf, off):
     return struct.unpack_from("<H", buf, off)[0]
 
 
+
+def boot_image_extent(image_size, total_sectors, load_rba, sector_count):
+    """Return [start, end) bytes firmware will load from an El Torito entry.
+
+    sector_count is in 512-byte virtual sectors; load_rba and total_sectors
+    are ISO 9660 2048-byte logical blocks.
+    """
+    if sector_count <= 0:
+        raise ValueError("El Torito boot sector count is zero")
+    if total_sectors <= 0:
+        raise ValueError("ISO volume sector count is zero")
+    start = load_rba * SECTOR
+    end = start + sector_count * 512
+    volume_end = total_sectors * SECTOR
+    if start >= volume_end or end > volume_end:
+        raise ValueError(f"El Torito boot extent [{start}, {end}) exceeds declared volume {volume_end}")
+    if end > image_size:
+        raise ValueError(f"El Torito boot extent ends at byte {end}, image has only {image_size} bytes")
+    return start, end
+
 def read_dir_records(blob):
     """Yield (name, extent_lba, data_len, flags) for a directory extent."""
     pos = 0
@@ -142,9 +162,11 @@ def verify(path, required_files, allow_unbootable=False,
     vol_id = img[pvd_off + 40:pvd_off + 72].decode("ascii", "replace").strip()
     total_sectors = both_endian_32(img, pvd_off + 80)
     rep.ok(f"volume id = {vol_id!r}, declared sectors = {total_sectors}")
-    rep.check(total_sectors * SECTOR <= len(img) + SECTOR,
-              "declared volume size is within the image",
-              f"declared volume size {total_sectors} sectors exceeds image ({len(img)//SECTOR} sectors)")
+    volume_bytes = total_sectors * SECTOR
+    if not rep.check(total_sectors > 0 and volume_bytes <= len(img),
+                     "declared volume size is within the image",
+                     f"declared volume size {total_sectors} sectors ({volume_bytes} bytes) exceeds image ({len(img)} bytes)"):
+        return rep
 
     # ---- Root directory --------------------------------------------------
     root_extent = both_endian_32(img, pvd_off + 156 + 2)
@@ -208,13 +230,14 @@ def verify(path, required_files, allow_unbootable=False,
         rep.ok(f"boot record system id = {br_ident[:31]!r}")
 
     catalog_lba = struct.unpack_from("<I", img, boot_record_off + 71)[0]
-    if catalog_lba * SECTOR + 512 > len(img):
-        rep.fail("boot catalog LBA points outside the image", bootability=True)
-        if rep.failures:
-            return rep
+    catalog_start = catalog_lba * SECTOR
+    catalog_end = catalog_start + SECTOR
+    if catalog_lba >= total_sectors or catalog_end > volume_bytes or catalog_end > len(img):
+        rep.fail("boot catalog LBA points outside the declared ISO volume", bootability=True)
+        return rep
     rep.ok(f"boot catalog at LBA {catalog_lba}")
 
-    cat = img[catalog_lba * SECTOR:catalog_lba * SECTOR + SECTOR]
+    cat = img[catalog_start:catalog_end]
     if cat[0] != 0x01:
         rep.fail(f"boot catalog validation header id = 0x{cat[0]:02x}, expected 0x01",
                  bootability=True)
@@ -259,13 +282,19 @@ def verify(path, required_files, allow_unbootable=False,
     rep.ok(f"boot media type = {media} ({media_names.get(media, 'unknown')}), "
            f"load RBA = {load_rba}, sector count = {sector_count}")
 
-    boot_bytes = img[load_rba * SECTOR:(load_rba + max(sector_count, 1)) * SECTOR]
+    try:
+        boot_start, boot_end = boot_image_extent(len(img), total_sectors, load_rba, sector_count)
+    except ValueError as exc:
+        rep.fail(f"invalid El Torito boot-image extent: {exc}", bootability=True)
+        return rep
+
+    boot_bytes = img[boot_start:boot_end]
     nonzero = boot_bytes.strip(b"\x00")
     if len(nonzero) == 0:
         rep.fail(f"boot image at LBA {load_rba} is missing or entirely zero - "
                  f"firmware would boot to nothing", bootability=True)
     else:
-        rep.ok(f"boot image at LBA {load_rba} is non-empty ({len(nonzero)} non-zero bytes)")
+        rep.ok(f"boot image at LBA {load_rba} is non-empty ({len(nonzero)} non-zero bytes in {len(boot_bytes)} load bytes)")
 
     return rep
 
