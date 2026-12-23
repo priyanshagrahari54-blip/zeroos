@@ -104,6 +104,54 @@ int main(void) {
     assert(pkt[20] == zbt_sbc_crc8(pkt + 18U, 2U));
     assert(st.packets_sent == 1U && st.rtp_seq == 1U && st.rtp_ts == 128U);
 
+    /* 8. Zero-config USB Config Descriptor -> HCI endpoint auto-discovery. */
+    const uint8_t cfg_desc[] = {
+        /* Configuration descriptor (9B) */
+        9U, 0x02U, 39U, 0x00U, 1U, 1U, 0U, 0xA0U, 50U,
+        /* Interface 0: standard Wireless Bluetooth HCI (9B) */
+        9U, 0x04U, 0U, 0U, 3U, 0xE0U, 0x01U, 0x01U, 0U,
+        /* EP 0x81 Interrupt IN (7B, MPS=16) */
+        7U, 0x05U, 0x81U, 0x03U, 16U, 0x00U, 1U,
+        /* EP 0x82 Bulk IN (7B, MPS=64) */
+        7U, 0x05U, 0x82U, 0x02U, 64U, 0x00U, 0U,
+        /* EP 0x02 Bulk OUT (7B, MPS=64) */
+        7U, 0x05U, 0x02U, 0x02U, 64U, 0x00U, 0U
+    };
+    struct zbt_usb_bt_endpoints eps;
+    assert(zbt_usb_parse_bt_endpoints(cfg_desc, sizeof(cfg_desc), 0x0000U, &eps) == 0);
+    assert(eps.valid == 1U && eps.iface_num == 0U);
+    assert(eps.intr_in_ep == 0x81U && eps.intr_mps == 16U);
+    assert(eps.bulk_in_ep == 0x82U && eps.bulk_out_ep == 0x02U);
+
+    /* 9. Automatic HCI boot-init FSM: RESET -> VER -> BD_ADDR -> SCAN -> LE -> READY. */
+    struct zbt_init_fsm fsm;
+    zbt_init_fsm_start(&fsm);
+    uint8_t fcmd[16];
+    assert(zbt_init_fsm_next_cmd(&fsm, fcmd, sizeof(fcmd)) == 3);
+    struct zbt_hci_evt_info ev;
+    const uint8_t e1[] = { 0x0EU, 0x04U, 1U, 0x03U, 0x0CU, 0U };
+    assert(zbt_hci_parse_evt(e1, sizeof(e1), &ev) == 0 && zbt_init_fsm_on_evt(&fsm, &ev) == 1);
+    assert(fsm.state == ZBT_FSM_READ_VER && zbt_init_fsm_next_cmd(&fsm, fcmd, sizeof(fcmd)) == 3);
+    const uint8_t e2[] = { 0x0EU, 0x05U, 1U, 0x01U, 0x10U, 0U, 0x09U }; /* HCI v5.0 */
+    assert(zbt_hci_parse_evt(e2, sizeof(e2), &ev) == 0 && zbt_init_fsm_on_evt(&fsm, &ev) == 1);
+    assert(fsm.hci_version == 0x09U && fsm.state == ZBT_FSM_READ_BDADDR);
+    assert(zbt_init_fsm_next_cmd(&fsm, fcmd, sizeof(fcmd)) == 3);
+    const uint8_t e3[] = { 0x0EU, 0x0AU, 1U, 0x09U, 0x10U, 0U, 1U, 2U, 3U, 4U, 5U, 6U };
+    assert(zbt_hci_parse_evt(e3, sizeof(e3), &ev) == 0 && zbt_init_fsm_on_evt(&fsm, &ev) == 1);
+    assert(fsm.bd_addr[0] == 1U && fsm.bd_addr[5] == 6U && fsm.state == ZBT_FSM_SCAN_ENABLE);
+    assert(zbt_init_fsm_next_cmd(&fsm, fcmd, sizeof(fcmd)) == 4);
+    const uint8_t e4[] = { 0x0EU, 0x04U, 1U, 0x1AU, 0x0CU, 0U };
+    assert(zbt_hci_parse_evt(e4, sizeof(e4), &ev) == 0 && zbt_init_fsm_on_evt(&fsm, &ev) == 1);
+    assert(fsm.state == ZBT_FSM_LE_SCAN && zbt_init_fsm_next_cmd(&fsm, fcmd, sizeof(fcmd)) == 5);
+    const uint8_t e5[] = { 0x0EU, 0x04U, 1U, 0x0CU, 0x20U, 0U };
+    assert(zbt_hci_parse_evt(e5, sizeof(e5), &ev) == 0 && zbt_init_fsm_on_evt(&fsm, &ev) == 1);
+    assert(fsm.state == ZBT_FSM_READY && zbt_init_fsm_next_cmd(&fsm, fcmd, sizeof(fcmd)) == 0);
+
+    /* 10. AVDTP A2DP signaling packet builder. */
+    uint8_t sig[8];
+    assert(zbt_avdtp_build_cmd(3U, ZBT_AVDTP_SIG_DISCOVER, 0, 0U, sig, sizeof(sig)) == 2);
+    assert(sig[0] == 0x30U && sig[1] == ZBT_AVDTP_SIG_DISCOVER);
+
     puts("zbt-core-test: PASS");
     return 0;
 }

@@ -49,7 +49,7 @@ Use this checklist when flashing and booting ZeroOS on real G560 hardware to con
 - [ ] Realtek `RTL810xE` (`10EC:8136`, BAR2 `0x92410000`, IRQ18): link up + DHCP lease + ping.
 - [ ] Broadcom `BCM4313` (`14E4:4727`): record PCI BAR detection (firmware blob remains external).
 - [ ] Dual RMH EHCI (`8086:3B3C`/`3B34`, 0 UHCI): USB flash drive + external mouse + optional USB BT `0xE0/0x01/0x01` earbuds dongle enumerate.
-- [ ] Bluetooth Earbuds check (`zbt_core`): scan RMH EHCI (`8086:3B3C`/`3B34`) for the **internal USB Bluetooth daughterboard** (working on Win11; `EC0.BTPS` `0xB8`, VIDs like Broadcom `0x0A5C`, Foxconn `0x0489`, Atheros `0x0CF3`, Realtek `0x0BDA`, CSR `0x0A12`) or an external `0xE0/0x01/0x01` dongle; verify HCI `RESET (0x0C03)`, Swift Pair toast, L/R/Case battery, and A2DP SBC packet bridge (`136 B` L2CAP+RTP+SBC). Record exact `USB\VID_XXXX&PID_YYYY` from Win11 Device Manager if useful.
+- [ ] Bluetooth Earbuds check (`zbt_core`): zero-config auto-scan of RMH EHCI (`8086:3B3C`/`3B34`) using `zbt_usb_parse_bt_endpoints()` (standard `0xE0/0x01/0x01` + internal/vendor BT modules, **no manual VID:PID needed**); run automatic `zbt_init_fsm` (`RESET -> READ_VER -> READ_BD_ADDR -> SCAN_ENABLE -> LE_SCAN -> READY`), Swift Pair toast, L/R/Case battery, AVDTP signaling, and A2DP SBC packet bridge.
 
 ## 7. Optional Windows RWEverything MSR Reads (for CPU/MTRR Lock)
 Record these 5 hex values from the G560 under Windows/RWEverything (no personal serials/MACs):

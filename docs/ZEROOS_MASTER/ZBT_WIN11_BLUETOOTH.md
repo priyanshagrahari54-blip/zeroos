@@ -23,6 +23,6 @@ Freestanding, `-mgeneral-regs-only`, pure-integer, zero-heap Bluetooth protocol 
 - **Honest Radio-Missing Gate:** `zd_bt_set_hw_ready(bt, 0)` powers down and blocks fake offers.
 
 ## Next Physical Integration Steps
-1. Wire live EHCI control/bulk/interrupt pipes on the detected USB BT address (internal G560 daughterboard or dongle) into `zbt_hci_build_cmd()` / `zbt_hci_parse_evt()`.
-2. Record the exact internal BT `VID:PID` from Windows 11 Device Manager (`Hardware Ids`) or Linux `lsusb` if not already in `zbt_usb_is_g560_internal_bt()`.
-3. Replace the energy-quantized PCM proxy inside `zbt_a2dp_pack_audio_packet()` with full 8-subband polyphase SBC analysis once live AVDTP transport is streaming.
+1. Wire live EHCI control/bulk/interrupt pipes on the auto-discovered USB BT interface (`zbt_usb_parse_bt_endpoints()` — zero manual VID:PID or Windows 11 lookup required!) into `zbt_init_fsm_*()`.
+2. Drive AVDTP negotiation (`zbt_avdtp_build_cmd()`) automatically when earbuds pair via Swift Pair or classic discovery.
+3. Upgrade the energy-quantized PCM proxy inside `zbt_a2dp_pack_audio_packet()` to full 8-subband polyphase SBC analysis once live AVDTP transport is streaming.

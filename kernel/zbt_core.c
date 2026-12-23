@@ -240,6 +240,10 @@ int zbt_usb_is_g560_internal_bt(uint16_t vendor_id, uint8_t dev_class) {
     case 0x0A12U: /* CSR / Qualcomm Bluetooth */
     case 0x8087U: /* Intel USB Bluetooth */
     case 0x04CAU: /* Lite-On Bluetooth */
+    case 0x13D3U: /* IMC Networks / AzureWave BT */
+    case 0x0B05U: /* ASUS USB-BT */
+    case 0x2357U: /* TP-Link UB400/UB500 */
+    case 0x0E8DU: /* MediaTek MT76xx/79xx BT */
         return 1;
     default:
         return 0;
@@ -332,4 +336,170 @@ int zbt_a2dp_pack_audio_packet(struct zbt_a2dp_stream *st,
     st->packets_sent++;
     st->bytes_sent += total;
     return (int)total;
+}
+
+/* --- 8. Zero-config USB Interface/Endpoint auto-scanner --- */
+
+int zbt_usb_match_bt_interface(uint16_t vendor_id, uint8_t iface_class,
+                               uint8_t iface_subclass, uint8_t iface_proto) {
+    if (zbt_usb_is_hci_adapter(iface_class, iface_subclass, iface_proto))
+        return 1;
+    return zbt_usb_is_g560_internal_bt(vendor_id, iface_class);
+}
+
+int zbt_usb_parse_bt_endpoints(const uint8_t *cfg_desc, uint32_t cfg_len,
+                               uint16_t vendor_id,
+                               struct zbt_usb_bt_endpoints *out) {
+    if (!cfg_desc || !out || cfg_len < 9U)
+        return -1;
+    uint8_t *zp = (uint8_t *)out;
+    for (uint32_t i = 0U; i < sizeof(*out); ++i)
+        zp[i] = 0U;
+
+    uint32_t off = 0U;
+    int in_bt_iface = 0;
+    while (off + 2U <= cfg_len) {
+        uint8_t blen = cfg_desc[off];
+        uint8_t btype = cfg_desc[off + 1U];
+        if (blen < 2U || off + (uint32_t)blen > cfg_len)
+            break;
+        if (btype == 0x04U && blen >= 9U) {
+            /* Interface descriptor. */
+            uint8_t if_num = cfg_desc[off + 2U];
+            uint8_t alt = cfg_desc[off + 3U];
+            uint8_t icls = cfg_desc[off + 5U];
+            uint8_t isub = cfg_desc[off + 6U];
+            uint8_t iprt = cfg_desc[off + 7U];
+            if (alt == 0U && zbt_usb_match_bt_interface(vendor_id, icls, isub, iprt)) {
+                in_bt_iface = 1;
+                out->iface_num = if_num;
+            } else if (in_bt_iface && out->valid) {
+                break;
+            } else {
+                in_bt_iface = 0;
+            }
+        } else if (btype == 0x05U && blen >= 7U && in_bt_iface) {
+            /* Endpoint descriptor. */
+            uint8_t ep_addr = cfg_desc[off + 2U];
+            uint8_t attr = cfg_desc[off + 3U] & 0x03U;
+            uint16_t mps = (uint16_t)cfg_desc[off + 4U] |
+                           ((uint16_t)cfg_desc[off + 5U] << 8);
+            int is_in = (ep_addr & 0x80U) ? 1 : 0;
+            if (attr == 3U && is_in && !out->intr_in_ep) {
+                out->intr_in_ep = ep_addr;
+                out->intr_mps = mps;
+            } else if (attr == 2U && is_in && !out->bulk_in_ep) {
+                out->bulk_in_ep = ep_addr;
+                out->bulk_in_mps = mps;
+            } else if (attr == 2U && !is_in && !out->bulk_out_ep) {
+                out->bulk_out_ep = ep_addr;
+                out->bulk_out_mps = mps;
+            }
+            if (out->intr_in_ep && out->bulk_in_ep && out->bulk_out_ep)
+                out->valid = 1U;
+        }
+        off += (uint32_t)blen;
+    }
+    return out->valid ? 0 : -1;
+}
+
+/* --- 9. Zero-config HCI boot-init FSM --- */
+
+void zbt_init_fsm_start(struct zbt_init_fsm *fsm) {
+    if (!fsm)
+        return;
+    uint8_t *p = (uint8_t *)fsm;
+    for (uint32_t i = 0U; i < sizeof(*fsm); ++i)
+        p[i] = 0U;
+    fsm->state = ZBT_FSM_RESET;
+}
+
+int zbt_init_fsm_next_cmd(struct zbt_init_fsm *fsm,
+                          uint8_t *out_cmd, uint32_t out_cap) {
+    if (!fsm || !out_cmd)
+        return -1;
+    switch (fsm->state) {
+    case ZBT_FSM_RESET:
+        fsm->pending_opcode = ZBT_HCI_OP_RESET;
+        return zbt_hci_build_cmd(ZBT_HCI_OP_RESET, 0, 0U, out_cmd, out_cap);
+    case ZBT_FSM_READ_VER:
+        fsm->pending_opcode = ZBT_HCI_OP_READ_LOCAL_VER;
+        return zbt_hci_build_cmd(ZBT_HCI_OP_READ_LOCAL_VER, 0, 0U, out_cmd, out_cap);
+    case ZBT_FSM_READ_BDADDR:
+        fsm->pending_opcode = ZBT_HCI_OP_READ_BD_ADDR;
+        return zbt_hci_build_cmd(ZBT_HCI_OP_READ_BD_ADDR, 0, 0U, out_cmd, out_cap);
+    case ZBT_FSM_SCAN_ENABLE: {
+        const uint8_t p = 0x03U; /* Inquiry + Page scan enabled */
+        fsm->pending_opcode = ZBT_HCI_OP_WRITE_SCAN_ENABLE;
+        return zbt_hci_build_cmd(ZBT_HCI_OP_WRITE_SCAN_ENABLE, &p, 1U, out_cmd, out_cap);
+    }
+    case ZBT_FSM_LE_SCAN: {
+        const uint8_t p[2] = { 0x01U, 0x01U }; /* enable, filter duplicates */
+        fsm->pending_opcode = ZBT_HCI_OP_LE_SET_SCAN_ENABLE;
+        return zbt_hci_build_cmd(ZBT_HCI_OP_LE_SET_SCAN_ENABLE, p, 2U, out_cmd, out_cap);
+    }
+    case ZBT_FSM_READY:
+    case ZBT_FSM_ERROR:
+    case ZBT_FSM_IDLE:
+    default:
+        return 0;
+    }
+}
+
+int zbt_init_fsm_on_evt(struct zbt_init_fsm *fsm,
+                        const struct zbt_hci_evt_info *evt) {
+    if (!fsm || !evt)
+        return -1;
+    if (evt->evt_code != ZBT_HCI_EVT_CMD_COMPLETE)
+        return 0; /* ignore unrelated async events */
+    if (evt->opcode != fsm->pending_opcode)
+        return 0;
+    fsm->last_status = evt->status;
+    if (evt->status != 0U) {
+        fsm->state = ZBT_FSM_ERROR;
+        return -1;
+    }
+    switch (fsm->state) {
+    case ZBT_FSM_RESET:
+        fsm->state = ZBT_FSM_READ_VER;
+        break;
+    case ZBT_FSM_READ_VER:
+        if (evt->payload && evt->payload_len >= 1U)
+            fsm->hci_version = evt->payload[0];
+        fsm->state = ZBT_FSM_READ_BDADDR;
+        break;
+    case ZBT_FSM_READ_BDADDR:
+        if (evt->payload && evt->payload_len >= 6U) {
+            for (uint8_t i = 0U; i < 6U; ++i)
+                fsm->bd_addr[i] = evt->payload[i];
+        }
+        fsm->state = ZBT_FSM_SCAN_ENABLE;
+        break;
+    case ZBT_FSM_SCAN_ENABLE:
+        fsm->state = ZBT_FSM_LE_SCAN;
+        break;
+    case ZBT_FSM_LE_SCAN:
+        fsm->state = ZBT_FSM_READY;
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+
+/* --- 10. Real AVDTP A2DP signaling packet builder --- */
+
+int zbt_avdtp_build_cmd(uint8_t txn_label, uint8_t signal_id,
+                        const uint8_t *params, uint8_t param_len,
+                        uint8_t *out_buf, uint32_t out_cap) {
+    if (!out_buf || out_cap < 2U + (uint32_t)param_len)
+        return -1;
+    if (param_len > 0U && !params)
+        return -1;
+    /* single-packet command: msg_type = 0x00, pkt_type = 0x00 */
+    out_buf[0] = (uint8_t)((txn_label & 0x0FU) << 4);
+    out_buf[1] = (uint8_t)(signal_id & 0x3FU);
+    for (uint8_t i = 0U; i < param_len; ++i)
+        out_buf[2U + i] = params[i];
+    return (int)(2U + (uint32_t)param_len);
 }

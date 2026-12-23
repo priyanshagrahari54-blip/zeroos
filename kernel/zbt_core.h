@@ -173,4 +173,63 @@ int zbt_a2dp_pack_audio_packet(struct zbt_a2dp_stream *st,
                                const int16_t *pcm_stereo, uint32_t frames,
                                uint8_t *out_pkt, uint32_t out_cap);
 
+/* 8. Zero-config USB Interface/Endpoint auto-scanner (no manual VID:PID needed). */
+struct zbt_usb_bt_endpoints {
+    uint8_t iface_num;
+    uint8_t intr_in_ep;   /* HCI Events (0x81-style, attr & 3 == 3) */
+    uint8_t bulk_in_ep;   /* ACL RX (0x82-style, attr & 3 == 2) */
+    uint8_t bulk_out_ep;  /* ACL TX / A2DP SBC (0x02-style, attr & 3 == 2) */
+    uint16_t intr_mps;
+    uint16_t bulk_in_mps;
+    uint16_t bulk_out_mps;
+    uint8_t valid;        /* 1 = all 3 HCI pipes discovered */
+};
+
+int zbt_usb_match_bt_interface(uint16_t vendor_id, uint8_t iface_class,
+                               uint8_t iface_subclass, uint8_t iface_proto);
+/* Walks a raw USB Configuration Descriptor and extracts HCI Interrupt-IN,
+ * Bulk-IN, and Bulk-OUT endpoints automatically. */
+int zbt_usb_parse_bt_endpoints(const uint8_t *cfg_desc, uint32_t cfg_len,
+                               uint16_t vendor_id,
+                               struct zbt_usb_bt_endpoints *out);
+
+/* 9. Automatic HCI boot-init FSM (zero manual config -> READY for earbuds). */
+#define ZBT_FSM_IDLE        0U
+#define ZBT_FSM_RESET       1U
+#define ZBT_FSM_READ_VER    2U
+#define ZBT_FSM_READ_BDADDR 3U
+#define ZBT_FSM_SCAN_ENABLE 4U
+#define ZBT_FSM_LE_SCAN     5U
+#define ZBT_FSM_READY       6U
+#define ZBT_FSM_ERROR       7U
+
+struct zbt_init_fsm {
+    uint8_t state;
+    uint8_t hci_version;
+    uint8_t last_status;
+    uint8_t bd_addr[6];
+    uint16_t pending_opcode;
+};
+
+void zbt_init_fsm_start(struct zbt_init_fsm *fsm);
+/* Produces the next HCI command packet for the current FSM state.
+ * Returns packet length (>0), 0 if already READY/ERROR, or -1 on error. */
+int zbt_init_fsm_next_cmd(struct zbt_init_fsm *fsm,
+                          uint8_t *out_cmd, uint32_t out_cap);
+/* Feeds a received HCI event into the FSM and advances state on success. */
+int zbt_init_fsm_on_evt(struct zbt_init_fsm *fsm,
+                        const struct zbt_hci_evt_info *evt);
+
+/* 10. Real AVDTP A2DP signaling packet builder (earbuds stream negotiation). */
+#define ZBT_AVDTP_SIG_DISCOVER   0x01U
+#define ZBT_AVDTP_SIG_GET_CAPS   0x02U
+#define ZBT_AVDTP_SIG_SET_CONFIG 0x03U
+#define ZBT_AVDTP_SIG_OPEN       0x06U
+#define ZBT_AVDTP_SIG_START      0x07U
+#define ZBT_AVDTP_SIG_CLOSE      0x08U
+
+int zbt_avdtp_build_cmd(uint8_t txn_label, uint8_t signal_id,
+                        const uint8_t *params, uint8_t param_len,
+                        uint8_t *out_buf, uint32_t out_cap);
+
 #endif
