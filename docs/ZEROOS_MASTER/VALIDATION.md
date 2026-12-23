@@ -1151,3 +1151,20 @@ Open independent gates: main branch protection and required status checks; 600-s
 | Local clone/native run | DNS failure resolving `github.com` | BLOCKED; no local result claimed |
 
 Build #2215 log explicitly confirms the stable release ISO matches the boot-tested production ISO. Image is legacy BIOS El Torito live media, not a disk installer. Physical G560 and power-loss tests remain unverified.
+
+
+## 2026-12-23 — GPT mirror entry-array integrity fix (PR head passed; post-merge pending)
+
+| Gate | Revision / run | Result |
+|---|---|---|
+| PR #101 source and guest GPT regression | `e7c2217d97cda2b7b6b16b53319196ca5f3241ab` / Build #2526 [50316310589](https://github.com/actions/runs/50316310589) | PASS |
+| Native x86-64 build / reproducible gate / kernel verification | Build #2526 | PASS |
+| QEMU boot / scheduler fault diagnostics | Build #2526 | PASS |
+| q35 AHCI + NVMe persistence, two boots | Build #2526 | PASS |
+| Production ISO / production boot smoke | Build #2526 | PASS |
+| Stage 1 Scheduler | #947 [50316310771](https://github.com/actions/runs/50316310771) | PASS |
+| Merge to main | `8c7592117387d9bc2d5b4972382c4b6d040570d7` | Merged |
+| Post-merge main Build/QEMU/persistence/ISO | no push run returned for merge SHA | PENDING |
+| Post-merge main Stage 1 | no push run returned for merge SHA | PENDING |
+
+The regression creates a backup GPT entry array that differs from the primary while retaining valid array and header CRCs. ZEROOS reports `GPT_ERR_ENTRY_ARRAY_MISMATCH` and retains the valid primary. The guest milestone and Build source guard are wired. Exact-head PR evidence is not post-merge evidence; no release digest is asserted. Physical G560 and real power-loss recovery remain unverified.
