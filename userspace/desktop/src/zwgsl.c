@@ -164,10 +164,19 @@ static uint8_t reg_alloc(struct cstate *c) {
 }
 
 /* dst for a binary/unary op: reuse a dead operand's temp slot when possible */
+static int reg_is_local(struct cstate *c, uint8_t r) {
+    uint32_t i;
+    for (i = 0; i < c->nlocals; ++i)
+        if (c->locals[i].reg == r)
+            return 1;
+    return 0;
+}
 static uint8_t dst_reuse(struct cstate *c, uint8_t ra, uint8_t rb) {
-    if (ra >= c->tbase && ra + 1 < ZWGSL_REGS)
+    /* never clobber a local's register (loops re-read locals across
+     * statements — §5.3 regression guard) */
+    if (ra >= c->tbase && ra + 1 < ZWGSL_REGS && !reg_is_local(c, ra))
         return ra;
-    if (rb >= c->tbase && rb + 1 < ZWGSL_REGS)
+    if (rb >= c->tbase && rb + 1 < ZWGSL_REGS && !reg_is_local(c, rb))
         return rb;
     return reg_alloc(c);
 }
@@ -323,8 +332,18 @@ static struct val parse_primary(struct cstate *c) {
         for (i = 0; i < 32; ++i)
             name[i] = c->l.t.text[i];
         lex_next(&c->l);
-        /* generic type args: vec4<f32>( ...) */
-        if (tok_punct(&c->l, '<')) {
+        /* generic type args: vec4<f32>( ...) — only for type constructors,
+         * so `i < 3.0` stays a comparison (§5.3 regression guard) */
+        if (tok_punct(&c->l, '<') &&
+            (zd_str_equal(name, "vec2") || zd_str_equal(name, "vec3") ||
+             zd_str_equal(name, "vec4") || zd_str_equal(name, "mat2") ||
+             zd_str_equal(name, "mat3") || zd_str_equal(name, "mat4") ||
+             zd_str_equal(name, "mat2x2") || zd_str_equal(name, "mat2x3") ||
+             zd_str_equal(name, "mat2x4") || zd_str_equal(name, "mat3x2") ||
+             zd_str_equal(name, "mat3x3") || zd_str_equal(name, "mat3x4") ||
+             zd_str_equal(name, "mat4x2") || zd_str_equal(name, "mat4x3") ||
+             zd_str_equal(name, "mat4x4") || zd_str_equal(name, "array") ||
+             zd_str_equal(name, "ptr"))) {
             int depth = 1;
             lex_next(&c->l);
             while (depth && c->l.t.kind) {
@@ -481,6 +500,60 @@ static struct val parse_primary(struct cstate *c) {
                     r.reg = d;
                     r.kind = args[1].kind;
                     return r;
+                }
+                /* same math builtins as GLSL (§5.3) */
+                {
+                    static const struct {
+                        const char *nm;
+                        uint8_t op;
+                        uint8_t nargs;
+                    } M[] = {
+                        { "radians", ZWGSL_OP_RADIANS, 1 },
+                        { "degrees", ZWGSL_OP_DEGREES, 1 },
+                        { "sin", ZWGSL_OP_SIN, 1 },
+                        { "cos", ZWGSL_OP_COS, 1 },
+                        { "tan", ZWGSL_OP_TAN, 1 },
+                        { "asin", ZWGSL_OP_ASIN, 1 },
+                        { "acos", ZWGSL_OP_ACOS, 1 },
+                        { "atan", ZWGSL_OP_ATAN, 1 },
+                        { "atan2", ZWGSL_OP_ATAN2, 2 },
+                        { "pow", ZWGSL_OP_POW, 2 },
+                        { "exp", ZWGSL_OP_EXP, 1 },
+                        { "log", ZWGSL_OP_LOG, 1 },
+                        { "exp2", ZWGSL_OP_EXP2, 1 },
+                        { "log2", ZWGSL_OP_LOG2, 1 },
+                        { "inverseSqrt", ZWGSL_OP_INVERSESQRT, 1 },
+                        { "sign", ZWGSL_OP_SIGN, 1 },
+                        { "ceil", ZWGSL_OP_CEIL, 1 },
+                        { "fract", ZWGSL_OP_FRACT, 1 },
+                        { "mod", ZWGSL_OP_MOD, 2 },
+                        { "fmod", ZWGSL_OP_MOD, 2 },
+                        { "smoothstep", ZWGSL_OP_SMOOTHSTEP, 3 },
+                        { "distance", ZWGSL_OP_DISTANCE, 2 },
+                        { "cross", ZWGSL_OP_CROSS, 2 },
+                        { "reflect", ZWGSL_OP_REFLECT, 2 },
+                        { "refract", ZWGSL_OP_REFRACT, 3 },
+                    };
+                    uint32_t mi;
+                    for (mi = 0; mi < sizeof(M) / sizeof(M[0]); ++mi) {
+                        if (zd_str_equal(name, M[mi].nm)) {
+                            uint8_t d = reg_alloc(c);
+                            if (M[mi].nargs == 1)
+                                emit(c, M[mi].op, d, args[0].reg, 0, 0);
+                            else if (M[mi].nargs == 2)
+                                emit(c, M[mi].op, d, args[0].reg,
+                                     args[1].reg, 0);
+                            else
+                                emit(c, M[mi].op, d, args[0].reg,
+                                     args[1].reg, args[2].reg);
+                            r.reg = d;
+                            r.kind = (M[mi].op == ZWGSL_OP_ATAN2 ||
+                                      M[mi].op == ZWGSL_OP_DISTANCE)
+                                         ? 0
+                                         : args[0].kind;
+                            return r;
+                        }
+                    }
                 }
                 if (zd_str_equal(name, "textureSample")) {
                     uint8_t d = reg_alloc(c);
@@ -929,6 +1002,108 @@ static void parse_stmt(struct cstate *c) {
         }
         return;
     }
+    if (tok_kw(&c->l, "while")) {
+        uint32_t top, jz;
+        lex_next(&c->l);
+        top = c->ir->used;
+        if (!tok_punct(&c->l, '(')) {
+            seterr(c, -ZD_EINVAL);
+            return;
+        }
+        lex_next(&c->l);
+        {
+            struct val v = parse_expr(c);
+            jz = emit(c, ZWGSL_OP_JZ, 0, v.reg, 0, 0);
+        }
+        if (!tok_punct(&c->l, ')'))
+            seterr(c, -ZD_EINVAL);
+        lex_next(&c->l);
+        if (tok_punct(&c->l, '{')) {
+            lex_next(&c->l);
+            parse_block(c);
+        } else
+            parse_stmt(c);
+        emit(c, ZWGSL_OP_JMP, 0, 0, 0, top);
+        c->ir->ops[jz].imm = c->ir->used;
+        return;
+    }
+    if (tok_kw(&c->l, "for")) {
+        struct lex save;
+        uint32_t top, jz = 0xffffffffu;
+        lex_next(&c->l);
+        if (!tok_punct(&c->l, '(')) {
+            seterr(c, -ZD_EINVAL);
+            return;
+        }
+        lex_next(&c->l);
+        if (!tok_punct(&c->l, ';'))
+            parse_stmt(c); /* init (consumes ';') */
+        else
+            lex_next(&c->l);
+        top = c->ir->used;
+        if (!tok_punct(&c->l, ';')) {
+            struct val v = parse_expr(c);
+            jz = emit(c, ZWGSL_OP_JZ, 0, v.reg, 0, 0);
+            if (!tok_punct(&c->l, ';'))
+                seterr(c, -ZD_EINVAL);
+            lex_next(&c->l);
+        } else
+            lex_next(&c->l);
+        /* save update clause, skip to matching ')' */
+        save = c->l;
+        {
+            int depth = 1;
+            while (depth && c->l.t.kind) {
+                if (tok_punct(&c->l, '('))
+                    depth++;
+                if (tok_punct(&c->l, ')'))
+                    depth--;
+                if (depth)
+                    lex_next(&c->l);
+            }
+            lex_next(&c->l); /* ')' */
+        }
+        {
+        struct lex after_body;
+        if (tok_punct(&c->l, '{')) {
+            lex_next(&c->l);
+            parse_block(c);
+        } else
+            parse_stmt(c);
+        after_body = c->l;
+        /* update clause: `name = expr` */
+        c->l = save;
+        if (c->l.t.kind == 1) {
+            char name[32];
+            uint32_t i = 0;
+            struct local *loc;
+            while (c->l.t.text[i] && i < 31) {
+                name[i] = c->l.t.text[i];
+                i++;
+            }
+            name[i] = 0;
+            lex_next(&c->l);
+            loc = find_local(c, name);
+            if (tok_punct(&c->l, '=')) {
+                lex_next(&c->l);
+                {
+                    struct val v = parse_expr(c);
+                    if (loc && v.reg != loc->reg)
+                        emit(c, ZWGSL_OP_MOV, loc->reg, v.reg, 0, 0);
+                    if (loc)
+                        loc->kind = v.kind;
+                }
+            }
+        }
+        if (tok_punct(&c->l, ')'))
+            lex_next(&c->l);
+        c->l = after_body; /* body is compiled — snap past it */
+        }
+        emit(c, ZWGSL_OP_JMP, 0, 0, 0, top);
+        if (jz != 0xffffffffu)
+            c->ir->ops[jz].imm = c->ir->used;
+        return;
+    }
     if (tok_kw(&c->l, "let") || tok_kw(&c->l, "var")) {
         int is_var = tok_kw(&c->l, "var");
         char name[32];
@@ -1013,12 +1188,35 @@ static void parse_stmt(struct cstate *c) {
             lex_next(&c->l);
             {
                 struct val v = parse_expr(c);
-                uint8_t sc = reg_alloc(c);
-                emit(c, ZWGSL_OP_SWIZ, sc, v.reg, 0, swiz_imm(sel, 1));
-                emit(c, ZWGSL_OP_INS, loc->reg, loc->reg, sc,
-                     (uint32_t)(sel[0] == 'y' || sel[0] == 'g' ? 1 :
-                                sel[0] == 'z' || sel[0] == 'b' ? 2 :
-                                sel[0] == 'w' || sel[0] == 'a' ? 3 : 0));
+                char ssel[8];
+                uint32_t n2 = 0;
+                uint32_t off = 0;
+                uint32_t sn = 0;
+                /* the RHS selector comes from the source side: re-read it
+                 * was folded into `sel`? no — the RHS carries its own
+                 * selector; parse_expr left it in v.  The statement form is
+                 * v.dst = expr; expr may end in a swizzle already applied.
+                 * For v.xz = a.wy the selector after '=' was consumed by
+                 * parse_expr as a SWIZ on a.  So per dest lane, re-swiz v
+                 * for the lane. */
+                while (sel[n2] && n2 < 7) {
+                    /* RHS is packed lane n2; dest lane = sel[n2] */
+                    static const char LANE[] = "xyzw";
+                    ssel[0] = LANE[n2 & 3];
+                    ssel[1] = 0;
+                    {
+                        uint8_t sc = reg_alloc(c);
+                        emit(c, ZWGSL_OP_SWIZ, sc, v.reg, 0, swiz_imm(ssel, 1));
+                        emit(c, ZWGSL_OP_INS, loc->reg, loc->reg, sc,
+                             (uint32_t)(sel[n2] == 'y' || sel[n2] == 'g' ? 1 :
+                                        sel[n2] == 'z' || sel[n2] == 'b' ? 2 :
+                                        sel[n2] == 'w' || sel[n2] == 'a' ? 3 :
+                                        0));
+                    }
+                    ++n2;
+                }
+                (void)off;
+                (void)sn;
             }
             if (!tok_punct(&c->l, ';'))
                 seterr(c, -ZD_EINVAL);
