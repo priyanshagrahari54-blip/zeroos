@@ -8,7 +8,7 @@
 #   bash tools/agent_branch.sh test <branch|PR>   build and boot what is on GitHub
 #   bash tools/agent_branch.sh close <branch>     remove the folder, keep the branch
 #
-# Folders are created in .worktrees/ (ignored by Git) in the main checkout.
+# Folders are created in .worktrees/ in the main checkout, which Git ignores.
 set -euo pipefail
 
 usage() { sed -n '5,9s/^# *//p' "${BASH_SOURCE[0]}" >&2; exit 2; }
@@ -31,11 +31,17 @@ if [ "$cmd" != list ]; then
 fi
 dir="$trees/${name//\//__}"
 
+make_trees() {
+  mkdir -p "$trees"
+  echo '*' > "$trees/.gitignore"  # works on old branches too
+}
+
 fetch_branch() {
   git fetch -q origin "+refs/heads/$name:refs/remotes/origin/$name" ||
     die "branch '$name' is not on GitHub, or GitHub cannot be reached"
 }
 
+[ "$cmd" = list ] || make_trees
 case "$cmd" in
   list)
     git fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*'
@@ -45,12 +51,14 @@ case "$cmd" in
     ;;
   open)
     [ ! -e "$dir" ] || die "already open: $dir"
-    fetch_branch
     if git show-ref --verify --quiet "refs/heads/$name"; then
+      # The branch may exist only here, for example when it was never pushed.
       git worktree add -q "$dir" "$name"
-      git -C "$dir" merge -q --ff-only "origin/$name" ||
+      if (fetch_branch) && ! git -C "$dir" merge -q --ff-only "origin/$name"; then
         echo "agent_branch: local and GitHub commits differ; merge them before you push." >&2
+      fi
     else
+      fetch_branch
       git worktree add -q --track -b "$name" "$dir" "origin/$name"
     fi
     echo "$dir"
@@ -80,7 +88,6 @@ case "$cmd" in
       git fetch -q origin "refs/heads/$name" || die "branch '$name' was not found"
     fi
     commit=$(git rev-parse FETCH_HEAD)
-    mkdir -p "$trees"
     tmp=$(mktemp -d "$trees/test.XXXXXX")
     trap 'git worktree remove --force "$tmp"' EXIT
     git worktree add -q --detach "$tmp" "$commit"
