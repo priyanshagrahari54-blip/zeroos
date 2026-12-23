@@ -103,7 +103,9 @@ enum zwgsl_op {
     ZWGSL_OP_REFLECT,    /* I - 2*dot(N,I)*N  (a=I, b=N) */
     ZWGSL_OP_REFRACT,    /* refract(a, b, regs[imm].x) */
     ZWGSL_OP_TEXBIAS,    /* texture(tex, a.xy, regs[imm].x); bias ignored */
-    ZWGSL_OP_TEXLOD      /* textureLod: LOD-0 only (documented) */
+    ZWGSL_OP_TEXLOD,     /* textureLod: LOD-0 only (documented) */
+    ZWGSL_OP_LD_PTR,     /* dst = regs[(int)regs[a].x + (b==255?0:(int)regs[b].x)] */
+    ZWGSL_OP_ST_PTR      /* regs[(int)regs[a].x + (imm==255?0:(int)regs[imm].x)] = regs[b] */
 };
 
 struct zwgsl_opq {

@@ -108,6 +108,7 @@ struct local {
     uint8_t reg;
     uint8_t kind; /* 0 f32 .. 3 vec4 */
     uint8_t is_mat;
+    uint8_t is_arr; /* array: reg holds the data base */
     uint32_t mat_off;
 };
 
@@ -126,8 +127,22 @@ struct cstate {
     int have_ret;        /* vs returns a struct */
     uint8_t tbase;       /* temps >= tbase are scratch; locals sit below */
     uint8_t max_reg;     /* high-water mark of next_reg across entries */
+    uint8_t arr_pin;     /* array data regs live below this — never reuse */
     char tex_name[24];
     char smp_name[24];
+    /* user functions (§5.3): recorded, inlined at call sites */
+    struct fnrec {
+        char name[32];
+        char params[8][32];
+        uint8_t np;
+        uint32_t body_start; /* source pos of '{' */
+        uint32_t body_end;   /* source pos just past '}' */
+    } fns[8];
+    int nfns;
+    int fn_depth;            /* >0 while inlining a body */
+    uint8_t fn_ret;          /* result reg of current inline */
+    uint32_t fn_endjmp[16];
+    int nfnjmp;
 };
 
 
@@ -184,6 +199,7 @@ static uint8_t dst_reuse(struct cstate *c, uint8_t ra, uint8_t rb) {
 struct val {
     uint8_t kind;  /* 0 f32 .. 3 vec4 */
     uint8_t is_mat;
+    uint8_t is_arr; /* array/ptr: reg holds the data base */
     uint8_t reg;
     uint32_t mat_off; /* float index of column 0 */
     uint8_t mat_dim;  /* 2,3,4 */
@@ -222,6 +238,8 @@ static struct val parse_expr(struct cstate *c);
 static uint32_t parse_u32(struct cstate *c);
 static void parse_block(struct cstate *c);
 static void parse_stmt(struct cstate *c);
+static void parse_block(struct cstate *c);
+static struct local *add_local(struct cstate *c, const char *name);
 
 static struct local *find_local(struct cstate *c, const char *name) {
     uint32_t i;
@@ -292,6 +310,9 @@ static struct val parse_primary(struct cstate *c) {
     struct val r;
     r.kind = 0;
     r.is_mat = 0;
+    r.is_arr = 0;
+    r.mat_off = 0;
+    r.mat_dim = 0;
     r.reg = 0;
     r.mat_off = 0;
     r.mat_dim = 0;
@@ -562,6 +583,87 @@ static struct val parse_primary(struct cstate *c) {
                     r.kind = 3;
                     return r;
                 }
+                /* array constructor array<T,N>(e0, ...) */
+                if (zd_str_equal(name, "array") && nargs >= 1) {
+                    uint8_t base = reg_alloc(c);
+                    int ai;
+                    for (ai = 1; ai < nargs; ++ai)
+                        (void)reg_alloc(c);
+                    if (base + nargs > c->arr_pin)
+                        c->arr_pin = (uint8_t)(base + nargs);
+                    for (ai = 0; ai < nargs; ++ai)
+                        emit(c, ZWGSL_OP_MOV, (uint8_t)(base + ai),
+                             args[ai].reg, 0, 0);
+                    {
+                        uint8_t h = reg_alloc(c);
+                        float fv = (float)base;
+                        uint32_t bits;
+                        zd_memcpy(&bits, &fv, 4);
+                        emit(c, ZWGSL_OP_NOP, h, 255, 0, bits);
+                        r.reg = h;
+                        r.kind = 0;
+                        r.is_mat = 0;
+                        r.is_arr = 1;
+                        return r;
+                    }
+                }
+                /* user function call: inline the body (§5.3) */
+                {
+                    int fi, found = -1;
+                    for (fi = 0; fi < c->nfns; ++fi) {
+                        uint32_t k = 0;
+                        while (name[k] && c->fns[fi].name[k] == name[k])
+                            k++;
+                        if (!name[k] && !c->fns[fi].name[k]) {
+                            found = fi;
+                            break;
+                        }
+                    }
+                    if (found >= 0) {
+                        struct fnrec *fn = &c->fns[found];
+                        struct lex save = c->l;
+                        int save_nlocals = (int)c->nlocals;
+                        uint8_t save_ret = c->fn_ret;
+                        int save_njmp = c->nfnjmp;
+                        uint8_t ret;
+                        int pi;
+                        if (c->fn_depth >= 4 || nargs > (int)fn->np) {
+                            seterr(c, -ZD_EINVAL);
+                            return r;
+                        }
+                        for (pi = 0; pi < (int)fn->np; ++pi) {
+                            struct local *pl = add_local(c, fn->params[pi]);
+                            if (pi < nargs)
+                                emit(c, ZWGSL_OP_MOV, pl->reg,
+                                     args[pi].reg, 0, 0);
+                        }
+                        ret = reg_alloc(c);
+                        c->fn_depth++;
+                        c->fn_ret = ret;
+                        c->nfnjmp = 0;
+                        /* sub-lex the recorded body */
+                        c->l.s = save.s;
+                        c->l.len = fn->body_end;
+                        c->l.pos = fn->body_start;
+                        lex_next(&c->l); /* '{' */
+                        lex_next(&c->l);
+                        parse_block(c);
+                        {
+                            int ji;
+                            for (ji = 0; ji < c->nfnjmp; ++ji)
+                                c->ir->ops[c->fn_endjmp[ji]].imm = c->ir->used;
+                        }
+                        c->fn_depth--;
+                        c->fn_ret = save_ret;
+                        c->nfnjmp = save_njmp;
+                        c->l = save;
+                        c->nlocals = (uint32_t)save_nlocals;
+                        r.reg = ret;
+                        r.kind = 0;
+                        r.is_mat = 0;
+                        return r;
+                    }
+                }
                 /* vs return struct constructor: VSOut(pos, col, ...) */
                 if (c->have_ret) {
                     struct zwgsl_uniform *u = &c->p->unis[c->ret_base];
@@ -668,6 +770,24 @@ static struct val parse_primary(struct cstate *c) {
 static struct val parse_postfix(struct cstate *c) {
     struct val r = parse_primary(c);
     for (;;) {
+        if (tok_punct(&c->l, '[')) {
+            /* array / pointer indexing: LD_PTR(base-holder, idx) */
+            uint8_t d = reg_alloc(c);
+            lex_next(&c->l);
+            {
+                struct val iv = parse_expr(c);
+                if (!tok_punct(&c->l, ']')) {
+                    seterr(c, -ZD_EINVAL);
+                    return r;
+                }
+                lex_next(&c->l);
+                emit(c, ZWGSL_OP_LD_PTR, d, r.reg, iv.reg, 0);
+            }
+            r.reg = d;
+            r.kind = 0;
+            r.is_mat = 0;
+            continue;
+        }
         if (tok_punct(&c->l, '.')) {
             char sel[8];
             uint32_t n = 0;
@@ -768,6 +888,65 @@ static struct val parse_postfix(struct cstate *c) {
 }
 
 static struct val parse_unary(struct cstate *c) {
+    if (tok_punct(&c->l, '&')) {
+        /* address-of: scalar -> its register number; array -> its base
+         * holder value (pointer = float holding a register number) */
+        struct val v;
+        uint8_t d;
+        lex_next(&c->l);
+        if (c->l.t.kind != 1) {
+            seterr(c, -ZD_EINVAL);
+            return v;
+        }
+        {
+            char nm[32];
+            uint32_t i = 0;
+            struct local *loc;
+            while (c->l.t.text[i] && i < 31) {
+                nm[i] = c->l.t.text[i];
+                i++;
+            }
+            nm[i] = 0;
+            lex_next(&c->l);
+            loc = find_local(c, nm);
+            if (!loc) {
+                seterr(c, -ZD_EINVAL);
+                return v;
+            }
+            if (loc->is_arr) {
+                v.reg = loc->reg;
+                v.kind = 0;
+                v.is_mat = 0;
+                v.is_arr = 1;
+                return v;
+            }
+            d = reg_alloc(c);
+            {
+                float fv = (float)loc->reg;
+                uint32_t bits;
+                zd_memcpy(&bits, &fv, 4);
+                emit(c, ZWGSL_OP_NOP, d, 255, 0, bits);
+            }
+            v.reg = d;
+            v.kind = 0;
+            v.is_mat = 0;
+            v.is_arr = 0;
+            return v;
+        }
+    }
+    if (tok_punct(&c->l, '*')) {
+        /* pointer deref read: *p == p[0] */
+        struct val v;
+        uint8_t d;
+        lex_next(&c->l);
+        v = parse_unary(c);
+        d = reg_alloc(c);
+        emit(c, ZWGSL_OP_LD_PTR, d, v.reg, 255, 0);
+        v.reg = d;
+        v.kind = 0;
+        v.is_mat = 0;
+        return v;
+    }
     if (tok_punct(&c->l, '-')) {
         struct val v;
         uint8_t d;
@@ -877,6 +1056,7 @@ static struct val parse_cmp(struct cstate *c) {
             a.reg = d;
             a.kind = 0;
             a.is_mat = 0;
+            a.is_arr = 0;
         }
     }
     return a;
@@ -945,6 +1125,22 @@ static void parse_stmt(struct cstate *c) {
         return;
     if (tok_kw(&c->l, "return")) {
         lex_next(&c->l);
+        if (c->fn_depth > 0) {
+            /* user-fn return: result -> fn_ret, jump to fn end */
+            if (!tok_punct(&c->l, ';')) {
+                struct val v = parse_expr(c);
+                if (v.reg != c->fn_ret)
+                    emit(c, ZWGSL_OP_MOV, c->fn_ret, v.reg, 0, 0);
+            }
+            if (!tok_punct(&c->l, ';'))
+                seterr(c, -ZD_EINVAL);
+            lex_next(&c->l);
+            if (c->nfnjmp < 16)
+                c->fn_endjmp[c->nfnjmp++] = emit(c, ZWGSL_OP_JMP, 0, 0, 0, 0);
+            else
+                seterr(c, -ZD_EOVERFLOW);
+            return;
+        }
         if (!tok_punct(&c->l, ';')) {
             struct val v = parse_expr(c);
             if (v.reg != 255 || v.kind != 255) {
@@ -1139,6 +1335,7 @@ static void parse_stmt(struct cstate *c) {
                 emit(c, ZWGSL_OP_MOV, loc->reg, v.reg, 0, 0);
             loc->kind = v.kind;
             loc->is_mat = v.is_mat;
+            loc->is_arr = v.is_arr;
             loc->mat_off = v.mat_off;
         }
         if (!tok_punct(&c->l, ';'))
@@ -1155,11 +1352,45 @@ static void parse_stmt(struct cstate *c) {
         lex_next(&c->l);
         return;
     }
+    /* pointer store: *p = expr */
+    if (tok_punct(&c->l, '*')) {
+        lex_next(&c->l);
+        if (c->l.t.kind != 1) {
+            seterr(c, -ZD_EINVAL);
+            return;
+        }
+        {
+            char pname[32];
+            uint32_t i = 0;
+            struct local *loc;
+            while (c->l.t.text[i] && i < 31) {
+                pname[i] = c->l.t.text[i];
+                i++;
+            }
+            pname[i] = 0;
+            lex_next(&c->l);
+            loc = find_local(c, pname);
+            if (!loc || !tok_punct(&c->l, '=')) {
+                seterr(c, -ZD_EINVAL);
+                return;
+            }
+            lex_next(&c->l);
+            {
+                struct val v = parse_expr(c);
+                emit(c, ZWGSL_OP_ST_PTR, 0, loc->reg, v.reg, 255);
+            }
+            if (!tok_punct(&c->l, ';'))
+                seterr(c, -ZD_EINVAL);
+            lex_next(&c->l);
+            return;
+        }
+    }
     /* assignment or expression stmt */
     {
         char name[32];
         struct local *loc;
         uint32_t i = 0;
+        struct lex lsave = c->l;
         if (c->l.t.kind != 1) {
             seterr(c, -ZD_EINVAL);
             return;
@@ -1170,7 +1401,42 @@ static void parse_stmt(struct cstate *c) {
         }
         name[i] = 0;
         lex_next(&c->l);
+        if (tok_punct(&c->l, '(')) {
+            /* call statement: f(args); — parse as expression */
+            c->l = lsave;
+            (void)parse_expr(c);
+            if (!tok_punct(&c->l, ';'))
+                seterr(c, -ZD_EINVAL);
+            lex_next(&c->l);
+            return;
+        }
+        (void)lsave;
         loc = find_local(c, name);
+        if (loc && tok_punct(&c->l, '[')) {
+            /* array element store: a[i] = expr */
+            lex_next(&c->l);
+            {
+                struct val iv = parse_expr(c);
+                if (!tok_punct(&c->l, ']')) {
+                    seterr(c, -ZD_EINVAL);
+                    return;
+                }
+                lex_next(&c->l);
+                if (!tok_punct(&c->l, '=')) {
+                    seterr(c, -ZD_EINVAL);
+                    return;
+                }
+                lex_next(&c->l);
+                {
+                    struct val v = parse_expr(c);
+                    emit(c, ZWGSL_OP_ST_PTR, 0, loc->reg, v.reg, iv.reg);
+                }
+                if (!tok_punct(&c->l, ';'))
+                    seterr(c, -ZD_EINVAL);
+                lex_next(&c->l);
+                return;
+            }
+        }
         if (tok_punct(&c->l, '.')) {
             char sel[8];
             uint32_t n = 0;
@@ -1254,6 +1520,8 @@ static void parse_block(struct cstate *c) {
             c->next_reg = c->locals[c->nlocals - 1].reg + 1;
         else
             c->next_reg = mark;
+        if (c->next_reg < c->arr_pin)
+            c->next_reg = c->arr_pin;
     }
     if (!tok_punct(&c->l, '}'))
         seterr(c, -ZD_EINVAL);
@@ -1825,8 +2093,131 @@ int zwgsl_compile(struct zwgsl_ir *ir, struct zwgsl_prog *prog,
             }
         } else if (tok_kw(&c.l, "var")) {
             parse_var_decl(&c);
-        } else if (tok_kw(&c.l, "fn") || tok_kw(&c.l, "const") ||
-                   tok_kw(&c.l, "override") || tok_kw(&c.l, "diagnostic")) {
+        } else if (tok_kw(&c.l, "fn")) {
+            /* user function: record signature + body span for inlining */
+            struct fnrec *fn;
+            if (c.nfns >= 8) {
+                seterr(&c, -ZD_EOVERFLOW);
+                break;
+            }
+            fn = &c.fns[c.nfns];
+            zd_memset(fn, 0, sizeof(*fn));
+            lex_next(&c.l);
+            if (c.l.t.kind != 1) {
+                seterr(&c, -ZD_EINVAL);
+                break;
+            }
+            {
+                uint32_t i = 0;
+                while (c.l.t.text[i] && i < 31) {
+                    fn->name[i] = c.l.t.text[i];
+                    i++;
+                }
+                fn->name[i] = 0;
+            }
+            lex_next(&c.l);
+            if (!tok_punct(&c.l, '(')) {
+                seterr(&c, -ZD_EINVAL);
+                break;
+            }
+            lex_next(&c.l);
+            while (!tok_punct(&c.l, ')') && c.l.t.kind) {
+                /* param: name : type */
+                if (c.l.t.kind != 1 || fn->np >= 8) {
+                    seterr(&c, -ZD_EINVAL);
+                    break;
+                }
+                {
+                    uint32_t i = 0;
+                    while (c.l.t.text[i] && i < 31) {
+                        fn->params[fn->np][i] = c.l.t.text[i];
+                        i++;
+                    }
+                    fn->params[fn->np][i] = 0;
+                }
+                lex_next(&c.l);
+                if (!tok_punct(&c.l, ':')) {
+                    seterr(&c, -ZD_EINVAL);
+                    break;
+                }
+                lex_next(&c.l);
+                /* type name + optional <...> */
+                if (c.l.t.kind != 1) {
+                    seterr(&c, -ZD_EINVAL);
+                    break;
+                }
+                lex_next(&c.l);
+                if (tok_punct(&c.l, '<')) {
+                    int depth = 1;
+                    lex_next(&c.l);
+                    while (depth && c.l.t.kind) {
+                        if (tok_punct(&c.l, '<'))
+                            depth++;
+                        if (tok_punct(&c.l, '>'))
+                            depth--;
+                        if (depth)
+                            lex_next(&c.l);
+                    }
+                    lex_next(&c.l);
+                }
+                fn->np++;
+                if (tok_punct(&c.l, ','))
+                    lex_next(&c.l);
+            }
+            if (!tok_punct(&c.l, ')')) {
+                seterr(&c, -ZD_EINVAL);
+                break;
+            }
+            lex_next(&c.l);
+            /* optional -> type */
+            if (tok_punct(&c.l, '-')) {
+                lex_next(&c.l);
+                if (tok_punct(&c.l, '>')) {
+                    lex_next(&c.l);
+                    if (c.l.t.kind == 1) {
+                        lex_next(&c.l);
+                        if (tok_punct(&c.l, '<')) {
+                            int depth = 1;
+                            lex_next(&c.l);
+                            while (depth && c.l.t.kind) {
+                                if (tok_punct(&c.l, '<'))
+                                    depth++;
+                                if (tok_punct(&c.l, '>'))
+                                    depth--;
+                                if (depth)
+                                    lex_next(&c.l);
+                            }
+                            lex_next(&c.l);
+                        }
+                    }
+                }
+            }
+            /* body: '{' ... matching '}' — record span, do not emit */
+            if (!tok_punct(&c.l, '{')) {
+                seterr(&c, -ZD_EINVAL);
+                break;
+            }
+            fn->body_start = c.l.pos - 1;
+            {
+                uint32_t depth = 1, pos = c.l.pos;
+                while (pos < c.l.len && depth) {
+                    if (c.l.s[pos] == '{')
+                        depth++;
+                    else if (c.l.s[pos] == '}')
+                        depth--;
+                    pos++;
+                }
+                if (depth) {
+                    seterr(&c, -ZD_EINVAL);
+                    break;
+                }
+                fn->body_end = pos;
+            }
+            c.l.pos = fn->body_end;
+            lex_next(&c.l);
+            c.nfns++;
+        } else if (tok_kw(&c.l, "const") || tok_kw(&c.l, "override") ||
+                   tok_kw(&c.l, "diagnostic")) {
             /* top-level const/override: skip to ';' */
             while (c.l.t.kind && !tok_punct(&c.l, ';'))
                 lex_next(&c.l);
@@ -2470,6 +2861,28 @@ int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
             }
             break;
         }
+        case ZWGSL_OP_LD_PTR: {
+            int idx = (int)a[0] + (q->b == 255 ? 0 : (int)ctx->regs[q->b][0]);
+            if (idx < 0 || idx >= ZWGSL_REGS)
+                return -ZD_EINVAL;
+            {
+                int j;
+                for (j = 0; j < 4; ++j)
+                    d[j] = ctx->regs[idx][j];
+            }
+            break;
+        }
+        case ZWGSL_OP_ST_PTR: {
+            int idx = (int)a[0] + (q->imm == 255 ? 0 : (int)ctx->regs[q->imm][0]);
+            if (idx < 0 || idx >= ZWGSL_REGS)
+                return -ZD_EINVAL;
+            {
+                int j;
+                for (j = 0; j < 4; ++j)
+                    ctx->regs[idx][j] = b[j];
+            }
+            break;
+        }
         case ZWGSL_OP_JZ:
             if (a[0] == 0) {
                 pc = q->imm;
@@ -2925,6 +3338,37 @@ int zwgsl_run_sse2n(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
             }
             break;
         }
+        case ZWGSL_OP_LD_PTR: {
+            float x[4];
+            int idx, j;
+            _mm_storeu_ps(x, a);
+            idx = (int)x[0];
+            if (q->b != 255) {
+                float y[4];
+                _mm_storeu_ps(y, r[q->b]);
+                idx += (int)y[0];
+            }
+            if (idx < 0 || idx >= ZWGSL_REGS)
+                return -ZD_EINVAL;
+            d = r[idx];
+            (void)j;
+            break;
+        }
+        case ZWGSL_OP_ST_PTR: {
+            float x[4];
+            int idx;
+            _mm_storeu_ps(x, a);
+            idx = (int)x[0];
+            if (q->imm != 255) {
+                float y[4];
+                _mm_storeu_ps(y, r[q->imm]);
+                idx += (int)y[0];
+            }
+            if (idx < 0 || idx >= ZWGSL_REGS)
+                return -ZD_EINVAL;
+            r[idx] = b;
+            goto sse2_skip_store;
+        }
         case ZWGSL_OP_JZ: {
             float x[4];
             _mm_storeu_ps(x, a);
@@ -2943,6 +3387,7 @@ int zwgsl_run_sse2n(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
             break;
         }
         r[q->dst] = d;
+sse2_skip_store: ;
     }
 sse2_done:
     for (i = 0; i < nregs; ++i)
