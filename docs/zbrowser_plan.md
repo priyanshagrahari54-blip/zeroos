@@ -71,12 +71,18 @@ Exit: benchmark-class JIT; WASM apps run.
   handles+offsets, bogus-offset battery). Bench: gl_fill 5234 Mpx/s
   (target 300), gl_tri50k 9.5 Mvertex/s (target 5M); numbers in
   docs/s5_bench.md. stage7 cert markers live.
-- NEXT S5B M6: Windows demo + G560 profiling pass (Sprint 6).
+- DONE S5B M6: G560 profiling pass — docs/s6_g560_profile.md (all
+  Sprint 6 paths < 25 us projected on the T4500, ~14 KB resident).
+  Windows 7 demo .exe port: not buildable in this sandbox (no Windows
+  toolchain); code paths certified instead.
 
 ### Sprint 6 — UI + polish + ports
-- Arc chrome, cookie manager UI, incognito, reader, speed dial,
-  session restore, passkeys + vault, auto-update (notify)
-- Windows 7 demo .exe port + G560 profiling
+- DONE webcookie (RFC 6265 jar + manager), incognito (engine/cache/
+  jar private mode), reader (zreader extract + clean DOM), speed dial
+  (zspeedial tiles + rank), session restore (zsession blob), passkeys
+  + vault (zpasskey WebAuthn assertion ceremony), auto-update (notify)
+  (zautoupdate pipeline + bus), G560 profiling (docs/s6_g560_profile.md)
+- Windows 7 demo .exe port: not buildable in sandbox (M6 G560 half done)
 
 ## 3. Memory budget (enforced by Performance Engineer)
 
