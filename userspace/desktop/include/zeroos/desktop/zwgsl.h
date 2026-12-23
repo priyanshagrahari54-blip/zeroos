@@ -8,14 +8,14 @@
  *
  * Supported: #version 300 es as the first line; precision statements; in, out
  * and uniform globals (layout(location = N) on in and out); const; bool, int, float,
- * vec2..vec4; user functions (defined before use, no recursion, up to 4
+ * vec2..vec4; uniform sampler2D (uniform globals only); user functions (defined before use, no recursion, up to 4
  * parameters); void main(); if/else, return, discard (fragment only); local
  * declarations; the operators + - * / < > <= >= == != && || ! and unary -, +;
  * swizzles (xyzw, rgba, stpq); constructors; and the built-ins sin, cos, sqrt,
- * abs, floor, fract, normalize, min, max, dot, length.
+ * abs, floor, fract, normalize, min, max, dot, length, texture (sampler2D, vec2).
  *
  * Not supported (rejected with an error, never silently accepted): other
- * preprocessor lines, matrices, samplers, arrays, structs, ternary, loops,
+ * preprocessor lines, matrices, arrays, structs, ternary, loops,
  * break/continue, ++/--, bitwise operators, uint, and numeric suffixes (f, u).  Initialisers are type-checked but not constant-folded,
  * so a const is not checked to have a constant initialiser.
  *
@@ -104,7 +104,14 @@ struct zwgsl_var {
     int32_t kind; /* ZWGSL_VAR_* */
 };
 
+/* Texture fetch hook.  texture(s, uv) calls it with the sampler's unit (the
+ * value the caller set with zwgsl_var_set on the sampler, 0 by default), and
+ * the coordinates; it writes the RGBA result to out. */
+typedef void (*zwgsl_tex_fn)(void *ctx, int unit, float s, float t, float out[4]);
+
 struct zwgsl_prog {
+    zwgsl_tex_fn tex_fn; /* NULL: texture() returns (0, 0, 0, 0) */
+    void *tex_ctx;
     int32_t stage;
     int32_t main_fn; /* -1 until main is compiled */
     int32_t init;    /* global initialiser statements, -1 when none */
@@ -138,5 +145,7 @@ int zwgsl_var_get(const struct zwgsl_prog *p, int var, float *v, int *n);
 /* Runs global initialisers, then main().  -ZD_EINVAL without main. */
 int zwgsl_run(struct zwgsl_prog *p);
 int zwgsl_discarded(const struct zwgsl_prog *p);
+/* Sets the texture() hook; set it after zwgsl_compile, which clears the program. */
+void zwgsl_set_texture_fn(struct zwgsl_prog *p, zwgsl_tex_fn fn, void *ctx);
 
 #endif

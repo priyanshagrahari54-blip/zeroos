@@ -1,10 +1,10 @@
 #include <zeroos/desktop/zwgsl.h>
 
-enum zw_ty { TY_ERR = -1, TY_VOID = 0, TY_BOOL, TY_INT, TY_FLOAT, TY_VEC2, TY_VEC3, TY_VEC4 };
+enum zw_ty { TY_ERR = -1, TY_VOID = 0, TY_BOOL, TY_INT, TY_FLOAT, TY_VEC2, TY_VEC3, TY_VEC4, TY_SAMPLER2D };
 enum zw_tk { TK_EOF, TK_IDENT, TK_INT, TK_FLOAT, TK_PUNCT };
 enum zw_qual { Q_LOCAL, Q_CONST, Q_IN, Q_OUT, Q_UNIFORM, Q_PARAM };
 enum zw_op { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_LT, OP_GT, OP_LE, OP_GE, OP_EQ, OP_NE, OP_AND, OP_OR };
-enum zw_bi { BI_GEN1, BI_GEN2, BI_DOT, BI_LEN };
+enum zw_bi { BI_GEN1, BI_GEN2, BI_DOT, BI_LEN, BI_TEX };
 
 struct zw_tok {
     int kind;
@@ -238,6 +238,8 @@ static int ty_of_tok(const struct zw_tok *t) {
         return TY_VEC3;
     if (tok_eq(t, "vec4"))
         return TY_VEC4;
+    if (tok_eq(t, "sampler2D"))
+        return TY_SAMPLER2D;
     return TY_ERR;
 }
 
@@ -259,7 +261,8 @@ static int is_float_like(int t) {
 
 /* Consumes one type name.  A float type needs a default precision in fragment
  * shaders (ES 3.00 section 4.5.3). */
-static int take_type(struct zw_ctx *c, int *ty) {
+/* Samplers are accepted only for uniform globals (parse_external). */
+static int take_type_any(struct zw_ctx *c, int *ty) {
     int t = ty_of_tok(&c->tok);
     if (t == TY_ERR)
         return fail(c, "expected a type");
@@ -267,6 +270,12 @@ static int take_type(struct zw_ctx *c, int *ty) {
         return fail(c, "fragment shader needs a float precision (precision mediump float;) first");
     *ty = t;
     return lex_next(c);
+}
+
+static int take_type(struct zw_ctx *c, int *ty) {
+    if (ty_of_tok(&c->tok) == TY_SAMPLER2D)
+        return fail(c, "sampler2D is allowed only as a uniform global");
+    return take_type_any(c, ty);
 }
 
 static int sym_find(const struct zw_ctx *c, const char *name, size_t nlen) {
@@ -295,6 +304,7 @@ static int bi_find(const char *name, size_t nlen) {
         {"sin", BI_GEN1},   {"cos", BI_GEN1},       {"sqrt", BI_GEN1},   {"abs", BI_GEN1},
         {"floor", BI_GEN1}, {"fract", BI_GEN1},     {"normalize", BI_GEN1},
         {"min", BI_GEN2},   {"max", BI_GEN2},       {"dot", BI_DOT},     {"length", BI_LEN},
+        {"texture", BI_TEX},
     };
     size_t i;
     for (i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
@@ -446,6 +456,10 @@ static int builtin_ty(struct zw_ctx *c, int kind, const int *at, int n) {
     case BI_LEN:
         if (n == 1 && is_float_like(at[0]))
             return TY_FLOAT;
+        break;
+    case BI_TEX:
+        if (n == 2 && at[0] == TY_SAMPLER2D && at[1] == TY_VEC2)
+            return TY_VEC4;
         break;
     default:
         break;
@@ -1046,9 +1060,11 @@ static int parse_external(struct zw_ctx *c) {
         if (r)
             return r;
     }
-    r = take_type(c, &ty);
+    r = take_type_any(c, &ty);
     if (r)
         return r;
+    if (ty == TY_SAMPLER2D && qual != Q_UNIFORM)
+        return fail(c, "sampler2D is allowed only as a uniform global");
     name = c->tok;
     if (name.kind != TK_IDENT)
         return fail(c, "expected a name");
@@ -1184,7 +1200,7 @@ int zwgsl_check(const char *src, size_t len, int stage, struct zwgsl_info *info,
 
 enum zw_nk {
     E_LIT = 1, E_VAR, E_SWZ, E_NEG, E_NOT, E_BIN, E_ASSIGN, E_CTOR, E_CALL,
-    E_BI1, E_BI2, E_DOT, E_LEN,
+    E_BI1, E_BI2, E_DOT, E_LEN, E_TEX,
     S_EXPR, S_DECL, S_IF, S_RET, S_DISCARD, S_BLOCK
 };
 
@@ -1429,6 +1445,11 @@ static int32_t cw_primary(struct zwc *w) {
             a1 = a0 >= 0 ? w->p->nodes[a0].next : -1;
             w->p->nodes[n].ty = (a0 >= 0 && a1 >= 0) ? cw_binty(OP_ADD, w->p->nodes[a0].ty, w->p->nodes[a1].ty)
                                                      : TY_FLOAT;
+            return n;
+        }
+        if (bk == BI_TEX) {
+            n = cw_node(w, E_TEX, TY_VEC4);
+            cw_args(w, n);
             return n;
         }
         n = cw_node(w, bk == BI_DOT ? E_DOT : E_LEN, TY_FLOAT);
@@ -1863,6 +1884,13 @@ int zwgsl_var_get(const struct zwgsl_prog *p, int var, float *v, int *n) {
 
 int zwgsl_discarded(const struct zwgsl_prog *p) { return p->discarded; }
 
+void zwgsl_set_texture_fn(struct zwgsl_prog *p, zwgsl_tex_fn fn, void *ctx) {
+    if (p) {
+        p->tex_fn = fn;
+        p->tex_ctx = ctx;
+    }
+}
+
 /* ---- math without libm -------------------------------------------------- */
 
 static float zw_floor(float x) {
@@ -2112,6 +2140,18 @@ static void ev(struct zwgsl_prog *p, int32_t idx, struct zwgsl_val *o) {
         for (i = 0; i < n; ++i)
             sum += zw_comp(&a, i) * zw_comp(&b, i);
         o->v[0] = sum;
+        return;
+    }
+    case E_TEX: {
+        int32_t a1 = p->nodes[nd->first].next;
+        struct zwgsl_val s, uv;
+        float col[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        ev(p, nd->first, &s);
+        ev(p, a1, &uv);
+        if (p->tex_fn)
+            p->tex_fn(p->tex_ctx, (int)s.v[0], uv.v[0], uv.v[1], col);
+        for (i = 0; i < 4; ++i)
+            o->v[i] = col[i];
         return;
     }
     case E_LEN: {

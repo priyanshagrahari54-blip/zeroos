@@ -100,7 +100,7 @@ static void test_rejects_preprocessor_and_suffix(void) {
     ZD_CHECK(g_err.line == 2 && msg_has("preprocessor"));
     ZD_CHECK_ERR(check("#version 300 es\nvoid main() { float a = 1.0f; }\n", ZWGSL_STAGE_VERTEX), ZD_EINVAL);
     ZD_CHECK(msg_has("suffix"));
-    ZD_CHECK_ERR(check("#version 300 es\nuniform sampler2D s;\nvoid main() {}\n", ZWGSL_STAGE_VERTEX), ZD_EINVAL);
+    ZD_CHECK_ERR(check("#version 300 es\nuniform mat4 m;\nvoid main() {}\n", ZWGSL_STAGE_VERTEX), ZD_EINVAL);
     ZD_CHECK(msg_has("type"));
 }
 
@@ -352,6 +352,69 @@ static void test_exec_errors(void) {
     ZD_CHECK_ERR(zwgsl_var_set(&g_prog, 0, NULL, 1), ZD_EINVAL);
 }
 
+static int g_tex_calls, g_tex_unit;
+static float g_tex_s, g_tex_t;
+
+static void test_tex_fn(void *ctx, int unit, float s, float t, float out[4]) {
+    (void)ctx;
+    g_tex_calls++;
+    g_tex_unit = unit;
+    g_tex_s = s;
+    g_tex_t = t;
+    out[0] = s;
+    out[1] = t;
+    out[2] = 0.0f;
+    out[3] = 1.0f;
+}
+
+static void test_sampler_rules(void) {
+    /* a uniform sampler and texture(sampler2D, vec2) check */
+    ZD_CHECK_OK(check("#version 300 es\nprecision mediump float;\nuniform sampler2D s;\n"
+                      "in vec2 uv;\nout vec4 c;\nvoid main() { c = texture(s, uv) + vec4(0.0); }\n",
+                      ZWGSL_STAGE_FRAGMENT));
+    /* sampler2D is a uniform-only type: no locals, parameters, non-uniform globals, or returns */
+    ZD_CHECK_ERR(check("#version 300 es\nprecision mediump float;\nout vec4 c;\n"
+                       "void main() { sampler2D s; c = vec4(0.0); }\n", ZWGSL_STAGE_FRAGMENT), ZD_EINVAL);
+    ZD_CHECK_ERR(check("#version 300 es\nprecision mediump float;\nout vec4 c;\n"
+                       "void f(sampler2D s) { }\nvoid main() { c = vec4(0.0); }\n", ZWGSL_STAGE_FRAGMENT), ZD_EINVAL);
+    ZD_CHECK_ERR(check("#version 300 es\nprecision mediump float;\nin sampler2D s;\nout vec4 c;\n"
+                       "void main() { c = vec4(0.0); }\n", ZWGSL_STAGE_FRAGMENT), ZD_EINVAL);
+    ZD_CHECK_ERR(check("#version 300 es\nprecision mediump float;\nout vec4 c;\n"
+                       "void main() { c = vec4(sampler2D(0.0)); }\n", ZWGSL_STAGE_FRAGMENT), ZD_EINVAL);
+    /* texture needs a sampler and a vec2 */
+    ZD_CHECK_ERR(check("#version 300 es\nprecision mediump float;\nuniform sampler2D s;\nout vec4 c;\n"
+                       "void main() { c = texture(s, 1.0); }\n", ZWGSL_STAGE_FRAGMENT), ZD_EINVAL);
+    ZD_CHECK_ERR(check("#version 300 es\nprecision mediump float;\nuniform sampler2D s;\nout vec4 c;\n"
+                       "void main() { c = texture(vec4(0.0), vec2(0.0)); }\n", ZWGSL_STAGE_FRAGMENT), ZD_EINVAL);
+}
+
+static void test_exec_texture(void) {
+    static const char src[] =
+        "#version 300 es\n"
+        "precision mediump float;\n"
+        "uniform sampler2D tex;\n"
+        "in vec2 v_uv;\n"
+        "out vec4 color;\n"
+        "void main() { color = texture(tex, v_uv) * 0.5; }\n";
+    static const float unit[1] = {3.0f};
+    static const float uv[2] = {0.25f, 0.75f};
+    static const float want[4] = {0.125f, 0.375f, 0.0f, 0.5f};
+    static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ZD_CHECK_OK(compile_frag(src));
+    ZD_CHECK_OK(zwgsl_var_set(&g_prog, zwgsl_var_find(&g_prog, "tex", 3), unit, 1));
+    ZD_CHECK_OK(zwgsl_var_set(&g_prog, zwgsl_var_find(&g_prog, "v_uv", 4), uv, 2));
+    zwgsl_set_texture_fn(&g_prog, test_tex_fn, NULL);
+    g_tex_calls = 0;
+    ZD_CHECK_OK(zwgsl_run(&g_prog));
+    ZD_CHECK(g_tex_calls == 1 && g_tex_unit == 3);
+    ZD_CHECK(g_tex_s == 0.25f && g_tex_t == 0.75f);
+    ZD_CHECK(var_is("color", want, 4));
+    /* without a hook texture() gives zero */
+    zwgsl_set_texture_fn(&g_prog, NULL, NULL);
+    ZD_CHECK_OK(zwgsl_run(&g_prog));
+    ZD_CHECK(var_is("color", zero, 4));
+}
+
 void zd_test_zwgsl_suite(void) {
     ZD_RUN(test_exec_uniform_and_in);
     ZD_RUN(test_exec_functions_and_flow);
@@ -359,6 +422,8 @@ void zd_test_zwgsl_suite(void) {
     ZD_RUN(test_exec_trig_and_swizzle);
     ZD_RUN(test_exec_discard);
     ZD_RUN(test_exec_errors);
+    ZD_RUN(test_sampler_rules);
+    ZD_RUN(test_exec_texture);
     ZD_RUN(test_accepts_vertex);
     ZD_RUN(test_accepts_fragment);
     ZD_RUN(test_accepts_misc);
