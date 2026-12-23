@@ -30,9 +30,9 @@ struct zd_cookiejar; /* webcookie.h */
 #define ZD_WEBHTTP_ORIGIN_MAX  (ZD_WEBHTTP_HOST_MAX + 8)
 #define ZD_WEBHTTP_REQ_MAX     1536
 #define ZD_WEBHTTP_HEAD_MAX    16384 /* real sites (github: ~7KB of headers) */
-#define ZD_WEBHTTP_HEADERS     24
-#define ZD_WEBHTTP_HNAME_MAX   32
-#define ZD_WEBHTTP_HVAL_MAX    160
+#define ZD_WEBHTTP_HEADERS     48 /* real sites (pypi/npm send ~30) */
+#define ZD_WEBHTTP_HNAME_MAX   40
+#define ZD_WEBHTTP_HVAL_MAX    256
 #define ZD_WEBHTTP_DNS_SLOTS   8
 #define ZD_WEBHTTP_CONN_SLOTS  4
 #define ZD_WEBHTTP_MAX_REDIRECTS 5

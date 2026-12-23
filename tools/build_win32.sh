@@ -109,13 +109,13 @@ userspace/desktop/src/webpolicy.c userspace/desktop/src/zdoh.c \
 userspace/desktop/src/url.c userspace/desktop/src/zchrome.c \
 userspace/desktop/src/ztls13.c userspace/desktop/src/zx25519.c \
 userspace/desktop/src/zaes_gcm.c userspace/desktop/src/zrsa.c \
-userspace/desktop/src/zecdsa.c userspace/desktop/src/zx509.c \
+userspace/desktop/src/zecdsa.c userspace/desktop/src/zecdsa384.c userspace/desktop/src/zx509.c \
 userspace/desktop/src/zsha.c userspace/desktop/src/zaes.c \
 userspace/desktop/src/draw.c userspace/desktop/src/common.c \
 userspace/desktop/src/theme.c userspace/desktop/src/font_atlas_data.c \
 userspace/desktop/src/font.c userspace/desktop/src/paint.c \
 userspace/desktop/src/webcookie.c userspace/desktop/src/zjs.c \
-userspace/desktop/src/zjs_vm.c userspace/desktop/src/zjs_jit.c \
+userspace/desktop/src/zjs_vm.c userspace/desktop/src/zjs_jit.c userspace/desktop/src/zcss.c userspace/desktop/src/zcanvas.c \
 tools/zwjs_bridge.c"
 
 for tgt in x86 x86_64; do

@@ -766,6 +766,30 @@ static int valid_at(const struct zx509_cert *c, int64_t now) {
     return now >= c->not_before && now <= c->not_after;
 }
 
+/* Cross-signed roots (GTS R4 signed by the old GlobalSign Root CA, ISRG
+ * Root X1 signed by DST Root CA X3, ...): the presented certificate has
+ * the same subject and public key as a self-signed anchor in the pool.
+ * Browsers dedupe those; so do we. */
+static int same_subject_key(const struct zx509_cert *a,
+                            const struct zx509_cert *b) {
+    if (a->subject_len != b->subject_len ||
+        zd_memcmp(a->subject, b->subject, a->subject_len) != 0)
+        return 0;
+    if (a->key_is_ec != b->key_is_ec)
+        return 0;
+    if (a->key_is_ec) {
+        if (a->ec_bits != b->ec_bits)
+            return 0;
+        return zd_memcmp(a->ec_x, b->ec_x, sizeof(a->ec_x)) == 0 &&
+               zd_memcmp(a->ec_y, b->ec_y, sizeof(a->ec_y)) == 0;
+    }
+    if (a->pub.n_len != b->pub.n_len || a->pub.e_len != b->pub.e_len)
+        return 0;
+    return a->pub.n_len != 0 &&
+           zd_memcmp(a->pub.n, b->pub.n, a->pub.n_len) == 0 &&
+           zd_memcmp(a->pub.e, b->pub.e, a->pub.e_len) == 0;
+}
+
 /* Is child signed by issuer (name chaining is checked by the caller)? */
 static int signed_by(const struct zx509_cert *child, const struct zx509_cert *issuer) {
     uint8_t digest[48];
@@ -893,6 +917,12 @@ int zx509_verify_chain(const struct zx509_cert *chain, uint32_t n,
                 if (anchor.der_len == c->der_len &&
                     zd_memcmp(anchor.der, c->der, c->der_len) == 0)
                     return valid_at(&anchor, now) ? 0 : -ZD_EPERM;
+                /* cross-signed root presented: same subject + same key as
+                 * a pool anchor ends the chain (the anchor's own validity
+                 * governs) */
+                if (anchor.is_ca && anchor.has_bc && anchor.key_is_ec == c->key_is_ec &&
+                    same_subject_key(c, &anchor))
+                    return valid_at(&anchor, now) ? 0 : -ZD_EPERM;
             }
         }
 
@@ -923,7 +953,20 @@ int zx509_verify_chain(const struct zx509_cert *chain, uint32_t n,
                     return -ZD_EINVAL;
                 if (!got)
                     break;
-                if (!names_chain(c, &anchor) || !anchor.is_ca || !anchor.has_bc)
+                if (!anchor.is_ca || !anchor.has_bc)
+                    continue;
+                if (same_subject_key(c, &anchor)) {
+                    /* presented cross-signed cert IS this anchor's key:
+                     * valid chain even though its own issuer is not in the
+                     * pool */
+                    if (!valid_at(&anchor, now))
+                        return -ZD_EPERM;
+                    if (anchor.path_len >= 0 &&
+                        (int64_t)(n - 1) > (int64_t)anchor.path_len)
+                        return -ZD_EPERM;
+                    return 0;
+                }
+                if (!names_chain(c, &anchor))
                     continue;
                 if (!signed_by(c, &anchor)) {
                     name_bad_sig = 1;
