@@ -3,6 +3,7 @@
 #include <string.h>
 #include "test_harness.h"
 #include <zeroos/desktop/zreader.h>
+#include <zeroos/desktop/zsession.h>
 #include <zeroos/desktop/webhttp.h>
 #include <zeroos/desktop/webcache.h>
 #include <zeroos/desktop/webdom.h>
@@ -804,6 +805,170 @@ static void zt_reader(void) {
     }
 }
 
+static uint32_t t_put16(uint8_t *b, uint32_t o, uint32_t v) {
+    b[o] = (uint8_t)(v & 0xffu);
+    b[o + 1] = (uint8_t)((v >> 8) & 0xffu);
+    return o + 2;
+}
+
+static uint32_t t_put32(uint8_t *b, uint32_t o, uint32_t v) {
+    b[o] = (uint8_t)(v & 0xffu);
+    b[o + 1] = (uint8_t)((v >> 8) & 0xffu);
+    b[o + 2] = (uint8_t)((v >> 16) & 0xffu);
+    b[o + 3] = (uint8_t)((v >> 24) & 0xffu);
+    return o + 4;
+}
+
+static void zt_session(void) {
+    struct fake_io f;
+    struct zd_webengine e, e2;
+    struct zd_webengine_config cfg;
+    uint32_t slot = 0, slot2 = 0, blen = 0;
+    uint64_t now = 30000;
+    uint32_t guard = 0;
+    static uint8_t blob[4096]; /* static: survives engine inits */
+
+    memset(&f, 0, sizeof(f));
+    {
+        static const char *b =
+            "<html><title>S</title><body>session</body></html>";
+        char r[192];
+        sprintf(r,
+                "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n%s",
+                (unsigned)strlen(b), b);
+        fake_add(&f, r);
+        fake_add(&f, r);
+        fake_add(&f, r);
+    }
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.connect = fake_connect;
+    cfg.read = fake_read;
+    cfg.write = fake_write;
+    cfg.close = fake_close;
+    cfg.resolve = fake_resolve;
+    cfg.io_ctx = &f;
+    zd_webengine_init(&e, &cfg);
+    ZD_CHECK_OK(zd_webengine_new_tab(&e, &slot));
+    ZD_CHECK_OK(zd_webengine_new_tab(&e, &slot2));
+    ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://a.test/one", now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    ZD_CHECK_OK(zd_webengine_navigate(&e, slot, "http://a.test/two", now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    ZD_CHECK_OK(zd_webengine_navigate(&e, slot2, "http://b.test/three",
+                                      now));
+    guard = 0;
+    while (zd_webengine_tick(&e, now) != 0 && ++guard < 1000)
+        now += 10;
+    e.pages[slot2].scroll_y = -40;
+    e.pages[slot2].zoom = 3;
+    ZD_CHECK(e.pages[slot].hist_count == 2);
+
+    /* save */
+    ZD_CHECK_ERR(zd_session_save(&e, blob, 16, &blen), ZD_EOVERFLOW);
+    ZD_CHECK_OK(zd_session_save(&e, blob, sizeof(blob), &blen));
+    ZD_CHECK(blen > 32);
+
+    /* restore into a fresh engine */
+    zd_webengine_init(&e2, &cfg);
+    ZD_CHECK_EQ(zd_session_restore(&e2, blob, blen), 2);
+    ZD_CHECK(e2.focused == 0);
+    ZD_CHECK(strcmp(e2.pages[0].url, "http://a.test/two") == 0);
+    ZD_CHECK(e2.pages[0].hist_count == 2 && e2.pages[0].hist_pos == 1);
+    ZD_CHECK(strcmp(e2.pages[0].hist[0], "http://a.test/one") == 0);
+    ZD_CHECK(strcmp(e2.pages[1].url, "http://b.test/three") == 0);
+    ZD_CHECK(e2.pages[1].scroll_y == -40 && e2.pages[1].zoom == 3);
+    ZD_CHECK(e2.pages[1].tab_id == 0);
+    ZD_CHECK(zd_webengine_stage(&e2, 0) == ZD_WE_IDLE);
+
+    /* private engines refuse both ways */
+    {
+        struct zd_webengine pe;
+        struct zd_webengine_config pc = cfg;
+        uint32_t n = 0;
+        pc.private_mode = 1;
+        zd_webengine_init(&pe, &pc);
+        ZD_CHECK_ERR(zd_session_save(&pe, blob, sizeof(blob), &n),
+                     ZD_EPERM);
+        ZD_CHECK_ERR(zd_session_restore(&pe, blob, blen), ZD_EPERM);
+    }
+
+    /* forged / malformed blobs */
+    {
+        uint8_t bad[256];
+        uint32_t o;
+        uint32_t n;
+        ZD_CHECK_ERR(zd_session_restore(&e2, blob, 0), ZD_EINVAL);
+        zd_memcpy(bad, blob, blen > 256 ? 256 : blen);
+        bad[0] ^= 0xff; /* bad magic */
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, blen), ZD_EINVAL);
+        zd_memcpy(bad, blob, 256);
+        o = t_put32(bad, 0, ZD_SESSION_MAGIC);
+        o = t_put16(bad, o, 99); /* bad version */
+        o = t_put16(bad, o, 1);
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, 8), ZD_EINVAL);
+        o = t_put32(bad, 0, ZD_SESSION_MAGIC);
+        o = t_put16(bad, o, ZD_SESSION_VERSION);
+        o = t_put16(bad, o, 9); /* page_count over cap */
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, 8), ZD_EOVERFLOW);
+        o = t_put32(bad, 0, ZD_SESSION_MAGIC);
+        o = t_put16(bad, o, ZD_SESSION_VERSION);
+        o = t_put16(bad, o, 1);
+        o = t_put16(bad, o, 0xffffu); /* url_len forged */
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, o + 2), ZD_EOVERFLOW);
+        /* truncation mid-page */
+        ZD_CHECK_ERR(zd_session_restore(&e2, blob, blen - 1), ZD_EINVAL);
+        /* handcrafted page: hist_count forged */
+        o = t_put32(bad, 0, ZD_SESSION_MAGIC);
+        o = t_put16(bad, o, ZD_SESSION_VERSION);
+        o = t_put16(bad, o, 1);
+        bad[o++] = 'u'; o = t_put16(bad, o - 1, 1); /* url_len=1 */
+        bad[o++] = 'u';
+        o = t_put16(bad, o, 0); /* title_len=0 */
+        o = t_put32(bad, o, 0); /* scroll */
+        bad[o++] = 1;           /* zoom */
+        bad[o++] = 0;           /* pad */
+        o = t_put16(bad, o, 9); /* hist_count over cap */
+        o = t_put16(bad, o, 0);
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, o), ZD_EOVERFLOW);
+        /* zoom forged */
+        o = t_put32(bad, 0, ZD_SESSION_MAGIC);
+        o = t_put16(bad, o, ZD_SESSION_VERSION);
+        o = t_put16(bad, o, 1);
+        o = t_put16(bad, o, 1);
+        bad[o++] = 'u';
+        o = t_put16(bad, o, 0);
+        o = t_put32(bad, o, 0);
+        bad[o++] = 9; /* zoom > 4 */
+        bad[o++] = 0;
+        o = t_put16(bad, o, 0);
+        o = t_put16(bad, o, 0);
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, o), ZD_EINVAL);
+        /* hist_pos nonzero with empty hist */
+        o = t_put32(bad, 0, ZD_SESSION_MAGIC);
+        o = t_put16(bad, o, ZD_SESSION_VERSION);
+        o = t_put16(bad, o, 1);
+        o = t_put16(bad, o, 1);
+        bad[o++] = 'u';
+        o = t_put16(bad, o, 0);
+        o = t_put32(bad, o, 0);
+        bad[o++] = 1;
+        bad[o++] = 0;
+        o = t_put16(bad, o, 0); /* hist_count 0 */
+        o = t_put16(bad, o, 1); /* hist_pos 1 -> inconsistent */
+        ZD_CHECK_ERR(zd_session_restore(&e2, bad, o), ZD_EINVAL);
+        /* NULL args */
+        ZD_CHECK_ERR(zd_session_save(NULL, bad, 64, &n), ZD_EINVAL);
+        ZD_CHECK_ERR(zd_session_save(&e, NULL, 64, &n), ZD_EINVAL);
+        ZD_CHECK_ERR(zd_session_save(&e, bad, 64, NULL), ZD_EINVAL);
+        ZD_CHECK_ERR(zd_session_restore(NULL, bad, 64), ZD_EINVAL);
+        ZD_CHECK_ERR(zd_session_restore(&e, NULL, 64), ZD_EINVAL);
+    }
+}
+
 void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_http_basics);
     ZD_RUN(zt_http_chunked_and_redirect);
@@ -814,6 +979,7 @@ void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_engine);
     ZD_RUN(zt_incognito);
     ZD_RUN(zt_reader);
+    ZD_RUN(zt_session);
     ZD_RUN(zt_h3_doh_flags);
     ZD_RUN(zt_policy_transport);
     ZD_RUN(zt_doh_resolve);
