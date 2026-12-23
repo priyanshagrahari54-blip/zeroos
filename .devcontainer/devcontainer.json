@@ -1,0 +1,14 @@
+{
+  "name": "ZEROOS",
+  // Same Ubuntu release as CI, so a result here means the same thing there.
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    // gh: used by tools/ai_status.sh. node: most terminal AI agents need it.
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/node:1": {},
+    // sshd: lets "gh codespace ssh" open a terminal from another computer.
+    "ghcr.io/devcontainers/features/sshd:1": {}
+  },
+  // Runs once when the container is created, and is included in prebuilds.
+  "onCreateCommand": "bash .devcontainer/setup.sh"
+}

@@ -1,0 +1,27 @@
+name: ZEROOS Dev Container
+
+# Proves that a new Codespace gets a working toolchain. Runs only when the
+# container definition or the branch tool changes.
+on:
+  push:
+    paths: ['.devcontainer/**', '.github/workflows/devcontainer.yml', 'tools/agent_branch.sh']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  devcontainer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the container
+        run: npx --yes @devcontainers/cli@0 up --workspace-folder .
+      - name: Build and boot this branch inside it
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          npx --yes @devcontainers/cli@0 exec --workspace-folder . \
+            bash -ec 'gh --version; node --version; test -x /usr/sbin/sshd
+                      bash tools/agent_branch.sh test "$1"' _ "$BRANCH"

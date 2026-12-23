@@ -17,10 +17,29 @@ the document in the same change.
 
 ## 2. Setup
 
-Ubuntu 24.04, which is also what CI and most Codespaces use:
+A Codespace created from a branch with `.devcontainer/` has every tool already. On
+any other Ubuntu 24.04 machine, which is also what CI uses:
 
     sudo apt-get update
     sudo apt-get install -y gcc binutils make python3 grub-pc-bin grub-common xorriso mtools qemu-system-x86
+
+### Any agent, any branch
+
+No branch is special. Each agent uses its own branch, and GitHub connects them:
+
+- **Agent inside the Codespace** (or any shared checkout): one folder per branch, so
+  several agents can work at the same time.
+
+      bash tools/agent_branch.sh list             # recent branches
+      bash tools/agent_branch.sh open <branch>    # continue existing work
+      bash tools/agent_branch.sh new <branch>     # start from the latest main
+      bash tools/agent_branch.sh test <branch>    # build and boot; also takes a PR number
+
+- **Agent outside it** (Arena or another cloud tool): push your branch. CI builds and
+  boots every push. Anyone in the Codespace can run `test` on it. If your platform
+  fixes your branch, stay on that branch.
+- Two agents never share one branch at the same time. Before you start, run `list`
+  and `tools/ai_status.sh`, and leave recently active work alone.
 
 ## 3. Build and test
 
