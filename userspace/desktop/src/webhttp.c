@@ -1077,3 +1077,38 @@ body_stage:
     }
     return ZD_WEBHTTP_P_PROGRESS;
 }
+
+/* ---- capability flags + Alt-Svc (h3/DoH integration) ---- */
+
+uint32_t zd_webhttp_caps(void) {
+    /* zquic + zhttp3 + zdoh are linked into the desktop build */
+    return ZD_WEBHTTP_CAP_H3 | ZD_WEBHTTP_CAP_DOH;
+}
+
+int zd_webhttp_alt_svc_h3(const char *value) {
+    const char *p = value;
+    if (!value)
+        return 0;
+    /* scan comma-separated tokens for a bare "h3" or "h3=..." entry */
+    while (*p) {
+        const char *tok = p;
+        uint32_t n = 0;
+        while (*p && *p != ',') {
+            ++p;
+            ++n;
+        }
+        /* trim spaces around the token */
+        while (n && (*tok == ' ' || *tok == '\t')) {
+            ++tok;
+            --n;
+        }
+        while (n && (tok[n - 1] == ' ' || tok[n - 1] == '\t'))
+            --n;
+        if (n >= 2 && tok[0] == 'h' && tok[1] == '3' &&
+            (n == 2 || tok[2] == '=' || tok[2] == ' ' || tok[2] == '\t'))
+            return 1;
+        if (*p == ',')
+            ++p;
+    }
+    return 0;
+}

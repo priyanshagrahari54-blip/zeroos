@@ -489,6 +489,46 @@ static void zt_engine(void) {
     }
 }
 
+static void zt_h3_doh_flags(void) {
+    uint32_t caps = zd_webhttp_caps();
+    ZD_CHECK((caps & ZD_WEBHTTP_CAP_H3) != 0);
+    ZD_CHECK((caps & ZD_WEBHTTP_CAP_DOH) != 0);
+    ZD_CHECK(zd_webhttp_alt_svc_h3("h3=\":443\"; ma=86400") == 1);
+    ZD_CHECK(zd_webhttp_alt_svc_h3("h2, h3") == 1);
+    ZD_CHECK(zd_webhttp_alt_svc_h3("h3") == 1);
+    ZD_CHECK(zd_webhttp_alt_svc_h3(" h3 ") == 1);
+    ZD_CHECK(zd_webhttp_alt_svc_h3("h2") == 0);
+    ZD_CHECK(zd_webhttp_alt_svc_h3("h30") == 0);
+    ZD_CHECK(zd_webhttp_alt_svc_h3("") == 0);
+    ZD_CHECK(zd_webhttp_alt_svc_h3(NULL) == 0);
+}
+
+static void zt_get_context(void) {
+    struct zd_browser b;
+    uint32_t id = 0;
+    zd_browser_init(&b, 10, 20, 30);
+    ZD_CHECK_OK(zd_browser_open(&b, 100, &id));
+    ZD_CHECK(zd_browser_get_context(&b, id, "webgl2") ==
+             ZD_BROWSER_CTX_WEBGL2);
+    /* idempotent */
+    ZD_CHECK(zd_browser_get_context(&b, id, "webgl2") ==
+             ZD_BROWSER_CTX_WEBGL2);
+    /* rebinding to another kind fails */
+    ZD_CHECK_ERR(zd_browser_get_context(&b, id, "2d"), ZD_ESTATE);
+    /* unknown kind / unknown tab / no document */
+    ZD_CHECK_ERR(zd_browser_get_context(&b, id, "webgpu2"), ZD_EINVAL);
+    ZD_CHECK_ERR(zd_browser_get_context(&b, id + 100, "2d"), ZD_ENOENT);
+    {
+        struct zd_browser b2;
+        uint32_t id2 = 0;
+        zd_browser_init(&b2, 10, 20, 30);
+        zd_browser_open(&b2, 10, &id2);
+        ZD_CHECK_ERR(zd_browser_event(&b2, id2, ZD_TAB_EV_DISCARD_NOW, 5),
+                     0);
+        ZD_CHECK_ERR(zd_browser_get_context(&b2, id2, "2d"), ZD_ESTATE);
+    }
+}
+
 void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_http_basics);
     ZD_RUN(zt_http_chunked_and_redirect);
@@ -497,4 +537,6 @@ void zd_test_zbrowser_suite(void) {
     ZD_RUN(zt_layout);
     ZD_RUN(zt_policy);
     ZD_RUN(zt_engine);
+    ZD_RUN(zt_h3_doh_flags);
+    ZD_RUN(zt_get_context);
 }

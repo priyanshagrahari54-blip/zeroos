@@ -49,6 +49,7 @@ struct zd_tab {
     uint32_t crashes;
     uint8_t has_document;       /* 1 while a document is resident */
     uint8_t used;               /* slot allocated */
+    uint8_t canvas_ctx;         /* ZD_BROWSER_CTX_* (0 = none) */
 };
 
 struct zd_browser_stats {
@@ -98,5 +99,17 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
 /* Convenience: current state lookup; returns -ZD_ENOENT for unknown. */
 int zd_browser_state(const struct zd_browser *browser, uint32_t id,
                      enum zd_tab_state *state_out);
+
+/* canvas getContext surface: bind a drawing context to a tab's canvas.
+ * kind is "2d", "webgl2" (zwebgl2 + zwgsl) or "webgpu" (zwebgpu).
+ * Returns the context id (ZD_BROWSER_CTX_*) or negative error:
+ * -ZD_ENOENT unknown tab, -ZD_ESTATE tab without a document,
+ * -ZD_EINVAL unknown kind.  The first call binds; later calls return the
+ * same id (canvas contexts are idempotent per canvas). */
+#define ZD_BROWSER_CTX_2D     1
+#define ZD_BROWSER_CTX_WEBGL2 2
+#define ZD_BROWSER_CTX_WEBGPU 3
+int zd_browser_get_context(struct zd_browser *browser, uint32_t id,
+                           const char *kind);
 
 #endif

@@ -163,7 +163,20 @@ struct zd_webhttp_request {
     const char *cookie;        /* prebuilt Cookie: value (may be NULL) */
     uint8_t allow_downgrade;
     uint8_t hops;              /* redirect hops already taken */
+    uint8_t prefer_h3;         /* flag: try HTTP/3 when Alt-Svc offers */
+    uint8_t use_doh;           /* flag: resolve names via DoH (zdoh)   */
 };
+
+/* Transport capability flags — which network stacks are linked into this
+ * build.  The fetch engine advertises these to callers so the transport
+ * layer can pick HTTP/3 (zquic + zhttp3) and DNS-over-HTTPS (zdoh). */
+#define ZD_WEBHTTP_CAP_H3  0x01u
+#define ZD_WEBHTTP_CAP_DOH 0x02u
+uint32_t zd_webhttp_caps(void);
+
+/* Scan an Alt-Svc header value ("h3=\":443\"; ma=86400", "h2, h3").
+ * Returns 1 when an h3 alternative is advertised, 0 otherwise. */
+int zd_webhttp_alt_svc_h3(const char *value);
 
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,

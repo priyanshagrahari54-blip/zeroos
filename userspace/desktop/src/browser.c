@@ -198,3 +198,30 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
         return -ZD_EINVAL;
     }
 }
+
+/* ---- canvas getContext ---- */
+
+int zd_browser_get_context(struct zd_browser *browser, uint32_t id,
+                           const char *kind) {
+    struct zd_tab *t;
+    int want;
+    if (!browser || !kind)
+        return -ZD_EINVAL;
+    t = tab_find(browser, id);
+    if (!t)
+        return -ZD_ENOENT;
+    if (!t->has_document)
+        return -ZD_ESTATE;
+    if (zd_str_equal(kind, "2d"))
+        want = ZD_BROWSER_CTX_2D;
+    else if (zd_str_equal(kind, "webgl2"))
+        want = ZD_BROWSER_CTX_WEBGL2;
+    else if (zd_str_equal(kind, "webgpu"))
+        want = ZD_BROWSER_CTX_WEBGPU;
+    else
+        return -ZD_EINVAL;
+    if (t->canvas_ctx && t->canvas_ctx != (uint8_t)want)
+        return -ZD_ESTATE; /* canvas already bound to another kind */
+    t->canvas_ctx = (uint8_t)want;
+    return want;
+}

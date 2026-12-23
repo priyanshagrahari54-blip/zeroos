@@ -40,6 +40,11 @@ required_patterns=(
   "zms_sb_append"
   "zms_abr_on_segment"
   "zjs_jit_seed"
+  "zquic_initial_decrypt"
+  "zhttp3_qpack_decode"
+  "zgl_raster_triangle"
+  "zgsl_compile"
+  "zgpu_cmd_dispatch"
 )
 
 for pattern in "${required_patterns[@]}"; do
