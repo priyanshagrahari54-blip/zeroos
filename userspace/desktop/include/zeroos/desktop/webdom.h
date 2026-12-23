@@ -19,12 +19,15 @@
 #include <stdint.h>
 #include <zeroos/desktop/common.h>
 
-#define ZD_WEBDOM_NODES      256
-#define ZD_WEBDOM_TEXT_CAP   8192u
-#define ZD_WEBDOM_ATTRS      160
+/* Real-page budget (tools/realweb fixtures): a stripped GitHub repo
+ * page is ~1.3k elements / ~1.4k attrs / depth ~36; pools carry 2x that
+ * so live pages lay out past the fold.  Fixed caps, no growth. */
+#define ZD_WEBDOM_NODES      2048
+#define ZD_WEBDOM_TEXT_CAP   32768u
+#define ZD_WEBDOM_ATTRS      1536
 #define ZD_WEBDOM_ATTR_NAME  16
-#define ZD_WEBDOM_ATTR_VALUE 128
-#define ZD_WEBDOM_DEPTH      16
+#define ZD_WEBDOM_ATTR_VALUE 96
+#define ZD_WEBDOM_DEPTH      48
 #define ZD_WEBDOM_TAG_NAME   12
 #define ZD_WEBDOM_NIL        0xffffu
 

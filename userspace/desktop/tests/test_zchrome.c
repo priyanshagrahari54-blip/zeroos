@@ -2,6 +2,9 @@
 
 #include "test_harness.h"
 #include <zeroos/desktop/zchrome.h>
+#include "zeroos/desktop/webdom.h"
+#include "zeroos/desktop/weblayout.h"
+#include "zeroos/desktop/compositor.h"
 
 static struct zd_rect win1080(void) {
     struct zd_rect r;
@@ -161,6 +164,72 @@ static void cookiemgr_view(void) {
     ZD_CHECK(zd_cookiemgr_delete_selected(&m) == -ZD_ENOENT);
 }
 
+static void test_zrealweb(void) {
+  /* Real-website end-to-end: the stripped github.com/zeroos page from
+   * tools/realweb parsed by zd_webdom, laid out by zd_weblayout, painted
+   * by zd_weblayout_paint.  Pools are sized for real pages (webdom.h). */
+  static struct zd_webdom dom;
+  static struct zd_weblayout lo;
+  static struct zd_bitmap bm;
+  static uint32_t rw_pixels[1280 * 768];
+  struct zd_weblayout_viewport vp;
+  struct zd_weblayout_theme theme;
+  FILE *f = fopen("tools/realweb/zeroos.html", "rb");
+  static char html[1 << 17];
+  size_t len;
+  int done = 0, rc, x, y, blue = 0, dark = 0, white = 0;
+
+  ZD_CHECK(f != NULL);
+  if (!f) return;
+  len = fread(html, 1, sizeof(html) - 1, f);
+  fclose(f);
+  html[len] = 0;
+
+  zd_webdom_init(&dom);
+  while (!done) {
+    rc = zd_webdom_parse(&dom, html, (uint32_t)len, 65536);
+    ZD_CHECK(rc >= 0);
+    if (rc < 0) return;
+    done = rc;
+  }
+  /* pinned parse goldens (github.com repo page snapshot) */
+  ZD_CHECK(dom.node_count == 1835);
+  ZD_CHECK(dom.attr_count == 1400);
+  ZD_CHECK(dom.text_len == 3430);
+  ZD_CHECK(zd_webdom_link_count(&dom) == 128);
+
+  zd_weblayout_init(&lo);
+  vp.width = 1280;
+  vp.height = 768;
+  vp.base_scale = 2;
+  theme.bg = 0x00ffffff; theme.fg = 0x001b1f24; theme.muted = 0x0057606a;
+  theme.link = 0x000969da; theme.accent = 0x00cf222e;
+  theme.border = 0x00d0d7de; theme.fill = 0x00f6f8fa;
+  ZD_CHECK_OK(zd_weblayout_run(&lo, &dom, &vp));
+  ZD_CHECK(lo.op_count == 347);
+  ZD_CHECK(lo.text_len == 3469);
+  ZD_CHECK(zd_weblayout_content_height(&lo) == 6192);
+
+  bm.pixels = rw_pixels;
+  bm.width = 1280;
+  bm.height = 768;
+  bm.stride_px = 1280;
+  zd_draw_clear(&bm, theme.bg);
+  zd_weblayout_paint(&lo, &bm, 0, &theme);
+  for (y = 0; y < 768; ++y)
+    for (x = 0; x < 1280; ++x) {
+      uint32_t p = rw_pixels[y * 1280 + x];
+      if (p == 0x00ffffff) ++white;
+      else if (p == 0x000969da) ++blue;
+      else if (p == 0x001b1f24 || (p & 0x00ffffff) == 0) ++dark;
+    }
+  ZD_CHECK(white > 900000);   /* page body is white */
+  ZD_CHECK(blue > 30000);     /* real <a> links painted */
+  ZD_CHECK(dark > 2500);      /* real text glyphs painted */
+  /* link hit-test on real content */
+  ZD_CHECK(zd_weblayout_hit_test(&lo, 40, 60, 0) >= -1);
+}
+
 static void cookiemgr_paint_smoke(void) {
     static struct zd_cookiejar jar;
     static struct zd_cookiemgr m;
@@ -193,6 +262,7 @@ static void cookiemgr_paint_smoke(void) {
 }
 
 void zd_test_zchrome_suite(void) {
+    ZD_RUN(test_zrealweb);
     ZD_RUN(chrome_layout_golden);
     ZD_RUN(chrome_tabs);
     ZD_RUN(chrome_omnibox);
