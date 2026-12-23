@@ -71,6 +71,10 @@ int main(void) {
     assert(g560_hda_sd_ctl0_encode(0, 0) == 0x00U);
     assert(g560_hda_sd_ctl0_encode(1, 1) == (HDA_SD_CTL_RUN | HDA_SD_CTL_IOCE));
     assert(g560_hda_sd_ctl2_encode(G560_HDA_STREAM_TAG) == 0x10U);
+    assert(g560_hda_lpib_to_period(0U, 1920U, 4U) == 0U);
+    assert(g560_hda_lpib_to_period(1920U, 1920U, 4U) == 1U);
+    assert(g560_hda_lpib_to_period(7679U, 1920U, 4U) == 3U);
+    assert(g560_hda_lpib_to_period(7680U, 1920U, 4U) == 0U);
 
     puts("g560-hw-engines-test: PASS");
     return 0;

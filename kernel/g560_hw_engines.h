@@ -104,11 +104,13 @@ static inline const char *g560_hda_codec_name(uint32_t vendor_id) {
 #define HDA_SD_CTL            0x00U /* 24-bit: CTL0/CTL1/CTL2 */
 #define HDA_SD_CTL2           0x02U
 #define HDA_SD_STS            0x03U
+#define HDA_SD_LPIB           0x04U /* Link Position In Buffer (32-bit) */
 #define HDA_SD_CBL            0x08U
 #define HDA_SD_LVI            0x0CU
 #define HDA_SD_FMT            0x12U
 #define HDA_SD_BDPL           0x18U
 #define HDA_SD_BDPU           0x1CU
+#define HDA_SD_STS_W1C_MASK   0x1CU
 #define HDA_SD_CTL_RUN        (1U << 1)
 #define HDA_SD_CTL_IOCE       (1U << 2)
 #define G560_HDA_DEFAULT_VOL_PCT 70U
@@ -284,6 +286,14 @@ static inline uint8_t g560_hda_sd_ctl2_encode(uint8_t stream_tag) {
     return (uint8_t)((stream_tag & 0x0FU) << 4);
 }
 
+static inline uint32_t g560_hda_lpib_to_period(uint32_t lpib,
+                                               uint32_t period_bytes,
+                                               uint32_t period_count) {
+    if (!period_bytes || !period_count)
+        return 0U;
+    return (lpib / period_bytes) % period_count;
+}
+
 #ifndef ZEROOS_HOST_TEST
 struct usb_bot_cbw;
 struct uhci_td;
@@ -322,6 +332,9 @@ struct g560_hw_engines_state {
     uint32_t hda_oss0_off;
     uint32_t hda_rirb_rp;
     uint32_t hda_codec_vendor;
+    uint32_t hda_last_period;
+    uint64_t hda_periods_refilled;
+    uint64_t hda_pcm_underruns;
     uint64_t r8169_tx_packets;
     uint64_t r8169_rx_packets;
     uint64_t hda_verbs_sent;
@@ -349,6 +362,9 @@ int g560_hda_set_master_volume_pct(uint32_t pct);
 int g560_hda_set_mute(int muted);
 int g560_hda_set_hp_route(int hp_plugged);
 int g560_hda_set_stream_run(int run);
+/* Reuses kernel/audio_core.h PCM ring to refill completed 10 ms HDA BDL periods. */
+uint32_t g560_hda_write_pcm(const int16_t *stereo_frames, uint32_t frames);
+int g560_hda_service_bdl(void);
 
 /* Intel UHCI HID boot keyboard + Mass-Storage BOT bridge helpers. */
 int g560_uhci_submit_hid_kbd_report(const uint8_t raw[8]);

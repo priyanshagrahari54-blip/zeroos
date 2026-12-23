@@ -1,4 +1,5 @@
 #include "g560_hw_engines.h"
+#include "audio_core.h"
 #include "cpu.h"
 #include "g560_hw_bind.h"
 #include "g560_hw_dma.h"
@@ -18,6 +19,8 @@ static struct spinlock g560_netif_lock;
 static struct spinlock g560_lan_tx_lock;
 static struct spinlock g560_hda_lock;
 static struct spinlock g560_uhci_lock;
+static struct audio_ring g560_hda_pcm_ring;
+static int16_t g560_hda_pcm_storage[G560_HDA_PCM_TOTAL_BYTES / 2U]; /* 3840 <= 4096 */
 static uint8_t g560_uhci_prev_keys[6];
 static uint8_t g560_uhci_prev_key_count;
 static uint8_t g560_service_started;
@@ -295,6 +298,9 @@ static void start_hda_engine(struct g560_hw_state *hw,
 
     /* 4. Pre-program output stream 0 BDL + 48 kHz 16-bit stereo format. */
     spinlock_init(&g560_hda_lock);
+    (void)audio_ring_init(&g560_hda_pcm_ring, g560_hda_pcm_storage,
+                          (uint32_t)(G560_HDA_PCM_TOTAL_BYTES / 2U));
+    eng.hda_last_period = 0U;
     eng.hda_oss0_off = g560_hda_oss0_offset(hw->hda.gcap);
     uint16_t fmt48 = 0U;
     (void)hda_encode_format_48k(16U, 2U, &fmt48);
@@ -615,6 +621,54 @@ int g560_hda_set_stream_run(int run) {
     return 0;
 }
 
+uint32_t g560_hda_write_pcm(const int16_t *stereo_frames, uint32_t frames) {
+    if (!eng.hda_active || !stereo_frames || !frames)
+        return 0U;
+    uint64_t flags = spin_lock_irqsave(&g560_hda_lock);
+    uint32_t wrote = audio_ring_write(&g560_hda_pcm_ring, stereo_frames, frames);
+    spin_unlock_irqrestore(&g560_hda_lock, flags);
+    return wrote;
+}
+
+int g560_hda_service_bdl(void) {
+    const struct g560_hw_state *hw = g560_hw_state_get();
+    const struct g560_hw_dma_state *dma = g560_hw_dma_state_get();
+    if (!eng.hda_active || !eng.hda_stream_running ||
+        !hw->hda.mmio_va || !dma->hda_pcm_phys || !eng.hda_oss0_off)
+        return 0;
+    uint64_t va = hw->hda.mmio_va;
+    uint32_t oss = eng.hda_oss0_off;
+    uint8_t sts = mmio_r8(va, oss + HDA_SD_STS);
+    if (sts & HDA_SD_STS_W1C_MASK)
+        mmio_w8(va, oss + HDA_SD_STS, (uint8_t)(sts & HDA_SD_STS_W1C_MASK));
+    uint32_t lpib = mmio_r32(va, oss + HDA_SD_LPIB);
+    uint32_t cur_period = g560_hda_lpib_to_period(lpib,
+                                                  G560_HDA_PCM_PERIOD_BYTES,
+                                                  G560_HDA_PCM_PERIODS);
+    int refilled = 0;
+    const uint32_t period_samples = G560_HDA_PCM_PERIOD_BYTES / 2U;
+    uint64_t flags = spin_lock_irqsave(&g560_hda_lock);
+    while (eng.hda_last_period != cur_period) {
+        uint32_t p = eng.hda_last_period;
+        int16_t *dst = (int16_t *)(dma->hda_pcm_phys +
+                                   (uint64_t)p * G560_HDA_PCM_PERIOD_BYTES);
+        uint32_t got = audio_ring_read(&g560_hda_pcm_ring, dst, period_samples);
+        if (got < period_samples) {
+            /* Zero-fill tail cleanly on underrun (no static loop glitches). */
+            for (uint32_t i = got; i < period_samples; ++i)
+                dst[i] = 0;
+            eng.hda_pcm_underruns++;
+        }
+        eng.hda_periods_refilled++;
+        eng.hda_last_period = (p + 1U) % G560_HDA_PCM_PERIODS;
+        refilled++;
+    }
+    spin_unlock_irqrestore(&g560_hda_lock, flags);
+    if (refilled > 0)
+        dma_store_barrier();
+    return refilled;
+}
+
 static void start_ehci_engine(const struct g560_hw_state *hw,
                               const struct g560_hw_dma_state *dma,
                               int safe_mode) {
@@ -885,6 +939,7 @@ static void g560_runtime_service_task(void *arg) {
             }
         }
         if (eng.hda_active) {
+            (void)g560_hda_service_bdl();
             if (g560_hda_consume_irq_pending()) {
                 for (uint32_t i = 0; i < 16U; ++i) {
                     if (g560_hda_poll_rirb(0, 0, 0) <= 0)
