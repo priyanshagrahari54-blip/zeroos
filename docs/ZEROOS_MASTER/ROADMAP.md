@@ -166,3 +166,12 @@ No Stage 0–10 requirement is removed or declared complete from documentation o
 - This is CI/QEMU and release evidence, not physical hardware validation. No implementation percentage increase.
 - Execution order unchanged: enforce required checks; 600-second/four-vCPU scheduler soak; physical G560 and device matrix; interrupted-write/power-loss recovery; ACPI S5; installer/recovery; physical desktop display/input; Stage 2 pipe current-main regression and close/wakeup review; then browser/media/AI/compatibility.
 - Local code/test execution could not be performed because DNS could not resolve `github.com`. Do not mark a new runtime fix as implemented; retry from a network-enabled checkout and run targeted test, clean `make check`, QEMU and Stage 1 on the exact candidate.
+
+
+## 2026-12-23 — storage integrity: GPT mirror consistency fix merged
+
+**Merged change:** PR #101, commit `8c7592117387d9bc2d5b4972382c4b6d040570d7`. When both GPT copies validate, compare disk identity, usable-LBA geometry, entry geometry and complete entry-array bytes. A CRC-valid divergent backup is surfaced as `GPT_ERR_ENTRY_ARRAY_MISMATCH`; the valid primary remains authoritative. A guest regression reseals the modified backup array/header CRCs and checks the mismatch status and primary preservation.
+
+**Evidence:** exact PR head `e7c2217d97cda2b7b6b16b53319196ca5f3241ab` passed Build #2526 [50316310589] (native x86-64, reproducible gate, kernel verification, QEMU, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and boot smoke) and Stage 1 #947 [50316310771]. No post-merge push workflow was returned for `8c7592117387d9bc2d5b4972382c4b6d040570d7`; repeat those checks on main before calling this a released/verified main build.
+
+**Next order:** post-merge main Build/Stage 1/QEMU/persistence/ISO; then kernel wait/block/shmem lifecycle candidate review and remaining storage/security findings. Keep the scheduler soak, physical G560/device matrix, power-loss recovery, ACPI, installer/recovery and physical desktop gates open. Existing UI/product work remains untouched. No stage percentage increase.
