@@ -528,6 +528,7 @@ SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/window.c userspace/desktop/src/compositor.c \
 	userspace/desktop/src/input.c userspace/desktop/src/display.c \
 	userspace/desktop/src/metrics.c userspace/desktop/src/ai_safety.c \
+	userspace/desktop/src/ai.c userspace/desktop/src/automation.c \
 	userspace/desktop/src/ux.c userspace/desktop/src/budgets.c \
 	userspace/desktop/src/reliability.c userspace/desktop/src/notify.c \
 	userspace/desktop/src/search.c userspace/desktop/src/pkg_policy.c \
@@ -575,6 +576,8 @@ $(BUILD)/session_probe.elf: $(SESSION_DEPS) | $(BUILD)
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/display.c -o $(BUILD)/session_desktop_display.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/metrics.c -o $(BUILD)/session_desktop_metrics.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/ai_safety.c -o $(BUILD)/session_desktop_ai_safety.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/ai.c -o $(BUILD)/session_desktop_ai.o
+	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/automation.c -o $(BUILD)/session_desktop_automation.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/sandbox.c -o $(BUILD)/session_desktop_sandbox.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/url.c -o $(BUILD)/session_desktop_url.o
 	$(CC) $(SESSION_CFLAGS) -c userspace/desktop/src/runtime_policy.c -o $(BUILD)/session_desktop_runtime_policy.o

@@ -254,6 +254,212 @@ static void test_audit_overflow_and_remove(void) {
     ZD_CHECK(zd_automation_find(&engine, 424242) == 0);
 }
 
+static struct zd_automation_rule make_step_rule(void) {
+    struct zd_automation_rule rule = make_rule(ZD_AUTO_EV_CALLER_TICK,
+                                               ZD_AUTO_ACT_LOG, "legacy");
+    rule.step_count = 3;
+    rule.steps[0].action = ZD_AUTO_ACT_LOG;
+    strcpy(rule.steps[0].target, "one");
+    rule.steps[1].action = ZD_AUTO_ACT_NOTIFY;
+    strcpy(rule.steps[1].target, "two");
+    rule.steps[2].action = ZD_AUTO_ACT_SETTING;
+    strcpy(rule.steps[2].target, "three");
+    rule.steps[2].value = 42;
+    return rule;
+}
+
+static uint32_t last_audit_result(const struct zd_automation *engine) {
+    ZD_CHECK(engine->audit_count > 0);
+    return engine->audit[engine->audit_count - 1].result;
+}
+
+static void test_in_flight_cancel(void) {
+    struct zd_automation engine;
+    struct zd_automation_ops ops = make_ops();
+    struct zd_automation_rule rule;
+    uint32_t id = 0, token = 0;
+
+    /* Begin/step/cancel: cancel between steps stops the sequence. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 100, &token), 0);
+    ZD_CHECK(token != 0);
+    ZD_CHECK_EQ(zd_automation_run_active(&engine, token), 1);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 100), 1);
+    ZD_CHECK_EQ(log_calls, 1);
+    ZD_CHECK_EQ(zd_automation_cancel(&engine, token), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 100), -ZD_ECANCELED);
+    ZD_CHECK_EQ(notify_calls, 0);
+    ZD_CHECK_EQ(setting_calls, 0);
+    ZD_CHECK_EQ(engine.stats.cancelled, 1);
+    ZD_CHECK_EQ(engine.rules[0].fires, 0);
+    ZD_CHECK_EQ(last_audit_result(&engine), ZD_AUTO_RESULT_CANCELLED);
+    ZD_CHECK_EQ(zd_automation_run_active(&engine, token), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 100), -ZD_ENOENT);
+    ZD_CHECK_EQ(zd_automation_cancel(&engine, token), -ZD_ENOENT);
+
+    /* Completion path: every step runs, fires counted once at the end. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 200, &token), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 200), 1);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 201), 1);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 202), 0);
+    ZD_CHECK_EQ(log_calls, 1);
+    ZD_CHECK_EQ(notify_calls, 1);
+    ZD_CHECK_EQ(setting_calls, 1);
+    ZD_CHECK_EQ(last_value, 42);
+    ZD_CHECK_EQ(engine.rules[0].fires, 1);
+    ZD_CHECK_EQ(engine.stats.fires, 1);
+    ZD_CHECK_EQ(last_audit_result(&engine), ZD_AUTO_RESULT_FIRED);
+
+    /* Permission-first: begin denies before any step can run. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    rule.permission = 0;
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 300, &token), -ZD_EPERM);
+    ZD_CHECK_EQ(token, 0);
+    ZD_CHECK_EQ(log_calls + notify_calls + setting_calls, 0);
+    ZD_CHECK_EQ(engine.stats.denied_permission, 1);
+    ZD_CHECK_EQ(last_audit_result(&engine), ZD_AUTO_RESULT_DENIED_PERMISSION);
+
+    /* Mid-run revocation cancels before the next step. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 400, &token), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 400), 1);
+    ZD_CHECK_EQ(zd_automation_set_permission(&engine, id, 0), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 400), -ZD_ECANCELED);
+    ZD_CHECK_EQ(notify_calls, 0);
+
+    /* Run budget: a step past the deadline ends the run unexecuted. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    rule.run_budget_ticks = 5;
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 500, &token), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 500), 1);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 506), -ZD_ETIMEDOUT);
+    ZD_CHECK_EQ(notify_calls, 0);
+    ZD_CHECK_EQ(engine.stats.budget_exceeded, 1);
+    ZD_CHECK_EQ(last_audit_result(&engine), ZD_AUTO_RESULT_BUDGET_EXCEEDED);
+
+    /* Removal mid-run cancels; disabled/unknown begins are refused. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 600, &token), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 600), 1);
+    ZD_CHECK_EQ(zd_automation_remove(&engine, id), 0);
+    ZD_CHECK_EQ(zd_automation_step(&engine, token, 600), -ZD_ECANCELED);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, 9999, 600, &token), -ZD_ENOENT);
+    rule = make_step_rule();
+    rule.enabled = 0;
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 600, &token), -ZD_EAGAIN);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 600, 0), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_automation_step(&engine, 0, 600), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_automation_cancel(&engine, 0), -ZD_ENOENT);
+    ZD_CHECK_EQ(zd_automation_run_active(0, 123), 0);
+    ZD_CHECK_EQ(zd_automation_active_token(0), 0);
+
+    /* Run slots are bounded; completing a run frees its slot. */
+    reset_ops();
+    zd_automation_init(&engine, &ops);
+    rule = make_rule(ZD_AUTO_EV_CALLER_TICK, ZD_AUTO_ACT_LOG, "audit");
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+    uint32_t tokens[ZD_AUTOMATION_MAX_RUNS + 1];
+    for (uint32_t i = 0; i < ZD_AUTOMATION_MAX_RUNS; ++i) {
+        ZD_CHECK_EQ(zd_automation_begin(&engine, id, 700, &tokens[i]), 0);
+        ZD_CHECK_EQ(zd_automation_run_active(&engine, tokens[i]), 1);
+    }
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 700, &token), -ZD_EBUSY);
+    ZD_CHECK_EQ(zd_automation_step(&engine, tokens[0], 700), 0);
+    ZD_CHECK_EQ(zd_automation_begin(&engine, id, 700, &token), 0);
+
+    /* Step-sequence validation at add time. */
+    zd_automation_init(&engine, &ops);
+    rule = make_step_rule();
+    rule.step_count = ZD_AUTOMATION_MAX_STEPS + 1;
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), -ZD_EINVAL);
+    rule = make_step_rule();
+    rule.steps[1].action = 999;
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), -ZD_EINVAL);
+    rule = make_step_rule();
+    rule.steps[1].target[0] = 0;
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), -ZD_EINVAL);
+    rule = make_step_rule();
+    memset(rule.steps[1].target, 'x', sizeof(rule.steps[1].target));
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), -ZD_EINVAL);
+}
+
+struct cancel_ctx {
+    struct zd_automation *engine;
+    int calls;
+    int cancel_at;
+};
+
+static int t_callback_cancel(void *context, const char *target,
+                             uint32_t event) {
+    struct cancel_ctx *ctx = context;
+    (void)target;
+    (void)event;
+    ctx->calls++;
+    if (ctx->calls == ctx->cancel_at) {
+        uint32_t token = zd_automation_active_token(ctx->engine);
+        ZD_CHECK(token != 0);
+        ZD_CHECK_EQ(zd_automation_cancel(ctx->engine, token), 0);
+    }
+    return 0;
+}
+
+static void test_fire_reentrant_cancel(void) {
+    struct zd_automation engine;
+    struct zd_automation_ops ops;
+    struct cancel_ctx ctx;
+    struct zd_automation_rule rule;
+    uint32_t id = 0;
+
+    memset(&ops, 0, sizeof(ops));
+    memset(&ctx, 0, sizeof(ctx));
+    ops.callback = t_callback_cancel;
+    ops.context = &ctx;
+    ctx.engine = &engine;
+    ctx.cancel_at = 2;
+    zd_automation_init(&engine, &ops);
+
+    rule = make_rule(ZD_AUTO_EV_SERVICE_FAILED, ZD_AUTO_ACT_CALLBACK, "cb");
+    rule.step_count = 3;
+    for (uint32_t i = 0; i < 3; ++i) {
+        rule.steps[i].action = ZD_AUTO_ACT_CALLBACK;
+        strcpy(rule.steps[i].target, "cb");
+    }
+    ZD_CHECK_EQ(zd_automation_add(&engine, &rule, &id), 0);
+
+    /* The callback cancels its own run mid-fire: step 3 never runs. */
+    ZD_CHECK_EQ(zd_automation_fire(&engine, ZD_AUTO_EV_SERVICE_FAILED, 42), 0);
+    ZD_CHECK_EQ(ctx.calls, 2);
+    ZD_CHECK_EQ(engine.stats.cancelled, 1);
+    ZD_CHECK_EQ(engine.rules[0].fires, 0);
+    ZD_CHECK_EQ(last_audit_result(&engine), ZD_AUTO_RESULT_CANCELLED);
+
+    /* The rule remains usable afterwards. */
+    ctx.cancel_at = 99;
+    ZD_CHECK_EQ(zd_automation_fire(&engine, ZD_AUTO_EV_SERVICE_FAILED, 43), 1);
+    ZD_CHECK_EQ(ctx.calls, 5);
+    ZD_CHECK_EQ(engine.rules[0].fires, 1);
+}
+
 void zd_test_automation_suite(void) {
     zd_test_current = "automation";
     test_init_and_validation();
@@ -261,5 +467,7 @@ void zd_test_automation_suite(void) {
     test_rate_limit_and_cap();
     test_action_dispatch();
     test_audit_overflow_and_remove();
+    test_in_flight_cancel();
+    test_fire_reentrant_cancel();
     zd_test_current = "main";
 }

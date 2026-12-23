@@ -16,13 +16,28 @@
  *   (rate limiting) and an optional hard fire cap. Overflow increments
  *   drop counters — no allocation, no unbounded history.
  * - Auditable: every fire attempt records rule/event/tick/result in a
- *   fixed ring the shell can drain for the privacy center. */
+ *   fixed ring the shell can drain for the privacy center.
+ * - Cancellable in flight: a rule may carry a bounded multi-step
+ *   sequence (ZD_AUTOMATION_MAX_STEPS). zd_automation_begin() performs
+ *   the permission/cap/cooldown gate BEFORE any step runs
+ *   (permission-first), then zd_automation_step() executes one step at
+ *   a time, re-checking the grant, the run budget (deadline) and the
+ *   cancel latch before each step. zd_automation_cancel() — from the
+ *   shell stop control between steps, or reentrantly from an ops
+ *   callback via zd_automation_active_token() — aborts the remaining
+ *   steps; revoking permission or disabling/removing the rule mid-run
+ *   cancels the same way. zd_automation_fire() is begin+step-to-done,
+ *   so event-driven rules get identical semantics. Cooperative model:
+ *   the step in progress finishes, later steps never start. */
 
 #include <zeroos/desktop/common.h>
 
 #define ZD_AUTOMATION_MAX_RULES 32
 #define ZD_AUTOMATION_AUDIT_RING 64
 #define ZD_AUTOMATION_TARGET_LEN 64
+#define ZD_AUTOMATION_MAX_STEPS 8
+#define ZD_AUTOMATION_MAX_RUNS 4
+#define ZD_AUTOMATION_STEP_TARGET_LEN 32
 
 enum zd_automation_event {
     ZD_AUTO_EV_SERVICE_FAILED = 1,
@@ -45,7 +60,9 @@ enum zd_automation_result {
     ZD_AUTO_RESULT_DENIED_PERMISSION = 1,
     ZD_AUTO_RESULT_RATE_LIMITED = 2,
     ZD_AUTO_RESULT_CAP_REACHED = 3,
-    ZD_AUTO_RESULT_ACTION_FAILED = 4
+    ZD_AUTO_RESULT_ACTION_FAILED = 4,
+    ZD_AUTO_RESULT_CANCELLED = 5,
+    ZD_AUTO_RESULT_BUDGET_EXCEEDED = 6
 };
 
 struct zd_automation_ops {
@@ -56,11 +73,19 @@ struct zd_automation_ops {
     void *context;
 };
 
+/* One step of a multi-step rule sequence. Executed through the same
+ * ops surface as the legacy single action. */
+struct zd_automation_step_def {
+    uint32_t action;        /* enum zd_automation_action */
+    int32_t value;          /* used by ZD_AUTO_ACT_SETTING */
+    char target[ZD_AUTOMATION_STEP_TARGET_LEN];
+};
+
 struct zd_automation_rule {
     uint32_t id;              /* assigned by add_rule (nonzero) */
     uint32_t enabled;
     uint32_t event;           /* enum zd_automation_event */
-    uint32_t action;          /* enum zd_automation_action */
+    uint32_t action;          /* enum zd_automation_action (legacy 1-step) */
     char target[ZD_AUTOMATION_TARGET_LEN]; /* NUL-terminated key/name */
     int32_t setting_value;    /* used by ZD_AUTO_ACT_SETTING */
     uint64_t cooldown_ticks;  /* min ticks between fires (0 = none) */
@@ -68,6 +93,22 @@ struct zd_automation_rule {
     uint64_t fires;           /* successful fires */
     uint64_t last_fire_tick;
     uint32_t permission;      /* 1 = user granted; 0 = denied */
+    /* Multi-step sequence; step_count == 0 selects the legacy single
+     * action above. run_budget_ticks bounds the whole run: a step
+     * offered after begin_tick + budget ends it (0 = unbounded). */
+    uint32_t step_count;
+    struct zd_automation_step_def steps[ZD_AUTOMATION_MAX_STEPS];
+    uint64_t run_budget_ticks;
+};
+
+/* One live in-flight execution. Tokens are unique per run (never 0);
+ * the slot is cleared at the terminal transition. */
+struct zd_automation_run {
+    uint32_t token;
+    uint32_t rule_id;
+    uint32_t next_step;
+    uint32_t cancelled;     /* cancel()/revocation latch */
+    uint64_t deadline;      /* 0 = no budget */
 };
 
 struct zd_automation_audit_entry {
@@ -88,6 +129,8 @@ struct zd_automation_stats {
     uint64_t audit_dropped;
     uint64_t rules_added;
     uint64_t rules_removed;
+    uint64_t cancelled;
+    uint64_t budget_exceeded;
 };
 
 struct zd_automation {
@@ -98,6 +141,9 @@ struct zd_automation {
     struct zd_automation_audit_entry audit[ZD_AUTOMATION_AUDIT_RING];
     uint32_t audit_count;     /* audit[0] is the oldest entry */
     struct zd_automation_stats stats;
+    struct zd_automation_run runs[ZD_AUTOMATION_MAX_RUNS];
+    uint32_t next_token;      /* next run token (never 0 while live) */
+    uint32_t active_token;    /* most recently begun live token, 0 = none */
 };
 
 /* ops must be provided; missing hooks make their action kinds fail
@@ -126,6 +172,39 @@ uint32_t zd_automation_fire(struct zd_automation *engine, uint32_t event,
 /* Drain audit entries oldest-first (up to capacity); when `consumed`
  * is non-null it receives how many were copied. Ring overflow drops
  * the OLDEST entry and counts stats.audit_dropped. */
+/* In-flight execution (bounded, cancellable, permission-first).
+ *
+ * begin() runs the same permission/cap/cooldown gate as fire() BEFORE
+ * any step executes: a denial is audited and counted and no ops hook
+ * is ever invoked. Returns 0 with a fresh token, -ZD_ENOENT (unknown
+ * rule), -ZD_EPERM (permission), -ZD_ENOSPC (fire cap), -ZD_EAGAIN
+ * (cooldown, or rule disabled), -ZD_EBUSY (all run slots live).
+ * Denials are audited here (single site shared with fire()). */
+int zd_automation_begin(struct zd_automation *engine, uint32_t rule_id,
+                        uint64_t now_tick, uint32_t *token_out);
+
+/* Execute one step of a live run. Returns 1 while more steps remain,
+ * 0 when the final step completed (fires/counters/audit updated at
+ * this terminal transition only), -ZD_ECANCELED when the run was
+ * cancelled explicitly, by mid-run permission revocation, or by the
+ * rule being disabled/removed, -ZD_ETIMEDOUT when the run budget
+ * deadline passed, -ZD_ENOENT for an unknown/finished token, or the
+ * ops hook's negative code when a step failed (run terminated). */
+int zd_automation_step(struct zd_automation *engine, uint32_t token,
+                       uint64_t now_tick);
+
+/* Latch cancellation on a live run. The step in progress (if called
+ * reentrantly from its ops hook) finishes; no later step runs. */
+int zd_automation_cancel(struct zd_automation *engine, uint32_t token);
+
+/* 1 while token names a live run, else 0. */
+int zd_automation_run_active(const struct zd_automation *engine,
+                             uint32_t token);
+
+/* Most recently begun live token (0 = none); lets an ops callback
+ * cancel its own in-flight run during zd_automation_fire(). */
+uint32_t zd_automation_active_token(const struct zd_automation *engine);
+
 uint32_t zd_automation_drain_audit(struct zd_automation *engine,
                                    struct zd_automation_audit_entry *out,
                                    uint32_t capacity, uint32_t *consumed);

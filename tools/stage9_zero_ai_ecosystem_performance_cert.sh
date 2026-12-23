@@ -22,6 +22,10 @@ required_patterns=(
   "zd_nlp_command"
   "zd_nlp_drive_update"
   "zd_automation_init"
+  "zd_automation_begin"
+  "zd_automation_step"
+  "zd_automation_cancel"
+  "zd_ai_resource_snapshot"
   "zd_governor_init"
   "zd_metrics_init"
   "zd_fps_init"
@@ -61,9 +65,26 @@ done
 require_symbols "stage9-ai-perf-cert" "$desktop_tests" \
   zd_nlp_parse zd_nlp_plan zd_nlp_command zd_nlp_drive_update \
   zd_ai_safety_init zd_ai_safety_plan zd_ai_safety_execute \
-  zd_ai_safety_rollback
+  zd_ai_safety_rollback \
+  zd_automation_begin zd_automation_step zd_automation_cancel \
+  zd_automation_active_token zd_ai_resource_snapshot
 
 # Run resource core and scheduler stress verification
 require_binary "stage9-ai-perf-cert" "$build_dir" resource-core-test
+
+# Guest proof for the two Stage 9 completions: the in-guest session
+# self-tests must exist and their markers must be boot-gate milestones
+# (asserted in QEMU by the CI Boot test step via boot_test.sh).
+for marker in "session automation cancellable passed" \
+              "session ai resource measured"; do
+  grep -F "$marker" "$repo_root/userspace/session/session.c" >/dev/null || {
+    echo "stage9-ai-perf-cert: session guest test missing: $marker" >&2
+    exit 1
+  }
+  grep -F "$marker" "$repo_root/tools/boot_milestones.txt" >/dev/null || {
+    echo "stage9-ai-perf-cert: boot milestone missing: $marker" >&2
+    exit 1
+  }
+done
 
 echo "stage9-zero-ai-ecosystem-performance-cert: PASS"

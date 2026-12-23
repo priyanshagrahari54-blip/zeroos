@@ -69,7 +69,7 @@ static void test_study_assist(void) {
     /* broker path: granted -> accepted and drained */
     memset(&b, 0, sizeof(b));
     {
-        struct zd_ai_ops ops = {as_select, as_run, 0};
+        struct zd_ai_ops ops = {as_select, as_run, 0, 0};
         b.ops = ops;
     }
     zd_ai_grant(&b, ZD_AI_GRANT_CONTEXT_SELECTION);

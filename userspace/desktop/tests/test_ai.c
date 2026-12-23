@@ -129,7 +129,7 @@ static void test_permission_gate(void) {
      * backend, regardless of what a backend selector would choose. */
     zd_ai_revoke(&b, ZD_AI_GRANT_CONTEXT_FILES);
     {
-        struct zd_ai_ops ops = {ops_select_local, ops_run_counted, 0};
+        struct zd_ai_ops ops = {ops_select_local, ops_run_counted, 0, 0};
         b.ops = ops;
     }
     backend_run_count = 0;
@@ -145,7 +145,7 @@ static void test_permission_gate(void) {
 
 static void test_action_permissions(void) {
     struct zd_ai_broker b;
-    struct zd_ai_ops ops = {ops_select_local, ops_run_counted, 0};
+    struct zd_ai_ops ops = {ops_select_local, ops_run_counted, 0, 0};
     struct zd_ai_request r = make_req(70, 0, 0);
     uint32_t done = 0;
 
@@ -175,7 +175,7 @@ static void test_action_permissions(void) {
 
 static void test_remote_downgrade(void) {
     struct zd_ai_broker b;
-    struct zd_ai_ops ops = {ops_select_allow_remote, ops_run_ok, 0};
+    struct zd_ai_ops ops = {ops_select_allow_remote, ops_run_ok, 0, 0};
     struct zd_ai_request r = make_req(7, 0, 1);
     uint32_t done = 0;
 
@@ -202,7 +202,7 @@ static void test_remote_downgrade(void) {
 
 static void test_queue_bounds(void) {
     struct zd_ai_broker b;
-    struct zd_ai_ops ops = {ops_select_local, ops_run_ok, 0};
+    struct zd_ai_ops ops = {ops_select_local, ops_run_ok, 0, 0};
     uint32_t i, done = 0;
 
     zd_ai_broker_init(&b, &ops, ZD_AI_GRANT_ALL);
@@ -247,7 +247,7 @@ static void test_failure_paths(void) {
 
     /* run() error. */
     {
-        struct zd_ai_ops ops = {ops_select_local, ops_run_fail, 0};
+        struct zd_ai_ops ops = {ops_select_local, ops_run_fail, 0, 0};
         zd_ai_broker_init(&b, &ops, ZD_AI_GRANT_ALL);
     }
     ZD_CHECK_OK(zd_ai_submit(&b, &r));
@@ -257,7 +257,7 @@ static void test_failure_paths(void) {
 
     /* select() hard denial. */
     {
-        struct zd_ai_ops ops = {ops_select_denied, ops_run_ok, 0};
+        struct zd_ai_ops ops = {ops_select_denied, ops_run_ok, 0, 0};
         zd_ai_broker_init(&b, &ops, ZD_AI_GRANT_ALL);
     }
     ZD_CHECK_OK(zd_ai_submit(&b, &r));
@@ -284,7 +284,7 @@ static void test_malformed_request_and_backend_output(void) {
     ZD_CHECK_EQ(b.stats.submitted, 0u);
 
     {
-        struct zd_ai_ops ops = {ops_select_invalid, ops_run_ok, 0};
+        struct zd_ai_ops ops = {ops_select_invalid, ops_run_ok, 0, 0};
         zd_ai_broker_init(&b, &ops, ZD_AI_GRANT_ALL);
     }
     r = make_req(11, 0, 0);
@@ -297,7 +297,7 @@ static void test_malformed_request_and_backend_output(void) {
     ZD_CHECK_EQ(b.active, 0);
 
     {
-        struct zd_ai_ops ops = {ops_select_local, ops_run_bad_length, 0};
+        struct zd_ai_ops ops = {ops_select_local, ops_run_bad_length, 0, 0};
         zd_ai_broker_init(&b, &ops, ZD_AI_GRANT_ALL);
     }
     r = make_req(12, 0, 0);
@@ -312,9 +312,104 @@ static void test_malformed_request_and_backend_output(void) {
 
 /* --- minimal resident state ------------------------------------------ */
 
+static uint64_t fake_ticks_now;
+static uint64_t ops_fake_now(void *ctx) {
+    (void)ctx;
+    return fake_ticks_now;
+}
+
+static int ops_run_timed(void *ctx, enum zd_ai_backend backend,
+                         const struct zd_ai_request *req, char *out,
+                         uint32_t out_cap, uint32_t *out_len) {
+    int rc = ops_run_ok(ctx, backend, req, out, out_cap, out_len);
+    if (rc == 0)
+        fake_ticks_now += 7;
+    return rc;
+}
+
+/* Resource usage measured under idle / active / load conditions:
+ * residency tracks queue occupancy exactly, peaks at the bounded
+ * queue capacity under load, returns to zero (dormant) after drain,
+ * and busy ticks accumulate only when a clock is bound. */
+static void test_resource_measurement(void) {
+    struct zd_ai_broker b;
+    struct zd_ai_resource_snapshot snap;
+    struct zd_ai_ops ops = {ops_select_local, ops_run_timed, 0, ops_fake_now};
+    struct zd_ai_request r;
+    uint32_t done = 0;
+
+    fake_ticks_now = 1000;
+    zd_ai_broker_init(&b, &ops, ZD_AI_GRANT_ALL);
+    ZD_CHECK_EQ(zd_ai_resource_snapshot(0, &snap), -ZD_EINVAL);
+    ZD_CHECK_EQ(zd_ai_resource_snapshot(&b, 0), -ZD_EINVAL);
+
+    /* Idle: nothing resident, nothing measured, drain is a no-op. */
+    ZD_CHECK_OK(zd_ai_resource_snapshot(&b, &snap));
+    ZD_CHECK_EQ(snap.resident_bytes, 0u);
+    ZD_CHECK_EQ(snap.resident_peak_bytes, 0u);
+    ZD_CHECK_EQ(snap.busy_ticks_total, 0u);
+    ZD_CHECK_EQ(snap.queued, 0u);
+    ZD_CHECK_OK(zd_ai_drain(&b, 4, &done));
+    ZD_CHECK_EQ(done, 0);
+    ZD_CHECK_EQ(b.stats.busy_ticks_total, 0u);
+
+    /* Active: one request resident at 64 payload bytes, 7 busy ticks. */
+    r = make_req(21, 0, 0);
+    ZD_CHECK_OK(zd_ai_submit(&b, &r));
+    ZD_CHECK_OK(zd_ai_resource_snapshot(&b, &snap));
+    ZD_CHECK_EQ(snap.resident_bytes, 64u);
+    ZD_CHECK_EQ(snap.resident_peak_bytes, 64u);
+    ZD_CHECK_OK(zd_ai_drain(&b, 4, &done));
+    ZD_CHECK_EQ(done, 1);
+    ZD_CHECK_OK(zd_ai_resource_snapshot(&b, &snap));
+    ZD_CHECK_EQ(snap.resident_bytes, 0u);
+    ZD_CHECK_EQ(snap.busy_ticks_total, 7u);
+    ZD_CHECK_EQ(snap.timed_requests, 1u);
+    ZD_CHECK_EQ(b.active, 0);
+
+    /* Load: queue fills to its bound (8 x 64 = 512 bytes peak), the
+     * next submit is refused, and a full drain restores dormancy. */
+    for (uint32_t i = 0; i < ZD_AI_QUEUE_DEPTH; ++i) {
+        r = make_req(30 + i, 0, 0);
+        ZD_CHECK_OK(zd_ai_submit(&b, &r));
+    }
+    ZD_CHECK_OK(zd_ai_resource_snapshot(&b, &snap));
+    ZD_CHECK_EQ(snap.resident_bytes, 512u);
+    ZD_CHECK_EQ(snap.resident_peak_bytes, 512u);
+    ZD_CHECK_EQ(snap.queued, ZD_AI_QUEUE_DEPTH);
+    r = make_req(99, 0, 0);
+    ZD_CHECK_EQ(zd_ai_submit(&b, &r), -ZD_ENOSPC);
+    ZD_CHECK_EQ(b.stats.queue_dropped, 1);
+    ZD_CHECK_OK(zd_ai_drain(&b, ZD_AI_QUEUE_DEPTH, &done));
+    ZD_CHECK_EQ(done, ZD_AI_QUEUE_DEPTH);
+    ZD_CHECK_OK(zd_ai_resource_snapshot(&b, &snap));
+    ZD_CHECK_EQ(snap.resident_bytes, 0u);
+    ZD_CHECK_EQ(snap.resident_peak_bytes, 512u);
+    ZD_CHECK_EQ(snap.busy_ticks_total, 7u + 8u * 7u);
+    ZD_CHECK_EQ(snap.timed_requests, 9u);
+    ZD_CHECK_EQ(snap.completed, 9u);
+    ZD_CHECK_EQ(b.stats.resident_bytes_after_drain, 0u);
+    ZD_CHECK_EQ(b.active, 0);
+
+    /* Unmeasured clock: residency still tracked, busy stays zero. */
+    {
+        struct zd_ai_ops plain = {ops_select_local, ops_run_ok, 0, 0};
+        zd_ai_broker_init(&b, &plain, ZD_AI_GRANT_ALL);
+        r = make_req(41, 0, 0);
+        ZD_CHECK_OK(zd_ai_submit(&b, &r));
+        ZD_CHECK_OK(zd_ai_drain(&b, 4, &done));
+        ZD_CHECK_EQ(done, 1);
+        ZD_CHECK_OK(zd_ai_resource_snapshot(&b, &snap));
+        ZD_CHECK_EQ(snap.resident_peak_bytes, 64u);
+        ZD_CHECK_EQ(snap.resident_bytes, 0u);
+        ZD_CHECK_EQ(snap.busy_ticks_total, 0u);
+        ZD_CHECK_EQ(snap.timed_requests, 0u);
+    }
+}
+
 static void test_minimal_resident_state(void) {
     struct zd_ai_broker b;
-    struct zd_ai_ops ops = {ops_select_local, ops_run_ok, 0};
+    struct zd_ai_ops ops = {ops_select_local, ops_run_ok, 0, 0};
     struct zd_ai_request r = make_req(5, 0, 0);
     uint32_t done = 0;
 
@@ -349,4 +444,5 @@ void zd_test_ai_suite(void) {
     ZD_RUN(test_failure_paths);
     ZD_RUN(test_malformed_request_and_backend_output);
     ZD_RUN(test_minimal_resident_state);
+    ZD_RUN(test_resource_measurement);
 }

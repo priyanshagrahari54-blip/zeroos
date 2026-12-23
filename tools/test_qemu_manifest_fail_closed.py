@@ -61,6 +61,7 @@ def synthetic_serial_log() -> str:
         "net0: first hop": "ZEROOS: net0: first hop 10.0.2.2 resolved to 52:54:00:12:34:56.",
         "session (scanout present contract": "ZEROOS: session scanout present contract passed.",
         "block health": "ZEROOS: block health media_errors=0 degraded=0 flush_errors=0 flush_timeouts=0 followers_failed=0.",
+        "session ai resource measured": "ZEROOS: session ai resource measured idle_peak=0 active_peak=64 load_peak=512 busy_ticks=9.",
     }
     lines = []
     milestone_file = ROOT / "tools/boot_milestones.txt"

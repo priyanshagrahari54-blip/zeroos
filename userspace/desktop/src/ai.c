@@ -12,6 +12,16 @@ static void wipe_request(struct zd_ai_request *req) {
     req->active = 0;
 }
 
+/* Remove a queued request: wipe its payload and release its resident
+ * bytes. Every drain exit path goes through here so the resident
+ * accounting can never drift from queue occupancy. */
+static void consume_request(struct zd_ai_broker *broker,
+                            struct zd_ai_request *req) {
+    wipe_request(req);
+    broker->queued--;
+    broker->stats.resident_bytes -= (uint64_t)sizeof(req->payload);
+}
+
 static void wipe_output(char *output, uint32_t capacity) {
     volatile char *bytes=(volatile char *)output;
     for (uint32_t i=0; i<capacity; ++i)
@@ -73,6 +83,12 @@ int zd_ai_submit(struct zd_ai_broker *broker,
             broker->queue[i] = *request;
             broker->queue[i].active = 1;
             broker->queued++;
+            broker->stats.resident_bytes +=
+                (uint64_t)sizeof(request->payload);
+            if (broker->stats.resident_bytes >
+                broker->stats.resident_peak_bytes)
+                broker->stats.resident_peak_bytes =
+                    broker->stats.resident_bytes;
             broker->stats.submitted++;
             broker->active = 1;
             return 0;
@@ -109,16 +125,14 @@ int zd_ai_drain(struct zd_ai_broker *broker, uint32_t max_out,
         if (req->context_mask & ~broker->grants ||
             req->action_mask & ~(broker->grants & ZD_AI_GRANT_ACTION_ALL)) {
             broker->stats.denied_permission++;
-            wipe_request(req);
-            broker->queued--;
+            consume_request(broker, req);
             continue;
         }
 
         if (!broker->ops.select_backend || !broker->ops.run) {
             /* Missing hooks are failures, never silent successes. */
             broker->stats.run_failures++;
-            wipe_request(req);
-            broker->queued--;
+            consume_request(broker, req);
             continue;
         }
 
@@ -126,15 +140,13 @@ int zd_ai_drain(struct zd_ai_broker *broker, uint32_t max_out,
                                         broker->grants, &backend);
         if (rc != 0 || backend == ZD_AI_BACKEND_NONE) {
             broker->stats.denied_permission++;
-            wipe_request(req);
-            broker->queued--;
+            consume_request(broker, req);
             continue;
         }
         if (backend != ZD_AI_BACKEND_LOCAL &&
             backend != ZD_AI_BACKEND_REMOTE) {
             broker->stats.run_failures++;
-            wipe_request(req);
-            broker->queued--;
+            consume_request(broker, req);
             continue;
         }
         /* Remote egress requires the grant: downgrade to local. */
@@ -144,10 +156,20 @@ int zd_ai_drain(struct zd_ai_broker *broker, uint32_t max_out,
             broker->stats.backend_downgrades++;
         }
 
-        rc = broker->ops.run(broker->ops.context, backend, req, out,
-                             (uint32_t)sizeof(out), &out_len);
-        wipe_request(req); /* minimal resident state: payload gone */
-        broker->queued--;
+        {
+            uint64_t t0 = 0, t1 = 0;
+            if (broker->ops.now_ticks)
+                t0 = broker->ops.now_ticks(broker->ops.context);
+            rc = broker->ops.run(broker->ops.context, backend, req, out,
+                                 (uint32_t)sizeof(out), &out_len);
+            if (broker->ops.now_ticks) {
+                t1 = broker->ops.now_ticks(broker->ops.context);
+                if (t1 >= t0)
+                    broker->stats.busy_ticks_total += t1 - t0;
+                broker->stats.timed_requests++;
+            }
+        }
+        consume_request(broker, req); /* minimal resident: payload gone */
         wipe_output(out,(uint32_t)sizeof(out));
         if (rc != 0 || out_len > sizeof(out)) {
             broker->stats.run_failures++;
@@ -160,7 +182,23 @@ int zd_ai_drain(struct zd_ai_broker *broker, uint32_t max_out,
 
     if (broker->queued == 0)
         broker->active = 0; /* demand-driven: dormant again */
-    broker->stats.resident_bytes_after_drain = 0;
+    /* Honest accounting: zero iff the queue emptied (the no-PERSIST
+     * dormancy invariant); a partial drain reports what remains. */
+    broker->stats.resident_bytes_after_drain = broker->stats.resident_bytes;
     *completed_out = done;
+    return 0;
+}
+
+int zd_ai_resource_snapshot(const struct zd_ai_broker *broker,
+                            struct zd_ai_resource_snapshot *out) {
+    if (!broker || !out)
+        return -ZD_EINVAL;
+    out->resident_bytes = broker->stats.resident_bytes;
+    out->resident_peak_bytes = broker->stats.resident_peak_bytes;
+    out->busy_ticks_total = broker->stats.busy_ticks_total;
+    out->timed_requests = broker->stats.timed_requests;
+    out->queued = broker->queued;
+    out->submitted = broker->stats.submitted;
+    out->completed = broker->stats.completed;
     return 0;
 }

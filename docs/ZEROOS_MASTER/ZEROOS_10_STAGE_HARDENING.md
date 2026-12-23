@@ -140,9 +140,9 @@ on initialized subsystems. No scheduler probe chain, storage manager, network st
 - [x] action denial is fail-closed and auditable
 - [x] AI service crash does not break core OS operation
 - [x] context/secrets are wiped according to lifecycle policy
-- [ ] automation is bounded, cancellable and permission-first — open: bounded rule capacity, audit ring, cooldown/cap and the permission gate are host-tested (`test_automation.c::test_permission_gate/test_rate_limit_and_cap`), but rules can only be removed/disabled between events; an in-flight action cannot be cancelled, so the cancellable clause is unmet.
+- [x] automation is bounded, cancellable and permission-first — guest evidence: multi-step rules (up to `ZD_AUTOMATION_MAX_STEPS`) execute through begin/step run tokens (`zd_automation_begin/step/cancel` in `userspace/desktop/src/automation.c`): `begin` runs the permission/cap/cooldown gate before any step runs, each step re-checks the grant and the per-run tick-budget deadline, and cancellation — explicit via token, mid-run permission revocation, rule disable/removal, or reentrant from an ops callback via the active token — aborts later steps with an audited `CANCELLED` terminal entry. Host tests (`test_automation.c::test_in_flight_cancel/test_fire_reentrant_cancel`) and the in-guest session block (`ZEROOS: session automation cancellable passed.`, boot milestone) prove deny-before-first-step with zero dispatches, between-steps and reentrant cancel, revocation, budget expiry and the run-slot bound; `zd_automation_fire` is begin+step-to-done with unchanged legacy single-step semantics.
 - [x] offline mode is deterministic
-- [ ] AI resource usage is measured under idle/active/load conditions — open: `test_ai.c::test_minimal_resident_state` checks resident state returns to zero after drain, but there is no idle/active/load resource measurement.
+- [x] AI resource usage is measured under idle/active/load conditions — guest evidence: the broker (`userspace/desktop/src/ai.c`) accounts resident payload bytes live with a peak high-water mark and accumulates backend busy ticks when a clock op is bound, exposed via `zd_ai_resource_snapshot`; the in-guest session block measures all three conditions against a synthetic backend on the real clock and prints the values (`ZEROOS: session ai resource measured idle_peak=0 active_peak=64 load_peak=512 busy_ticks=N.`, boot milestone regex): idle resident 0, active peak 64, load fills the bounded queue to 512 bytes with the 9th submit refused (`-ZD_ENOSPC`), and every full drain returns resident bytes to 0 with the broker dormant. Host tests (`test_ai.c::test_resource_measurement`) pin the same accounting deterministically with a fake clock, including the unmeasured-clock path.
 
 ## Stage 10 — Hardware / soak / release
 
@@ -173,15 +173,15 @@ PR-event runs `50633652798` / `50633652674` green. Execution class for every
 ticked item below is **host** or **QEMU guest**; **no tick rests on physical
 hardware**.
 
-68 of 93 items are ticked. 25 remain open, each annotated inline with its
+70 of 93 items are ticked. 23 remain open, each annotated inline with its
 blocking reason. The open set is: every Stage 10 item (all need physical
 hardware), the accelerated-GPU / hardware-video-decode / 1080p items (Stage 7
 and Stage 10), Wi-Fi adapter support and link measurement
 (Stage 10), thermal sensor
 hardware support (Stage 10), graphics translation on a real
 GPU, the real-workload Android matrix, gaming measurement, controller/gamepad
-scope, in-flight cancellation for background work and automation (Stage 7 and
-Stage 9), AI idle/active/load resource measurement (Stage 9), and the
+scope, in-flight cancellation for background work (Stage 7),
+and the
 release-gate statements (Stage 10).
 
 ### Per-stage recorded evidence
@@ -336,10 +336,10 @@ the compatibility matrix is a policy table with no real tested workloads, and
 gaming is policy-only with no measurement. Controller/gamepad support remains
 out of scope until explicitly re-authorized.
 
-**Stage 9 — ZERO AI / automation / ecosystem (8 of 10 ticked; host + QEMU).**
+**Stage 9 — ZERO AI / automation / ecosystem (10 of 10 ticked; host + QEMU).**
 `stage9-zero-ai-ecosystem-performance-cert` proves the AI/automation/NLP/
 governor symbols are linked into `desktop-tests` and runs `resource-core-test`;
-the guest emits `session ai safety policy passed.`. ZERO AI is a separate local
+the guest emits `session ai safety policy passed.`, `session automation cancellable passed.` and `session ai resource measured idle_peak=0 active_peak=64 load_peak=512 busy_ticks=N.` (all boot milestones). ZERO AI is a separate local
 layer from Forge AI (`PRD.md` records no Forge AI integration). Dormancy,
 permission-broker gating, explicit per-action capabilities, fail-closed auditable
 denial, mock-backend crash isolation, lifecycle secret redaction/wipe and

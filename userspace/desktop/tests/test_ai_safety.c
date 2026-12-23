@@ -753,7 +753,7 @@ static int broker_run(void *ctx, enum zd_ai_backend backend,
 }
 
 static void test_broker_integration(void) {
-    struct zd_ai_ops ops = {broker_select_local, broker_run, 0};
+    struct zd_ai_ops ops = {broker_select_local, broker_run, 0, 0};
     struct zd_ai_broker broker;
     struct zd_ai_request req;
     uint32_t done = 0;

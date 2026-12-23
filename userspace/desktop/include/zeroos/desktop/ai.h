@@ -62,6 +62,13 @@ struct zd_ai_stats {
     uint32_t run_failures;
     uint32_t wakeups;             /* dormant -> active transitions */
     uint64_t resident_bytes_after_drain; /* must be 0 without PERSIST */
+    /* Resource measurement (idle/active/load): resident payload bytes
+     * currently held, the high-water mark, and backend busy ticks
+     * accumulated when ops.now_ticks is bound (0 when unmeasured). */
+    uint64_t resident_bytes;
+    uint64_t resident_peak_bytes;
+    uint64_t busy_ticks_total;
+    uint32_t timed_requests;
 };
 
 /* Injected demand-driven backend surface. */
@@ -75,7 +82,22 @@ struct zd_ai_ops {
                const struct zd_ai_request *req, char *out,
                uint32_t out_cap, uint32_t *out_len);
     void *context;
+    /* Optional monotonic tick source for busy-time measurement.
+     * NULL leaves timing at zero (residency is still measured). */
+    uint64_t (*now_ticks)(void *context);
 };
+
+/* Point-in-time resource measurement snapshot. */
+struct zd_ai_resource_snapshot {
+    uint64_t resident_bytes;       /* payload bytes held right now */
+    uint64_t resident_peak_bytes;  /* high-water mark since init */
+    uint64_t busy_ticks_total;     /* backend busy ticks (0 = unmeasured) */
+    uint32_t timed_requests;       /* runs measured with now_ticks */
+    uint32_t queued;               /* live queue occupancy */
+    uint32_t submitted;
+    uint32_t completed;
+};
+
 
 struct zd_ai_broker {
     struct zd_ai_ops ops;
@@ -85,6 +107,10 @@ struct zd_ai_broker {
     uint32_t queued;          /* occupancy */
     uint8_t active;           /* 0 = dormant (no request resident) */
 };
+
+/* Copy the current resource counters. -ZD_EINVAL on null args. */
+int zd_ai_resource_snapshot(const struct zd_ai_broker *broker,
+                            struct zd_ai_resource_snapshot *out);
 
 void zd_ai_broker_init(struct zd_ai_broker *broker,
                        const struct zd_ai_ops *ops, uint32_t grants);

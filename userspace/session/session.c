@@ -88,6 +88,88 @@ static int session_ai_shutdown_rollback(void *context,
     return 0;
 }
 
+/* Stage 9 guest-test mocks: automation ops counting every dispatch,
+ * with optional reentrant self-cancel from the callback step, and a
+ * synthetic AI backend whose busy loop cannot be optimised away. */
+struct sess_auto_ctx {
+    struct zd_automation *engine;
+    uint32_t calls;
+    uint32_t cancel_at;    /* cancel own run when calls reaches this (0=off) */
+};
+
+static int sess_auto_notify(void *context, const char *target) {
+    (void)target;
+    ((struct sess_auto_ctx *)context)->calls++;
+    return 0;
+}
+
+static int sess_auto_setting(void *context, const char *target,
+                             int32_t value) {
+    (void)target;
+    (void)value;
+    ((struct sess_auto_ctx *)context)->calls++;
+    return 0;
+}
+
+static int sess_auto_callback(void *context, const char *target,
+                              uint32_t event) {
+    struct sess_auto_ctx *ctx = context;
+    (void)target;
+    (void)event;
+    ctx->calls++;
+    if (ctx->cancel_at && ctx->calls == ctx->cancel_at) {
+        uint32_t token = zd_automation_active_token(ctx->engine);
+        if (token)
+            (void)zd_automation_cancel(ctx->engine, token);
+    }
+    return 0;
+}
+
+static void sess_auto_log(void *context, const char *target,
+                          uint32_t event) {
+    (void)target;
+    (void)event;
+    ((struct sess_auto_ctx *)context)->calls++;
+}
+
+static int sess_ai_select(void *context, const struct zd_ai_request *req,
+                          uint32_t grants, enum zd_ai_backend *out) {
+    (void)context;
+    (void)req;
+    (void)grants;
+    *out = ZD_AI_BACKEND_LOCAL;
+    return 0;
+}
+
+static uint32_t sess_ai_work;
+
+static int sess_ai_run(void *context, enum zd_ai_backend backend,
+                       const struct zd_ai_request *req, char *out,
+                       uint32_t out_cap, uint32_t *out_len) {
+    uint32_t h = 5381;
+    uint32_t i;
+    (void)context;
+    (void)backend;
+    for (i = 0; i < 8192; ++i) {
+        h = h * 33U + (uint8_t)req->payload[i & 63] + i;
+        sess_ai_work += h;
+    }
+    if (out_cap < 2)
+        return -1;
+    out[0] = 'o';
+    out[1] = 'k';
+    *out_len = 2;
+    return 0;
+}
+
+/* Broker ticks at 100 Hz from the real monotonic clock (10 ms units);
+ * on a clockless platform this stays 0 and busy time reads zero. */
+static uint64_t sess_ai_now(void *context) {
+    int64_t ns = zeroos_clock_monotonic_ns();
+    (void)context;
+    return ns > 0 ? (uint64_t)(ns / 10000000) : 0;
+}
+
 static void say(const char *s) {
     (void)zeroos_write(1, s, slen(s));
 }
@@ -2351,6 +2433,159 @@ int session_main(void) {
                 return fail("ai shutdown emergency latched", 0);
         }
         say("ZEROOS: session ai safety policy passed.");
+    }
+
+    /* 7b. Stage 9: automation is bounded, cancellable and
+     * permission-first, exercised in-guest against the real engine.
+     * A multi-step run cancelled between steps executes no later
+     * step; a revoked grant denies begin with zero dispatches; an ops
+     * callback can cancel its own in-flight fire. */
+    {
+        static struct zd_automation engine;
+        static struct sess_auto_ctx actx;
+        struct zd_automation_ops ops;
+        struct zd_automation_rule rule;
+        uint32_t id = 0, token = 0;
+
+        zd_memset(&ops, 0, sizeof(ops));
+        ops.notify = sess_auto_notify;
+        ops.set_setting = sess_auto_setting;
+        ops.callback = sess_auto_callback;
+        ops.log = sess_auto_log;
+        ops.context = &actx;
+        actx.engine = &engine;
+        actx.calls = 0;
+        actx.cancel_at = 0;
+        if (zd_automation_init(&engine, &ops) != 0)
+            return fail("automation init", 0);
+        zd_memset(&rule, 0, sizeof(rule));
+        rule.enabled = 1;
+        rule.event = ZD_AUTO_EV_CALLER_TICK;
+        rule.action = ZD_AUTO_ACT_LOG;
+        rule.permission = 1;
+        zd_str_copy(rule.target, sizeof(rule.target), "legacy");
+        rule.step_count = 3;
+        rule.steps[0].action = ZD_AUTO_ACT_NOTIFY;
+        zd_str_copy(rule.steps[0].target,
+                    sizeof(rule.steps[0].target), "one");
+        rule.steps[1].action = ZD_AUTO_ACT_SETTING;
+        zd_str_copy(rule.steps[1].target,
+                    sizeof(rule.steps[1].target), "two");
+        rule.steps[1].value = 7;
+        rule.steps[2].action = ZD_AUTO_ACT_CALLBACK;
+        zd_str_copy(rule.steps[2].target,
+                    sizeof(rule.steps[2].target), "three");
+        if (zd_automation_add(&engine, &rule, &id) != 0)
+            return fail("automation add steps", 0);
+        if (zd_automation_begin(&engine, id, 10, &token) != 0 || token == 0)
+            return fail("automation begin", 0);
+        if (zd_automation_step(&engine, token, 10) != 1 || actx.calls != 1)
+            return fail("automation step one", (int64_t)actx.calls);
+        if (zd_automation_cancel(&engine, token) != 0)
+            return fail("automation cancel", 0);
+        if (zd_automation_step(&engine, token, 10) != -ZD_ECANCELED)
+            return fail("automation cancelled step", 0);
+        if (actx.calls != 1 || engine.stats.cancelled != 1)
+            return fail("automation cancel effect", (int64_t)actx.calls);
+        if (zd_automation_set_permission(&engine, id, 0) != 0)
+            return fail("automation revoke", 0);
+        if (zd_automation_begin(&engine, id, 11, &token) != -ZD_EPERM)
+            return fail("automation permission first", 0);
+        if (actx.calls != 1)
+            return fail("automation denied ran steps", (int64_t)actx.calls);
+        /* Reentrant cancel: a callback cancels its own fire mid-run. */
+        zd_memset(&rule, 0, sizeof(rule));
+        rule.enabled = 1;
+        rule.event = ZD_AUTO_EV_SERVICE_FAILED;
+        rule.action = ZD_AUTO_ACT_CALLBACK;
+        rule.permission = 1;
+        zd_str_copy(rule.target, sizeof(rule.target), "cb");
+        rule.step_count = 3;
+        for (uint32_t si = 0; si < 3; ++si) {
+            rule.steps[si].action = ZD_AUTO_ACT_CALLBACK;
+            zd_str_copy(rule.steps[si].target,
+                        sizeof(rule.steps[si].target), "cb");
+        }
+        if (zd_automation_add(&engine, &rule, &id) != 0)
+            return fail("automation add callback rule", 0);
+        actx.cancel_at = actx.calls + 2;
+        if (zd_automation_fire(&engine, ZD_AUTO_EV_SERVICE_FAILED, 20) != 0)
+            return fail("automation fire cancel result", 0);
+        if (actx.calls != 3 || engine.stats.cancelled != 2)
+            return fail("automation fire cancel effect",
+                        (int64_t)actx.calls);
+        say("ZEROOS: session automation cancellable passed.");
+    }
+
+    /* 7c. Stage 9: AI resource usage measured in-guest under idle,
+     * active and load conditions. Residency tracks the bounded queue
+     * (64-byte payloads, peak 512 at depth 8), busy ticks accumulate
+     * from the real clock, and a full drain restores dormancy. The
+     * measured values are printed for the boot gate. */
+    {
+        static struct zd_ai_broker broker;
+        struct zd_ai_ops ops;
+        struct zd_ai_request req;
+        struct zd_ai_resource_snapshot snap;
+        uint32_t done = 0, i;
+        uint64_t pos;
+
+        zd_memset(&ops, 0, sizeof(ops));
+        ops.select_backend = sess_ai_select;
+        ops.run = sess_ai_run;
+        ops.now_ticks = sess_ai_now;
+        zd_ai_broker_init(&broker, &ops, ZD_AI_GRANT_ALL);
+        if (zd_ai_resource_snapshot(&broker, &snap) != 0 ||
+            snap.resident_bytes != 0 || snap.resident_peak_bytes != 0 ||
+            snap.busy_ticks_total != 0)
+            return fail("ai resource idle", (int64_t)snap.resident_peak_bytes);
+        zd_memset(&req, 0, sizeof(req));
+        req.id = 1;
+        req.kind = ZD_AI_REQ_COMPLETE;
+        zd_str_copy(req.payload, sizeof(req.payload), "probe");
+        if (zd_ai_submit(&broker, &req) != 0)
+            return fail("ai resource submit active", 0);
+        if (zd_ai_resource_snapshot(&broker, &snap) != 0 ||
+            snap.resident_bytes != 64 || snap.queued != 1)
+            return fail("ai resource active resident",
+                        (int64_t)snap.resident_bytes);
+        if (zd_ai_drain(&broker, 4, &done) != 0 || done != 1)
+            return fail("ai resource drain active", (int64_t)done);
+        if (zd_ai_resource_snapshot(&broker, &snap) != 0 ||
+            snap.resident_bytes != 0 || snap.resident_peak_bytes != 64)
+            return fail("ai resource active peak",
+                        (int64_t)snap.resident_peak_bytes);
+        for (i = 0; i < ZD_AI_QUEUE_DEPTH; ++i) {
+            req.id = 10 + i;
+            if (zd_ai_submit(&broker, &req) != 0)
+                return fail("ai resource submit load", (int64_t)i);
+        }
+        if (zd_ai_resource_snapshot(&broker, &snap) != 0 ||
+            snap.resident_bytes != 512 || snap.queued != ZD_AI_QUEUE_DEPTH)
+            return fail("ai resource load resident",
+                        (int64_t)snap.resident_bytes);
+        req.id = 99;
+        if (zd_ai_submit(&broker, &req) != -ZD_ENOSPC)
+            return fail("ai resource load bound", 0);
+        if (zd_ai_drain(&broker, ZD_AI_QUEUE_DEPTH, &done) != 0 ||
+            done != ZD_AI_QUEUE_DEPTH)
+            return fail("ai resource drain load", (int64_t)done);
+        if (zd_ai_resource_snapshot(&broker, &snap) != 0 ||
+            snap.resident_bytes != 0 || snap.resident_peak_bytes != 512 ||
+            snap.timed_requests != 9 ||
+            broker.stats.resident_bytes_after_drain != 0 || broker.active != 0)
+            return fail("ai resource load drain", (int64_t)snap.queued);
+        pos = append_str(line_buf, sizeof(line_buf), 0,
+                         "ZEROOS: session ai resource measured idle_peak=0 "
+                         "active_peak=64 load_peak=");
+        pos = append_uint(line_buf, sizeof(line_buf), pos,
+                          (uint32_t)snap.resident_peak_bytes);
+        pos = append_str(line_buf, sizeof(line_buf), pos, " busy_ticks=");
+        pos = append_uint(line_buf, sizeof(line_buf), pos,
+                          (uint32_t)snap.busy_ticks_total);
+        pos = append_str(line_buf, sizeof(line_buf), pos, ".\n");
+        line_buf[pos < sizeof(line_buf) ? pos : sizeof(line_buf) - 1] = 0;
+        say(line_buf);
     }
 
 
