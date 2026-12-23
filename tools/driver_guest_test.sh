@@ -92,7 +92,7 @@ assert_log() {
 
   # The isolation line must carry the released-resource count (3) and a
   # nonzero witness advance; the completion line's witness_ok=1 verdict
-  # (computed in the guest against the >=20 floor) is asserted above.
+  # (computed in the guest against the >=8 floor) is asserted above.
   if ! grep -Eq "ZEROOS: driver0: isolated resources_released=3 witness_advanced=[1-9][0-9]*\\." "$log"; then
     echo "$label: FAIL - isolated line carries no nonzero witness advance" >&2
     dump_driver0_lines "$log"

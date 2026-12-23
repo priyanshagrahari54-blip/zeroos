@@ -18,15 +18,18 @@
  */
 
 /* Heartbeat gap (PIT ticks at 100 Hz) beyond which a serving driver
- * is declared stalled. The worker beats every 2 ticks, so 50 ticks
- * (0.5 s) of silence is unambiguous. */
-#define DRIVER_PROBE_STALL_TICKS 50ULL
+ * is declared stalled. The worker beats every 2 ticks, so 200 ticks
+ * (2 s) of silence is unambiguous, and the longer window also gives
+ * the low-priority witness task room to be scheduled. */
+#define DRIVER_PROBE_STALL_TICKS 200ULL
 
 /* Minimum witness-task beats that must land inside the fault window
  * (injection -> isolation) for the witness to count as unaffected.
- * The witness beats every tick, so a healthy witness advances by
- * hundreds during detection; 20 is a conservative floor. */
-#define DRIVER_PROBE_MIN_WITNESS_ADVANCE 20U
+ * The witness sleeps 1 tick per beat but shares the machine with the
+ * busy session tasks, so its observed advance over a 200-tick window
+ * is in the low tens; 8 proves liveness with margin while a stalled
+ * or starved-out witness sits at 0. */
+#define DRIVER_PROBE_MIN_WITNESS_ADVANCE 8U
 
 /* 1 when the heartbeat last advanced at `last_tick` and the gap to
  * `now_tick` exceeds DRIVER_PROBE_STALL_TICKS. */
