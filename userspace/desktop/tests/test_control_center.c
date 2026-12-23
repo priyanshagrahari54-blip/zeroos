@@ -43,4 +43,16 @@ void zd_test_control_center_suite(void) {
     /* Event-driven refresh */
     ZD_CHECK(zd_cc_refresh_g560(&cc) == 0);
     ZD_CHECK(cc.stats.telemetry_refreshes == 1);
+
+    /* Win11 Quick-Settings Bluetooth earbuds & ZeroDecode-HD telemetry sync */
+    ZD_CHECK(zd_cc_sync_bt_earbuds(&cc, 1, "Zero Buds Pro", 94U, 91U, 100U, 0, "BT_BUDS") == 0);
+    ZD_CHECK(cc.g560.bluetooth_connected == 1U);
+    ZD_CHECK(strcmp(cc.g560.bt_device_name, "Zero Buds Pro") == 0);
+    ZD_CHECK(cc.g560.bt_left_pct == 94U && cc.g560.bt_right_pct == 91U && cc.g560.bt_case_pct == 100U);
+    ZD_CHECK(strcmp(cc.g560.audio_route_label, "BT_BUDS") == 0);
+
+    ZD_CHECK(zd_cc_sync_zdecode_hd(&cc, "BOX_4K", 1366U, 768U, 30U) == 0);
+    ZD_CHECK(strcmp(cc.g560.zdecode_mode_label, "BOX_4K") == 0);
+    ZD_CHECK(cc.g560.zdecode_out_w == 1366U && cc.g560.zdecode_out_h == 768U);
+    ZD_CHECK(cc.g560.zdecode_fps == 30U);
 }

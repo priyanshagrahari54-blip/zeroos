@@ -62,6 +62,18 @@ struct zd_g560_dashboard {
     char perf_mode[16];
     uint8_t video_accel_available;
     uint8_t drivers_ok;
+    /* Win11 Quick-Settings Bluetooth Earbuds snapshot */
+    char bt_device_name[32];
+    uint8_t bt_left_pct;          /* 0..100, 0xFF unknown */
+    uint8_t bt_right_pct;         /* 0..100, 0xFF unknown */
+    uint8_t bt_case_pct;          /* 0..100, 0xFF unknown */
+    uint8_t bt_swift_pair_pending;
+    char audio_route_label[16];   /* "SPEAKERS", "BT_BUDS", "JACK_35MM" */
+    /* ZeroDecode-HD playback telemetry */
+    char zdecode_mode_label[16];  /* "HW_SMOOTH", "TILE_60", "BOX_4K", "DRM_DENY" */
+    uint16_t zdecode_out_w;
+    uint16_t zdecode_out_h;
+    uint8_t zdecode_fps;
 };
 
 struct zd_control_center {
@@ -85,5 +97,15 @@ int zd_cc_set_brightness(struct zd_control_center *cc, uint8_t pct);
 int zd_cc_set_night_mode(struct zd_control_center *cc, int enable);
 int zd_cc_set_volume(struct zd_control_center *cc, uint8_t pct);
 int zd_cc_refresh_g560(struct zd_control_center *cc);
+
+/* Sync Win11-style Bluetooth earbuds + audio output route into Quick-Settings. */
+int zd_cc_sync_bt_earbuds(struct zd_control_center *cc, int connected,
+                          const char *name, uint8_t left_pct,
+                          uint8_t right_pct, uint8_t case_pct,
+                          int swift_pair_pending, const char *route_label);
+
+/* Sync ZeroDecode-HD active mode/resolution/FPS into Control Center. */
+int zd_cc_sync_zdecode_hd(struct zd_control_center *cc, const char *mode_label,
+                          uint16_t out_w, uint16_t out_h, uint8_t fps);
 
 #endif /* ZEROOS_DESKTOP_CONTROL_CENTER_H */

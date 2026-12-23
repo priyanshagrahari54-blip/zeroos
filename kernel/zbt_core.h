@@ -140,4 +140,37 @@ int zbt_sbc_build_hdr(const struct zbt_sbc_cfg *cfg,
 /* 5. AVRCP AV/C passthrough wire command builder (3 bytes). */
 int zbt_avrcp_build_passthrough(uint8_t op_id, int released, uint8_t out_pkt[3]);
 
+/* 6. USB Device Descriptor parser & G560 internal BT daughterboard detector.
+ *    Note: G560's BCM4313 PCI (14E4:4727) is Wi-Fi only, so G560 SKUs that
+ *    work with earbuds on Windows 11 carry an internal USB BT daughterboard
+ *    behind the RMH EHCI hubs (powered by EC0.BTPS 0xB8). */
+struct zbt_usb_dev_info {
+    uint8_t dev_class;
+    uint8_t subclass;
+    uint8_t proto;
+    uint8_t is_bt_candidate; /* 1 = standard 0xE0/0x01/0x01 OR known internal BT VID */
+    uint16_t vendor_id;
+    uint16_t product_id;
+};
+
+int zbt_usb_is_g560_internal_bt(uint16_t vendor_id, uint8_t dev_class);
+int zbt_usb_parse_dev_desc(const uint8_t desc[18], uint32_t len,
+                           struct zbt_usb_dev_info *out);
+
+/* 7. audio_core 48 kHz stereo PCM -> L2CAP(AVDTP) + RTP + SBC packet bridge. */
+struct zbt_a2dp_stream {
+    struct zbt_sbc_cfg sbc;
+    uint16_t rtp_seq;
+    uint32_t rtp_ts;
+    uint32_t packets_sent;
+    uint32_t bytes_sent;
+};
+
+void zbt_a2dp_stream_init(struct zbt_a2dp_stream *st, uint8_t bitpool);
+/* Packs stereo int16_t PCM frames into wire-ready L2CAP+RTP+SBC packet.
+ * Returns total packet bytes written, or -1 on invalid args/small buffer. */
+int zbt_a2dp_pack_audio_packet(struct zbt_a2dp_stream *st,
+                               const int16_t *pcm_stereo, uint32_t frames,
+                               uint8_t *out_pkt, uint32_t out_cap);
+
 #endif

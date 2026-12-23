@@ -72,6 +72,38 @@ int main(void) {
     assert(zbt_avrcp_build_passthrough(ZBT_AVRCP_OP_PAUSE, 1, av) == 3);
     assert(av[1] == (0x80U | 0x46U));
 
+    /* 6. USB Device Descriptor parser: standard HCI + G560 internal Broadcom BT. */
+    const uint8_t bcm_usb_desc[18] = {
+        18U, 0x01U, 0x00U, 0x02U,
+        0xFFU, 0x01U, 0x01U, 64U, /* Vendor-specific class on Windows 11 */
+        0x5CU, 0x0AU,             /* VID 0x0A5C (Broadcom) */
+        0x7FU, 0x21U,             /* PID 0x217F (Lenovo BCM2070 BT) */
+        0x00U, 0x01U, 1U, 2U, 3U, 1U
+    };
+    struct zbt_usb_dev_info uinfo;
+    assert(zbt_usb_parse_dev_desc(bcm_usb_desc, sizeof(bcm_usb_desc), &uinfo) == 0);
+    assert(uinfo.vendor_id == 0x0A5CU && uinfo.product_id == 0x217FU);
+    assert(uinfo.is_bt_candidate == 1U);
+    assert(zbt_usb_is_g560_internal_bt(0x1234U, 0x03U) == 0);
+
+    /* 7. audio_core PCM -> L2CAP(AVDTP) + RTP + SBC wire packet bridge. */
+    struct zbt_a2dp_stream st;
+    zbt_a2dp_stream_init(&st, 53U);
+    int16_t pcm[128 * 2];
+    for (int i = 0; i < 128; ++i) {
+        pcm[i * 2] = (int16_t)(i * 100);
+        pcm[i * 2 + 1] = (int16_t)(i * 100);
+    }
+    uint8_t pkt[256];
+    int n = zbt_a2dp_pack_audio_packet(&st, pcm, 128U, pkt, sizeof(pkt));
+    /* L2CAP(4) + RTP(12) + MediaHdr(1) + SBC(119) = 136 bytes! */
+    assert(n == 136);
+    assert(pkt[2] == 0x19U && pkt[3] == 0x00U); /* AVDTP CID */
+    assert(pkt[4] == 0x80U && pkt[5] == 0x60U); /* RTP v2, PT 96 */
+    assert(pkt[16] == 0x01U && pkt[17] == 0x9CU); /* 1 SBC frame, sync 0x9C */
+    assert(pkt[20] == zbt_sbc_crc8(pkt + 18U, 2U));
+    assert(st.packets_sent == 1U && st.rtp_seq == 1U && st.rtp_ts == 128U);
+
     puts("zbt-core-test: PASS");
     return 0;
 }

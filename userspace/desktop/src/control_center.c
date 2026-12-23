@@ -38,6 +38,12 @@ void zd_cc_init(struct zd_control_center *cc) {
     zcc_copy(cc->g560.perf_mode, "NORMAL", sizeof(cc->g560.perf_mode));
     cc->g560.video_accel_available = 1;
     cc->g560.drivers_ok = 1;
+    cc->g560.bt_left_pct = 0xFFU;
+    cc->g560.bt_right_pct = 0xFFU;
+    cc->g560.bt_case_pct = 0xFFU;
+    cc->g560.bt_swift_pair_pending = 0U;
+    zcc_copy(cc->g560.audio_route_label, "SPEAKERS", sizeof(cc->g560.audio_route_label));
+    zcc_copy(cc->g560.zdecode_mode_label, "IDLE", sizeof(cc->g560.zdecode_mode_label));
 }
 
 int zd_cc_select_section(struct zd_control_center *cc, enum zd_cc_section sec) {
@@ -77,6 +83,36 @@ int zd_cc_refresh_g560(struct zd_control_center *cc) {
     if (!cc)
         return -22;
     /* On-demand event-driven refresh; NO background polling loop! */
+    cc->stats.telemetry_refreshes++;
+    return 0;
+}
+
+int zd_cc_sync_bt_earbuds(struct zd_control_center *cc, int connected,
+                          const char *name, uint8_t left_pct,
+                          uint8_t right_pct, uint8_t case_pct,
+                          int swift_pair_pending, const char *route_label) {
+    if (!cc)
+        return -22;
+    cc->g560.bluetooth_connected = connected ? 1U : 0U;
+    zcc_copy(cc->g560.bt_device_name, name ? name : "", sizeof(cc->g560.bt_device_name));
+    cc->g560.bt_left_pct = (left_pct == 0xFFU) ? 0xFFU : (left_pct > 100U ? 100U : left_pct);
+    cc->g560.bt_right_pct = (right_pct == 0xFFU) ? 0xFFU : (right_pct > 100U ? 100U : right_pct);
+    cc->g560.bt_case_pct = (case_pct == 0xFFU) ? 0xFFU : (case_pct > 100U ? 100U : case_pct);
+    cc->g560.bt_swift_pair_pending = swift_pair_pending ? 1U : 0U;
+    if (route_label && route_label[0])
+        zcc_copy(cc->g560.audio_route_label, route_label, sizeof(cc->g560.audio_route_label));
+    cc->stats.telemetry_refreshes++;
+    return 0;
+}
+
+int zd_cc_sync_zdecode_hd(struct zd_control_center *cc, const char *mode_label,
+                          uint16_t out_w, uint16_t out_h, uint8_t fps) {
+    if (!cc || !mode_label)
+        return -22;
+    zcc_copy(cc->g560.zdecode_mode_label, mode_label, sizeof(cc->g560.zdecode_mode_label));
+    cc->g560.zdecode_out_w = out_w;
+    cc->g560.zdecode_out_h = out_h;
+    cc->g560.zdecode_fps = fps;
     cc->stats.telemetry_refreshes++;
     return 0;
 }

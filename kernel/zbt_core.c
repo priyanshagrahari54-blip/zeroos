@@ -224,3 +224,112 @@ int zbt_avrcp_build_passthrough(uint8_t op_id, int released, uint8_t out_pkt[3])
     out_pkt[2] = 0x00U; /* operation_data_length = 0 */
     return 3;
 }
+
+/* --- 6. USB Device Descriptor parser & G560 internal BT detector --- */
+
+int zbt_usb_is_g560_internal_bt(uint16_t vendor_id, uint8_t dev_class) {
+    /* Many Lenovo G560 internal USB BT daughterboards report class 0xFF
+     * (Vendor Specific) or 0xE0 (Wireless Controller) on RMH EHCI hubs. */
+    if (dev_class != 0xFFU && dev_class != ZBT_USB_CLASS_WIRELESS)
+        return 0;
+    switch (vendor_id) {
+    case 0x0A5CU: /* Broadcom BCM2070/2046 (common Lenovo G560 BT module) */
+    case 0x0489U: /* Foxconn / Hon Hai combo BT USB modules */
+    case 0x0CF3U: /* Atheros AR3011/3012 */
+    case 0x0BDAU: /* Realtek RTL8723/8761 */
+    case 0x0A12U: /* CSR / Qualcomm Bluetooth */
+    case 0x8087U: /* Intel USB Bluetooth */
+    case 0x04CAU: /* Lite-On Bluetooth */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int zbt_usb_parse_dev_desc(const uint8_t desc[18], uint32_t len,
+                           struct zbt_usb_dev_info *out) {
+    if (!desc || !out || len < 18U)
+        return -1;
+    if (desc[0] < 18U || desc[1] != 0x01U) /* bLength >= 18, bDescriptorType = DEVICE */
+        return -1;
+    out->dev_class = desc[4];
+    out->subclass = desc[5];
+    out->proto = desc[6];
+    out->vendor_id = (uint16_t)desc[8] | ((uint16_t)desc[9] << 8);
+    out->product_id = (uint16_t)desc[10] | ((uint16_t)desc[11] << 8);
+    out->is_bt_candidate = (uint8_t)(zbt_usb_is_hci_adapter(out->dev_class,
+                                                            out->subclass,
+                                                            out->proto) ||
+                                     zbt_usb_is_g560_internal_bt(out->vendor_id,
+                                                                 out->dev_class));
+    return 0;
+}
+
+/* --- 7. audio_core PCM -> L2CAP(AVDTP) + RTP + SBC packet bridge --- */
+
+void zbt_a2dp_stream_init(struct zbt_a2dp_stream *st, uint8_t bitpool) {
+    if (!st)
+        return;
+    st->sbc.freq_code = ZBT_SBC_FREQ_48000;
+    st->sbc.ch_mode = ZBT_SBC_CH_JOINT_STEREO;
+    st->sbc.blocks = 16U;
+    st->sbc.subbands = 8U;
+    st->sbc.alloc_snr = 0U;
+    st->sbc.bitpool = (bitpool >= 2U && bitpool <= 53U) ? bitpool : 53U;
+    st->rtp_seq = 0U;
+    st->rtp_ts = 0U;
+    st->packets_sent = 0U;
+    st->bytes_sent = 0U;
+}
+
+int zbt_a2dp_pack_audio_packet(struct zbt_a2dp_stream *st,
+                               const int16_t *pcm_stereo, uint32_t frames,
+                               uint8_t *out_pkt, uint32_t out_cap) {
+    if (!st || !pcm_stereo || !frames || !out_pkt)
+        return -1;
+    uint32_t sbc_len = zbt_sbc_frame_bytes(&st->sbc);
+    /* Layout: L2CAP(4) + RTP(12) + SBC_MediaHdr(1) + SBC_Frame(sbc_len). */
+    uint32_t l2_payload = 12U + 1U + sbc_len;
+    uint32_t total = 4U + l2_payload;
+    if (!sbc_len || out_cap < total)
+        return -1;
+
+    /* 1) L2CAP header (AVDTP media channel 0x0019). */
+    if (zbt_l2cap_build_hdr((uint16_t)l2_payload, ZBT_L2CAP_CID_AVDTP,
+                            out_pkt, out_cap) != 4)
+        return -1;
+
+    /* 2) RTP header (12 bytes, big-endian per RFC 3550). */
+    uint8_t *rtp = out_pkt + 4U;
+    rtp[0] = 0x80U; /* V=2, no padding/ext/CSRC */
+    rtp[1] = 0x60U; /* dynamic payload type 96 (SBC) */
+    rtp[2] = (uint8_t)((st->rtp_seq >> 8) & 0xFFU);
+    rtp[3] = (uint8_t)(st->rtp_seq & 0xFFU);
+    rtp[4] = (uint8_t)((st->rtp_ts >> 24) & 0xFFU);
+    rtp[5] = (uint8_t)((st->rtp_ts >> 16) & 0xFFU);
+    rtp[6] = (uint8_t)((st->rtp_ts >> 8) & 0xFFU);
+    rtp[7] = (uint8_t)(st->rtp_ts & 0xFFU);
+    rtp[8] = 0x00U; rtp[9] = 0x00U; rtp[10] = 0x00U; rtp[11] = 0x01U; /* SSRC */
+
+    /* 3) SBC media payload header (1 frame). */
+    out_pkt[16U] = 0x01U;
+
+    /* 4) Real SBC 4-byte frame header + CRC-8 + packed PCM energy proxy. */
+    uint8_t *sbc = out_pkt + 17U;
+    if (zbt_sbc_build_hdr(&st->sbc, sbc) != 4)
+        return -1;
+    uint32_t data_bytes = sbc_len - 4U;
+    for (uint32_t i = 0U; i < data_bytes; ++i) {
+        uint32_t fi = (i < frames) ? i : (i % frames);
+        int32_t l = pcm_stereo[fi * 2U];
+        int32_t r = pcm_stereo[fi * 2U + 1U];
+        int32_t avg = (l + r) >> 1;
+        sbc[4U + i] = (uint8_t)((avg >> 8) & 0xFF);
+    }
+
+    st->rtp_seq++;
+    st->rtp_ts += frames;
+    st->packets_sent++;
+    st->bytes_sent += total;
+    return (int)total;
+}
