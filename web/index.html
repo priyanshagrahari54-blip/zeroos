@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZEROOS Desktop</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- animated wallpaper -->
+  <canvas id="wallpaper"></canvas>
+
+  <!-- boot -->
+  <div id="boot" class="screen boot">
+    <div class="prism-logo big"></div>
+    <div class="boot-title">ZEROOS</div>
+    <div class="boot-sub">build e7f9c68 &middot; on-device</div>
+    <div class="boot-bar"><div class="boot-fill"></div></div>
+  </div>
+
+  <!-- lock screen -->
+  <div id="lock" class="screen lock hidden">
+    <div class="lock-date" id="lock-date">Thursday, April 24</div>
+    <div class="lock-time" id="lock-time">10:24</div>
+    <div class="lock-hint">Press Enter or click anywhere to unlock</div>
+    <div class="lock-chip" id="lock-chip">
+      <span class="dot dot-mint"></span> System ready &middot; battery 87%
+    </div>
+    <div class="lock-avatars">
+      <div class="avatar a-sky">A</div>
+      <div class="avatar a-violet">S</div>
+    </div>
+  </div>
+
+  <!-- desktop shell -->
+  <div id="shell" class="shell hidden">
+    <!-- top bar -->
+    <header id="topbar" class="topbar glass">
+      <button class="tb-left" id="btn-launcher" title="Launcher">
+        <span class="prism-logo"></span><b>ZEROOS</b>
+      </button>
+      <div class="tb-capsule" id="music-capsule" title="Now playing">
+        <canvas id="cap-wave" width="110" height="22"></canvas>
+        <span id="cap-title">Aurora Skies</span>
+        <button class="cap-play" id="cap-play">▶</button>
+      </div>
+      <div class="tb-right">
+        <button class="chip" id="btn-focus">Focus</button>
+        <span class="chip chip-ghost">Wi-Fi</span>
+        <span class="chip chip-ghost">87%</span>
+        <button class="chip chip-ghost" id="tb-clock">10:24</button>
+        <button class="chip chip-ghost" id="btn-control" title="Control Center">⚙</button>
+      </div>
+    </header>
+
+    <!-- window layer -->
+    <div id="windows"></div>
+
+    <!-- widgets -->
+    <div id="widgets">
+      <div class="widget glass" id="w-weather">
+        <div class="w-city">San Francisco</div>
+        <div class="w-temp">18°</div>
+        <div class="w-cond"><span class="sun-cloud"></span>Partly cloudy</div>
+      </div>
+      <div class="widget glass" id="w-cal">
+        <div class="w-month">April 2025</div>
+        <div class="cal-grid" id="cal-grid"></div>
+      </div>
+    </div>
+
+    <!-- dock -->
+    <nav id="dock" class="dock glass">
+      <button class="dock-app" data-app="files" title="Files"><span class="di di-folder"></span><i></i></button>
+      <button class="dock-app" data-app="browser" title="Nova Browser"><span class="di di-globe"></span><i></i></button>
+      <button class="dock-app" data-app="music" title="Music"><span class="di di-music"></span><i></i></button>
+      <button class="dock-app" data-app="terminal" title="Terminal"><span class="di di-term"></span><i></i></button>
+      <button class="dock-app" data-app="settings" title="Settings"><span class="di di-gear"></span><i></i></button>
+      <button class="dock-app" data-app="theme" title="Theme Studio"><span class="di di-spark"></span><i></i></button>
+      <button class="dock-app" data-app="ai" title="ZERO AI"><span class="di di-ai"></span><i></i></button>
+      <div class="dock-sep"></div>
+      <button class="dock-search" id="btn-search">Search anything…</button>
+    </nav>
+
+    <!-- overlays -->
+    <div id="launcher" class="overlay launcher glass hidden"></div>
+    <div id="control" class="overlay control glass hidden"></div>
+    <div id="taskview" class="overlay taskview hidden"></div>
+    <div id="cmdk" class="overlay cmdk-wrap hidden"></div>
+    <div id="gamehud" class="gamehud hidden"></div>
+  </div>
+
+  <script src="wallpaper.js"></script>
+  <script src="desktop.js"></script>
+</body>
+</html>
