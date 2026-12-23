@@ -9,6 +9,8 @@
  *  - script/style content is captured as INERT text and never executed;
  *    ZBrowser has no script engine — XSS surface is gone, not mitigated;
  *  - event-handler attributes (on*) are dropped at parse time;
+ *  - inline style attributes are kept for the zcss engine (which parses
+ *    a safe property subset: colours, sizes, alignment, display)
  *  - javascript:, vbscript:, data: and file: URL values are dropped
  *    from href/src/action attributes;
  *  - nesting depth, tag length and attribute sizes are hard-capped.

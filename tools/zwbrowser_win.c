@@ -24,6 +24,7 @@
 #include <string.h>
 #include "zwbrowser_net.h"
 #include "zeroos/desktop/webcookie.h"
+#include "zeroos/desktop/zcss.h"
 #include "zwjs_bridge.h"
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
@@ -580,14 +581,43 @@ static void zwb_error_page(struct zwb_tab *t, const char *url,
     }
 }
 
+/* Build a zcss sheet from every <style> block in the document. */
+static void zwb_build_css(struct zwb_tab *t, struct zcss_sheet *sheet) {
+    uint16_t i;
+    zcss_init(sheet);
+    for (i = 0; i < t->dom.node_count; ++i) {
+        const struct zd_webdom_node *nd = &t->dom.nodes[i];
+        if (nd->kind == ZD_WEBDOM_ELEMENT && nd->tag == ZD_TAG_STYLE) {
+            char buf[4096];
+            uint32_t len = 0, done = 0;
+            const struct zd_webdom_node *c = nd->first_child != ZD_WEBDOM_NIL
+                ? &t->dom.nodes[nd->first_child] : NULL;
+            /* collect text of the style block */
+            while (c && done + 1 < sizeof(buf)) {
+                if (c->kind == ZD_WEBDOM_TEXT) {
+                    const char *tp = zd_webdom_text(&t->dom, c, &len);
+                    uint32_t k;
+                    for (k = 0; k < len && done + 1 < sizeof(buf); ++k)
+                        buf[done++] = tp[k];
+                }
+                c = c->next != ZD_WEBDOM_NIL ? &t->dom.nodes[c->next] : NULL;
+            }
+            buf[done] = 0;
+            zcss_parse_sheet(sheet, buf);
+        }
+    }
+}
+
 static void zwb_layout_content(struct zwb_tab *t) {
     struct zd_weblayout_viewport vp;
     struct zd_rect c = g_chrome.content;
+    static struct zcss_sheet sheet;
     vp.width = c.w > 40 ? c.w : 200;
     vp.height = c.h > 40 ? c.h : 200;
     vp.base_scale = (uint8_t)g_zoom;
+    zwb_build_css(t, &sheet);
     zd_weblayout_init(&t->lo);
-    zd_weblayout_run(&t->lo, &t->dom, &vp);
+    zd_weblayout_run_css(&t->lo, &t->dom, &vp, &sheet);
     if (t->scroll > zd_weblayout_content_height(&t->lo) - vp.height)
         t->scroll = zd_weblayout_content_height(&t->lo) - vp.height;
     if (t->scroll < 0)

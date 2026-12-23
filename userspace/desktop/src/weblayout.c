@@ -1,6 +1,7 @@
 /* ZBrowser layout + display list.  See weblayout.h. */
 #include <zeroos/desktop/weblayout.h>
 #include <zeroos/desktop/draw.h>
+#include <zeroos/desktop/zcss.h>
 
 #define WL_RUN_MAX 256
 #define WL_GAP     4
@@ -9,6 +10,7 @@
 struct wl_ctx {
     struct zd_weblayout *lo;
     const struct zd_webdom *dom;
+    const struct zcss_sheet *css;
     int32_t max_x;             /* content right edge */
     int32_t x_left;            /* block indent */
     int32_t cursor_x;          /* end of current run on the line */
@@ -21,6 +23,9 @@ struct wl_ctx {
     uint8_t run_scale, run_role, run_underline, run_active;
     int32_t run_link;
     uint8_t in_pre;
+    /* inherited CSS text state */
+    uint32_t run_color;
+    uint8_t run_has_color, run_bold, run_align;
 };
 
 static uint32_t w_len(const char *s) {
@@ -77,6 +82,14 @@ static int32_t w_flush_run(struct wl_ctx *c) {
             op->h = 8 * c->run_scale;
             op->text_off = lo->text_len;
             op->link = c->run_link;
+            op->color = c->run_color;
+            op->has_color = c->run_has_color;
+            op->bold = c->run_bold;
+            op->align = c->run_align;
+            if (c->run_align == 2) /* center */
+                op->x += (c->max_x - c->x_left - width) / 2;
+            else if (c->run_align == 3) /* right */
+                op->x += c->max_x - c->x_left - width;
             lo->text_len += c->run_len + 1;
             lo->stats.runs++;
             if (c->run_link >= 0)
@@ -256,6 +269,12 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
                    uint8_t role, int32_t link, uint8_t underline) {
     const struct zd_webdom_node *n = zd_webdom_node(c->dom, node);
     struct zd_weblayout *lo = c->lo;
+    struct zcss_computed cs, inh;
+    uint32_t save_color = c->run_color;
+    uint8_t save_has_color = c->run_has_color, save_bold = c->run_bold,
+            save_align = c->run_align;
+    struct zd_weblayout_op *bg_op = 0;
+    int css_applied = 0;
 
     if (!n)
         return;
@@ -268,6 +287,70 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
     if (n->kind != ZD_WEBDOM_ELEMENT)
         return;
 
+    /* ---- CSS subset: display, colour, weight, size, align, spacing ---- */
+    inh.has_color = c->run_has_color;
+    inh.color = c->run_color;
+    inh.has_bold = 1;
+    inh.bold = c->run_bold;
+    inh.has_scale = 1;
+    inh.scale = scale;
+    inh.has_underline = 1;
+    inh.underline = underline;
+    inh.has_align = 1;
+    inh.align = c->run_align;
+    inh.display_none = 0;
+    inh.has_bg = 0;
+    inh.bg = 0;
+    inh.has_margin = 0;
+    inh.margin_top = 0;
+    inh.has_pad = 0;
+    inh.pad_left = 0;
+    zcss_compute(c->css, c->dom, node, &inh, &cs);
+    if (cs.display_none) {
+        c->run_color = save_color;
+        c->run_has_color = save_has_color;
+        c->run_bold = save_bold;
+        c->run_align = save_align;
+        return; /* subtree hidden */
+    }
+    if (cs.has_color) {
+        c->run_color = cs.color;
+        c->run_has_color = 1;
+    }
+    if (cs.has_bold)
+        c->run_bold = cs.bold;
+    if (cs.has_scale)
+        scale = cs.scale;
+    if (cs.has_align)
+        c->run_align = cs.align;
+    if (cs.has_underline)
+        underline = cs.underline;
+    if (cs.has_margin && cs.margin_top > 0) {
+        w_flush_run(c);
+        c->y += cs.margin_top;
+        c->cursor_x = c->x_left;
+    }
+    if (cs.has_pad && cs.pad_left > 0) {
+        w_flush_run(c);
+        c->x_left += cs.pad_left;
+        c->cursor_x = c->x_left;
+    }
+    if (cs.has_bg && (n->flags & ZD_WEBDOM_F_BLOCK)) {
+        /* reserve a background rect op under the subtree */
+        bg_op = w_op(c);
+        if (bg_op) {
+            zd_memset(bg_op, 0, sizeof(*bg_op));
+            bg_op->kind = ZD_WL_OP_FILL;
+            bg_op->has_bg = 1;
+            bg_op->bg = cs.bg;
+            bg_op->link = -1;
+            bg_op->y = c->y;
+            bg_op->x = c->x_left;
+        }
+    }
+    css_applied = 1;
+    (void)css_applied;
+
     switch (n->tag) {
     case ZD_TAG_TITLE:
     case ZD_TAG_HEAD:
@@ -275,7 +358,7 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
     case ZD_TAG_LINK:
     case ZD_TAG_SCRIPT:
     case ZD_TAG_STYLE:
-        return; /* never rendered */
+        break; /* never rendered (CSS state still restored below) */
     case ZD_TAG_H1:
     case ZD_TAG_H2:
     case ZD_TAG_H3:
@@ -458,6 +541,24 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
         w_walk_children(c, node, scale, role, link, underline);
         break;
     }
+    if (bg_op) {
+        w_flush_run(c);
+        bg_op->h = c->y - bg_op->y + 4;
+        bg_op->w = c->max_x - bg_op->x;
+        if (bg_op->w < 0)
+            bg_op->w = 0;
+        if (bg_op->h < 0)
+            bg_op->h = 0;
+    }
+    if (cs.has_pad && cs.pad_left > 0) {
+        w_flush_run(c);
+        c->x_left -= cs.pad_left;
+        c->cursor_x = c->x_left;
+    }
+    c->run_color = save_color;
+    c->run_has_color = save_has_color;
+    c->run_bold = save_bold;
+    c->run_align = save_align;
 }
 
 /* ---- public API ---- */
@@ -492,8 +593,9 @@ struct zd_weblayout_theme zd_weblayout_theme_aurora(void) {
     return t;
 }
 
-int zd_weblayout_run(struct zd_weblayout *lo, const struct zd_webdom *dom,
-                     const struct zd_weblayout_viewport *vp) {
+int zd_weblayout_run_css(struct zd_weblayout *lo, const struct zd_webdom *dom,
+                         const struct zd_weblayout_viewport *vp,
+                         const struct zcss_sheet *css) {
     struct wl_ctx c;
 
     if (!lo || !dom || !vp || vp->width <= 0 || vp->height <= 0)
@@ -502,27 +604,39 @@ int zd_weblayout_run(struct zd_weblayout *lo, const struct zd_webdom *dom,
     zd_memset(&c, 0, sizeof(c));
     c.lo = lo;
     c.dom = dom;
-    c.base_scale = vp->base_scale >= 1 && vp->base_scale <= 4
-                       ? vp->base_scale
-                       : 2;
+    c.css = css;
+    c.base_scale = vp->base_scale >= 1 && vp->base_scale <= 4 ? vp->base_scale
+                                                              : 2;
     c.x_left = 8;
     c.max_x = vp->width - 8;
     c.cursor_x = c.x_left;
     c.y = 8;
+    c.run_color = 0;
+    c.run_has_color = 0;
+    c.run_bold = 0;
+    c.run_align = 0;
     {
         uint16_t root = zd_webdom_root(dom);
-        const struct zd_webdom_node *rn = zd_webdom_node(dom, root);
+        const struct zd_webdom_node *rn =
+            root != ZD_WEBDOM_NIL ? zd_webdom_node(dom, root) : 0;
         uint16_t child = rn ? rn->first_child : ZD_WEBDOM_NIL;
         while (child != ZD_WEBDOM_NIL) {
             w_walk(&c, child, c.base_scale, ZD_WL_ROLE_TEXT, -1, 0);
-            child = zd_webdom_node(dom, child)->next;
+            {
+                const struct zd_webdom_node *cn = zd_webdom_node(dom, child);
+                child = cn ? cn->next : ZD_WEBDOM_NIL;
+            }
         }
     }
     w_flush_run(&c);
     lo->content_height = c.y + 8 * c.base_scale + 16;
     lo->content_width = vp->width;
-    lo->op_count = lo->op_count; /* keep */
     return 0;
+}
+
+int zd_weblayout_run(struct zd_weblayout *lo, const struct zd_webdom *dom,
+                     const struct zd_weblayout_viewport *vp) {
+    return zd_weblayout_run_css(lo, dom, vp, 0);
 }
 
 int32_t zd_weblayout_content_height(const struct zd_weblayout *lo) {
@@ -567,21 +681,26 @@ void zd_weblayout_paint(const struct zd_weblayout *lo, struct zd_bitmap *bm,
             continue;
         if (op->kind == ZD_WL_OP_TEXT) {
             const char *s = lo->text + op->text_off;
-            zd_draw_text(bm, op->x, y, s, w_role_color(theme, op->role),
-                         op->scale);
+            uint32_t col = op->has_color ? op->color
+                                         : w_role_color(theme, op->role);
+            zd_draw_text(bm, op->x, y, s, col, op->scale);
+            if (op->bold) /* fake bold: overdraw one pixel right */
+                zd_draw_text(bm, op->x + 1, y, s, col, op->scale);
             if (op->underline) {
                 r.x = op->x;
                 r.y = y + 8 * op->scale - 1;
                 r.w = op->w;
                 r.h = 1;
-                zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
+                zd_draw_fill_rect(bm, r, col);
             }
         } else {
             r.x = op->x;
             r.y = y;
             r.w = op->w;
             r.h = op->h;
-            zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
+            zd_draw_fill_rect(bm, r,
+                              op->has_bg ? op->bg
+                                          : w_role_color(theme, op->role));
         }
     }
 }

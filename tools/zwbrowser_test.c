@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #define ZWB_TEST_SIM 1
 #include "zwbrowser_win.c"
+#include "zeroos/desktop/zcss.h"
 
 static int checks = 0, failures = 0;
 #define CK(cond) do { checks++; if (!(cond)) { failures++; \
@@ -424,6 +425,74 @@ int main(void) {
                     found = 1;
             CK(found);
         }
+    }
+
+    /* E13: CSS subset — colors, display:none, class/id selectors, cascade */
+    {
+        double v;
+        load_html(0,
+            "<html><head><style>"
+            "p { color: #ff0000; }"
+            ".note { color: blue; }"
+            "#special { color: green; font-weight: bold; }"
+            ".gone { display: none; }"
+            "div { background-color: #eeeeee; }"
+            "</style></head><body>"
+            "<p id='special'>green text</p>"
+            "<p class='note'>blue text</p>"
+            "<p class='gone'>hidden text</p>"
+            "<div>grey box</div>"
+            "<p style='color: purple'>inline wins</p>"
+            "</body></html>");
+        /* display:none hides the subtree */
+        CK(!layout_has_text("hidden text"));
+        CK(layout_has_text("green text"));
+        CK(layout_has_text("blue text"));
+        CK(layout_has_text("grey box"));
+        CK(layout_has_text("inline wins"));
+        /* text ops carry the computed colours */
+        {
+            int found_green = 0, found_blue = 0, found_purple = 0,
+                found_red = 0, found_bold = 0, found_bg = 0;
+            uint32_t i;
+            for (i = 0; i < g_tabs[0].lo.op_count; ++i) {
+                struct zd_weblayout_op *op = &g_tabs[0].lo.ops[i];
+                if (op->kind == ZD_WL_OP_TEXT) {
+                    const char *txt = g_tabs[0].lo.text + op->text_off;
+                    if (op->has_color && op->color == 0x008000 &&
+                        strstr(txt, "green"))
+                        found_green = 1;
+                    if (op->has_color && op->color == 0x0000ff &&
+                        strstr(txt, "blue"))
+                        found_blue = 1;
+                    if (op->has_color && op->color == 0x800080 &&
+                        strstr(txt, "inline"))
+                        found_purple = 1;
+                    if (op->bold && strstr(txt, "green"))
+                        found_bold = 1;
+                } else if (op->kind == ZD_WL_OP_FILL && op->has_bg &&
+                           op->bg == 0xeeeeee) {
+                    found_bg = 1;
+                }
+            }
+            CK(found_green);
+            CK(found_blue);
+            CK(found_purple);
+            CK(found_bold);
+            CK(found_bg);
+            (void)found_red;
+        }
+        /* zcss unit checks */
+        {
+            uint32_t cv;
+            CK(zcss_parse_color("#abc", &cv) == 0 && cv == 0xaabbcc);
+            CK(zcss_parse_color("rgb(1,2,3)", &cv) == 0 && cv == 0x010203);
+            CK(zcss_parse_color("DarkGray", &cv) == 0 && cv == 0xa9a9a9);
+            CK(zcss_parse_color("notacolor", &cv) != 0);
+        }
+        CK(zcss_scale_for_px(12) == 2);
+        CK(zcss_scale_for_px(8) == 1);
+        CK(zcss_scale_for_px(40) == 4);
     }
 
     /* ---- F: bookmarks ---- */

@@ -50,6 +50,10 @@ struct zd_weblayout_op {
     int32_t x, y, w, h;
     uint32_t text_off;     /* TEXT: offset of a NUL-terminated run */
     int32_t link;          /* owning <a> node index, or -1 */
+    /* direct CSS overrides (zcss); role is used when has_color == 0 */
+    uint32_t color;
+    uint32_t bg;           /* FILL: background colour when has_bg */
+    uint8_t has_color, has_bg, bold, align; /* align: 0 none, 2 center, 3 right */
 };
 
 struct zd_weblayout_theme {
@@ -76,6 +80,8 @@ struct zd_weblayout {
     } stats;
 };
 
+struct zcss_sheet; /* zcss.h */
+
 void zd_weblayout_init(struct zd_weblayout *lo);
 
 /* Lay out `dom` for `vp`.  Returns 0, or -ZD_EINVAL.  Pool overflow
@@ -83,6 +89,13 @@ void zd_weblayout_init(struct zd_weblayout *lo);
  * partial content is better than a blank tab. */
 int zd_weblayout_run(struct zd_weblayout *lo, const struct zd_webdom *dom,
                      const struct zd_weblayout_viewport *vp);
+
+/* Same, but applies a parsed CSS subset stylesheet (see zcss.h).  The
+ * sheet may be NULL (identical to zd_weblayout_run).  Inline style=
+ * attributes are honoured either way. */
+int zd_weblayout_run_css(struct zd_weblayout *lo, const struct zd_webdom *dom,
+                         const struct zd_weblayout_viewport *vp,
+                         const struct zcss_sheet *css);
 
 int32_t zd_weblayout_content_height(const struct zd_weblayout *lo);
 
