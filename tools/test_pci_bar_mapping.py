@@ -61,8 +61,10 @@ workflow = (ROOT / ".github/workflows/build.yml").read_text()
 runtime_test = (ROOT / "tests/pci_bar_test.c").read_text()
 
 assert '#include "pci_bar_math.h"' in pci
-mapping = function_body(pci, "uint64_t pci_map_bar(")
-assert "if (!device || index>=6U)" in mapping
+mapping = function_body(pci, "static uint64_t pci_map_mmio_span(")
+public_mapping = function_body(pci, "uint64_t pci_map_bar(")
+assert "if (!device || index>=6U)" in public_mapping
+assert "pci_map_mmio_span(bar->base,bar->size,length" in public_mapping
 assert "pci_bar_mapping_span(" in mapping
 assert "pci_bar_window_advance(" in mapping
 assert "pci_mmio_next=next" in mapping
