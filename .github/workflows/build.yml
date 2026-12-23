@@ -834,7 +834,7 @@ jobs:
           # thermal fault through the production thermal_report() path
           # (system keeps running), then a CRITICAL fault that must
           # drive the controlled ACPI S5 shutdown. This gate boots
-          # WITHOUT -no-shutdown: the guest powers itself off, so a
+          # WITHOUT the no-shutdown flag: the guest powers itself off, so a
           # timeout is a failure (the opposite of the timeout gates).
           source tools/ci/boot_gate_failure.sh
           trap 'zeroos_boot_gate_failure "$?" build-thermalprobe/serial.log' ERR
