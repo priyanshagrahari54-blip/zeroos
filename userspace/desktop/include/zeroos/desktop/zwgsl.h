@@ -188,6 +188,10 @@ struct zwgsl_vctx {
  * vec4 <-> __m128).  Falls back to zwgsl_run on non-SSE2 targets. */
 int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
                    struct zwgsl_vctx *ctx);
+/* register-window variant: only regs 0..nregs-1 are loaded/stored (the
+ * caller clears exactly those, per prog->reg_n) */
+int zwgsl_run_sse2n(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                    struct zwgsl_vctx *ctx, uint8_t nregs);
 
 int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
               struct zwgsl_vctx *ctx);

@@ -753,6 +753,15 @@ static void commit_pixel(struct zgl_ctx *c, uint32_t idx, float z,
     uint16_t dz = (uint16_t)(clampf(z, 0, 1) * 65535.0f);
     int spass = 1;
     int dpass = 1;
+    if (!c->stencil_test && !c->depth_test && !c->blend) {
+        /* common case: no fixed-function state -> direct write */
+        uint8_t *out = &c->fb_color[idx * 4];
+        out[0] = (uint8_t)(clampf(frag[0], 0, 1) * 255.0f + 0.5f);
+        out[1] = (uint8_t)(clampf(frag[1], 0, 1) * 255.0f + 0.5f);
+        out[2] = (uint8_t)(clampf(frag[2], 0, 1) * 255.0f + 0.5f);
+        out[3] = (uint8_t)(clampf(frag[3], 0, 1) * 255.0f + 0.5f);
+        return;
+    }
     if (c->stencil_test && c->fb_sten) {
         spass = stencil_cmp(c->stencil_func, c->stencil_ref,
                             c->fb_sten[idx], c->stencil_val_mask);
@@ -844,6 +853,8 @@ static int zgl_raster_triangle(struct zgl_ctx *c, struct zgl_prog *gp,
         /* uniforms + texture unit are per-draw state set up by
          * zgl_draw_arrays; per-pixel work below touches only regs +
          * varyings + outputs */
+        float inv_area = area != 0 ? 1.0f / area : 0;
+        float inv_iw = 0;
         for (py = y0; py < y1; ++py) {
             for (px = x0; px < x1; ++px) {
                 float cx = (float)px + 0.5f, cy = (float)py + 0.5f;
@@ -860,25 +871,30 @@ static int zgl_raster_triangle(struct zgl_ctx *c, struct zgl_prog *gp,
                     continue;
                 if (!(w2 > 0 || (w2 == 0 && tl2)))
                     continue;
-                lam0 = w0 / area;
-                lam1 = w1 / area;
-                lam2 = w2 / area;
+                lam0 = w0 * inv_area;
+                lam1 = w1 * inv_area;
+                lam2 = w2 * inv_area;
                 /* perspective-correct */
                 iw = lam0 * tv[0].invw + lam1 * tv[1].invw +
                      lam2 * tv[2].invw;
                 if (iw == 0)
                     continue;
-                z = lam0 * tv[0].z * tv[0].invw +
-                    lam1 * tv[1].z * tv[1].invw +
-                    lam2 * tv[2].z * tv[2].invw;
-                z /= iw;
+                inv_iw = 1.0f / iw;
+                z = (lam0 * tv[0].z * tv[0].invw +
+                     lam1 * tv[1].z * tv[1].invw +
+                     lam2 * tv[2].z * tv[2].invw) * inv_iw;
                 idx = (uint32_t)py * c->fb_w + (uint32_t)px;
+                if (gp->fs_const) {
+                    if (!gp->fs_cdiscard)
+                        commit_pixel(c, idx, z, gp->fs_cfrag);
+                    continue;
+                }
                 {
                     float lam[3];
                     uint32_t vi2;
-                    lam[0] = lam0 * tv[0].invw / iw;
-                    lam[1] = lam1 * tv[1].invw / iw;
-                    lam[2] = lam2 * tv[2].invw / iw;
+                    lam[0] = lam0 * tv[0].invw * inv_iw;
+                    lam[1] = lam1 * tv[1].invw * inv_iw;
+                    lam[2] = lam2 * tv[2].invw * inv_iw;
                     {
                         uint32_t rn2 = gp->p.reg_n;
                         if (rn2 == 0 || rn2 > ZWGSL_REGS)
@@ -899,8 +915,9 @@ static int zgl_raster_triangle(struct zgl_ctx *c, struct zgl_prog *gp,
                                 lam[2] * tv[2].vary[vi2][k];
                         }
                     }
-                    if (zwgsl_run_sse2(&c->ir, gp->p.fs_start, gp->p.fs_len,
-                                  vc) != 0)
+                    if (zwgsl_run_sse2n(&c->ir, gp->p.fs_start,
+                                        gp->p.fs_len, vc,
+                                        gp->p.reg_n) != 0)
                         return -ZD_EINVAL;
                     if (vc->discard)
                         continue;
@@ -908,7 +925,7 @@ static int zgl_raster_triangle(struct zgl_ctx *c, struct zgl_prog *gp,
                 }
             }
         }
-    }
+        }
     }
     return 0;
 }
@@ -938,6 +955,13 @@ int zgl_draw_arrays(struct zgl_ctx *c, uint32_t first, uint32_t count) {
         vc.tex = g_texmem + c->tex[c->tex0].off;
         vc.tex_w = c->tex[c->tex0].w;
         vc.tex_h = c->tex[c->tex0].h;
+    }
+    if (gp->fs_const) {
+        if (zwgsl_run_sse2n(&c->ir, gp->p.fs_start, gp->p.fs_len, &vc,
+                            gp->p.reg_n) != 0)
+            return gl_err(c, -ZD_EINVAL);
+        zd_memcpy(gp->fs_cfrag, vc.frag, sizeof(gp->fs_cfrag));
+        gp->fs_cdiscard = (uint8_t)(vc.discard ? 1 : 0);
     }
     for (t = 0; t + 2 < count; t += 3) {
         int r = shade_tri(c, gp, &vc, first + t, first + t + 1, first + t + 2);
@@ -972,7 +996,8 @@ static int shade_tri(struct zgl_ctx *c, struct zgl_prog *gp,
             vc->attrs[i] = (const float *)(c->attr_ptr[i] +
                 vi * c->attr_stride[i] * 4);
         }
-        if (zwgsl_run_sse2(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
+        if (zwgsl_run_sse2n(&c->ir, gp->p.vs_start, gp->p.vs_len, vc,
+                                    gp->p.reg_n) != 0)
             return -ZD_EINVAL;
         pos[0] = vc->pos[0];
         pos[1] = vc->pos[1];
@@ -1044,6 +1069,13 @@ int zgl_draw_elements(struct zgl_ctx *c, uint32_t count, uint32_t type,
         vc.tex = g_texmem + c->tex[c->tex0].off;
         vc.tex_w = c->tex[c->tex0].w;
         vc.tex_h = c->tex[c->tex0].h;
+    }
+    if (gp->fs_const) {
+        if (zwgsl_run_sse2n(&c->ir, gp->p.fs_start, gp->p.fs_len, &vc,
+                            gp->p.reg_n) != 0)
+            return gl_err(c, -ZD_EINVAL);
+        zd_memcpy(gp->fs_cfrag, vc.frag, sizeof(gp->fs_cfrag));
+        gp->fs_cdiscard = (uint8_t)(vc.discard ? 1 : 0);
     }
     for (t = 0; t + 2 < count; t += 3) {
         uint32_t tri[3];
@@ -1356,8 +1388,19 @@ int zgl_link_program(struct zgl_ctx *c, int prog) {
             r = zwgsl_compile(&c->ir, &gp->p, joined, n);
             gp->lang = 0;
         }
-        if (r == 0)
+        if (r == 0) {
+            uint32_t k;
             gp->linked = 1;
+            gp->fs_const = 1;
+            for (k = gp->p.fs_start;
+                 k < gp->p.fs_start + gp->p.fs_len && k < c->ir.used; ++k) {
+                uint8_t op = c->ir.ops[k].op;
+                if (op == ZWGSL_OP_LOAD_VARY || op == ZWGSL_OP_LOAD_ATTR) {
+                    gp->fs_const = 0;
+                    break;
+                }
+            }
+        }
         return r;
     }
 }
@@ -1694,7 +1737,8 @@ static int shade_vert1(struct zgl_ctx *c, struct zgl_prog *gp,
         vc->attrs[i] = (const float *)(c->attr_ptr[i] +
             vi * c->attr_stride[i] * 4);
     }
-    if (zwgsl_run_sse2(&c->ir, gp->p.vs_start, gp->p.vs_len, vc) != 0)
+    if (zwgsl_run_sse2n(&c->ir, gp->p.vs_start, gp->p.vs_len, vc,
+                                    gp->p.reg_n) != 0)
         return -ZD_EINVAL;
     pos[0] = vc->pos[0];
     pos[1] = vc->pos[1];
@@ -1746,11 +1790,17 @@ static int fs_pixel(struct zgl_ctx *c, struct zgl_prog *gp,
         for (k = 0; k < 4; ++k)
             vc->varyings[vi2][k] = vary[vi2][k];
     }
-    if (zwgsl_run_sse2(&c->ir, gp->p.fs_start, gp->p.fs_len, vc) != 0)
+    idx = (uint32_t)py * c->fb_w + (uint32_t)px;
+    if (gp->fs_const) {
+        if (!gp->fs_cdiscard)
+            commit_pixel(c, idx, z, gp->fs_cfrag);
+        return 0;
+    }
+    if (zwgsl_run_sse2n(&c->ir, gp->p.fs_start, gp->p.fs_len, vc,
+                        gp->p.reg_n) != 0)
         return -ZD_EINVAL;
     if (vc->discard)
         return 0;
-    idx = (uint32_t)py * c->fb_w + (uint32_t)px;
     commit_pixel(c, idx, z, vc->frag);
     return 0;
 }
@@ -1820,6 +1870,13 @@ int zgl_draw_mode(struct zgl_ctx *c, int mode, uint32_t first,
         vc.tex = g_texmem + c->tex[c->tex0].off;
         vc.tex_w = c->tex[c->tex0].w;
         vc.tex_h = c->tex[c->tex0].h;
+    }
+    if (gp->fs_const) {
+        if (zwgsl_run_sse2n(&c->ir, gp->p.fs_start, gp->p.fs_len, &vc,
+                            gp->p.reg_n) != 0)
+            return gl_err(c, -ZD_EINVAL);
+        zd_memcpy(gp->fs_cfrag, vc.frag, sizeof(gp->fs_cfrag));
+        gp->fs_cdiscard = (uint8_t)(vc.discard ? 1 : 0);
     }
     if (mode == ZGL_POINTS) {
         for (i = 0; i < count; ++i) {

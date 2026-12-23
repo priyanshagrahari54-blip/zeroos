@@ -73,3 +73,39 @@ G560 benefits that the benchmarks do not capture, kept from
 - SSE2 IDCT for `zavc` + HW-accel residual probes: media modules are
   frozen for S5B (per the handoff rules), tracked for the media sprint.
 - zdata reu/rle probe: no spec surface found in the S5B tree; dropped.
+
+## 4. §4.4 pipeline benchmarks (GLSL ES 3.00 path, SSE2 kernel)
+
+Harness: `tools/bench_zglsl.c` (host, gcc `-O2 -msse2`, `CLOCK_MONOTONIC`,
+every draw verified in-loop).  This is the full S5B pipeline: zglsl GLSL
+compile -> IR -> SSE2 4-wide kernel VS + FS -> raster with
+depth/stencil/blend.
+
+| bench | metric | host measured | target | verdict |
+|---|---|---|---|---|
+| solid_fill | Mpixel/s | **1503** (200 full-frame clears) | >= 300 | PASS |
+| tri50k | Mvertex/s | **8.45** (50k tris / 150k verts, 2 px tris) | >= 5 | PASS |
+| textured_quad | Mpixel/s | 10.6 (1080p quad, texture() + mix FS) | — | informational |
+| glsl_compile | us/pair | **5.6** (VS+FS pair, link with zglsl) | — | informational |
+
+Optimizations that make tri50k pass (each verified by the full golden
+battery): constant-FS caching (FS without varying inputs runs once per
+draw; per-pixel work is then just depth/stencil/blend + write),
+reciprocal multiply for barycentric/perspective divides, register-window
+`zwgsl_run_sse2n` (only `prog->reg_n` registers move per shader run), and
+the no-fixed-function fast path in `commit_pixel`.  2.3 -> 8.5 Mvert/s
+across these; interpreter and SSE2 outputs remain bit-exact (golden).
+
+### G560 projections (same method as section 3)
+
+| bench | host | G560 estimate | why |
+|---|---|---|---|
+| solid_fill | 1503 Mpx/s | 300-500 Mpx/s | one linear pass over the 8.3 MB framebuffer; DDR3-1066 sequential stores keep the 300 Mpx/s floor |
+| tri50k | 8.45 Mvert/s | 2-3.5 Mvert/s | FS-per-pixel + raster bound; tiny triangles are L1-resident; the constant-FS cache holds on G560 too |
+| textured_quad | 10.6 Mpx/s | 2-4 Mpx/s | one texture sample + mix per pixel in software; browsers need a GPU for this class of fill — ZeroOS stays honest at software rates with zero VRAM |
+| glsl_compile | 5.6 us | 15-30 us | bounded parser + 8192-op IR window; first-paint cost is a blink |
+
+G560 note (standing): on the 2010 GMA 4500M the "GPU" shares DDR3 with
+the CPU and its GL driver stack alone dwarfs ZeroOS's entire browser; the
+numbers above are pure CPU stores on a fixed 64 MB pool, predictable and
+swap-free.

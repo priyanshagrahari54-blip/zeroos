@@ -2312,14 +2312,16 @@ int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
         break; \
     }
 
-int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
-                   struct zwgsl_vctx *ctx) {
+int zwgsl_run_sse2n(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                    struct zwgsl_vctx *ctx, uint8_t nregs) {
     __m128 r[ZWGSL_REGS];
     uint32_t pc, end;
     uint32_t i;
     if (!ir || !ctx)
         return -ZD_EINVAL;
-    for (i = 0; i < ZWGSL_REGS; ++i)
+    if (nregs == 0 || nregs > ZWGSL_REGS)
+        nregs = ZWGSL_REGS;
+    for (i = 0; i < nregs; ++i)
         r[i] = _mm_loadu_ps(ctx->regs[i]);
     end = start + len;
     if (end > ir->used)
@@ -2745,11 +2747,21 @@ int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
         r[q->dst] = d;
     }
 sse2_done:
-    for (i = 0; i < ZWGSL_REGS; ++i)
+    for (i = 0; i < nregs; ++i)
         _mm_storeu_ps(ctx->regs[i], r[i]);
     return 0;
 }
+
+int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                   struct zwgsl_vctx *ctx) {
+    return zwgsl_run_sse2n(ir, start, len, ctx, ZWGSL_REGS);
+}
 #else /* !__SSE2__ */
+int zwgsl_run_sse2n(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                    struct zwgsl_vctx *ctx, uint8_t nregs) {
+    (void)nregs;
+    return zwgsl_run(ir, start, len, ctx);
+}
 int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
                    struct zwgsl_vctx *ctx) {
     return zwgsl_run(ir, start, len, ctx);

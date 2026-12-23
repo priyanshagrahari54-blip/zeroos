@@ -146,6 +146,10 @@ struct zgl_prog {
     uint8_t linked;
     uint8_t lang;      /* 0 = WGSL module, 1 = GLSL pair */
     int shaders[2];    /* attached shader handles (vs, fs), 0 = none */
+    /* constant-FS cache: FS reads no varyings -> one run per draw */
+    uint8_t fs_const;
+    uint8_t fs_cdiscard;
+    float fs_cfrag[4];
 };
 
 struct zgl_vao {

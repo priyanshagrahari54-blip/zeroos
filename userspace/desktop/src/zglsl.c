@@ -2328,7 +2328,29 @@ int zglsl_compile2(struct zwgsl_ir *ir, struct zwgsl_prog *prog,
     prog->vs_len = g.vs_len;
     prog->fs_start = g.fs_start;
     prog->fs_len = g.fs_len;
-    prog->reg_n = 24;
+    /* register window: highest register either entry touches + 1 */
+    {
+        uint32_t k, hi = 0;
+        for (k = 0; k < ir->used; ++k) {
+            const struct zwgsl_opq *q = &ir->ops[k];
+            uint32_t m = q->dst;
+            if (q->a != 255 && q->a > m)
+                m = q->a;
+            if (q->b != 255 && q->b > m)
+                m = q->b;
+            if (q->op == ZWGSL_OP_MIX || q->op == ZWGSL_OP_CLAMP ||
+                q->op == ZWGSL_OP_SMOOTHSTEP ||
+                q->op == ZWGSL_OP_REFRACT) {
+                if (q->imm > m && q->imm < ZWGSL_REGS)
+                    m = q->imm;
+            }
+            if (m > hi)
+                hi = m;
+        }
+        prog->reg_n = (uint8_t)(hi + 1);
+        if (prog->reg_n == 0 || prog->reg_n > ZWGSL_REGS)
+            prog->reg_n = ZWGSL_REGS;
+    }
     prog->uni_size = (prog->uni_size + 15u) & ~15u;
     (void)i;
     return 0;
