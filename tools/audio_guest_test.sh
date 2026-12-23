@@ -61,7 +61,7 @@ assert_log() {
   local log="$1" label="$2"
   local missing=0 line
   local -a required=(
-    "ZEROOS: audio0: playback measured frames="
+    "ZEROOS: audio0: playback measured samples="
     "ZEROOS: audio0: guest audio probe complete rate="
   )
 
@@ -86,11 +86,11 @@ assert_log() {
     return 1
   fi
 
-  # The measurement line must carry real numbers: frame count, PIT
+  # The measurement line must carry real numbers: sample count, PIT
   # ticks consumed, the implied rate and the nominal it was graded
   # against. A zero tick count or rate means no measurement happened.
-  if ! grep -Eq "ZEROOS: audio0: playback measured frames=[1-9][0-9]* ticks=[1-9][0-9]* rate=[1-9][0-9]* nominal=48000 error_permillle=-?[0-9]+ civ=[0-9]+" "$log"; then
-    echo "$label: FAIL - playback measured line carries no nonzero frames/ticks/rate numbers" >&2
+  if ! grep -Eq "ZEROOS: audio0: playback measured samples=[1-9][0-9]* ticks=[1-9][0-9]* rate=[1-9][0-9]* nominal=48000 error_permillle=-?[0-9]+ civ=[0-9]+" "$log"; then
+    echo "$label: FAIL - playback measured line carries no nonzero samples/ticks/rate numbers" >&2
     dump_audio0_lines "$log"
     return 1
   fi
@@ -103,7 +103,7 @@ assert_log() {
 
   # Ordering: measurement -> completion.
   local measured complete
-  measured=$(grep -nF "ZEROOS: audio0: playback measured frames=" "$log" | head -1 | cut -d: -f1)
+  measured=$(grep -nF "ZEROOS: audio0: playback measured samples=" "$log" | head -1 | cut -d: -f1)
   complete=$(grep -nF "ZEROOS: audio0: guest audio probe complete rate=" "$log" | head -1 | cut -d: -f1)
   if [ -z "$measured" ] || [ -z "$complete" ] || [ "$measured" -ge "$complete" ]; then
     echo "$label: FAIL - guest-audio evidence out of order (measured=$measured complete=$complete)" >&2

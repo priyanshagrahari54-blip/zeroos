@@ -49,7 +49,7 @@ require_marker "stage4-hardware-cert" \
 # tools/audio_guest_test.sh (CI step Guest audio probe certification).
 require_marker "stage4-hardware-cert" \
   "$repo_root/kernel/audio_ac97.c" "$repo_root/kernel/audio_probe_core.c" -- \
-  "ZEROOS: audio0: playback measured frames=" \
+  "ZEROOS: audio0: playback measured samples=" \
   "ZEROOS: audio0: guest audio probe complete rate=" \
   "audio_probe_measured_rate" \
   "audio_probe_error_permille" \

@@ -4,10 +4,10 @@
  */
 #include "audio_probe_core.h"
 
-uint32_t audio_probe_measured_rate(uint32_t frames, uint32_t ticks) {
+uint32_t audio_probe_measured_rate(uint32_t samples, uint32_t ticks) {
     if (!ticks)
         return 0;
-    return (uint32_t)(((uint64_t)frames * 100ULL) / ticks);
+    return (uint32_t)(((uint64_t)samples * 100ULL) / ticks);
 }
 
 int32_t audio_probe_error_permille(uint32_t measured, uint32_t nominal) {

@@ -800,7 +800,7 @@ jobs:
           trap 'zeroos_boot_gate_failure "$?" build-audioprobe/serial.log' ERR
           make iso-audio-probe
           bash tools/audio_guest_test.sh --build-dir build-audioprobe --timeout 90
-          grep -q "ZEROOS: audio0: playback measured frames=" build-audioprobe/serial.log
+          grep -q "ZEROOS: audio0: playback measured samples=" build-audioprobe/serial.log
           grep -q "ZEROOS: audio0: guest audio probe complete rate=" build-audioprobe/serial.log
 
       - name: Build production release image

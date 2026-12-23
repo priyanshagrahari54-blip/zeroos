@@ -3,7 +3,7 @@
 
 The gate boots the ZEROOS_TEST_AUDIO_PROBE certification image on QEMU
 with an AC97 device and requires ordered serial evidence that the
-guest measured AC97 playback DMA consumption (frames, PIT ticks,
+guest measured AC97 playback DMA consumption (samples, PIT ticks,
 implied rate, nominal, signed error, CIV) and reported completion. The
 guest stays alive, so the expected stop is the timeout supervisor
 (124/137 plus its TERM marker); a timeout-like status without the
@@ -30,8 +30,8 @@ ISO_PLACEHOLDER = b"placeholder image; ZEROOS_TEST_AUDIO_PROBE; never booted"
 
 # Keep this fixture in order: measurement -> completion.
 GOOD_LOG = """\
-ZEROOS: audio0: playback measured frames=65536 ticks=137 rate=47836 nominal=48000 error_permillle=-3 civ=7.
-ZEROOS: audio0: guest audio probe complete rate=47836.
+ZEROOS: audio0: playback measured samples=131072 ticks=273 rate=48010 nominal=48000 error_permillle=0 civ=7.
+ZEROOS: audio0: guest audio probe complete rate=48010.
 ZEROOS: session shell
 """
 
@@ -134,22 +134,22 @@ sys.exit(124)
 
     def test_missing_complete_marker_is_a_failure(self):
         result = self.run_gate(log=GOOD_LOG.replace(
-            "ZEROOS: audio0: guest audio probe complete rate=47836.\n", ""))
+            "ZEROOS: audio0: guest audio probe complete rate=48010.\n", ""))
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("missing:", result.stdout)
         self.assertNotIn("audio_guest_test: PASS", result.stdout)
 
     def test_zero_ticks_is_a_failure(self):
         result = self.run_gate(log=GOOD_LOG.replace(
-            "ticks=137 rate=47836", "ticks=0 rate=0"))
+            "ticks=273 rate=48010", "ticks=0 rate=0"))
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("no nonzero frames/ticks/rate numbers", result.stdout)
+        self.assertIn("no nonzero samples/ticks/rate numbers", result.stdout)
 
     def test_probe_failure_line_is_a_failure(self):
         result = self.run_gate(log=GOOD_LOG.replace(
-            "ZEROOS: audio0: guest audio probe complete rate=47836.\n",
+            "ZEROOS: audio0: guest audio probe complete rate=48010.\n",
             "ZEROOS: audio0: probe failed stage=rate.\n"
-            "ZEROOS: audio0: guest audio probe complete rate=47836.\n"))
+            "ZEROOS: audio0: guest audio probe complete rate=48010.\n"))
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("reported failure", result.stdout)
 
@@ -213,7 +213,7 @@ sys.exit(124)
     def test_kernel_probe_is_gated_and_pure_core_exists(self):
         audio = AUDIO_C.read_text(encoding="utf-8")
         self.assertIn("#ifdef ZEROOS_TEST_AUDIO_PROBE", audio)
-        self.assertIn("ZEROOS: audio0: playback measured frames=",
+        self.assertIn("ZEROOS: audio0: playback measured samples=",
                       audio)
         self.assertIn("ZEROOS: audio0: guest audio probe complete rate=",
                       audio)
@@ -249,7 +249,7 @@ sys.exit(124)
         self.assertIn("tools/audio_guest_test.sh --build-dir build-audioprobe",
                       step)
         self.assertIn("trap 'zeroos_boot_gate_failure", step)
-        self.assertIn("ZEROOS: audio0: playback measured frames=", step)
+        self.assertIn("ZEROOS: audio0: playback measured samples=", step)
         self.assertIn("ZEROOS: audio0: guest audio probe complete rate=",
                       step)
         self.assertNotIn("|| true", step)

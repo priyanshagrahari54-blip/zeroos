@@ -5,8 +5,11 @@
  * The probe attaches to the QEMU AC97 device, programs eight stereo
  * 48 kHz buffers into the playback DMA engine (bus-master list +
  * physically contiguous sample pages), starts playback and times how
- * long the device takes to consume them against the 100 Hz PIT tick.
- * The implied frames/second is graded with audio_probe_core.
+ * long the device takes to consume their samples against the 100 Hz
+ * PIT tick. Buffer-descriptor lengths count 16-bit samples (the
+ * device transfers ctl_len*2 bytes per descriptor) and paces
+ * consumption in samples at the programmed DAC rate, so the implied
+ * samples/second is graded with audio_probe_core.
  *
  * Device contract (QEMU hw/audio/ac97.c, v8.2.0):
  *  - BAR0 is the mixer (NAM) I/O space, BAR1 the bus-master (NABM)
@@ -79,8 +82,8 @@
 #define AUDIO_PROBE_BUFFERS 8U
 #define AUDIO_PROBE_FRAMES_PER_BUFFER 8192U
 #define AUDIO_PROBE_SAMPLES_PER_BUFFER (AUDIO_PROBE_FRAMES_PER_BUFFER * 2U)
-#define AUDIO_PROBE_TOTAL_FRAMES                                               \
-    (AUDIO_PROBE_BUFFERS * AUDIO_PROBE_FRAMES_PER_BUFFER)
+#define AUDIO_PROBE_TOTAL_SAMPLES                                              \
+    (AUDIO_PROBE_BUFFERS * AUDIO_PROBE_SAMPLES_PER_BUFFER)
 
 /* Worst-case consumption window: 8 buffers take ~137 ticks at 48 kHz;
  * allow 3000 ticks (30 s) before declaring the engine stalled. */
@@ -322,13 +325,13 @@ static void audio_probe_task(void *argument) {
         return;
     }
 
-    measured = audio_probe_measured_rate(AUDIO_PROBE_TOTAL_FRAMES,
+    measured = audio_probe_measured_rate(AUDIO_PROBE_TOTAL_SAMPLES,
                                          (uint32_t)elapsed);
     error = audio_probe_error_permille(measured, AUDIO_PROBE_NOMINAL_RATE);
 
-    klog("ZEROOS: audio0: playback measured frames=%u ticks=%u rate=%u "
+    klog("ZEROOS: audio0: playback measured samples=%u ticks=%u rate=%u "
          "nominal=%u error_permillle=%d civ=%u.",
-         (unsigned)AUDIO_PROBE_TOTAL_FRAMES, (unsigned)elapsed,
+         (unsigned)AUDIO_PROBE_TOTAL_SAMPLES, (unsigned)elapsed,
          (unsigned)measured, (unsigned)AUDIO_PROBE_NOMINAL_RATE,
          (int)error, (unsigned)seen_civ);
 
