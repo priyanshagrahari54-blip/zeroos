@@ -1,4 +1,11 @@
 
+## 2026-12-23 — Fix: kernel FP/SIMD gate tolerates GCC IPA clones; release-gate annotation surfaces culprits
+
+- The exact-head Build after the shutdown-supersede fix failed at `Run reproducible local release gate`: `kernel-simd-check` (`tools/check_kernel_fp.py`) reported unexpected FP/SIMD instructions in the freshly built kernel under the CI (gcc-13) toolchain, while the same clean build passes locally (gcc-12). The gate annotation only captured make `Error` lines, not the checker's instruction list, so the culprit was not visible from CI annotations.
+- Root-cause class: GCC IPA clones/splits (`.cold`, `.part.0`, `.constprop.0`, `.isra.0`) keep the audited `fxsave64`/`fxrstor64`/scheduler-probe asm under derived symbol names, which the checker's exact-name allowlist rejected. The checker now canonicalises symbol names to the base function (C identifiers contain no dots, so only compiler-generated suffixes are stripped); clones of non-audited functions remain rejected (pinned by new cases in `tools/test_kernel_fp_policy.py`). The intended invariant is unchanged: no compiler-generated FP/SIMD (`-mgeneral-regs-only`), only the audited FPU boundary and certification probe.
+- The release-gate step now also folds `kernel-fp-check: unexpected ...` lines (with the offending instructions) into the `Release gate failure` annotation, so any future rejection names its culprit without the job log.
+
+---
 ## 2026-12-23 — Fix: controlled shutdown supersedes session-certification panic (thermal gate race)
 
 - The exact-head Build after the Wi-Fi claim-gate commit failed twice at `Guest thermal fault certification`. Serial evidence: the CRITICAL injection correctly drove `power_shutdown()` (`ACPI S5 shutdown requested`), but during the ordered quiesce the still-running boot-certification session lost its display present (`-2`, capabilities revoked by the shutdown) and exited nonzero; `session_fail()` then panic-halted its CPU (`cli;hlt`, never rescheduled), freezing the transition mid-quiesce so the S5 plan was never issued and QEMU never powered off. This was a latent race (the thermal CRITICAL can land while session certification is still in flight), not a thermal-path defect.

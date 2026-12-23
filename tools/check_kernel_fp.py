@@ -48,6 +48,13 @@ def inspect_disassembly(text: str) -> list[str]:
         symbol_match = SYMBOL_RE.match(line)
         if symbol_match:
             function = symbol_match.group(1).split("+", 1)[0]
+            # GCC IPA clones/splits (".cold", ".part.0", ".constprop.0",
+            # ".isra.0") keep the audited asm under derived symbol names;
+            # canonicalise to the base function so the audited boundary
+            # is recognised under any clone, while unrelated functions
+            # (cloned or not) stay rejected. C identifiers contain no
+            # dots, so only compiler-generated suffixes are stripped.
+            function = function.split(".", 1)[0]
             continue
         instruction_match = INSTRUCTION_RE.match(line)
         if not instruction_match:

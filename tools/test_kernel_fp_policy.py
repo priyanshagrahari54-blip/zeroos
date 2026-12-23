@@ -42,6 +42,13 @@ def main() -> None:
   100034: fistpll (%rsp)
 0000000000100040 <scheduler_yield>:
   100030: ret
+0000000000100050 <fpu_task_switch.cold>:
+  100050: fxsave64 (%rdi)
+0000000000100060 <fpu_cpu_init.part.0>:
+  100060: fxrstor64 (%rax)
+0000000000100070 <scheduler_fpu_probe_task.constprop.0>:
+  100070: movq %rax,%xmm1
+  100074: fnstcw (%rsp)
 """
     check("audited FXSAVE/FXRSTOR and certification probe are permitted",
           inspect_disassembly(safe)==[])
@@ -60,10 +67,14 @@ def main() -> None:
   100030: fxsave64 (%rdi)
   100034: fxrstor64 (%rsi)
   100038: fld1
+0000000000100040 <scheduler_yield.cold>:
+  100040: movaps %xmm0,%xmm1
+0000000000100050 <kernel_main.constprop.1>:
+  100050: fldcw (%rsp)
 """
     failures = inspect_disassembly(bad)
     check("reject ordinary SSE, x87, MXCSR, AVX and non-whitelisted probe ops",
-          len(failures)==7)
+          len(failures)==9)
 
     check("kernel C flags preserve general-register-only invariant",
           "CFLAGS := -m64 -mno-red-zone -mgeneral-regs-only" in MAKE)
