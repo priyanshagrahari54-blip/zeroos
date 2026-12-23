@@ -171,6 +171,14 @@ static void test_blur_and_focus_single(void) {
     ZD_CHECK_OK(zd_browser_close(&b, a));
     ZD_CHECK_EQ(b.active_id, 0);
     ZD_CHECK_EQ(zd_browser_state(&b, a, 0), -ZD_EINVAL);
+    /* Cooperative tab video FPS cap policy. */
+    ZD_CHECK_EQ(zd_browser_media_fps_cap(&b, c), 60U); /* active focused */
+    ZD_CHECK_OK(zd_browser_event(&b, c, ZD_TAB_EV_BLUR, 7));
+    ZD_CHECK_OK(zd_browser_event(&b, c, ZD_TAB_EV_TICK, 150));
+    ZD_CHECK_EQ(zd_browser_media_fps_cap(&b, c), 30U); /* idle background */
+    ZD_CHECK_OK(zd_browser_event(&b, c, ZD_TAB_EV_DISCARD_NOW, 151));
+    ZD_CHECK_EQ(zd_browser_media_fps_cap(&b, c), 0U);  /* discarded */
+    ZD_CHECK_EQ(zd_browser_media_fps_cap(&b, 999U), 0U);
 }
 
 void zd_test_browser_suite(void) {

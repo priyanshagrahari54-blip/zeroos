@@ -10,6 +10,7 @@
 #define ZEROOS_DESKTOP_MEDIA_H
 
 #include <stdint.h>
+#include "zvideo_fps_core.h"
 
 #define ZD_MEDIA_SOURCES 8
 #define ZD_MEDIA_ITEMS 16
@@ -66,5 +67,29 @@ int zd_media_play(struct zd_media *m, uint32_t item_id);
 /* Cache/export/sync gates with the same origin+rights discipline. */
 int zd_media_request(struct zd_media *m, uint32_t item_id,
                      uint32_t right);   /* one ZD_MEDIA_RIGHT_* bit */
+
+/* Hardware-aware playback policy plan (always runs origin+rights+DRM gate). */
+struct zd_media_playback_plan {
+    enum zvideo_tier selected_tier;
+    uint16_t width;
+    uint16_t height;
+    uint8_t target_fps;
+    uint8_t prefers_h264;
+    uint16_t reserved;
+    struct zvideo_scale_plan scale;
+    const char *label;
+};
+
+/* Default verified Lenovo G560 (20042) adaptive input: 1366x768@59Hz, P6100. */
+struct zvideo_select_input zd_media_g560_default_input(uint32_t net_kbps,
+                                                       uint32_t decode_ema_us,
+                                                       uint8_t drop_rate_pct);
+
+/* Plan adaptive stream tier + crisp scaling ONLY after passing DRM/rights gate.
+ * Returns 0 on success, -22 invalid args, -2 missing item, -1 refused by policy. */
+int zd_media_plan_playback(struct zd_media *m, uint32_t item_id,
+                           const struct zvideo_select_input *hw_in,
+                           uint16_t src_w, uint16_t src_h,
+                           struct zd_media_playback_plan *out);
 
 #endif /* ZEROOS_DESKTOP_MEDIA_H */

@@ -17,6 +17,7 @@ int zd_fps_init(struct zd_fps *f, uint32_t window_ms, int profile) {
     f->window_ms = window_ms;
     f->budget_breaches = 0;
     f->frames_total = 0;
+    zvideo_fps_gov_init(&f->gov, 35U);
     return 0;
 }
 
@@ -106,4 +107,24 @@ uint32_t zd_fps_avg_frame_ms(const struct zd_fps *f) {
     for (i = 0; i < f->count; ++i)
         sum += f->frame_ms[i];
     return (uint32_t)(sum / f->count);
+}
+
+struct zvideo_gov_decision zd_fps_gov_recommend(struct zd_fps *f,
+                                                int is_static_idle,
+                                                int video_fullscreen,
+                                                uint32_t dirty_pct,
+                                                uint8_t panel_hz) {
+    uint32_t last_us = 0U;
+    uint32_t budget_us = 16000U;
+    if (f) {
+        if (f->count > 0U) {
+            uint32_t last = (f->head + ZD_FPS_RING - 1U) % ZD_FPS_RING;
+            last_us = (uint32_t)(f->frame_ms[last] * 1000ULL);
+        }
+        if (f->profile >= 0 && f->profile <= ZD_PERF_QUALITY)
+            budget_us = budgets[f->profile] * 1000U;
+    }
+    return zvideo_fps_gov_step(f ? &f->gov : 0, is_static_idle,
+                               video_fullscreen, dirty_pct,
+                               last_us, budget_us, panel_hz);
 }

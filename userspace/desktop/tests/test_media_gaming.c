@@ -194,7 +194,47 @@ static void test_gaming(void) {
     zd_gaming_init(NULL);
 }
 
+static void test_media_zvideo_policy(void) {
+    struct zd_media m;
+    struct zvideo_select_input g560;
+    struct zvideo_select_input modern;
+    struct zd_media_playback_plan plan;
+
+    zd_media_init(&m);
+    ZD_CHECK_OK(zd_media_register_source(&m, "https://video.example",
+                                         ZD_MEDIA_RIGHT_PLAY));
+    ZD_CHECK_OK(zd_media_add_item(&m, "https://video.example", "open-720p60", 0));
+    ZD_CHECK_OK(zd_media_add_item(&m, "https://video.example", "drm-movie", 1));
+
+    g560 = zd_media_g560_default_input(25000U, 8000U, 0U);
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 1U, &g560, 1280U, 720U, &plan), 0);
+    ZD_CHECK_EQ(plan.selected_tier, ZVIDEO_TIER_720P60);
+    ZD_CHECK_EQ(plan.target_fps, 60U);
+    ZD_CHECK_EQ(plan.prefers_h264, 1U);
+    ZD_CHECK_EQ(plan.scale.dst_h, 768U);
+
+    /* DRM item MUST be refused even for playback planning (no bypass). */
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 2U, &g560, 1280U, 720U, &plan), -1);
+    ZD_CHECK_EQ(m.stats.refusals_drm, 1U);
+
+    /* Modern HW-decode target gets native 4K60 plan cleanly. */
+    modern = g560;
+    modern.hw_cap = ZVIDEO_CAP_MODERN_HWDEC_4K60;
+    modern.panel_w = 3840U;
+    modern.panel_h = 2160U;
+    modern.panel_hz = 60U;
+    modern.net_kbps = 60000U;
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 1U, &modern, 3840U, 2160U, &plan), 0);
+    ZD_CHECK_EQ(plan.selected_tier, ZVIDEO_TIER_2160P60);
+    ZD_CHECK_EQ(plan.target_fps, 60U);
+
+    /* Null / missing item validation. */
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 99U, &g560, 1280U, 720U, &plan), -2);
+    ZD_CHECK_EQ(zd_media_plan_playback(&m, 1U, NULL, 1280U, 720U, &plan), -22);
+}
+
 void zd_test_media_gaming_suite(void) {
     test_media();
+    test_media_zvideo_policy();
     test_gaming();
 }

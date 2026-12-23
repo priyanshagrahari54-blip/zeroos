@@ -209,3 +209,52 @@ int zd_media_request(struct zd_media *m, uint32_t item_id,
         return -1;
     return 0;
 }
+
+struct zvideo_select_input zd_media_g560_default_input(uint32_t net_kbps,
+                                                       uint32_t decode_ema_us,
+                                                       uint8_t drop_rate_pct) {
+    struct zvideo_select_input in;
+    in.hw_cap = ZVIDEO_CAP_G560_IRONLAKE;
+    in.panel_w = 1366U;
+    in.panel_h = 768U;
+    in.panel_hz = 59U;
+    in.allow_60fps = 1U;
+    in.user_force_4k = 0U;
+    in.drop_rate_pct = drop_rate_pct;
+    in.net_kbps = net_kbps;
+    in.decode_ema_us = decode_ema_us;
+    return in;
+}
+
+int zd_media_plan_playback(struct zd_media *m, uint32_t item_id,
+                           const struct zvideo_select_input *hw_in,
+                           uint16_t src_w, uint16_t src_h,
+                           struct zd_media_playback_plan *out) {
+    struct zd_media_item *it;
+    const struct zvideo_profile *prof;
+    uint16_t plan_w, plan_h;
+
+    if (!m || !hw_in || !out)
+        return -22;
+    it = m_item(m, item_id);
+    if (!it)
+        return -2;
+    /* Never bypass origin/rights/DRM checks before issuing a playback plan. */
+    if (m_gate(m, it, ZD_MEDIA_RIGHT_PLAY, 1) < 0)
+        return -1;
+
+    out->selected_tier = zvideo_select_yt_profile(hw_in);
+    prof = zvideo_profile_get(out->selected_tier);
+    out->width = prof->width;
+    out->height = prof->height;
+    out->target_fps = prof->fps;
+    out->prefers_h264 = prof->prefers_h264;
+    out->reserved = 0U;
+    out->label = prof->label;
+    plan_w = src_w ? src_w : prof->width;
+    plan_h = src_h ? src_h : prof->height;
+    if (zvideo_plan_scale(plan_w, plan_h, hw_in->panel_w, hw_in->panel_h,
+                          &out->scale) != 0)
+        return -22;
+    return 0;
+}

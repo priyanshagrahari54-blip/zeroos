@@ -111,7 +111,7 @@ desktop-check: | $(BUILD)
 		$(CC) $(DESKTOP_CFLAGS) -ffreestanding -fno-builtin -m64 -c $$src \
 			-o $(BUILD)/fs_desktop_$$(basename $$src .c).o; \
 	done
-	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c
+	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c kernel/zvideo_fps_core.c
 	$(BUILD)/desktop-tests
 	@echo "desktop-check: PASS"
 
@@ -296,7 +296,7 @@ BUILD_REVISION := $(shell git -C . rev-parse --short HEAD 2>/dev/null || echo un
 BUILD_DIRTY := $(shell test -n "$$(git -C . status --porcelain 2>/dev/null)" && echo -dirty || echo "")
 SESSION_CFLAGS := -std=c11 -m64 -ffreestanding -fno-builtin -fno-stack-protector \
 	-fno-pic -fno-pie -nostdlib -mno-red-zone -mgeneral-regs-only -mcmodel=large \
-	-Wall -Wextra -Werror -O2 -Iuserspace/include -Iuserspace/desktop/include \
+	-Wall -Wextra -Werror -O2 -Iuserspace/include -Iuserspace/desktop/include -Ikernel \
 	-DSESSION_BUILD_REVISION='"$(BUILD_REVISION)$(BUILD_DIRTY)"'
 SESSION_DESKTOP_SRCS := userspace/desktop/src/common.c \
 	userspace/desktop/src/theme.c userspace/desktop/src/draw.c \

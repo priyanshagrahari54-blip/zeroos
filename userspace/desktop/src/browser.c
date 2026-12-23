@@ -198,3 +198,14 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
         return -ZD_EINVAL;
     }
 }
+
+uint8_t zd_browser_media_fps_cap(const struct zd_browser *browser, uint32_t id) {
+    enum zd_tab_state st;
+    if (zd_browser_state(browser, id, &st) != 0)
+        return 0U;
+    if (st == ZD_TAB_ACTIVE)
+        return 60U;
+    if (st == ZD_TAB_IDLE)
+        return 30U;
+    return 0U;
+}

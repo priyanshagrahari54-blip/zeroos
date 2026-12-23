@@ -99,4 +99,8 @@ int zd_browser_event(struct zd_browser *browser, uint32_t id,
 int zd_browser_state(const struct zd_browser *browser, uint32_t id,
                      enum zd_tab_state *state_out);
 
+/* Cooperative tab video FPS cap for low-spec hardware (60 ACTIVE, 30 IDLE,
+ * 0 FROZEN/DISCARDED/CRASHED). */
+uint8_t zd_browser_media_fps_cap(const struct zd_browser *browser, uint32_t id);
+
 #endif

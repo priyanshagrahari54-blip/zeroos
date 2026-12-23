@@ -71,4 +71,24 @@ void zd_test_fps_suite(void) {
         ZD_CHECK(zd_fps_avg_frame_ms(&w) == 16);
         ZD_CHECK(zd_fps_current(&w, ZD_FPS_RING * 2 * 16) > 0);
     }
+
+    /* Z-FPS Boost Governor integration (idle, direct scanout, dirty gate, scale). */
+    {
+        struct zd_fps g;
+        struct zvideo_gov_decision d;
+        ZD_CHECK(zd_fps_init(&g, 1000, ZD_PERF_BALANCED) == 0);
+        d = zd_fps_gov_recommend(&g, 1, 0, 0U, 59U);
+        ZD_CHECK_EQ(d.target_fps, 0U);
+        ZD_CHECK(zd_fps_record(&g, 16, 10) == 0);
+        d = zd_fps_gov_recommend(&g, 0, 1, 100U, 59U);
+        ZD_CHECK_EQ(d.direct_scanout, 1U);
+        ZD_CHECK_EQ(d.target_fps, 59U);
+        d = zd_fps_gov_recommend(&g, 0, 0, 20U, 59U);
+        ZD_CHECK_EQ(d.partial_blit, 1U);
+        for (i = 0; i < 8; ++i) {
+            ZD_CHECK(zd_fps_record(&g, 32 + (uint64_t)i * 25, 25) == 0);
+            d = zd_fps_gov_recommend(&g, 0, 0, 50U, 59U);
+        }
+        ZD_CHECK_EQ(d.render_scale_pct, 85U);
+    }
 }
