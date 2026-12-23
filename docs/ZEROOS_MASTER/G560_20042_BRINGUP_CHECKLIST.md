@@ -48,7 +48,8 @@ Use this checklist when flashing and booting ZeroOS on real G560 hardware to con
 - [ ] AHCI `8086:3B29` enumerates `ST9500325AS` 500 GB SATA-2 HDD (read-only first before any writes).
 - [ ] Realtek `RTL810xE` (`10EC:8136`, BAR2 `0x92410000`, IRQ18): link up + DHCP lease + ping.
 - [ ] Broadcom `BCM4313` (`14E4:4727`): record PCI BAR detection (firmware blob remains external).
-- [ ] Dual RMH EHCI (`8086:3B3C`/`3B34`, 0 UHCI): USB flash drive + external mouse enumerate.
+- [ ] Dual RMH EHCI (`8086:3B3C`/`3B34`, 0 UHCI): USB flash drive + external mouse + optional USB BT `0xE0/0x01/0x01` earbuds dongle enumerate.
+- [ ] Bluetooth Earbuds check (`zbt_core`): if no USB BT dongle & `EC0.BTPS==0`, verify honest `ZBT_HW_NO_ADAPTER_NEED_DONGLE`; with dongle attached, verify HCI `RESET (0x0C03)`, earbuds Swift Pair toast, L/R/Case battery, and A2DP SBC audio route.
 
 ## 7. Optional Windows RWEverything MSR Reads (for CPU/MTRR Lock)
 Record these 5 hex values from the G560 under Windows/RWEverything (no personal serials/MACs):

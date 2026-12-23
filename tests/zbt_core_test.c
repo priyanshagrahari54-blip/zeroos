@@ -1,0 +1,77 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "zbt_core.h"
+
+int main(void) {
+    /* 1. USB Bluetooth HCI class detector & honest G560 SKU probe. */
+    assert(zbt_usb_is_hci_adapter(0xE0U, 0x01U, 0x01U) == 1);
+    assert(zbt_usb_is_hci_adapter(0x03U, 0x01U, 0x02U) == 0); /* HID mouse */
+    assert(zbt_hw_probe_status(0, 0, 1) == ZBT_HW_NO_ADAPTER_NEED_DONGLE);
+    assert(zbt_hw_probe_status(1, 0, 0) == ZBT_HW_RADIO_RFKILL_OFF);
+    assert(zbt_hw_probe_status(1, 0, 1) == ZBT_HW_ADAPTER_READY);
+
+    /* 2. HCI Command builder & Event parser. */
+    uint8_t cmd[16];
+    assert(zbt_hci_build_cmd(ZBT_HCI_OP_RESET, 0, 0U, cmd, sizeof(cmd)) == 3);
+    assert(cmd[0] == 0x03U && cmd[1] == 0x0CU && cmd[2] == 0x00U);
+
+    const uint8_t evt_cc[] = { 0x0EU, 0x04U, 0x01U, 0x03U, 0x0CU, 0x00U };
+    struct zbt_hci_evt_info info;
+    assert(zbt_hci_parse_evt(evt_cc, sizeof(evt_cc), &info) == 0);
+    assert(info.opcode == ZBT_HCI_OP_RESET && info.status == 0U && info.num_cmds == 1U);
+
+    const uint8_t evt_conn[] = {
+        0x03U, 0x0BU, 0x00U, 0x0AU, 0x00U,
+        0x11U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x01U, 0x00U
+    };
+    assert(zbt_hci_parse_evt(evt_conn, sizeof(evt_conn), &info) == 0);
+    assert(info.conn_handle == 0x000AU && info.bd_addr[0] == 0x11U && info.bd_addr[5] == 0x66U);
+
+    const uint8_t evt_inq[] = {
+        0x22U, 0x0FU, 0x01U,
+        0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU,
+        0x01U, 0x00U,       /* page_scan_rep_mode, reserved */
+        0x04U, 0x04U, 0x24U,/* CoD = 0x240404 (Audio Headset!) */
+        0x00U, 0x00U,       /* clock_offset */
+        (uint8_t)-58        /* RSSI */
+    };
+    assert(zbt_hci_parse_evt(evt_inq, sizeof(evt_inq), &info) == 0);
+    assert(info.rssi == -58 && zbt_cod_is_audio_buds(info.cod) == 1);
+    assert(zbt_cod_is_audio_buds(0x000540U) == 0); /* HID keyboard */
+
+    /* 3. Windows 11 Swift Pair BLE advertisement beacon parser. */
+    const uint8_t sp_adv[] = {
+        0x06U, 0x00U, 0x03U, 0x00U, 0x80U,
+        'Z', 'e', 'r', 'o', 'B', 'u', 'd', 's'
+    };
+    struct zbt_swift_pair_info sp;
+    assert(zbt_parse_swift_pair_adv(sp_adv, sizeof(sp_adv), &sp) == 0);
+    assert(sp.valid == 1U && strcmp(sp.name, "ZeroBuds") == 0);
+    const uint8_t bad_adv[] = { 0x4CU, 0x00U, 0x02U, 0x00U, 0x00U };
+    assert(zbt_parse_swift_pair_adv(bad_adv, sizeof(bad_adv), &sp) == -1);
+
+    /* 4. L2CAP framing & A2DP SBC header + CRC-8 + exact frame bytes. */
+    uint8_t l2[4];
+    assert(zbt_l2cap_build_hdr(119U, ZBT_L2CAP_CID_AVDTP, l2, sizeof(l2)) == 4);
+    assert(l2[0] == 119U && l2[2] == 0x19U && l2[3] == 0x00U);
+
+    struct zbt_sbc_cfg sbc = {
+        ZBT_SBC_FREQ_48000, ZBT_SBC_CH_JOINT_STEREO, 16U, 8U, 0U, 53U
+    };
+    /* 4 + (4*8*2/8) + ceil((8 + 16*53)/8) = 4 + 8 + 107 = 119 bytes! */
+    assert(zbt_sbc_frame_bytes(&sbc) == 119U);
+    uint8_t hdr[4];
+    assert(zbt_sbc_build_hdr(&sbc, hdr) == 4);
+    assert(hdr[0] == 0x9CU && hdr[2] == 53U && hdr[3] == zbt_sbc_crc8(hdr + 1U, 2U));
+
+    /* 5. AVRCP AV/C passthrough wire command builder. */
+    uint8_t av[3];
+    assert(zbt_avrcp_build_passthrough(ZBT_AVRCP_OP_PLAY, 0, av) == 3);
+    assert(av[0] == 0x7CU && av[1] == 0x44U && av[2] == 0x00U);
+    assert(zbt_avrcp_build_passthrough(ZBT_AVRCP_OP_PAUSE, 1, av) == 3);
+    assert(av[1] == (0x80U | 0x46U));
+
+    puts("zbt-core-test: PASS");
+    return 0;
+}

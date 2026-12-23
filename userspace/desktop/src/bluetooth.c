@@ -38,6 +38,8 @@ void zd_bt_init(struct zd_bt_service *bt) {
         ((uint8_t *)bt)[i] = 0;
     bt->state = ZD_BT_STATE_DORMANT; /* Powered on, dormant by default */
     bt->audio_route = ZD_BT_ROUTE_INTERNAL_SPEAKERS;
+    bt->hw_ready = 1U;
+    bt->swift_pair_enabled = 1U;
 }
 
 int zd_bt_power(struct zd_bt_service *bt, int enable) {
@@ -109,6 +111,10 @@ int zd_bt_device_discovered(struct zd_bt_service *bt, const char *addr, const ch
             bt->devices[i].rssi = rssi;
             bt->devices[i].supported_profiles = profiles;
             bt->devices[i].battery_pct = 0xFF;
+            bt->devices[i].battery_left_pct = 0xFF;
+            bt->devices[i].battery_right_pct = 0xFF;
+            bt->devices[i].battery_case_pct = 0xFF;
+            bt->devices[i].is_buds = (profiles & (ZD_BT_PROFILE_A2DP | ZD_BT_PROFILE_HFP_HSP)) ? 1U : 0U;
             bt->devices[i].in_use = 1;
             return 0;
         }
@@ -125,6 +131,7 @@ int zd_bt_pair(struct zd_bt_service *bt, const char *addr, const char *pin) {
         return -2; /* ENOENT */
     dev->paired = 1;
     dev->trusted = 1; /* auto-trust on successful pairing */
+    dev->auto_reconnect = dev->is_buds ? 1U : 0U;
     bt->stats.devices_paired++;
     return 0;
 }
@@ -239,5 +246,93 @@ const struct zd_bt_device *zd_bt_find_device(const struct zd_bt_service *bt, con
         if (bt->devices[i].in_use && zbt_eq(bt->devices[i].address, addr))
             return &bt->devices[i];
     }
+    return 0;
+}
+
+int zd_bt_set_hw_ready(struct zd_bt_service *bt, int hw_ready) {
+    if (!bt)
+        return -22;
+    bt->hw_ready = hw_ready ? 1U : 0U;
+    if (!bt->hw_ready)
+        (void)zd_bt_power(bt, 0);
+    return 0;
+}
+
+int zd_bt_update_buds_battery(struct zd_bt_service *bt, const char *addr,
+                              uint8_t left_pct, uint8_t right_pct, uint8_t case_pct) {
+    if (!bt || !addr)
+        return -22;
+    struct zd_bt_device *dev = find_dev_mut(bt, addr);
+    if (!dev)
+        return -2;
+    dev->battery_left_pct = (left_pct == 0xFFU) ? 0xFFU : (left_pct > 100U ? 100U : left_pct);
+    dev->battery_right_pct = (right_pct == 0xFFU) ? 0xFFU : (right_pct > 100U ? 100U : right_pct);
+    dev->battery_case_pct = (case_pct == 0xFFU) ? 0xFFU : (case_pct > 100U ? 100U : case_pct);
+    if (dev->battery_left_pct != 0xFFU && dev->battery_right_pct != 0xFFU) {
+        dev->battery_pct = (dev->battery_left_pct < dev->battery_right_pct)
+                         ? dev->battery_left_pct : dev->battery_right_pct;
+    } else if (dev->battery_left_pct != 0xFFU) {
+        dev->battery_pct = dev->battery_left_pct;
+    } else if (dev->battery_right_pct != 0xFFU) {
+        dev->battery_pct = dev->battery_right_pct;
+    }
+    bt->stats.battery_reports++;
+    return 0;
+}
+
+int zd_bt_swift_pair_offer(struct zd_bt_service *bt, const char *addr,
+                           const char *name, int8_t rssi, uint32_t profiles) {
+    if (!bt || !addr || !addr[0])
+        return -22;
+    if (!bt->hw_ready || bt->state == ZD_BT_STATE_DISABLED || !bt->swift_pair_enabled)
+        return -1;
+    int rc = zd_bt_device_discovered(bt, addr, name, rssi, profiles);
+    if (rc != 0)
+        return rc;
+    struct zd_bt_device *dev = find_dev_mut(bt, addr);
+    if (dev)
+        dev->swift_pair = 1U;
+    zbt_copy(bt->swift_pair_toast_addr, addr, sizeof(bt->swift_pair_toast_addr));
+    bt->stats.swift_pair_offers++;
+    return 0;
+}
+
+int zd_bt_accept_swift_pair(struct zd_bt_service *bt) {
+    if (!bt || !bt->swift_pair_toast_addr[0])
+        return -2;
+    char addr[ZD_BT_ADDR_LEN];
+    zbt_copy(addr, bt->swift_pair_toast_addr, sizeof(addr));
+    bt->swift_pair_toast_addr[0] = 0;
+    int rc = zd_bt_pair(bt, addr, 0);
+    if (rc != 0)
+        return rc;
+    return zd_bt_connect(bt, addr);
+}
+
+int zd_bt_auto_reconnect_trusted(struct zd_bt_service *bt) {
+    if (!bt)
+        return -22;
+    if (!bt->hw_ready || bt->state == ZD_BT_STATE_DISABLED)
+        return -1;
+    int count = 0;
+    for (uint32_t i = 0; i < ZD_BT_MAX_DEVICES; ++i) {
+        struct zd_bt_device *dev = &bt->devices[i];
+        if (dev->in_use && dev->paired && dev->trusted &&
+            dev->auto_reconnect && !dev->connected) {
+            if (zd_bt_connect(bt, dev->address) == 0) {
+                bt->stats.auto_reconnects++;
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+int zd_bt_set_audio_route(struct zd_bt_service *bt, enum zd_bt_audio_route route) {
+    if (!bt)
+        return -22;
+    if (route == ZD_BT_ROUTE_BLUETOOTH_A2DP && !bt->active_audio_device[0])
+        return -2; /* no connected A2DP earbuds */
+    bt->audio_route = route;
     return 0;
 }

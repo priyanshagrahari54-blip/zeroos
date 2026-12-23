@@ -52,6 +52,12 @@ struct zd_bt_device {
     uint8_t trusted;
     uint8_t connected;
     uint8_t battery_pct;       /* 0..100%, 0xFF if unsupported */
+    uint8_t battery_left_pct;  /* Earbud L: 0..100%, 0xFF if unknown */
+    uint8_t battery_right_pct; /* Earbud R: 0..100%, 0xFF if unknown */
+    uint8_t battery_case_pct;  /* Charging Case: 0..100%, 0xFF if unknown */
+    uint8_t swift_pair;        /* 1 = discovered via Win11 Swift Pair beacon */
+    uint8_t auto_reconnect;    /* 1 = auto-reconnect on wake/power-on */
+    uint8_t is_buds;           /* 1 = earbuds/headset audio device */
     uint32_t supported_profiles;
     uint32_t active_profiles;
     uint8_t in_use;
@@ -62,6 +68,9 @@ struct zd_bt_service {
     enum zd_bt_audio_route audio_route;
     struct zd_bt_device devices[ZD_BT_MAX_DEVICES];
     char active_audio_device[ZD_BT_ADDR_LEN];
+    char swift_pair_toast_addr[ZD_BT_ADDR_LEN]; /* Win11 instant-connect toast */
+    uint8_t hw_ready;          /* 0 = no BT radio/dongle present (honest!) */
+    uint8_t swift_pair_enabled;/* 1 = listen for nearby buds Swift Pair */
     struct {
         uint32_t scans_started;
         uint32_t devices_paired;
@@ -72,6 +81,8 @@ struct zd_bt_service {
         uint32_t audio_routed_to_internal;
         uint32_t avrcp_events;
         uint32_t battery_reports;
+        uint32_t swift_pair_offers;
+        uint32_t auto_reconnects;
     } stats;
 };
 
@@ -101,5 +112,15 @@ int zd_bt_send_avrcp(struct zd_bt_service *bt, const char *addr, enum zd_bt_avrc
 
 /* Device lookup */
 const struct zd_bt_device *zd_bt_find_device(const struct zd_bt_service *bt, const char *addr);
+
+/* Windows 11-style Earbuds & Quick-Connect Extensions */
+int zd_bt_set_hw_ready(struct zd_bt_service *bt, int hw_ready);
+int zd_bt_update_buds_battery(struct zd_bt_service *bt, const char *addr,
+                              uint8_t left_pct, uint8_t right_pct, uint8_t case_pct);
+int zd_bt_swift_pair_offer(struct zd_bt_service *bt, const char *addr,
+                           const char *name, int8_t rssi, uint32_t profiles);
+int zd_bt_accept_swift_pair(struct zd_bt_service *bt);
+int zd_bt_auto_reconnect_trusted(struct zd_bt_service *bt);
+int zd_bt_set_audio_route(struct zd_bt_service *bt, enum zd_bt_audio_route route);
 
 #endif /* ZEROOS_DESKTOP_BLUETOOTH_H */
