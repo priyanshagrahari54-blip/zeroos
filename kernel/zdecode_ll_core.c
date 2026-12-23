@@ -512,6 +512,14 @@ int zdec_parse_pps_rbsp(const uint8_t *rbsp, uint32_t rbsp_len,
 
 /* --- 9. H.264 Intra 4x4 spatial prediction --- */
 
+static inline uint8_t avg2_u8(uint8_t a, uint8_t b) {
+    return (uint8_t)(((uint32_t)a + (uint32_t)b + 1U) >> 1);
+}
+
+static inline uint8_t avg3_u8(uint8_t a, uint8_t b, uint8_t c) {
+    return (uint8_t)(((uint32_t)a + 2U * (uint32_t)b + (uint32_t)c + 2U) >> 2);
+}
+
 int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4],
                        uint8_t top_left, int has_top, int has_left,
                        uint8_t *dst, uint32_t stride) {
@@ -550,11 +558,10 @@ int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4]
         for (uint32_t r = 0U; r < 4U; ++r) {
             for (uint32_t c = 0U; c < 4U; ++c) {
                 if (r == 3U && c == 3U) {
-                    dst[r * stride + c] = (uint8_t)(((uint32_t)top[6] + 3U * top[7] + 2U) >> 2);
+                    dst[r * stride + c] = avg3_u8(top[6], top[7], top[7]);
                 } else {
                     uint32_t i = r + c;
-                    dst[r * stride + c] = (uint8_t)(((uint32_t)top[i] + 2U * top[i + 1U] +
-                                                     top[i + 2U] + 2U) >> 2);
+                    dst[r * stride + c] = avg3_u8(top[i], top[i + 1U], top[i + 2U]);
                 }
             }
         }
@@ -568,8 +575,87 @@ int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4]
         for (uint32_t r = 0U; r < 4U; ++r) {
             for (uint32_t c = 0U; c < 4U; ++c) {
                 uint32_t i = 4U + c - r;
-                dst[r * stride + c] = (uint8_t)(((uint32_t)t[i - 1U] + 2U * t[i] +
-                                                 t[i + 1U] + 2U) >> 2);
+                dst[r * stride + c] = avg3_u8(t[i - 1U], t[i], t[i + 1U]);
+            }
+        }
+        return 0;
+    }
+    case ZDEC_INTRA4_VR: {
+        if (!has_top || !top || !has_left || !left) return -1;
+        uint8_t M = top_left;
+        uint8_t A = top[0], B = top[1], C = top[2], D = top[3];
+        uint8_t I = left[0], J = left[1], K = left[2];
+        dst[0U * stride + 0U] = avg2_u8(M, A);
+        dst[0U * stride + 1U] = avg2_u8(A, B);
+        dst[0U * stride + 2U] = avg2_u8(B, C);
+        dst[0U * stride + 3U] = avg2_u8(C, D);
+        dst[1U * stride + 0U] = avg3_u8(I, M, A);
+        dst[1U * stride + 1U] = avg3_u8(M, A, B);
+        dst[1U * stride + 2U] = avg3_u8(A, B, C);
+        dst[1U * stride + 3U] = avg3_u8(B, C, D);
+        dst[2U * stride + 0U] = avg3_u8(J, I, M);
+        dst[2U * stride + 1U] = dst[0U * stride + 0U];
+        dst[2U * stride + 2U] = dst[0U * stride + 1U];
+        dst[2U * stride + 3U] = dst[0U * stride + 2U];
+        dst[3U * stride + 0U] = avg3_u8(K, J, I);
+        dst[3U * stride + 1U] = dst[1U * stride + 0U];
+        dst[3U * stride + 2U] = dst[1U * stride + 1U];
+        dst[3U * stride + 3U] = dst[1U * stride + 2U];
+        return 0;
+    }
+    case ZDEC_INTRA4_HD: {
+        if (!has_top || !top || !has_left || !left) return -1;
+        uint8_t M = top_left;
+        uint8_t A = top[0], B = top[1], C = top[2];
+        uint8_t I = left[0], J = left[1], K = left[2], L = left[3];
+        dst[0U * stride + 0U] = avg2_u8(M, I);
+        dst[0U * stride + 1U] = avg3_u8(I, M, A);
+        dst[0U * stride + 2U] = avg3_u8(M, A, B);
+        dst[0U * stride + 3U] = avg3_u8(A, B, C);
+        dst[1U * stride + 0U] = avg2_u8(I, J);
+        dst[1U * stride + 1U] = avg3_u8(J, I, M);
+        dst[1U * stride + 2U] = dst[0U * stride + 0U];
+        dst[1U * stride + 3U] = dst[0U * stride + 1U];
+        dst[2U * stride + 0U] = avg2_u8(J, K);
+        dst[2U * stride + 1U] = avg3_u8(K, J, I);
+        dst[2U * stride + 2U] = dst[1U * stride + 0U];
+        dst[2U * stride + 3U] = dst[1U * stride + 1U];
+        dst[3U * stride + 0U] = avg2_u8(K, L);
+        dst[3U * stride + 1U] = avg3_u8(L, K, J);
+        dst[3U * stride + 2U] = dst[2U * stride + 0U];
+        dst[3U * stride + 3U] = dst[2U * stride + 1U];
+        return 0;
+    }
+    case ZDEC_INTRA4_VL:
+        if (!has_top || !top) return -1;
+        for (uint32_t r = 0U; r < 4U; ++r) {
+            uint32_t s = r >> 1;
+            for (uint32_t c = 0U; c < 4U; ++c) {
+                uint32_t i = c + s;
+                if ((r & 1U) == 0U)
+                    dst[r * stride + c] = avg2_u8(top[i], top[i + 1U]);
+                else
+                    dst[r * stride + c] = avg3_u8(top[i], top[i + 1U], top[i + 2U]);
+            }
+        }
+        return 0;
+    case ZDEC_INTRA4_HU: {
+        if (!has_left || !left) return -1;
+        uint8_t I = left[0], J = left[1], K = left[2], L = left[3];
+        for (uint32_t r = 0U; r < 4U; ++r) {
+            for (uint32_t c = 0U; c < 4U; ++c) {
+                uint32_t z = c + 2U * r;
+                uint8_t v;
+                switch (z) {
+                case 0U: v = avg2_u8(I, J); break;
+                case 1U: v = avg3_u8(I, J, K); break;
+                case 2U: v = avg2_u8(J, K); break;
+                case 3U: v = avg3_u8(J, K, L); break;
+                case 4U: v = avg2_u8(K, L); break;
+                case 5U: v = avg3_u8(K, L, L); break;
+                default: v = L; break;
+                }
+                dst[r * stride + c] = v;
             }
         }
         return 0;
@@ -579,7 +665,73 @@ int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4]
     }
 }
 
-/* --- 10. H.264 6-tap half-pel luma interpolation --- */
+/* --- 10. H.264 Chroma 8x8 Intra prediction (DC/HORZ/VERT) --- */
+
+static void fill_4x4(uint8_t *dst, uint32_t stride, uint32_t r0, uint32_t c0, uint8_t v) {
+    for (uint32_t r = 0U; r < 4U; ++r)
+        for (uint32_t c = 0U; c < 4U; ++c)
+            dst[(r0 + r) * stride + (c0 + c)] = v;
+}
+
+int zdec_intra_chroma8x8_pred(uint8_t mode, const uint8_t top[8],
+                              const uint8_t left[8],
+                              int has_top, int has_left,
+                              uint8_t *dst, uint32_t stride) {
+    if (!dst || stride < 8U)
+        return -1;
+    switch (mode) {
+    case ZDEC_CHROMA8_HORZ:
+        if (!has_left || !left) return -1;
+        for (uint32_t r = 0U; r < 8U; ++r)
+            for (uint32_t c = 0U; c < 8U; ++c)
+                dst[r * stride + c] = left[r];
+        return 0;
+    case ZDEC_CHROMA8_VERT:
+        if (!has_top || !top) return -1;
+        for (uint32_t r = 0U; r < 8U; ++r)
+            for (uint32_t c = 0U; c < 8U; ++c)
+                dst[r * stride + c] = top[c];
+        return 0;
+    case ZDEC_CHROMA8_DC: {
+        uint8_t t0 = 0U, t1 = 0U, l0 = 0U, l1 = 0U;
+        uint32_t st0 = 0U, st1 = 0U, sl0 = 0U, sl1 = 0U;
+        if (has_top && top) {
+            st0 = (uint32_t)top[0] + top[1] + top[2] + top[3];
+            st1 = (uint32_t)top[4] + top[5] + top[6] + top[7];
+            t0 = (uint8_t)((st0 + 2U) >> 2);
+            t1 = (uint8_t)((st1 + 2U) >> 2);
+        }
+        if (has_left && left) {
+            sl0 = (uint32_t)left[0] + left[1] + left[2] + left[3];
+            sl1 = (uint32_t)left[4] + left[5] + left[6] + left[7];
+            l0 = (uint8_t)((sl0 + 2U) >> 2);
+            l1 = (uint8_t)((sl1 + 2U) >> 2);
+        }
+        uint8_t q00 = 128U, q01 = 128U, q10 = 128U, q11 = 128U;
+        if (has_top && top && has_left && left) {
+            q00 = (uint8_t)((st0 + sl0 + 4U) >> 3);
+            q01 = t1;
+            q10 = l1;
+            q11 = (uint8_t)((st1 + sl1 + 4U) >> 3);
+        } else if (has_top && top) {
+            q00 = q10 = t0;
+            q01 = q11 = t1;
+        } else if (has_left && left) {
+            q00 = q01 = l0;
+            q10 = q11 = l1;
+        }
+        fill_4x4(dst, stride, 0U, 0U, q00);
+        fill_4x4(dst, stride, 0U, 4U, q01);
+        fill_4x4(dst, stride, 4U, 0U, q10);
+        fill_4x4(dst, stride, 4U, 4U, q11);
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
+/* --- 11. H.264 6-tap half-pel luma interpolation & qpel average --- */
 
 uint8_t zdec_mc_6tap_h(const uint8_t src[6]) {
     if (!src)
@@ -588,4 +740,20 @@ uint8_t zdec_mc_6tap_h(const uint8_t src[6]) {
     int32_t sum = (int32_t)src[0] - 5 * (int32_t)src[1] + 20 * (int32_t)src[2] +
                   20 * (int32_t)src[3] - 5 * (int32_t)src[4] + (int32_t)src[5];
     return clamp_u8((sum + 16) >> 5);
+}
+
+uint8_t zdec_mc_6tap_v(const uint8_t *col, uint32_t stride) {
+    if (!col || !stride)
+        return 0U;
+    int32_t sum = (int32_t)col[0U * stride]
+                - 5 * (int32_t)col[1U * stride]
+                + 20 * (int32_t)col[2U * stride]
+                + 20 * (int32_t)col[3U * stride]
+                - 5 * (int32_t)col[4U * stride]
+                + (int32_t)col[5U * stride];
+    return clamp_u8((sum + 16) >> 5);
+}
+
+uint8_t zdec_mc_qpel_avg(uint8_t a, uint8_t b) {
+    return avg2_u8(a, b);
 }

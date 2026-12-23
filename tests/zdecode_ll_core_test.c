@@ -167,8 +167,43 @@ int main(void) {
     assert(zdec_intra4x4_pred(ZDEC_INTRA4_DDL, top, left, 50U, 1, 1, pred, 4U) == 0);
     assert(pred[0] == 20U);
     assert(zdec_intra4x4_pred(ZDEC_INTRA4_DDR, top, left, 50U, 1, 1, pred, 4U) == 0);
+    /* Remaining 4 Intra 4x4 modes (VR/HD/VL/HU) complete all 9 H.264 modes. */
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_VR, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 30U && pred[1] == 15U && pred[9] == 30U); /* avg2(50,10)=30, avg2(10,20)=15 */
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_HD, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 75U && pred[4] == 105U && pred[10] == 105U); /* avg2(50,100)=75, avg2(100,110)=105 */
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_VL, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 15U && pred[1] == 25U && pred[4] == 20U);
+    assert(zdec_intra4x4_pred(ZDEC_INTRA4_HU, top, left, 50U, 1, 1, pred, 4U) == 0);
+    assert(pred[0] == 105U && pred[15] == 130U && pred[12] == 130U);
+    assert(zdec_intra4x4_pred(9U, top, left, 50U, 1, 1, pred, 4U) == -1);
+
+    /* 11. Chroma 8x8 Intra prediction (DC/HORZ/VERT). */
+    uint8_t c_top[8] = { 10, 10, 10, 10, 50, 50, 50, 50 };
+    uint8_t c_left[8] = { 20, 20, 20, 20, 90, 90, 90, 90 };
+    uint8_t cpred[64];
+    assert(zdec_intra_chroma8x8_pred(ZDEC_CHROMA8_DC, c_top, c_left, 1, 1, cpred, 8U) == 0);
+    assert(cpred[0] == 15U);             /* avg(10, 20) */
+    assert(cpred[4] == 50U);             /* top-right uses t1=50 */
+    assert(cpred[4 * 8 + 0] == 90U);     /* bottom-left uses l1=90 */
+    assert(cpred[4 * 8 + 4] == 70U);     /* avg(50, 90) */
+    assert(zdec_intra_chroma8x8_pred(ZDEC_CHROMA8_HORZ, c_top, c_left, 1, 1, cpred, 8U) == 0);
+    assert(cpred[7] == 20U && cpred[7 * 8] == 90U);
+    assert(zdec_intra_chroma8x8_pred(ZDEC_CHROMA8_VERT, c_top, c_left, 1, 1, cpred, 8U) == 0);
+    assert(cpred[0] == 10U && cpred[7 * 8 + 7] == 50U);
+
+    /* 12. 6-tap half-pel H/V luma interpolation & quarter-pel average. */
     const uint8_t mc_flat[6] = { 80, 80, 80, 80, 80, 80 };
     assert(zdec_mc_6tap_h(mc_flat) == 80U);
+    const uint8_t mc_step[6] = { 0, 0, 0, 100, 100, 100 };
+    /* (0 - 0 + 0 + 2000 - 500 + 100 + 16) >> 5 = 1616 >> 5 = 50 */
+    assert(zdec_mc_6tap_h(mc_step) == 50U);
+    uint8_t mc_col[6 * 4];
+    memset(mc_col, 0, sizeof(mc_col));
+    for (int r = 0; r < 6; ++r)
+        mc_col[r * 4] = mc_step[r];
+    assert(zdec_mc_6tap_v(mc_col, 4U) == 50U);
+    assert(zdec_mc_qpel_avg(100U, 101U) == 101U);
 
     puts("zdecode-ll-core-test: PASS");
     return 0;

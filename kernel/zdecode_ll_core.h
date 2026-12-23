@@ -113,17 +113,32 @@ struct zdec_pps_info {
 int zdec_parse_pps_rbsp(const uint8_t *rbsp, uint32_t rbsp_len,
                         struct zdec_pps_info *out);
 
-/* 9. H.264 Intra 4x4 spatial prediction modes (ITU-T H.264 8.3.1.2). */
+/* 9. H.264 Intra 4x4 spatial prediction modes (all 9 ITU-T H.264 8.3.1.2 modes). */
 #define ZDEC_INTRA4_VERT 0U
 #define ZDEC_INTRA4_HORZ 1U
 #define ZDEC_INTRA4_DC   2U
 #define ZDEC_INTRA4_DDL  3U
 #define ZDEC_INTRA4_DDR  4U
+#define ZDEC_INTRA4_VR   5U
+#define ZDEC_INTRA4_HD   6U
+#define ZDEC_INTRA4_VL   7U
+#define ZDEC_INTRA4_HU   8U
 int zdec_intra4x4_pred(uint8_t mode, const uint8_t top[8], const uint8_t left[4],
                        uint8_t top_left, int has_top, int has_left,
                        uint8_t *dst, uint32_t stride);
 
-/* 10. H.264 half-pel 6-tap horizontal luma interpolation filter. */
+/* 10. H.264 Chroma 8x8 Intra prediction (DC/HORZ/VERT, ITU-T H.264 8.3.4). */
+#define ZDEC_CHROMA8_DC   0U
+#define ZDEC_CHROMA8_HORZ 1U
+#define ZDEC_CHROMA8_VERT 2U
+int zdec_intra_chroma8x8_pred(uint8_t mode, const uint8_t top[8],
+                              const uint8_t left[8],
+                              int has_top, int has_left,
+                              uint8_t *dst, uint32_t stride);
+
+/* 11. H.264 half-pel 6-tap luma interpolation & quarter-pel average. */
 uint8_t zdec_mc_6tap_h(const uint8_t src[6]);
+uint8_t zdec_mc_6tap_v(const uint8_t *col, uint32_t stride);
+uint8_t zdec_mc_qpel_avg(uint8_t a, uint8_t b);
 
 #endif

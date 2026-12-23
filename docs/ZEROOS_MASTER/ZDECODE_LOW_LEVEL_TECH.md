@@ -22,8 +22,10 @@ Designed to complement PR #104's userspace `zdemux`/`zavc` H.264 decoder with ze
    - `strong` (BS=4) & `normal` (BS=1..3) pure-integer edge smoothers removing macroblock seams on low-bitrate `720p60`/`1080p60` streams.
 8. **Real H.264 PPS (`nal_type=8`) Parser (`zdec_parse_pps_rbsp`)**
    - Extracts `pps_id`, `sps_id`, `cabac` flag, `pic_init_qp`, `deblock_ctrl_present`, `transform_8x8`.
-9. **H.264 Intra 4×4 Spatial Prediction (`zdec_intra4x4_pred`) & 6-Tap Half-Pel MC (`zdec_mc_6tap_h`)**
-   - Pure-integer shift/add Vertical, Horizontal, DC, Diagonal-Down-Left, Diagonal-Down-Right intra kernels + ITU-T `(1,-5,20,20,-5,1+16)>>5` motion compensation.
+9. **Complete H.264 Intra 4×4 Spatial Prediction (`zdec_intra4x4_pred`), Chroma 8×8 (`zdec_intra_chroma8x8_pred`) & 6-Tap Half-Pel/QPel MC (`zdec_mc_6tap_h`, `zdec_mc_6tap_v`, `zdec_mc_qpel_avg`)**
+   - All 9 ITU-T H.264 §8.3.1.2 Intra 4×4 modes: `VERT`, `HORZ`, `DC`, `DDL`, `DDR`, `VR`, `HD`, `VL`, `HU` (pure integer shift/add).
+   - Chroma 8×8 `DC` (exact 4-quadrant averaging), `HORZ`, and `VERT` modes.
+   - ITU-T `(1,-5,20,20,-5,1+16)>>5` horizontal/vertical 6-tap half-pel filter + quarter-pel rounded average.
 
 ## Companion Low-Level CPU / Memory Fast-Path (`kernel/zmem_fast_core.{h,c}`)
 - `zmem_fast_copy()`: 64-bit chunked bulk copy with unaligned head/tail handling.
