@@ -27,7 +27,7 @@
 #define ZD_WEBHTTP_URL_MAX     1024
 #define ZD_WEBHTTP_ORIGIN_MAX  (ZD_WEBHTTP_HOST_MAX + 8)
 #define ZD_WEBHTTP_REQ_MAX     1536
-#define ZD_WEBHTTP_HEAD_MAX    4096
+#define ZD_WEBHTTP_HEAD_MAX    16384 /* real sites (github: ~7KB of headers) */
 #define ZD_WEBHTTP_HEADERS     24
 #define ZD_WEBHTTP_HNAME_MAX   32
 #define ZD_WEBHTTP_HVAL_MAX    160

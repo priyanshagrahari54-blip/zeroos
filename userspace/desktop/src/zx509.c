@@ -663,24 +663,33 @@ struct pool_iter {
 };
 
 static int pool_next(struct pool_iter *it, struct zx509_cert *out, int *got) {
-    struct dr r;
-    uint8_t t;
-    const uint8_t *v, *start;
-    uint32_t l, total;
+    /* Scan the concatenated-DER pool.  Anchors that cannot be parsed
+     * (unsupported key/signature algorithm, non-cert TLV) are SKIPPED,
+     * not fatal: a real root bundle (e.g. certifi's 113 Mozilla roots)
+     * always contains algorithms this minimal verifier does not
+     * implement, and aborting the scan would break verification for
+     * every anchor behind it.  Only a structurally broken TLV (cannot
+     * find the next boundary) aborts. */
     *got = 0;
-    if (it->p >= it->end)
+    for (;;) {
+        struct dr r;
+        uint8_t t;
+        const uint8_t *v, *start;
+        uint32_t l, total;
+        if (it->p >= it->end)
+            return 0;
+        if (it->count++ >= ZX509_MAX_POOL_CERTS)
+            return -ZD_EOVERFLOW;
+        r.p = it->p;
+        r.end = it->end;
+        if (dr_next(&r, &t, &v, &l, &start, &total) != 0 || t != 0x30)
+            return -ZD_EINVAL;
+        it->p = start + total;
+        if (zx509_parse(out, start, total) != 0)
+            continue; /* unsupported anchor: skip, keep scanning */
+        *got = 1;
         return 0;
-    if (it->count++ >= ZX509_MAX_POOL_CERTS)
-        return -ZD_EOVERFLOW;
-    r.p = it->p;
-    r.end = it->end;
-    if (dr_next(&r, &t, &v, &l, &start, &total) != 0 || t != 0x30)
-        return -ZD_EINVAL;
-    if (zx509_parse(out, start, total) != 0)
-        return -ZD_EINVAL;
-    it->p = start + total;
-    *got = 1;
-    return 0;
+    }
 }
 
 int zx509_verify_chain(const struct zx509_cert *chain, uint32_t n,
