@@ -334,6 +334,8 @@ static int derive_app_keys(struct ztls13_conn *c, const uint8_t sf_th[32]) {
     if (derive_secret(c_ap, master, "c ap traffic", sf_th) != 0 ||
         derive_secret(s_ap, master, "s ap traffic", sf_th) != 0)
         return -ZD_EINVAL;
+    zd_memcpy(c->app_c_secret, c_ap, 32); /* exported for QUIC packet keys */
+    zd_memcpy(c->app_s_secret, s_ap, 32);
     if (expand_label(c->app_c_iv, 12, c_ap, "iv", NULL, 0) != 0 ||
         expand_label(c->app_s_iv, 12, s_ap, "iv", NULL, 0) != 0)
         return -ZD_EINVAL;
@@ -475,9 +477,9 @@ static int handle_server_finished(struct ztls13_conn *c, const uint8_t *b, uint3
             return -ZD_EOVERFLOW;
         zd_memcpy(out, cfin, 36);
         c->state = ZTLS13_CONNECTED;
+        /* transport-agnostic mode keeps the traffic secrets alive: a QUIC
+         * stack derives its packet keys from them after the handshake */
         wipe(c->hs_secret, sizeof(c->hs_secret));
-        wipe(c->c_hs_traffic, sizeof(c->c_hs_traffic));
-        wipe(c->s_hs_traffic, sizeof(c->s_hs_traffic));
         wipe(c->x_priv, sizeof(c->x_priv));
         wipe(key, sizeof(key));
         return 36;

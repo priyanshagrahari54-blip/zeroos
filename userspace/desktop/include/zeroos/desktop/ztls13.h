@@ -82,6 +82,8 @@ struct ztls13_conn {
     struct zaes_key app_c_key, app_s_key;
     uint8_t app_c_iv[12], app_s_iv[12];
     uint64_t app_c_seq, app_s_seq;
+    uint8_t app_c_secret[32], app_s_secret[32]; /* raw traffic secrets
+        (exported for QUIC packet-key derivation) */
 
     uint8_t hsbuf[ZTLS13_HS_MAX];
     uint32_t hs_len;
