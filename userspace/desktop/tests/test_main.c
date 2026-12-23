@@ -95,6 +95,7 @@ void zd_test_zwgsl_suite(void);
 void zd_test_zwebgl2_suite(void);
 void zd_test_zwebgpu_suite(void);
 void zd_test_webcookie_suite(void);
+void zd_test_zspeedial_suite(void);
 
 int main(void) {
     printf("ZEROOS desktop platform core tests\n");
@@ -187,6 +188,7 @@ int main(void) {
     zd_test_zwebgl2_suite();
     zd_test_zwebgpu_suite();
     zd_test_webcookie_suite();
+    zd_test_zspeedial_suite();
     printf("checks=%d failures=%d\n", zd_test_checks, zd_test_failures);
     if (zd_test_failures) {
         printf("RESULT: FAIL\n");
