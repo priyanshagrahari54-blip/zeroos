@@ -110,6 +110,7 @@ ZEROOS: persistent service manager shutdown event delivered.
 ZEROOS: userspace service manager reaped cleanly.
 ZEROOS: persistent userspace service manager reaped cleanly.
 ZEROOS: userspace init syscall path passed.
+ZEROOS: Ring-3 in-place exec transaction and argv/envp contract passed.
 ZEROOS: userspace negative syscall/fault/malformed-ELF probes passed.
 ZEROOS: init userspace process reaped cleanly.
 ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed.

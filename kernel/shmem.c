@@ -447,35 +447,97 @@ int shmem_close(struct process *owner, zeroos_shmem_handle_t handle) {
 
 int shmem_process_revoke(struct process *owner) {
     uint64_t irq_flags;
+    uint64_t mapped_pages=0;
     if (!owner)
         return -ZEROOS_EINVAL;
     irq_flags=spin_lock_irqsave(&shmem_lock);
-    /* Process teardown owns the process lock at this call site. Unmap the
-     * tracked shared mappings directly so vmm_space_destroy sees an exact
-     * resident-page count, then revoke the handles and release object pages. */
+    /* Process teardown/exec owns process_lock at this call site. Preflight
+     * every record before the first PTE is removed, so a stale record or an
+     * in-flight object operation cannot leave a partially revoked process. */
+    if (owner->resident_pages!=
+        vmm_space_mapped_pages(&owner->address_space)) {
+        spin_unlock_irqrestore(&shmem_lock,irq_flags);
+        return -ZEROOS_EBUSY;
+    }
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_MAPPINGS; ++i) {
         struct shmem_mapping *mapping=&mappings[i];
         if (!mapping->used || mapping->owner!=owner)
             continue;
+        uint32_t object_mapping_refs=0;
         if (!mapping->object || !mapping->object->used ||
-            mapping->object->operation_refs) {
+            mapping->object->operation_refs ||
+            mapping->object->mapping_refs==0 ||
+            mapping->page_count==0 ||
+            mapping->page_count>ZEROOS_SHMEM_MAX_PAGES ||
+            mapping->page_count!=mapping->object->page_count ||
+            !mapping->virtual_address ||
+            (mapping->virtual_address&(VMM_PAGE_SIZE-1ULL)) ||
+            mapping->virtual_address>~0ULL-
+                (uint64_t)mapping->page_count*VMM_PAGE_SIZE ||
+            mapped_pages>~0ULL-mapping->page_count) {
             spin_unlock_irqrestore(&shmem_lock,irq_flags);
             return -ZEROOS_EBUSY;
+        }
+        for (uint32_t other=0; other<ZEROOS_SHMEM_MAX_MAPPINGS; ++other)
+            if (mappings[other].used &&
+                mappings[other].object==mapping->object)
+                ++object_mapping_refs;
+        if (object_mapping_refs!=mapping->object->mapping_refs) {
+            spin_unlock_irqrestore(&shmem_lock,irq_flags);
+            return -ZEROOS_EBUSY;
+        }
+        for (uint32_t previous=0; previous<i; ++previous) {
+            struct shmem_mapping *earlier=&mappings[previous];
+            uint64_t mapping_end=mapping->virtual_address+
+                (uint64_t)mapping->page_count*VMM_PAGE_SIZE;
+            uint64_t earlier_end;
+            if (!earlier->used || earlier->owner!=owner)
+                continue;
+            earlier_end=earlier->virtual_address+
+                (uint64_t)earlier->page_count*VMM_PAGE_SIZE;
+            if (mapping->virtual_address<earlier_end &&
+                earlier->virtual_address<mapping_end) {
+                spin_unlock_irqrestore(&shmem_lock,irq_flags);
+                return -ZEROOS_EBUSY;
+            }
         }
         for (uint32_t page=0; page<mapping->page_count; ++page) {
             uint64_t address=mapping->virtual_address+
                               page*VMM_PAGE_SIZE;
-            if (vmm_space_translate(&owner->address_space,address)!=
-                    mapping->object->pages[page] ||
-                vmm_space_unmap_page(&owner->address_space,address)!=0 ||
-                owner->resident_pages==0) {
+            if (address>~0ULL-VMM_PAGE_SIZE ||
+                !mapping->object->pages[page] ||
+                vmm_space_translate(&owner->address_space,address)!=
+                    mapping->object->pages[page]) {
                 spin_unlock_irqrestore(&shmem_lock,irq_flags);
                 return -ZEROOS_EBUSY;
             }
+        }
+        mapped_pages+=mapping->page_count;
+    }
+    if (mapped_pages>owner->resident_pages) {
+        spin_unlock_irqrestore(&shmem_lock,irq_flags);
+        return -ZEROOS_EBUSY;
+    }
+
+    /* All translations and counters are now proven while both lifecycle and
+     * shared-memory locks exclude competing mutation. */
+    for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_MAPPINGS; ++i) {
+        struct shmem_mapping *mapping=&mappings[i];
+        if (!mapping->used || mapping->owner!=owner)
+            continue;
+        for (uint32_t page=0; page<mapping->page_count; ++page) {
+            uint64_t address=mapping->virtual_address+
+                              page*VMM_PAGE_SIZE;
+            if (vmm_space_unmap_page(&owner->address_space,address)!=0) {
+                /* All PTEs, ownership refs, uniqueness, and resident-page
+                 * accounting were preflighted under the same locks. A miss
+                 * here means memory corruption; do not return a recoverable
+                 * error after part of the revocation has committed. */
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
             --owner->resident_pages;
         }
-        if (mapping->object->mapping_refs)
-            --mapping->object->mapping_refs;
+        --mapping->object->mapping_refs;
         mapping->used=0;
         mapping->owner=0;
         mapping->object=0;

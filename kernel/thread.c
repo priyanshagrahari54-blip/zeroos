@@ -181,6 +181,40 @@ int thread_is_user(const struct thread *thread) {
     return thread && thread->user_mode!=0;
 }
 
+int thread_exec_ready(const struct thread *thread,
+                      const struct process *process) {
+    uint64_t flags;
+    int ready=0;
+    if (!thread_pointer_valid(thread) || !process)
+        return 0;
+    flags=spin_lock_irqsave(&thread_lock);
+    if (thread_lookup_locked(thread->tid)==thread &&
+        thread->process==process && thread->state==THREAD_RUNNING &&
+        thread->user_mode && thread->scheduler_task_id!=0)
+        ready=1;
+    spin_unlock_irqrestore(&thread_lock,flags);
+    return ready;
+}
+
+int thread_exec_set_image(struct thread *thread, const struct process *process,
+                          uint64_t user_entry, uint64_t user_stack) {
+    uint64_t flags;
+    if (!thread_pointer_valid(thread) || !process || !user_entry ||
+        !user_stack)
+        return -1;
+    flags=spin_lock_irqsave(&thread_lock);
+    if (thread_lookup_locked(thread->tid)!=thread ||
+        thread->process!=process || thread->state!=THREAD_RUNNING ||
+        !thread->user_mode || thread->scheduler_task_id==0) {
+        spin_unlock_irqrestore(&thread_lock,flags);
+        return -1;
+    }
+    thread->user_entry=user_entry;
+    thread->user_stack=user_stack;
+    spin_unlock_irqrestore(&thread_lock,flags);
+    return 0;
+}
+
 struct vmm_space *thread_address_space(const struct thread *thread) {
     return thread && thread->user_mode && thread->process ?
            &thread->process->address_space : (struct vmm_space *)0;

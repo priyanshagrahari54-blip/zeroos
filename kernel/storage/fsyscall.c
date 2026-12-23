@@ -307,7 +307,7 @@ static int fs_msync(struct process *process, uint64_t address) {
     return rc;
 }
 
-void storage_process_exit(uint64_t pid, uint32_t generation) {
+static int storage_regions_mark_dead(uint64_t pid, uint32_t generation) {
     int dead=0;
     uint64_t flags=spin_lock_irqsave(&region_lock);
     for (uint32_t i=0; i<FS_MMAP_TOTAL; ++i)
@@ -317,6 +317,18 @@ void storage_process_exit(uint64_t pid, uint32_t generation) {
             dead=1;
         }
     spin_unlock_irqrestore(&region_lock,flags);
+    return dead;
+}
+
+void storage_process_exec(uint64_t pid, uint32_t generation) {
+    /* Called only after the old VMM root has dropped its PTE references, so
+     * the worker can release its page-cache pins without racing live mappings. */
+    if (storage_regions_mark_dead(pid,generation))
+        vfs_kick_worker();
+}
+
+void storage_process_exit(uint64_t pid, uint32_t generation) {
+    int dead=storage_regions_mark_dead(pid,generation);
     vfs_process_exit(pid,generation);          /* wakes worker if fds queued */
     if (dead)
         vfs_kick_worker();

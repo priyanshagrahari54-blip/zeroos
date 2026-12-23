@@ -4,6 +4,7 @@
 #include "types.h"
 
 struct process;
+struct vmm_space;
 
 #define ZEROOS_ELF_ET_EXEC 2U
 #define ZEROOS_ELF_ET_DYN  3U
@@ -62,6 +63,10 @@ int elf_system_init(void);
 int elf_load_image(struct process *process, const void *image,
                    uint64_t image_size,
                    struct zeroos_elf_load_result *result);
+/* Build a complete replacement image in a private staging space. */
+int elf_load_image_into_space(struct vmm_space *space, const void *image,
+                              uint64_t image_size,
+                              struct zeroos_elf_load_result *result);
 /* Roll back all PT_LOAD mappings described by image. Missing pages are
  * tolerated so this is safe after a partially completed load. */
 int elf_unload_image(struct process *process, const void *image,

@@ -249,7 +249,28 @@ static int elf_collect(const void *image, uint64_t image_size,
     return 0;
 }
 
-static void elf_unmap_mapped(struct process *process,
+static int elf_map_page(struct process *process, struct vmm_space *space,
+                        uint64_t address, uint64_t physical,
+                        uint64_t flags) {
+    return process ?
+        process_address_space_map_page(process,address,physical,flags) :
+        vmm_space_map_page(space,address,physical,flags);
+}
+
+static uint64_t elf_translate(const struct process *process,
+                              const struct vmm_space *space,
+                              uint64_t address) {
+    return vmm_space_translate(process ? &process->address_space : space,
+                               address);
+}
+
+static int elf_unmap_page(struct process *process, struct vmm_space *space,
+                          uint64_t address) {
+    return process ? process_address_space_unmap_page(process,address) :
+                     vmm_space_unmap_page(space,address);
+}
+
+static void elf_unmap_mapped(struct process *process, struct vmm_space *space,
                              const struct elf_load_segment *segments,
                              uint32_t segment_count,
                              const uint8_t *mapped) {
@@ -259,14 +280,15 @@ static void elf_unmap_mapped(struct process *process,
              address<segments[i].page_end;
              address+=VMM_PAGE_SIZE,++index) {
             if (mapped_test(mapped,index))
-                (void)process_address_space_unmap_page(process,address);
+                (void)elf_unmap_page(process,space,address);
         }
     }
 }
 
-int elf_load_image(struct process *process, const void *image,
-                   uint64_t image_size,
-                   struct zeroos_elf_load_result *result) {
+static int elf_load_image_common(struct process *process,
+                                 struct vmm_space *space,
+                                 const void *image, uint64_t image_size,
+                                 struct zeroos_elf_load_result *result) {
     struct elf_load_segment *segments=elf_workspace.segments;
     uint8_t *mapped=elf_workspace.mapped;
     uint32_t segment_count=0;
@@ -279,8 +301,10 @@ int elf_load_image(struct process *process, const void *image,
     uint64_t total_pages=0;
     uint64_t mapped_index=0;
 
-    if (!elf_workspace.initialized || !process || !image || !result)
+    if (!elf_workspace.initialized || (!process && !space) || !image || !result)
         return -ZEROOS_EINVAL;
+    if (process)
+        space=&process->address_space;
     lock_flags=spin_lock_irqsave(&elf_workspace.lock);
     for (uint32_t i=0; i<sizeof(elf_workspace.mapped); ++i)
         mapped[i]=0;
@@ -315,15 +339,14 @@ int elf_load_image(struct process *process, const void *image,
                 if (page) page_free(page);
                 goto fail;
             }
-            if (process_address_space_map_page(process,address,
-                                                (uint64_t)page,flags)!=0) {
+            if (elf_map_page(process,space,address,(uint64_t)page,flags)!=0) {
                 page_free(page);
                 goto fail;
             }
             page_free(page);
             mapped_set(mapped,mapped_index++);
 
-            physical=vmm_space_translate(&process->address_space,address);
+            physical=elf_translate(process,space,address);
             if (!physical ||
                 range_end(program->virtual_address,load_bias,
                           &segment_start)!=0 ||
@@ -358,9 +381,26 @@ int elf_load_image(struct process *process, const void *image,
     return 0;
 
 fail:
-    elf_unmap_mapped(process,segments,segment_count,mapped);
+    elf_unmap_mapped(process,space,segments,segment_count,mapped);
     spin_unlock_irqrestore(&elf_workspace.lock,lock_flags);
     return -ZEROOS_ENOMEM;
+}
+
+int elf_load_image(struct process *process, const void *image,
+                   uint64_t image_size,
+                   struct zeroos_elf_load_result *result) {
+    if (!process)
+        return -ZEROOS_EINVAL;
+    return elf_load_image_common(process,&process->address_space,image,
+                                 image_size,result);
+}
+
+int elf_load_image_into_space(struct vmm_space *space, const void *image,
+                              uint64_t image_size,
+                              struct zeroos_elf_load_result *result) {
+    if (!space)
+        return -ZEROOS_EINVAL;
+    return elf_load_image_common(0,space,image,image_size,result);
 }
 
 int elf_unload_image(struct process *process, const void *image,

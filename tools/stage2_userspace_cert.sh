@@ -30,6 +30,7 @@ require_marker "stage2-userspace-cert" \
   "ZEROOS: blocking IPC send-wakeup path passed." \
   "ZEROOS: shared-memory map/grant/lifecycle self-test passed." \
   "ZEROOS: userspace resource exhaustion/recovery passed." \
+  "ZEROOS: Ring-3 in-place exec transaction and argv/envp contract passed." \
   "ZEROOS: Ring-3 transition, syscall ABI, and init recovery passed." \
   "ZEROOS: display present contract verified."
 
@@ -49,8 +50,9 @@ require_marker "stage2-userspace-cert" "$repo_root/kernel/exec.c" -- \
   "source>~0ULL-length"
 
 require_symbols "stage2-userspace-cert" "$kernel_elf" \
-  process_address_space_is_executable elf_load_image process_create \
-  ipc_send ipc_receive
+  process_address_space_is_executable elf_load_image \
+  elf_load_image_into_space process_exec_begin process_exec_commit \
+  exec_replace process_create ipc_send ipc_receive
 
 # Real executable checks: the public/kernel ABI must agree, and the public
 # headers must compile against the ABI test.
@@ -59,5 +61,6 @@ gcc -std=c11 -Wall -Wextra -Werror -m64 -I"$repo_root/userspace/include" \
   -fsyntax-only "$repo_root/userspace/tests/abi_compile.c"
 python3 "$repo_root/tools/test_stage2_ipc_pipe_contract.py"
 python3 "$repo_root/tools/test_stage2_timed_wait_contract.py"
+python3 "$repo_root/tools/test_stage2_exec_contract.py"
 
 echo "stage2-userspace-cert: PASS"

@@ -110,19 +110,24 @@ The initial v1 calls are:
 | 25–50 | file/VFS calls | Stage 3, additive, gated by `ZEROOS_ABI_FEATURE_FILES` (bit 7). Semantics, structures and migration notes are in [VFS.md](VFS.md) §7; wrappers are in `userspace/include/zeroos/storage.h` |
 | 51 | `DISPLAY_INFO` | Stage 5, gated by `ZEROOS_ABI_FEATURE_DISPLAY` (bit 8): copy the read-only `struct zeroos_display_info` geometry record (see TECHSPEC.md) |
 | 52 | `DISPLAY_PRESENT` | Stage 5, gated by `ZEROOS_ABI_FEATURE_PRESENT` (bit 9): pixel-mapping scanout submit (see TECHSPEC.md) |
+| 53 | `INPUT_POLL` | Stage 5 input queue poll |
+| 54 | `INPUT_WAIT` | Stage 5 blocking/nonblocking input wait |
+| 55 | `PCI_LIST` | bounded PCI device enumeration |
+| 56 | `EXEC` | bit-12 `ZEROOS_ABI_FEATURE_EXEC`; transactionally replace a single-threaded process image with a bounded static ELF plus argv/envp; success does not return to the old image |
 
 The public freestanding wrapper surface is
 `userspace/include/zeroos/syscall.h`. It contains the fixed-width ABI
 constants, capability/feature declarations, and inline `int 0x80` wrappers for
-every v1 call, including pipe, event, and shared-memory operations. The
-`userspace-abi-check` Make target compiles a representative consumer with
+the public syscall surface, including pipe, event, shared-memory, spawn and
+exec operations. The `userspace-abi-check` Make target compiles a representative consumer with
 warnings-as-errors; it does not link or run in the kernel and therefore cannot
 hide ABI drift behind kernel-private headers.
 
-`SPAWN` accepts bounded vectors (16 arguments and 16 environment strings, each
-at most 128 bytes) and constructs an initial stack containing `argc`, argv,
-envp, and a bounded auxiliary vector (`AT_ENTRY`, `AT_PHNUM`, `AT_PHENT`,
-`AT_PAGESZ`, `AT_BASE`, and `AT_PHDR`). `AT_PHDR` is the mapped program-header
+`SPAWN` accepts a static ELF image up to 64 KiB and bounded vectors (16
+arguments and 16 environment strings, each at most 128 bytes, with at most
+2048 bytes of combined argv/envp string data). It constructs an initial stack
+containing `argc`, argv, envp, and a bounded auxiliary vector (`AT_ENTRY`,
+`AT_PHNUM`, `AT_PHENT`, `AT_PAGESZ`, `AT_BASE`, and `AT_PHDR`). `AT_PHDR` is the mapped program-header
 address when a readable `PT_LOAD` covers the table; otherwise it is explicitly
 zero, the no-PHDR value for this static-loader ABI. The child gets a private
 address space and one user thread; all image-copy, stack-map, ELF-load, and
@@ -131,6 +136,34 @@ its initial stack in Ring 3: it checks argc, argv terminators, environment
 termination, and representative argument/environment bytes before emitting
 its success message, so argv/envp delivery is an executing runtime gate rather
 than only a kernel layout check.
+
+`EXEC` uses the same 64 KiB image, 16-entry argv/envp, 128-byte-per-string,
+2048-byte aggregate string limits and static ELF loader, but stages the
+replacement in a private VMM root before touching the live image.
+It is currently admitted only for a single-threaded Ring-3 process with no
+thread-creation/reaping activity or outstanding lifetime pins. A malformed
+image, invalid user pointer, oversized vector, or staging-resource failure
+returns a negative error with the original address space and instruction
+stream intact. On commit, the PID, children, credentials and open file
+descriptors remain; the old address space and its file-backed mappings are
+released, while process-scoped IPC and shared-memory capabilities are revoked
+rather than inherited by the replacement image. The new syscall return frame
+starts at the ELF entry with a newly constructed, 16-byte-aligned argc/argv/
+envp/auxv stack. The Ring-3 certification first attempts an invalid short ELF
+and checks `-EINVAL` before successfully replacing itself with a second image
+that validates its argv/envp stack and emits the in-place-exec marker. `PT_DYNAMIC`
+and `PT_INTERP` remain unsupported, so this is not yet a dynamic linker or
+runtime loader.
+
+The Stage 2 host gate also runs `tests/exec_replace_host_test.c` against the
+production `exec_replace` orchestration and `tests/process_exec_host_test.c`
+against the production process exec gate/commit/finish helpers. With deterministic
+VMM, thread, IPC, and shared-memory service fakes, these tests cover rollback,
+staging cleanup, argv/envp/auxv layout, revocation ordering, refusal before
+commit, and preservation of process identity/children. They are host-side
+transaction evidence only: they do not emulate the actual VMM, resource tables,
+or Ring-3 return path and do not replace the required QEMU serial marker.
+
 `WAIT` validates child ownership before waiting, publishes an indefinite wait
 on the parent's child wait queue without a lost-wakeup window, and is woken
 when the final child thread exits. Bounded `R10` tick timeouts and
@@ -360,13 +393,13 @@ yet claim a general dynamic service registry.
 
 This is not the Stage 2 exit claim. The remaining production gates are:
 
-- ELF process construction with argv/env/auxv, executable identity and a
-  defined relocation/dynamic-loader policy;
+- a dynamic ELF runtime for `PT_DYNAMIC`/`PT_INTERP`, relocations, and
+  executable identity beyond the current bounded static loader;
 - a general service registry beyond the bounded manager image, including
   dependency graphs, health checks, crash diagnostics, shutdown policy and
   multi-service resource accounting;
 - capability credentials/identity policy and a complete userspace runtime
-  library beyond the current freestanding syscall/IPC/spawn/wait layer;
+  library beyond the current freestanding syscall/IPC/spawn/exec/wait layer;
 - socket foundations built on the bounded/backpressure and cancellation
   contracts (the byte-stream pipe, coalescing-event, and page-granular
   shared-memory ABI is only the first foundation);

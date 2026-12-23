@@ -239,6 +239,7 @@ jobs:
           grep -q "ZEROOS: userspace service manager reaped cleanly." build/serial-smp4.log
           grep -q "ZEROOS: persistent userspace service manager reaped cleanly." build/serial-smp4.log
           grep -q "ZEROOS: userspace init syscall path passed." build/serial-smp4.log
+          grep -q "ZEROOS: Ring-3 in-place exec transaction and argv/envp contract passed." build/serial-smp4.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build/serial-smp4.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build/serial-smp4.log
           grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build/serial-smp4.log
@@ -323,6 +324,7 @@ jobs:
           grep -q "ZEROOS: userspace service manager reaped cleanly." build/serial-nx-off.log
           grep -q "ZEROOS: persistent userspace service manager reaped cleanly." build/serial-nx-off.log
           grep -q "ZEROOS: userspace init syscall path passed." build/serial-nx-off.log
+          grep -q "ZEROOS: Ring-3 in-place exec transaction and argv/envp contract passed." build/serial-nx-off.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build/serial-nx-off.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build/serial-nx-off.log
           grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build/serial-nx-off.log
@@ -386,6 +388,7 @@ jobs:
           grep -q "ZEROOS: userspace service manager reaped cleanly." build-fault/serial.log
           grep -q "ZEROOS: persistent userspace service manager reaped cleanly." build-fault/serial.log
           grep -q "ZEROOS: userspace init syscall path passed." build-fault/serial.log
+          grep -q "ZEROOS: Ring-3 in-place exec transaction and argv/envp contract passed." build-fault/serial.log
           grep -q "ZEROOS: userspace resource exhaustion/recovery passed." build-fault/serial.log
           grep -q "ZEROOS: event and pipe IPC foundations self-test passed." build-fault/serial.log
           grep -q "ZEROOS: IPC pipe wrap-around and repeat-PEEK contract passed." build-fault/serial.log

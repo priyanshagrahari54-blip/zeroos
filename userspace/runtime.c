@@ -115,6 +115,22 @@ int64_t zeroos_runtime_spawn(const struct zeroos_runtime *runtime,
     return zeroos_spawn(image,image_size,argv,argc,envp,envc);
 }
 
+int64_t zeroos_runtime_exec(const struct zeroos_runtime *runtime,
+                            const void *image, uint64_t image_size,
+                            const uint64_t *argv, uint64_t argc,
+                            const uint64_t *envp, uint64_t envc) {
+    if (!runtime_ready(runtime))
+        return -ZEROOS_EPERM;
+    if (!(runtime->abi.features&ZEROOS_ABI_FEATURE_EXEC))
+        return -ZEROOS_ENOSYS;
+    if (!image || !image_size || image_size>ZEROOS_EXEC_MAX_IMAGE ||
+        argc>ZEROOS_EXEC_MAX_ARGUMENTS || envc>ZEROOS_EXEC_MAX_ARGUMENTS ||
+        (argc && !argv) || (envc && !envp))
+        return image_size>ZEROOS_EXEC_MAX_IMAGE ? -ZEROOS_E2BIG :
+               -ZEROOS_EINVAL;
+    return zeroos_exec(image,image_size,argv,argc,envp,envc);
+}
+
 int64_t zeroos_runtime_wait(const struct zeroos_runtime *runtime,
                             uint64_t pid, uint64_t *status, uint64_t flags,
                             uint64_t timeout) {

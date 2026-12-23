@@ -35,6 +35,12 @@ int64_t zeroos_runtime_spawn(const struct zeroos_runtime *runtime,
                              const void *image, uint64_t image_size,
                              const uint64_t *argv, uint64_t argc,
                              const uint64_t *envp, uint64_t envc);
+/* On successful exec the process image is replaced and this call does not
+ * return; negative results are returned only when the old image is intact. */
+int64_t zeroos_runtime_exec(const struct zeroos_runtime *runtime,
+                            const void *image, uint64_t image_size,
+                            const uint64_t *argv, uint64_t argc,
+                            const uint64_t *envp, uint64_t envc);
 int64_t zeroos_runtime_wait(const struct zeroos_runtime *runtime,
                             uint64_t pid, uint64_t *status, uint64_t flags,
                             uint64_t timeout);

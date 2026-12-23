@@ -184,7 +184,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_DISPLAY |
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
-                      ZEROOS_ABI_FEATURE_PCI,
+                      ZEROOS_ABI_FEATURE_PCI |
+                      ZEROOS_ABI_FEATURE_EXEC,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -455,6 +456,26 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         int result=exec_spawn(process,frame->rdi,frame->rsi,frame->rdx,
                               frame->r10,frame->r8,frame->r9,&spawn);
         frame->rax=result==0 ? spawn.pid : syscall_result(result);
+        break;
+    }
+    case ZEROOS_SYS_EXEC: {
+        struct zeroos_exec_replace_result replacement={0};
+        int result=exec_replace(process,thread,frame->rdi,frame->rsi,
+                                frame->rdx,frame->r10,frame->r8,frame->r9,
+                                &replacement);
+        if (result!=0) {
+            frame->rax=syscall_result(result);
+            break;
+        }
+        /* Successful exec does not resume the old syscall instruction. Keep
+         * the existing Ring-3 selectors but hand IRETQ a clean entry context. */
+        frame->r15=0; frame->r14=0; frame->r13=0; frame->r12=0;
+        frame->r11=0; frame->r10=0; frame->r9=0; frame->r8=0;
+        frame->rbp=0; frame->rdi=0; frame->rsi=0; frame->rdx=0;
+        frame->rcx=0; frame->rbx=0; frame->rax=0;
+        frame->rip=replacement.entry;
+        frame->rflags=0x202ULL;
+        frame->rsp=replacement.stack_pointer;
         break;
     }
     case ZEROOS_SYS_WAIT: {
@@ -740,7 +761,8 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_DISPLAY_PRESENT+1U!=ZEROOS_SYS_INPUT_POLL ||
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
-        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_EXEC ||
+        ZEROOS_SYS_EXEC+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

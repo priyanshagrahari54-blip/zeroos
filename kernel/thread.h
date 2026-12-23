@@ -50,6 +50,11 @@ int thread_attachable_to_process(const struct thread *thread,
                                  const struct process *process);
 struct thread *thread_lookup(thread_id_t tid);
 int thread_is_user(const struct thread *thread);
+/* process_lock -> thread_lock lifecycle helpers used by transactional exec. */
+int thread_exec_ready(const struct thread *thread,
+                      const struct process *process);
+int thread_exec_set_image(struct thread *thread, const struct process *process,
+                          uint64_t user_entry, uint64_t user_stack);
 struct vmm_space *thread_address_space(const struct thread *thread);
 
 int thread_create_kernel(struct process *process,

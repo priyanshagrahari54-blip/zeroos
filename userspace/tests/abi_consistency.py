@@ -7,6 +7,7 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = (ROOT / "userspace/include/zeroos/syscall.h").read_text()
 KERNEL = (ROOT / "kernel/syscall.h").read_text()
+KERNEL_EXEC = (ROOT / "kernel/exec.h").read_text()
 IPC = (ROOT / "kernel/ipc.h").read_text()
 INPUT_CORE = (ROOT / "kernel/input_core.h").read_text()
 MOUSE_CORE = (ROOT / "kernel/mouse_core.h").read_text()
@@ -60,6 +61,15 @@ for name in (
 ):
     if macro(PUBLIC, name) != macro(KERNEL, name):
         raise SystemExit(f"macro drift for {name}")
+
+for name in (
+    "ZEROOS_EXEC_MAX_IMAGE",
+    "ZEROOS_EXEC_MAX_ARGUMENTS",
+    "ZEROOS_EXEC_MAX_STRING",
+    "ZEROOS_EXEC_MAX_STRING_BYTES",
+):
+    if macro(PUBLIC, name) != macro(KERNEL_EXEC, name):
+        raise SystemExit(f"exec limit drift for {name}")
 
 for name in ("ZEROOS_IPC_MAX_MESSAGE", "ZEROOS_IPC_PIPE_CAPACITY"):
     if macro(PUBLIC, name) != macro(IPC, name):

@@ -42,6 +42,9 @@ struct process {
      * transitioning to zombie while a cross-process capability grant is
      * being published. */
     uint64_t lifetime_refs;
+    /* In-place exec holds the process image transition while staging a new
+     * root. New threads and incoming lifetime-pinned grants are rejected. */
+    uint8_t execing;
     /* Exclusive parent-wait reaper claim. A claimed zombie remains linked
      * and cannot be reaped by another concurrent waiter. */
     uint32_t reap_claimed;
@@ -67,6 +70,15 @@ struct process {
 int process_system_init(void);
 
 int process_create(struct process *parent, process_id_t *pid_out);
+/* Serialize a single-threaded Ring-3 process image replacement. Begin marks
+ * the process execing; commit swaps a fully built staging address space and
+ * updates the current thread's first-entry metadata. Finish clears the gate. */
+int process_exec_begin(struct process *process, struct thread *thread);
+int process_exec_commit(struct process *process, struct vmm_space *staging,
+                        struct vmm_space *old_space_out,
+                        struct thread *thread, uint64_t entry,
+                        uint64_t stack_pointer);
+int process_exec_finish(struct process *process);
 struct process *process_lookup(process_id_t pid);
 /* Acquire/release a generation-checked live-process pin. A pinned process
  * cannot be published as zombie or reaped until the release. */

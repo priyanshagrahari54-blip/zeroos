@@ -230,6 +230,7 @@ static void process_reset_locked(struct process *process) {
     process->creating_threads=0;
     process->reaping_threads=0;
     process->lifetime_refs=0;
+    process->execing=0;
     process->reap_claimed=0;
     process->max_threads=0;
     process->max_children=0;
@@ -261,6 +262,7 @@ int process_system_init(void) {
         processes[i].creating_threads=0;
         processes[i].reaping_threads=0;
         processes[i].lifetime_refs=0;
+        processes[i].execing=0;
         processes[i].reap_claimed=0;
         processes[i].max_threads=0;
         processes[i].max_children=0;
@@ -286,6 +288,7 @@ int process_create(struct process *parent, process_id_t *pid_out) {
                    parent->state==PROCESS_UNUSED ||
                    parent->state==PROCESS_ZOMBIE ||
                    process_lookup_locked(parent->pid)!=parent ||
+                   parent->execing ||
                    parent->child_count>=parent->max_children ||
                    process_child_link_locked(parent,0,0,0,0,0,0)<0)) {
         spin_unlock_irqrestore(&process_lock,flags);
@@ -334,6 +337,7 @@ int process_create(struct process *parent, process_id_t *pid_out) {
     process->creating_threads=0;
     process->reaping_threads=0;
     process->lifetime_refs=0;
+    process->execing=0;
     process->reap_claimed=0;
     process->max_threads=ZEROOS_PROCESS_DEFAULT_MAX_THREADS;
     process->max_children=ZEROOS_PROCESS_DEFAULT_MAX_CHILDREN;
@@ -350,6 +354,105 @@ int process_create(struct process *parent, process_id_t *pid_out) {
     if (pid_out)
         *pid_out=process->pid;
 
+    spin_unlock_irqrestore(&process_lock,flags);
+    return 0;
+}
+
+int process_exec_begin(struct process *process, struct thread *thread) {
+    uint64_t flags;
+    int linked;
+    if (!process_pointer_valid(process) || !thread_pointer_valid(thread) ||
+        thread_current()!=thread)
+        return -1;
+    flags=spin_lock_irqsave(&process_lock);
+    linked=process_thread_link_locked(process,thread,0);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state!=PROCESS_RUNNING || process->execing ||
+        process->reap_claimed || process->thread_count!=1 ||
+        process->live_thread_count!=1 || process->creating_threads!=0 ||
+        process->reaping_threads!=0 || process->lifetime_refs!=0 ||
+        process->first_thread!=thread || linked!=1 ||
+        !thread_exec_ready(thread,process)) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -1;
+    }
+    process->execing=1;
+    spin_unlock_irqrestore(&process_lock,flags);
+    return 0;
+}
+
+int process_exec_commit(struct process *process, struct vmm_space *staging,
+                        struct vmm_space *old_space_out,
+                        struct thread *thread, uint64_t entry,
+                        uint64_t stack_pointer) {
+    uint64_t flags;
+    int result=-1;
+    if (!process_pointer_valid(process) || !staging || !staging->root ||
+        !old_space_out || !thread_pointer_valid(thread) || !entry ||
+        !stack_pointer || (stack_pointer&0xfULL))
+        return -1;
+    flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state!=PROCESS_RUNNING || !process->execing ||
+        process->reap_claimed || process->thread_count!=1 ||
+        process->live_thread_count!=1 || process->creating_threads!=0 ||
+        process->reaping_threads!=0 || process->lifetime_refs!=0 ||
+        process->first_thread!=thread ||
+        process_thread_link_locked(process,thread,0)!=1 ||
+        !thread_exec_ready(thread,process) ||
+        process->resident_pages!=
+            vmm_space_mapped_pages(&process->address_space) ||
+        staging->mapped_pages>process->max_address_space_pages ||
+        staging->max_pages!=process->max_address_space_pages ||
+        !vmm_space_is_executable(staging,entry,1) ||
+        !vmm_space_is_user_range(staging,stack_pointer-1ULL,1,1))
+        goto out;
+
+    /* Revoke old-image shared mappings while the process still names its old
+     * root. shmem_process_revoke preflights every record before mutation and
+     * returns errors only from that preflight, so an EBUSY result leaves the
+     * existing image and mappings intact. */
+    if (shmem_process_revoke(process)<0)
+        goto out;
+
+    /* ipc_process_revoke() can fail only for a null owner. `process` was
+     * provenance-checked and looked up under process_lock above, so a
+     * negative result is a kernel invariant violation, not a recoverable exec
+     * error. Never return to the old image after shared resources were revoked. */
+    if (ipc_process_revoke(process)<0)
+        for (;;) __asm__ volatile ("cli; hlt");
+    if (thread_exec_set_image(thread,process,entry,stack_pointer)!=0) {
+        /* thread_exec_ready() and the process lock make this unreachable. */
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    *old_space_out=process->address_space;
+    process->address_space=*staging;
+    staging->root=0;
+    staging->root_physical=0;
+    staging->mapped_pages=0;
+    staging->max_pages=0;
+    process->resident_pages=process->address_space.mapped_pages;
+    result=0;
+out:
+    spin_unlock_irqrestore(&process_lock,flags);
+    return result;
+}
+
+int process_exec_finish(struct process *process) {
+    uint64_t flags;
+    if (!process_pointer_valid(process))
+        return -1;
+    flags=spin_lock_irqsave(&process_lock);
+    if (process_lookup_locked(process->pid)!=process ||
+        process->state!=PROCESS_RUNNING || !process->execing ||
+        process->thread_count!=1 || process->live_thread_count!=1 ||
+        process->resident_pages!=
+            vmm_space_mapped_pages(&process->address_space)) {
+        spin_unlock_irqrestore(&process_lock,flags);
+        return -1;
+    }
+    process->execing=0;
     spin_unlock_irqrestore(&process_lock,flags);
     return 0;
 }
@@ -371,7 +474,7 @@ int process_acquire_live(process_id_t pid, struct process **process_out) {
     process=process_lookup_locked(pid);
     if (!process || (process->state!=PROCESS_NEW &&
                      process->state!=PROCESS_RUNNING) ||
-        process->lifetime_refs==~0ULL) {
+        process->execing || process->lifetime_refs==~0ULL) {
         spin_unlock_irqrestore(&process_lock,flags);
         return -1;
     }
@@ -642,7 +745,7 @@ int process_thread_reserve(struct process *process) {
     uint64_t flags=spin_lock_irqsave(&process_lock);
 
     if (!process_pointer_valid(process) || process_lookup_locked(process->pid)!=process ||
-        process->state==PROCESS_ZOMBIE) {
+        process->state==PROCESS_ZOMBIE || process->execing) {
         spin_unlock_irqrestore(&process_lock,flags);
         return -1;
     }
@@ -689,7 +792,7 @@ int process_thread_attach(struct process *process, struct thread *thread) {
         process_lookup_locked(process->pid)!=process ||
         process_thread_link_locked(process,thread,0)!=0 ||
         !thread_attachable_to_process(thread,process) ||
-        process->state==PROCESS_ZOMBIE ||
+        process->state==PROCESS_ZOMBIE || process->execing ||
         process->creating_threads==0) {
         spin_unlock_irqrestore(&process_lock,flags);
         return -1;
@@ -960,7 +1063,7 @@ int process_set_limits(struct process *process, uint64_t max_threads,
         return -1;
     uint64_t flags=spin_lock_irqsave(&process_lock);
     if (process_lookup_locked(process->pid)!=process ||
-        process->state==PROCESS_UNUSED ||
+        process->state==PROCESS_UNUSED || process->execing ||
         process->thread_count>max_threads ||
         process->creating_threads>max_threads-process->thread_count ||
         process->child_count>max_children ||
@@ -1002,6 +1105,7 @@ int process_address_space_map_page(struct process *process,
     uint64_t irq_flags=spin_lock_irqsave(&process_lock);
     if (!process_pointer_valid(process) || process_lookup_locked(process->pid)!=process ||
         process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE ||
+        process->execing ||
         process->resident_pages!=
             vmm_space_mapped_pages(&process->address_space) ||
         process->resident_pages==~0ULL) {
@@ -1023,7 +1127,7 @@ int process_address_space_unmap_page(struct process *process,
     uint64_t irq_flags=spin_lock_irqsave(&process_lock);
     if (!process_pointer_valid(process) || process_lookup_locked(process->pid)!=process ||
         process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE ||
-        process->resident_pages==0 ||
+        process->execing || process->resident_pages==0 ||
         process->resident_pages!=
             vmm_space_mapped_pages(&process->address_space)) {
         spin_unlock_irqrestore(&process_lock,irq_flags);
@@ -1051,6 +1155,7 @@ int process_address_space_unmap_range(struct process *process,
     irq_flags=spin_lock_irqsave(&process_lock);
     if (process_lookup_locked(process->pid)!=process ||
         process->state==PROCESS_UNUSED || process->state==PROCESS_ZOMBIE ||
+        process->execing ||
         page_count>process->max_address_space_pages ||
         process->resident_pages<page_count ||
         process->resident_pages!=
@@ -1309,8 +1414,8 @@ int process_debug_validate(void) {
                 process->next_sibling || process->child_count ||
                 process->first_thread || process->thread_count ||
                 process->live_thread_count || process->creating_threads ||
-                process->reaping_threads || process->reap_claimed ||
-                process->max_threads || process->max_children ||
+                process->reaping_threads || process->execing ||
+                process->reap_claimed || process->max_threads || process->max_children ||
                 wait_queue_count(&process->child_waiters) ||
                 process->max_address_space_pages || process->resident_pages ||
                 process->address_space.root ||
@@ -1342,7 +1447,11 @@ int process_debug_validate(void) {
             !process->address_space.root ||
             process->address_space.max_pages!=
                 process->max_address_space_pages ||
-            process->address_space.mapped_pages!=process->resident_pages) {
+            process->address_space.mapped_pages!=process->resident_pages ||
+            (process->execing &&
+             (process->state!=PROCESS_RUNNING || process->thread_count!=1 ||
+              process->live_thread_count!=1 || process->creating_threads ||
+              process->reaping_threads || process->lifetime_refs))) {
             spin_unlock_irqrestore(&process_lock,flags);
             return -1;
         }

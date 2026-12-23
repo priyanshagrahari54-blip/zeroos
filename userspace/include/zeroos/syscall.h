@@ -69,6 +69,7 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_EXEC = 56,
     ZEROOS_SYS_MAX
 };
 
@@ -78,6 +79,7 @@ enum zeroos_syscall_id {
 #define ZEROOS_EXEC_MAX_IMAGE (64U * 1024U)
 #define ZEROOS_EXEC_MAX_ARGUMENTS 16U
 #define ZEROOS_EXEC_MAX_STRING 128U
+#define ZEROOS_EXEC_MAX_STRING_BYTES 2048U
 
 enum zeroos_error {
     ZEROOS_EPERM = 1,
@@ -151,6 +153,7 @@ enum zeroos_error {
 #define ZEROOS_ABI_FEATURE_PRESENT (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI   (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_EXEC  (1ULL << 12)
 
 /* Display geometry (ABI): must match kernel/fb.h and kernel/syscall.h. */
 #define ZEROOS_DISPLAY_FORMAT_INDEXED     0U
@@ -432,6 +435,16 @@ static inline int64_t zeroos_spawn(const void *image, uint64_t image_size,
                                    const uint64_t *envp, uint64_t envc) {
     return zeroos_syscall_result(zeroos_syscall6(
         ZEROOS_SYS_SPAWN,(uint64_t)(uintptr_t)image,image_size,
+        (uint64_t)(uintptr_t)argv,argc,(uint64_t)(uintptr_t)envp,envc));
+}
+
+/* On success, EXEC replaces this process image and does not return to the
+ * caller's old instruction stream. Negative errors leave the old image live. */
+static inline int64_t zeroos_exec(const void *image, uint64_t image_size,
+                                  const uint64_t *argv, uint64_t argc,
+                                  const uint64_t *envp, uint64_t envc) {
+    return zeroos_syscall_result(zeroos_syscall6(
+        ZEROOS_SYS_EXEC,(uint64_t)(uintptr_t)image,image_size,
         (uint64_t)(uintptr_t)argv,argc,(uint64_t)(uintptr_t)envp,envc));
 }
 

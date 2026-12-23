@@ -7,10 +7,12 @@
 #include "syscall.h"
 #include "user.h"
 #include "vmm.h"
+#include "storage/fsyscall.h"
 
 struct exec_workspace {
     struct spinlock lock;
     uint8_t initialized;
+    struct vmm_space staging_space;
     uint8_t image[ZEROOS_EXEC_MAX_IMAGE];
     uint8_t stack[VMM_PAGE_SIZE];
     uint8_t strings[ZEROOS_EXEC_MAX_STRING_BYTES];
@@ -277,6 +279,8 @@ int exec_spawn(struct process *parent, uint64_t user_image,
         goto fail_locked;
     for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
         ((uint8_t *)(uint64_t)stack_page)[i]=exec_workspace.stack[i];
+    /* vmm_space_map_page retained the frame for the PTE; drop the original
+     * allocator reference while the address space keeps its mapping ref. */
     page_free(stack_page);
     stack_page=0;
     stack_mapped=1;
@@ -297,6 +301,137 @@ fail_locked:
         (void)elf_unload_image(child,exec_workspace.image,image_size);
     if (child && child->state==PROCESS_NEW)
         (void)process_abort_new(child);
+    spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
+    return failure_result;
+}
+
+int exec_replace(struct process *process, struct thread *thread,
+                 uint64_t user_image, uint64_t image_size,
+                 uint64_t user_argv, uint64_t argc,
+                 uint64_t user_envp, uint64_t envc,
+                 struct zeroos_exec_replace_result *result) {
+    uint64_t lock_flags;
+    uint64_t max_address_space_pages=0;
+    uint64_t stack_pointer=0;
+    struct zeroos_elf_load_result load_result={0};
+    struct zeroos_elf64_ehdr *header;
+    struct vmm_space old_space={0};
+    void *stack_page=0;
+    uint8_t exec_begun=0;
+    uint8_t staging_created=0;
+    int failure_result=-ZEROOS_ENOMEM;
+
+    if (result) {
+        result->entry=0;
+        result->stack_pointer=0;
+    }
+    if (!exec_workspace.initialized || !process || !thread || !result ||
+        image_size==0 || image_size>ZEROOS_EXEC_MAX_IMAGE ||
+        argc>ZEROOS_EXEC_MAX_ARGUMENTS || envc>ZEROOS_EXEC_MAX_ARGUMENTS ||
+        (argc && !user_argv) || (envc && !user_envp))
+        return -ZEROOS_EINVAL;
+    if ((argc && user_argv>~0ULL-(argc-1ULL)*sizeof(uint64_t)) ||
+        (envc && user_envp>~0ULL-(envc-1ULL)*sizeof(uint64_t)))
+        return -ZEROOS_EFAULT;
+
+    lock_flags=spin_lock_irqsave(&exec_workspace.lock);
+    if (process_exec_begin(process,thread)!=0) {
+        failure_result=-ZEROOS_EBUSY;
+        goto out;
+    }
+    exec_begun=1;
+    exec_workspace.string_bytes=0;
+    failure_result=exec_copy_from_user(process,user_image,
+                                       exec_workspace.image,image_size);
+    if (failure_result!=0)
+        goto fail;
+    failure_result=exec_copy_vectors(process,user_argv,argc,
+                                     exec_workspace.argument_offsets);
+    if (failure_result!=0)
+        goto fail;
+    failure_result=exec_copy_vectors(process,user_envp,envc,
+                                     exec_workspace.environment_offsets);
+    if (failure_result!=0)
+        goto fail;
+
+    header=(struct zeroos_elf64_ehdr *)exec_workspace.image;
+    if (image_size<sizeof(*header) || header->phnum==0) {
+        failure_result=-ZEROOS_EINVAL;
+        goto fail;
+    }
+    if (process_get_limits(process,0,0,&max_address_space_pages)!=0 ||
+        vmm_space_create(&exec_workspace.staging_space)!=0) {
+        failure_result=-ZEROOS_ENOMEM;
+        goto fail;
+    }
+    staging_created=1;
+    if (vmm_space_set_page_limit(&exec_workspace.staging_space,
+                                 max_address_space_pages)!=0) {
+        failure_result=-ZEROOS_ENOMEM;
+        goto fail;
+    }
+    failure_result=elf_load_image_into_space(&exec_workspace.staging_space,
+                                              exec_workspace.image,image_size,
+                                              &load_result);
+    if (failure_result!=0)
+        goto fail;
+
+    stack_page=page_alloc_zero();
+    if (!stack_page) {
+        failure_result=-ZEROOS_ENOMEM;
+        goto fail;
+    }
+    if (vmm_space_map_page(&exec_workspace.staging_space,
+                           ZEROOS_USER_STACK_PAGE,(uint64_t)stack_page,
+                           VMM_USER|VMM_WRITABLE|VMM_NO_EXECUTE)!=0) {
+        failure_result=-ZEROOS_ENOMEM;
+        goto fail;
+    }
+    failure_result=exec_build_stack(&load_result,argc,envc,header,
+                                    &stack_pointer);
+    if (failure_result!=0)
+        goto fail;
+    for (uint64_t i=0; i<VMM_PAGE_SIZE; ++i)
+        ((uint8_t *)(uint64_t)stack_page)[i]=exec_workspace.stack[i];
+    /* vmm_space_map_page retained the frame for the PTE; drop the original
+     * allocator reference while the staging root keeps its mapping ref. */
+    page_free(stack_page);
+    stack_page=0;
+
+    if (process_exec_commit(process,&exec_workspace.staging_space,&old_space,
+                            thread,load_result.entry,stack_pointer)!=0) {
+        failure_result=-ZEROOS_EBUSY;
+        goto fail;
+    }
+    staging_created=0;
+    if (vmm_space_activate(&process->address_space)!=0 ||
+        vmm_space_destroy(&old_space)!=0) {
+        /* Commit is irreversible; an activation/destruction failure here is
+         * a kernel address-space lifetime invariant violation, not an exec
+         * error that can safely return to the replaced image. */
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    storage_process_exec(process->pid,process->generation);
+    if (process_exec_finish(process)!=0) {
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    result->entry=load_result.entry;
+    result->stack_pointer=stack_pointer;
+    spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
+    return 0;
+
+fail:
+    if (stack_page)
+        page_free(stack_page);
+    if (staging_created &&
+        vmm_space_destroy(&exec_workspace.staging_space)!=0) {
+        /* A failed staged load must never leave a live root or owned pages. */
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (exec_begun && process_exec_finish(process)!=0) {
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+out:
     spin_unlock_irqrestore(&exec_workspace.lock,lock_flags);
     return failure_result;
 }

@@ -64,6 +64,7 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
+    ZEROOS_SYS_EXEC = 56,
     ZEROOS_SYS_MAX
 };
 
@@ -120,6 +121,7 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_PRESENT  (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT    (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI      (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_EXEC     (1ULL << 12)
 
 /* Display geometry: ABI copy of kernel/fb.h (abi_consistency.py gates the
  * struct body against the public header). */

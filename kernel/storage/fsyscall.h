@@ -14,6 +14,8 @@ void fsyscall_dispatch(struct interrupt_frame *frame, struct process *process);
  * queues descriptor-table and mmap-region release for the storage worker.
  * Non-blocking. */
 void storage_process_exit(uint64_t pid, uint32_t generation);
+/* Exec removes the old address space's mmap pins but preserves descriptors. */
+void storage_process_exec(uint64_t pid, uint32_t generation);
 /* Storage-worker side of the above. */
 void fsyscall_deferred_work(void);
 

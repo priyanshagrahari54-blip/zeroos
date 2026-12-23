@@ -1,6 +1,9 @@
 #include <zeroos/syscall.h>
 #include <zeroos/runtime.h>
 
+_Static_assert(ZEROOS_EXEC_MAX_STRING_BYTES == 2048U,
+               "exec aggregate string limit must match the kernel");
+
 static int abi_compile_probe(void) {
     struct zeroos_abi_info info={0};
     struct zeroos_ipc_pair pair={0};
@@ -56,6 +59,7 @@ static int abi_compile_probe(void) {
     (void)zeroos_runtime_pipe_read(&runtime,pair.peer,buffer,sizeof(buffer),
                                     ZEROOS_IPC_FLAG_NONBLOCK,&length,0);
     (void)zeroos_runtime_spawn(&runtime,buffer,sizeof(buffer),0,0,0,0);
+    (void)zeroos_runtime_exec(&runtime,buffer,sizeof(buffer),0,0,0,0);
     (void)zeroos_runtime_wait(&runtime,1,&length,ZEROOS_WAIT_FLAG_NONBLOCK,0);
     return (int)info.version;
 }

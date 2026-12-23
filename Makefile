@@ -19,7 +19,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress stage2-userspace-cert ipc-pipe-test stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test fpu-core-test memory-core-test acpi-core-test block-op-stats-test desktop-check compat-check
+.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage1-scheduler-soak stage1-scheduler-soak-image stage1-scheduler-race-stress stage2-userspace-cert ipc-pipe-test exec-replace-test process-exec-host-test stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test fpu-core-test memory-core-test acpi-core-test block-op-stats-test desktop-check compat-check
 
 all: iso
 
@@ -116,7 +116,7 @@ stage1-scheduler-race-stress:
 	bash tools/stage1_scheduler_race_cert.sh $(STAGE1_RACE_BUILD)
 	bash tools/scheduler_race_stress_test.sh $(STAGE1_RACE_BUILD) 540
 
-stage2-userspace-cert: elf ipc-pipe-test
+stage2-userspace-cert: elf ipc-pipe-test exec-replace-test process-exec-host-test
 	bash tools/stage2_userspace_cert.sh $(BUILD)
 
 # Host integration exercise of the production IPC byte-stream implementation.
@@ -128,6 +128,17 @@ ipc-pipe-test: | $(BUILD)
 		tests/ipc_pipe_host_test.c kernel/ipc.c
 	$(BUILD)/ipc-pipe-host-test
 
+# Exercise the production in-place EXEC transaction with deterministic host
+# service fakes. This covers rollback and stack/commit ordering, not guest code.
+exec-replace-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Ikernel -Iuserspace/include -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/exec-replace-host-test tests/exec_replace_host_test.c kernel/exec.c
+	$(BUILD)/exec-replace-host-test
+
+# Exercise the production process-side exec gate/commit path, including
+# capability-revoke ordering and identity/resource preservation.
+process-exec-host-test: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Ikernel -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/process-exec-host-test tests/process_exec_host_test.c kernel/process.c
+	$(BUILD)/process-exec-host-test
 stage3-storage-cert: elf
 	bash tools/stage3_storage_cert.sh $(BUILD)
 

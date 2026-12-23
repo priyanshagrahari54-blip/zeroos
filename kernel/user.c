@@ -112,11 +112,9 @@ static const char init_isr_abi_message[]=
     "ZEROOS: Ring-3 IRET restored DF/CF/IF after syscall.\n";
 static const char init_pipe_syscall_message[]=
     "ZEROOS: Ring-3 pipe PEEK/timeout/user-copy contract passed.\n";
-
 #define INIT_ELF_DATA_OFFSET 0x1000ULL
 #define INIT_ELF_ENTRY_OFFSET 0x100ULL
 #define INIT_ELF_CHILD_FILE_OFFSET 0x2000ULL
-#define INIT_ELF_STATUS_OFFSET 0x4000ULL
 #define INIT_ELF_EVENT_OFFSET 0x3000ULL
 #define INIT_ELF_PIPE_BUFFER_OFFSET 0x3200ULL
 #define INIT_ELF_PIPE_LENGTH_OFFSET 0x3300ULL
@@ -136,6 +134,13 @@ static const char init_pipe_syscall_message[]=
 #define INIT_ELF_INPUT_EVENT_OFFSET 0x3870ULL
 #define INIT_ELF_ISR_ABI_OFFSET 0x3a00ULL
 #define INIT_ELF_PIPE_SYSCALL_MESSAGE_OFFSET 0x3b00ULL
+#define INIT_ELF_EXEC_FILE_OFFSET 0x4000ULL
+#define INIT_ELF_EXEC_ARGV_OFFSET 0x6000ULL
+#define INIT_ELF_EXEC_ENVP_OFFSET 0x6020ULL
+#define INIT_ELF_EXEC_ARG0_OFFSET 0x6040ULL
+#define INIT_ELF_EXEC_ARG1_OFFSET 0x6060ULL
+#define INIT_ELF_EXEC_ENV0_OFFSET 0x6080ULL
+#define INIT_ELF_STATUS_OFFSET 0x7000ULL
 #define INIT_ELF_DATA_FILE_END (INIT_ELF_STATUS_OFFSET+sizeof(uint64_t))
 #define INIT_ELF_DATA_MEMORY_SIZE ((INIT_ELF_DATA_FILE_END-INIT_ELF_DATA_OFFSET+\
                                     VMM_PAGE_SIZE-1ULL)&~(VMM_PAGE_SIZE-1ULL))
@@ -153,6 +158,17 @@ static const char init_child_environment_zero[]="ZEROOS_MODE=production";
 #define INIT_CHILD_ELF_IMAGE_SIZE \
     (INIT_CHILD_ELF_DATA_OFFSET+sizeof(init_child_message)-1U)
 static uint8_t init_child_elf_image[INIT_CHILD_ELF_IMAGE_SIZE];
+
+static const char exec_target_message[]=
+    "ZEROOS: Ring-3 in-place exec transaction and argv/envp contract passed.\n";
+static const char exec_argument_zero[]="exec-zero";
+static const char exec_argument_one[]="arg-one";
+static const char exec_environment_zero[]="EXEC_MODE=production";
+#define EXEC_TARGET_DATA_OFFSET 0x1000ULL
+#define EXEC_TARGET_ENTRY_OFFSET 0x100ULL
+#define EXEC_TARGET_ELF_IMAGE_SIZE \
+    (EXEC_TARGET_DATA_OFFSET+sizeof(exec_target_message)-1U)
+static uint8_t exec_target_elf_image[EXEC_TARGET_ELF_IMAGE_SIZE];
 
 #define SERVICE_ELF_DATA_OFFSET 0x1000ULL
 #define SERVICE_ELF_ENTRY_OFFSET 0x100ULL
@@ -1072,8 +1088,40 @@ static uint64_t build_init_code(uint8_t *code) {
     code[offset++]=0x0f; code[offset++]=0x88;
     put_u32(&code[offset],0); offset+=4;
 
+    /* A short invalid image must fail transactionally: exec returns EINVAL
+     * and this original process continues far enough to launch a valid image. */
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_EXEC); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE); offset+=8;
+    code[offset++]=0xbe; put_u32(&code[offset],(uint32_t)(sizeof(init_message)-1U)); offset+=4;
+    code[offset++]=0x48; code[offset++]=0x31; code[offset++]=0xd2;
+    code[offset++]=0x45; code[offset++]=0x31; code[offset++]=0xd2;
+    code[offset++]=0x45; code[offset++]=0x31; code[offset++]=0xc0;
+    code[offset++]=0x45; code[offset++]=0x31; code[offset++]=0xc9;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x83; code[offset++]=0xf8; code[offset++]=0xea;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x0f; code[offset++]=0x85; put_u32(&code[offset],0); offset+=4;
+
+    /* The successful call replaces this process image and never returns to
+     * the following nonzero-exit fallback. The new ELF checks its own stack. */
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_EXEC); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbf;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EXEC_FILE_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],EXEC_TARGET_ELF_IMAGE_SIZE); offset+=8;
+    code[offset++]=0x48; code[offset++]=0xba;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EXEC_ARGV_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x41; code[offset++]=0xba; put_u32(&code[offset],2); offset+=4;
+    code[offset++]=0x49; code[offset++]=0xb8;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EXEC_ENVP_OFFSET-INIT_ELF_DATA_OFFSET)); offset+=8;
+    code[offset++]=0x49; code[offset++]=0xc7; code[offset++]=0xc1; put_u32(&code[offset],1); offset+=4;
+    code[offset++]=0xcd; code[offset++]=0x80;
     code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_EXIT); offset+=4;
-    code[offset++]=0xbf; put_u32(&code[offset],0); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],0x200); offset+=4;
     code[offset++]=0xcd; code[offset++]=0x80;
     code[offset++]=0xf4;
 
@@ -1109,6 +1157,125 @@ static uint64_t build_init_code(uint8_t *code) {
     return offset;
 }
 
+static uint64_t build_exec_target_code(uint8_t *code) {
+    uint64_t offset=0;
+    uint64_t failure_jumps[8];
+    uint32_t failure_jump_count=0;
+    uint64_t failure_label;
+
+    /* argc=2, argv[2]=NULL, and envp[1]=NULL in the initial stack. */
+    code[offset++]=0x48; code[offset++]=0x83; code[offset++]=0x3c;
+    code[offset++]=0x24; code[offset++]=2;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+    code[offset++]=0x48; code[offset++]=0x83; code[offset++]=0x7c;
+    code[offset++]=0x24; code[offset++]=0x18; code[offset++]=0;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+    code[offset++]=0x48; code[offset++]=0x83; code[offset++]=0x7c;
+    code[offset++]=0x24; code[offset++]=0x28; code[offset++]=0;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+
+    code[offset++]=0x48; code[offset++]=0x89; code[offset++]=0xe0;
+    code[offset++]=0x83; code[offset++]=0xe0; code[offset++]=0x0f;
+    code[offset++]=0x85; code[offset++]=0xc0;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x5c;
+    code[offset++]=0x24; code[offset++]=8;
+    code[offset++]=0x80; code[offset++]=0x3b; code[offset++]=(uint8_t)'e';
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x5c;
+    code[offset++]=0x24; code[offset++]=16;
+    code[offset++]=0x80; code[offset++]=0x3b; code[offset++]=(uint8_t)'a';
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+    code[offset++]=0x48; code[offset++]=0x8b; code[offset++]=0x5c;
+    code[offset++]=0x24; code[offset++]=32;
+    code[offset++]=0x80; code[offset++]=0x3b; code[offset++]=(uint8_t)'E';
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x75; code[offset++]=0;
+
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_WRITE); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],1); offset+=4;
+    code[offset++]=0x48; code[offset++]=0xbe;
+    put_u64(&code[offset],ZEROOS_USER_DATA_BASE); offset+=8;
+    code[offset++]=0xba;
+    put_u32(&code[offset],(uint32_t)(sizeof(exec_target_message)-1U)); offset+=4;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0x48; code[offset++]=0x85; code[offset++]=0xc0;
+    failure_jumps[failure_jump_count++]=offset;
+    code[offset++]=0x78; code[offset++]=0;
+
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_EXIT); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],0); offset+=4;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0xf4;
+
+    failure_label=offset;
+    for (uint32_t i=0; i<failure_jump_count; ++i)
+        code[failure_jumps[i]+1]=(uint8_t)(failure_label-
+                                            (failure_jumps[i]+2ULL));
+    code[offset++]=0xb8; put_u32(&code[offset],ZEROOS_SYS_EXIT); offset+=4;
+    code[offset++]=0xbf; put_u32(&code[offset],0x31); offset+=4;
+    code[offset++]=0xcd; code[offset++]=0x80;
+    code[offset++]=0xf4;
+    return offset;
+}
+
+static uint64_t build_exec_target_elf(void) {
+    struct zeroos_elf64_ehdr *header=
+        (struct zeroos_elf64_ehdr *)(uint64_t)exec_target_elf_image;
+    struct zeroos_elf64_phdr *code_segment=
+        (struct zeroos_elf64_phdr *)(uint64_t)(exec_target_elf_image+
+                                               sizeof(*header));
+    struct zeroos_elf64_phdr *data_segment=code_segment+1;
+    for (uint64_t i=0; i<sizeof(exec_target_elf_image); ++i)
+        exec_target_elf_image[i]=0;
+    header->ident[0]=0x7f;
+    header->ident[1]='E';
+    header->ident[2]='L';
+    header->ident[3]='F';
+    header->ident[4]=2;
+    header->ident[5]=1;
+    header->ident[6]=1;
+    header->type=ZEROOS_ELF_ET_EXEC;
+    header->machine=ZEROOS_ELF_EM_X86_64;
+    header->version=1;
+    header->entry=ZEROOS_USER_CODE_BASE+EXEC_TARGET_ENTRY_OFFSET;
+    header->phoff=sizeof(*header);
+    header->ehsize=sizeof(*header);
+    header->phentsize=sizeof(*code_segment);
+    header->phnum=2;
+    code_segment->type=ZEROOS_ELF_PT_LOAD;
+    code_segment->flags=ZEROOS_ELF_PF_R|ZEROOS_ELF_PF_X;
+    code_segment->offset=0;
+    code_segment->virtual_address=ZEROOS_USER_CODE_BASE;
+    code_segment->file_size=VMM_PAGE_SIZE;
+    code_segment->memory_size=VMM_PAGE_SIZE;
+    code_segment->alignment=VMM_PAGE_SIZE;
+    data_segment->type=ZEROOS_ELF_PT_LOAD;
+    data_segment->flags=ZEROOS_ELF_PF_R|ZEROOS_ELF_PF_W;
+    data_segment->offset=EXEC_TARGET_DATA_OFFSET;
+    data_segment->virtual_address=ZEROOS_USER_DATA_BASE;
+    data_segment->file_size=sizeof(exec_target_message)-1U;
+    data_segment->memory_size=VMM_PAGE_SIZE;
+    data_segment->alignment=VMM_PAGE_SIZE;
+    if (build_exec_target_code(exec_target_elf_image+
+                               EXEC_TARGET_ENTRY_OFFSET)>
+        VMM_PAGE_SIZE-EXEC_TARGET_ENTRY_OFFSET) {
+        serial_write_public("ZEROOS PANIC: exec target image exceeds one code page.\n");
+        return 0;
+    }
+    for (uint64_t i=0; i<sizeof(exec_target_message)-1U; ++i)
+        exec_target_elf_image[EXEC_TARGET_DATA_OFFSET+i]=
+            (uint8_t)exec_target_message[i];
+    return EXEC_TARGET_ELF_IMAGE_SIZE;
+}
+
 static uint64_t build_init_elf(void) {
     struct zeroos_elf64_ehdr *header=
         (struct zeroos_elf64_ehdr *)(uint64_t)init_elf_image;
@@ -1116,6 +1283,7 @@ static uint64_t build_init_elf(void) {
         (struct zeroos_elf64_phdr *)(uint64_t)(init_elf_image+sizeof(*header));
     struct zeroos_elf64_phdr *data_segment=code_segment+1;
     uint64_t child_image_size=build_child_elf();
+    uint64_t exec_image_size=build_exec_target_elf();
     for (uint64_t i=0; i<sizeof(init_elf_image); ++i)
         init_elf_image[i]=0;
 
@@ -1175,6 +1343,13 @@ static uint64_t build_init_elf(void) {
             INIT_ELF_DISPLAY_INFO_OFFSET-INIT_ELF_PRESENT_OFFSET);
     for (uint64_t i=0; i<child_image_size; ++i)
         init_elf_image[INIT_ELF_CHILD_FILE_OFFSET+i]=init_child_elf_image[i];
+    if (!exec_image_size ||
+        INIT_ELF_EXEC_FILE_OFFSET+exec_image_size>INIT_ELF_IMAGE_SIZE) {
+        serial_write_public("ZEROOS PANIC: exec target ELF does not fit init data.\n");
+        return 0;
+    }
+    for (uint64_t i=0; i<exec_image_size; ++i)
+        init_elf_image[INIT_ELF_EXEC_FILE_OFFSET+i]=exec_target_elf_image[i];
     put_u64(&init_elf_image[INIT_ELF_ARGV_OFFSET],
             ZEROOS_USER_DATA_BASE+
             (INIT_ELF_ARG0_OFFSET-INIT_ELF_DATA_OFFSET));
@@ -1192,6 +1367,23 @@ static uint64_t build_init_elf(void) {
         init_elf_image[INIT_ELF_ARG1_OFFSET+i]=init_child_argument_one[i];
     for (uint64_t i=0; i<sizeof(init_child_environment_zero); ++i)
         init_elf_image[INIT_ELF_ENV0_OFFSET+i]=init_child_environment_zero[i];
+    put_u64(&init_elf_image[INIT_ELF_EXEC_ARGV_OFFSET],
+            ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EXEC_ARG0_OFFSET-INIT_ELF_DATA_OFFSET));
+    put_u64(&init_elf_image[INIT_ELF_EXEC_ARGV_OFFSET+8ULL],
+            ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EXEC_ARG1_OFFSET-INIT_ELF_DATA_OFFSET));
+    put_u64(&init_elf_image[INIT_ELF_EXEC_ARGV_OFFSET+16ULL],0);
+    put_u64(&init_elf_image[INIT_ELF_EXEC_ENVP_OFFSET],
+            ZEROOS_USER_DATA_BASE+
+            (INIT_ELF_EXEC_ENV0_OFFSET-INIT_ELF_DATA_OFFSET));
+    put_u64(&init_elf_image[INIT_ELF_EXEC_ENVP_OFFSET+8ULL],0);
+    for (uint64_t i=0; i<sizeof(exec_argument_zero); ++i)
+        init_elf_image[INIT_ELF_EXEC_ARG0_OFFSET+i]=exec_argument_zero[i];
+    for (uint64_t i=0; i<sizeof(exec_argument_one); ++i)
+        init_elf_image[INIT_ELF_EXEC_ARG1_OFFSET+i]=exec_argument_one[i];
+    for (uint64_t i=0; i<sizeof(exec_environment_zero); ++i)
+        init_elf_image[INIT_ELF_EXEC_ENV0_OFFSET+i]=exec_environment_zero[i];
     return INIT_ELF_IMAGE_SIZE;
 }
 
