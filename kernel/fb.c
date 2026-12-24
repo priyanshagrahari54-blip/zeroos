@@ -76,6 +76,9 @@ static uint8_t fb_red_field, fb_green_field, fb_blue_field;
 /* Set once userspace presents a full-width top band: the desktop owns the
  * panel and the serial console mirror stops scribbling over it (D-66). */
 static volatile uint32_t fb_desktop_owned;
+/* Set when the tag layout failed validation and the legacy BGR layout was
+ * substituted instead (see fb_validate_geometry). Diagnostic only. */
+static uint8_t fb_layout_fallback;
 
 /* Converter defined with the pixel primitives below; the boot splash paints
  * before them and routes through it. */
@@ -154,42 +157,72 @@ static int fb_validate_geometry(const struct mb2_info_tag_framebuffer *tag,
     /* Channel layout (audit D-65): the tag's red/green/blue positions and
      * fields are the only truthful description of the scanout byte order.
      * They were previously ignored with BGR assumed, inverting every colour
-     * on RGB-order panels. Require a sane permutation (byte-aligned,
-     * disjoint channels) and honour exactly these positions below. */
-    if (tag->bpp==32U || tag->bpp==24U) {
-        const uint8_t positions[3]={tag->red_position,tag->green_position,
-                                    tag->blue_position};
-        uint32_t used=0;
-        uint32_t limit=(tag->bpp==32U)?24U:16U;
-        for (uint32_t i=0; i<3U; ++i) {
-            uint32_t pos=positions[i];
-            if (pos>limit || (pos&7U)!=0 || ((used>>(pos/8U))&1U)!=0)
-                return -1;
-            used|=1U<<(pos/8U);
+     * on RGB-order panels. Honour a sane permutation (byte-aligned,
+     * disjoint channels) exactly; on a degenerate tag (zeroed/duplicated
+     * positions seen in the wild) fall back to the legacy BGR layout
+     * instead of degrading the whole display — assumed-layout colour beats
+     * no desktop. fb_layout_fallback marks the substitution for the
+     * acquired-geometry diagnostic line in fb_init. */
+    {
+        int layout_ok=1;
+
+        if (tag->bpp==32U || tag->bpp==24U) {
+            const uint8_t positions[3]={tag->red_position,
+                                        tag->green_position,
+                                        tag->blue_position};
+            uint32_t used=0;
+            uint32_t limit=(tag->bpp==32U)?24U:16U;
+
+            for (uint32_t i=0; i<3U && layout_ok; ++i) {
+                uint32_t pos=positions[i];
+                if (pos>limit || (pos&7U)!=0 ||
+                    ((used>>(pos/8U))&1U)!=0)
+                    layout_ok=0;
+                else
+                    used|=1U<<(pos/8U);
+            }
+        } else {
+            const uint8_t positions[3]={tag->red_position,
+                                        tag->green_position,
+                                        tag->blue_position};
+            const uint8_t fields[3]={tag->red_field,tag->green_field,
+                                     tag->blue_field};
+
+            for (uint32_t i=0; i<3U && layout_ok; ++i) {
+                if (fields[i]<1U || fields[i]>8U ||
+                    (uint32_t)positions[i]+fields[i]>16U) {
+                    layout_ok=0;
+                    break;
+                }
+                for (uint32_t j=i+1U; j<3U; ++j) {
+                    uint32_t a0=positions[i], a1=a0+fields[i];
+                    uint32_t b0=positions[j], b1=b0+fields[j];
+                    if (a0<b1 && b0<a1)
+                        layout_ok=0; /* overlapping channel fields */
+                }
+            }
         }
-    } else {
-        const uint8_t positions[3]={tag->red_position,tag->green_position,
-                                    tag->blue_position};
-        const uint8_t fields[3]={tag->red_field,tag->green_field,
-                                 tag->blue_field};
-        for (uint32_t i=0; i<3U; ++i) {
-            if (fields[i]<1U || fields[i]>8U ||
-                (uint32_t)positions[i]+fields[i]>16U)
-                return -1;
-            for (uint32_t j=i+1U; j<3U; ++j) {
-                uint32_t a0=positions[i], a1=a0+fields[i];
-                uint32_t b0=positions[j], b1=b0+fields[j];
-                if (a0<b1 && b0<a1)
-                    return -1; /* overlapping channel fields */
+        if (layout_ok) {
+            fb_red_position=tag->red_position;
+            fb_green_position=tag->green_position;
+            fb_blue_position=tag->blue_position;
+            fb_red_field=tag->red_field;
+            fb_green_field=tag->green_field;
+            fb_blue_field=tag->blue_field;
+            fb_layout_fallback=0;
+        } else {
+            fb_layout_fallback=1;
+            if (tag->bpp==16U) {
+                fb_red_position=11; fb_green_position=5;
+                fb_blue_position=0;
+                fb_red_field=5; fb_green_field=6; fb_blue_field=5;
+            } else {
+                fb_red_position=16; fb_green_position=8;
+                fb_blue_position=0;
+                fb_red_field=8; fb_green_field=8; fb_blue_field=8;
             }
         }
     }
-    fb_red_position=tag->red_position;
-    fb_green_position=tag->green_position;
-    fb_blue_position=tag->blue_position;
-    fb_red_field=tag->red_field;
-    fb_green_field=tag->green_field;
-    fb_blue_field=tag->blue_field;
 
     out->physical_address=tag->address;
     out->byte_size=bytes;
@@ -452,7 +485,14 @@ int fb_init(void) {
     fb_write_u64(display_state.bpp);
     serial_write_public(" format=");
     serial_write_public(format_name(display_state.format));
-    serial_write_public(" size=");
+    serial_write_public(fb_layout_fallback ? " layout=legacyfallback(r" :
+                                            " layout=tag(r");
+    fb_write_u64(fb_red_position);
+    serial_write_public("g");
+    fb_write_u64(fb_green_position);
+    serial_write_public("b");
+    fb_write_u64(fb_blue_position);
+    serial_write_public(") size=");
     fb_write_u64(display_state.byte_size);
     serial_write_public(" bytes.\n");
     serial_write_public("ZEROOS: display primitive ready.\n");
