@@ -125,6 +125,7 @@ void session_start(void) {
     if (session_started)
         return;
     session_started = 1;
+    session_interactive_stamp = timer_monotonic_ns();
     if (task_create(session_main, 0, &session_task_id) != 0)
         session_fail("session task creation");
 }

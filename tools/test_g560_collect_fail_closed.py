@@ -341,5 +341,34 @@ class TestCollectorRefusals(unittest.TestCase):
         self.assertIn("device.gpus[0].driver", result.stderr)
 
 
+class TestProbeWiring(unittest.TestCase):
+    """Static pins for the guest-probe wiring the CI guest gate exercises.
+
+    Regression background: the session stamp assignment was once lost to a
+    same-file edit race, leaving session_interactive_ns() permanently 0;
+    the guest probe then reported a wait timeout on every boot. These
+    pins fail locally instead of waiting for a QEMU run.
+    """
+
+    def test_session_start_records_stamp_before_task_create(self) -> None:
+        text = (ROOT / "kernel" / "session.c").read_text(encoding="utf-8")
+        start = text.index("void session_start(void) {")
+        body = text[start:text.index("\n}\n", start)]
+        stamp = body.index("session_interactive_stamp = timer_monotonic_ns();")
+        create = body.index("task_create(session_main")
+        self.assertLess(stamp, create)
+
+    def test_kernel_launches_probe_under_guard(self) -> None:
+        text = (ROOT / "kernel" / "kernel.c").read_text(encoding="utf-8")
+        self.assertIn('#include "g560_measure_probe.h"', text)
+        self.assertIn("g560_measure_probe_start();", text)
+        self.assertIn("ZEROOS_TEST_G560_MEASURE_PROBE", text)
+
+    def test_makefile_has_measurement_image_target(self) -> None:
+        text = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("iso-g560-measure:", text)
+        self.assertIn("EXTRA_CFLAGS=-DZEROOS_TEST_G560_MEASURE_PROBE", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
