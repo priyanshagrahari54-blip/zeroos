@@ -32,5 +32,9 @@ int gdt_set_kernel_stack(uint64_t stack_top);
 uint8_t gdt_exception_ist(uint8_t vector);
 uint64_t gdt_ist_stack_top(uint8_t ist_index);
 uint64_t gdt_ist_stack_top_for_cpu(uint32_t cpu_id, uint8_t ist_index);
+/* Bit i set when IST slot i's stack-base guard word no longer holds
+ * ZEROOS_STACK_GUARD — evidence an exception stack overflowed into its
+ * base page (audit D-12). 0 = all guards intact. */
+uint32_t gdt_ist_guard_clobbered_mask(uint32_t cpu_id);
 
 #endif

@@ -336,9 +336,11 @@ int apic_route_legacy_irq(uint8_t irq) {
     low=(uint32_t)(32U+irq)|ioapic_entry_flags(source_flags);
     low_register=(uint8_t)(IOAPIC_REG_REDIRECTION_BASE+pin*2U);
     high_register=(uint8_t)(low_register+1U);
-    /* Destination first with the entry masked, then publish unmasked. */
-    ioapic_write(ioapic_index,high_register,state.local_apic_id<<24);
+    /* Mask first (audit D-23): if a previous route left this entry
+     * unmasked, changing the destination while it is live would deliver
+     * the old vector to the new CPU. Mask, retarget, then publish. */
     ioapic_write(ioapic_index,low_register,low|(1U<<16));
+    ioapic_write(ioapic_index,high_register,state.local_apic_id<<24);
     ioapic_write(ioapic_index,low_register,low);
     return 0;
 }

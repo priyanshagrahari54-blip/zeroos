@@ -271,6 +271,15 @@ int zandroid_pause_app(struct zandroid_runtime *rt, const char *package_name) {
         return ZANDROID_NOTFOUND;
     if (app->state != ZANDROID_APP_RUNNING)
         return ZANDROID_BADSTATE;
+    /* Release resident accounting on pause, mirroring stop/crash (audit
+     * D-15): without this, a PAUSED -> start cycle overwrote
+     * resident_bytes and added the new value on top of the old one,
+     * double-counting total_resident_bytes forever. */
+    if (rt->total_resident_bytes >= app->resident_bytes)
+        rt->total_resident_bytes -= app->resident_bytes;
+    else
+        rt->total_resident_bytes = 0;
+    app->resident_bytes = 0;
     app->state = ZANDROID_APP_PAUSED;
     return ZANDROID_OK;
 }

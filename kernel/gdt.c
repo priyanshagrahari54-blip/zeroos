@@ -129,6 +129,19 @@ int gdt_init_cpu(uint32_t cpu_id) {
         state->ist_tops[i]=((uint64_t)state->ist_stacks[i]+
                             ZEROOS_PAGE_SIZE)&~0xFULL;
     }
+    /* Verify the guard words actually stuck (audit D-12): a page the
+     * allocator aliased to another owner would silently lose the
+     * overflow tripwire. Fail CPU bring-up instead. */
+    for (uint32_t i=0; i<ZEROOS_GDT_IST_COUNT; ++i) {
+        if (*(volatile uint64_t *)state->ist_stacks[i]!=ZEROOS_STACK_GUARD) {
+            for (uint32_t j=0; j<ZEROOS_GDT_IST_COUNT; ++j)
+                if (state->ist_stacks[j])
+                    page_free(state->ist_stacks[j]);
+            page_free(state->entry_stack);
+            state->entry_stack=0;
+            return -1;
+        }
+    }
 
     state->gdt[0]=0;
     gdt_set_code(state->gdt,1,0x9aU);
@@ -236,4 +249,17 @@ uint64_t gdt_ist_stack_top_for_cpu(uint32_t cpu_id, uint8_t ist_index) {
         ist_index==0 || ist_index>ZEROOS_GDT_IST_COUNT)
         return 0;
     return states[cpu_id].ist_tops[ist_index-1U];
+}
+
+uint32_t gdt_ist_guard_clobbered_mask(uint32_t cpu_id) {
+    if (cpu_id>=ZEROOS_MAX_CPUS || !states[cpu_id].initialized)
+        return 0;
+    uint32_t mask=0;
+    for (uint32_t i=0; i<ZEROOS_GDT_IST_COUNT; ++i) {
+        if (!states[cpu_id].ist_stacks[i] ||
+            *(volatile uint64_t *)states[cpu_id].ist_stacks[i]!=
+                ZEROOS_STACK_GUARD)
+            mask|=1U<<i;
+    }
+    return mask;
 }

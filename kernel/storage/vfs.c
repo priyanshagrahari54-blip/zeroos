@@ -456,6 +456,12 @@ static int vfs_resolve(const struct vfs_cred *cred, const char *path, int want_p
             out->name[len]=0;
             out->length=len;
             out->parent=current;
+            /* Deliberate simplification (audit D-32): a final "." or
+             * ".." under want_parent is EINVAL instead of resolving to
+             * the directory/parent POSIX-style. want_parent serves
+             * create/unlink/rename-style operations, where "." and ".."
+             * are never valid targets; no in-tree caller opens such
+             * paths. Documented divergence, not a silent gap. */
             if (len==1 && start[0]=='.')
                 return -SE_INVAL;
             if (len==2 && start[0]=='.' && start[1]=='.')
@@ -1003,7 +1009,8 @@ int vfs_rename(const struct vfs_cred *cred, const char *old_path, const char *ne
          * of its descendants (walk parent pointers up to the root). */
         struct vfs_inode *cursor=to.parent;
         vfs_inode_get(cursor);
-        for (uint32_t depth=0; depth<4096U; ++depth) {
+        uint32_t depth=0;
+        for (; depth<4096U; ++depth) {
             if (cursor->ino==from.inode->ino) {
                 rc=-SE_INVAL;
                 break;
@@ -1021,6 +1028,12 @@ int vfs_rename(const struct vfs_cred *cred, const char *old_path, const char *ne
             }
             cursor=up;
         }
+        /* Depth exhaustion (audit D-31): 4096 parents walked without
+         * reaching the root means a corrupt/cyclic fs_parent chain.
+         * Fail the rename instead of silently proceeding with a
+         * half-checked cycle guard. */
+        if (rc==0 && depth>=4096U)
+            rc=-SE_INVAL;
         if (cursor)
             vfs_inode_put(cursor);
     }
@@ -1315,6 +1328,31 @@ int vfs_unmount(const char *path, int force) {
         kmutex_unlock(&vfs_mount_lock);
         klog("ZEROOS: vfs: unmount %s refused: dirty data write-back failed (%d).",path,rc);
         return rc;
+    }
+    /* Refuse while any inode of this sb is still held (audit D-30):
+     * DYING blocks new path resolution, but a transient iget holder
+     * racing the sweep would be left pointing at a freed slot if we
+     * pressed on, and its later put would decrement the slot's next
+     * occupant. Force may bypass a writeback error, never a live
+     * holder. Nothing has been freed yet — the root is still attached
+     * — so refusal here is clean. (The root's own sb reference is
+     * ours to drop below and does not count as held.) */
+    for (uint32_t i=0; i<VFS_MAX_INODES; ++i) {
+        lf=spin_lock_irqsave(&vfs_lock);
+        struct vfs_inode *inode=&inodes[i];
+        uint32_t held_refs=inode==sb->root ? 1U : 0U;
+        int held=inode->sb==sb &&
+                 (inode->refcount>held_refs || inode->mmap_count ||
+                  (inode->flags&(VFS_I_BUSY|VFS_I_LOADING)));
+        spin_unlock_irqrestore(&vfs_lock,lf);
+        if (held) {
+            lf=spin_lock_irqsave(&vfs_lock);
+            sb->flags&=~VFS_SB_DYING;
+            spin_unlock_irqrestore(&vfs_lock,lf);
+            kmutex_unlock(&vfs_mount_lock);
+            klog("ZEROOS: vfs: unmount %s refused: inodes still referenced (forced).",path);
+            return -SE_BUSY;
+        }
     }
     /* Drop the root and every unreferenced cached inode. */
     struct vfs_inode *root=sb->root;

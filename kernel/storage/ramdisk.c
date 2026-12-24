@@ -336,8 +336,12 @@ int ramdisk_peek(struct block_device *device, uint64_t lba, void *buffer,
                  uint32_t sectors) {
     struct block_device *root=block_root(device);
     struct ramdisk *disk=(struct ramdisk *)root->driver_data;
+    /* Wrap-safe range check (audit D-26): neither the start_lba addition
+     * nor lba+sectors may wrap past 2^64 and alias a small in-range LBA. */
+    if (lba>~0ULL-device->start_lba)
+        return -SE_INVAL;
     lba+=device->start_lba;
-    if (lba+sectors>root->sectors)
+    if (sectors>root->sectors || lba>root->sectors-sectors)
         return -SE_INVAL;
     for (uint32_t i=0; i<sectors; ++i)
         memcpy((uint8_t *)buffer+i*RAMDISK_SECTOR,ramdisk_sector_ptr(disk,lba+i),
@@ -349,8 +353,10 @@ int ramdisk_poke(struct block_device *device, uint64_t lba, const void *buffer,
                  uint32_t sectors) {
     struct block_device *root=block_root(device);
     struct ramdisk *disk=(struct ramdisk *)root->driver_data;
+    if (lba>~0ULL-device->start_lba)
+        return -SE_INVAL;
     lba+=device->start_lba;
-    if (lba+sectors>root->sectors)
+    if (sectors>root->sectors || lba>root->sectors-sectors)
         return -SE_INVAL;
     for (uint32_t i=0; i<sectors; ++i)
         memcpy(ramdisk_sector_ptr(disk,lba+i),(const uint8_t *)buffer+i*RAMDISK_SECTOR,

@@ -1349,6 +1349,15 @@ static int zj_dir_find(struct zj_fs *fs, struct vfs_inode *dir, const char *name
 
 static void zj_rec_fill(uint8_t *d, uint32_t off, uint64_t ino, uint32_t rec_len,
                         const char *name, uint32_t length, uint32_t type) {
+    /* Defensive bounds (audit D-16): every caller pre-checks that rec_len
+     * fits header+name, but this helper must never write past rec_len —
+     * or its own 8-byte header — even if a future caller breaks that
+     * invariant. A clamped name keeps the record structurally consistent
+     * (length byte and zero-fill matches the clamped copy). */
+    if (rec_len<8U)
+        return;
+    if (length>rec_len-8U)
+        length=rec_len-8U;
     wr32(d+off,(uint32_t)ino);
     wr16(d+off+4,(uint16_t)rec_len);
     d[off+6]=(uint8_t)length;

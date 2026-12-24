@@ -220,6 +220,9 @@ jobs:
       - name: Verify MEDIUM-audit (D-03/D-04/D-05/D-34/D-41/D-51/D-58) regressions fail closed
         run: python3 tools/test_medium_audit_regressions.py
 
+      - name: Verify LOW-audit (D-06..D-60) regressions fail closed
+        run: python3 tools/test_low_audit_regressions.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 

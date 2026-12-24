@@ -21,6 +21,9 @@ int tlb_unregister_cpu(uint32_t cpu_id);
 /* Removes a failing AP while it is still executing its own failure path. */
 int tlb_unregister_current_cpu(uint32_t cpu_id);
 int tlb_install_ipi_sender(tlb_ipi_sender_t sender);
+/* Returns 0 when the shootdown was performed, 1 when the IPI was stale
+ * (this CPU was no longer a target: request already retired — benign,
+ * audit D-08), and -1 on a genuine protocol error. */
 int tlb_handle_ipi(uint32_t cpu_id);
 int tlb_invalidate_page(uint64_t virtual_address);
 int tlb_flush_all(void);

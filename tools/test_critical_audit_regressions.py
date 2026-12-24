@@ -84,7 +84,7 @@ class CriticalAuditRegressionTests(unittest.TestCase):
     def test_tlb_wait_is_bounded_lock_free_and_poisons_on_timeout(self):
         body = function_body(TLB_C.read_text(encoding="utf-8"),
                              "static int request_remote_wait(")
-        loop = body.index("for (uint64_t spins=0; spins<1000000ULL; ++spins)")
+        loop = body.index("for (uint64_t spins=0; spins<100000000ULL; ++spins)")
         lock = body.index("spin_lock_irqsave(&tlb_lock)")
         # The acknowledgement loop starts before the lock is ever taken:
         # no CPU waits for a remote IPI while holding it. The PAUSE sits

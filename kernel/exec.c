@@ -102,6 +102,11 @@ static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
         while (offset+length<exec_workspace.string_bytes &&
                exec_workspace.strings[offset+length]!=0)
             ++length;
+        /* Unterminated string at the workspace end: exec_copy_string
+         * guarantees a NUL today, but never let the scan's ++length turn
+         * into a one-byte overread past strings[] (audit D-20). */
+        if (offset+length>=exec_workspace.string_bytes)
+            return -ZEROOS_E2BIG;
         ++length;
         if (exec_stack_copy_string(&cursor,stack_base,offset,length,
                                    &exec_workspace.environment_addresses[i])!=0)
@@ -116,6 +121,8 @@ static int exec_build_stack(const struct zeroos_elf_load_result *load_result,
         while (offset+length<exec_workspace.string_bytes &&
                exec_workspace.strings[offset+length]!=0)
             ++length;
+        if (offset+length>=exec_workspace.string_bytes)
+            return -ZEROOS_E2BIG;
         ++length;
         if (exec_stack_copy_string(&cursor,stack_base,offset,length,
                                    &exec_workspace.argument_addresses[i])!=0)

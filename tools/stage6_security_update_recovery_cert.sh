@@ -17,6 +17,7 @@ require_marker "stage6-security-cert" \
   "net_fw_check_ipv6" \
   "net_fw_check_tcp" \
   "net_fw_check_icmp" \
+  "net_fw_decide" \
   "sandbox_enforce_all" \
   "zd_update_verify_payload" \
   "zd_snapshots_bind_update" \
@@ -152,6 +153,7 @@ require_symbols "stage6-security-cert" "$kernel_elf" \
   net_fw_check_ipv6 \
   net_fw_check_tcp \
   net_fw_check_icmp \
+  net_fw_decide \
   sandbox_enforce_all
 
 # ---- 4. Real test binaries -------------------------------------------------

@@ -163,7 +163,11 @@ static int request_remote_start_locked(uint64_t target_mask,
  * than clearing it: a late IPI must not acknowledge a newer request. */
 static int request_remote_wait(uint64_t expected_sequence,
                                uint64_t target_mask) {
-    for (uint64_t spins=0; spins<1000000ULL; ++spins) {
+    /* Generous bounded budget (audit D-08): 100M pause iterations is
+     * seconds-scale on any realistic CPU, so expiry means a target CPU
+     * is genuinely stuck — which stays a hard poisoned failure below,
+     * never a silent success. */
+    for (uint64_t spins=0; spins<100000000ULL; ++spins) {
         uint64_t acknowledged=__atomic_load_n(&request.acknowledged_mask,
                                                __ATOMIC_ACQUIRE);
         if ((acknowledged&target_mask)==target_mask) {
@@ -306,7 +310,12 @@ int tlb_handle_ipi(uint32_t cpu_id) {
         return -1;
     uint64_t target=__atomic_load_n(&request.target_mask,__ATOMIC_ACQUIRE);
     if (!(target&(1ULL<<cpu_id)))
-        return -1;
+        /* Retired/stale IPI (audit D-08): this CPU is no longer a target —
+         * the shootdown already completed (or was claimed by a duplicate
+         * delivery) before this IPI was taken. Nothing to flush; report
+         * benign (1) so the interrupt handler does not panic on a late
+         * IPI for a request that is already done. */
+        return 1;
 
     uint64_t observed_sequence=__atomic_load_n(&request.sequence,
                                                __ATOMIC_ACQUIRE);

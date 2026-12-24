@@ -227,6 +227,17 @@ static void halt_exception(struct interrupt_frame *frame) {
     serial_write_public(" rsp="); serial_write_hex(frame->rsp);
     serial_write_public(" ss="); serial_write_hex(frame->ss);
     {
+        /* IST stack-overflow tripwire (audit D-12): a clobbered guard
+         * word at a stack base means an exception handler overran its
+         * IST stack — say so instead of leaving a bare vector dump. */
+        uint32_t clobbered=gdt_ist_guard_clobbered_mask(cpu_current_id());
+        if (clobbered) {
+            serial_write_public("\n  ist guard clobbered mask=");
+            serial_write_hex(clobbered);
+            serial_write_public(" (exception stack overflow)");
+        }
+    }
+    {
         struct task *task=task_current();
         if (task) {
             serial_write_public(" task="); serial_write_hex(task->id);
@@ -368,7 +379,10 @@ uint64_t interrupt_dispatch(struct interrupt_frame *frame) {
     }
 
     if (frame->vector==ZEROOS_TLB_SHOOTDOWN_VECTOR) {
-        if (tlb_handle_ipi(cpu_current_id())!=0) {
+        /* 1 = stale/retired IPI (audit D-08): the request completed
+         * before this IPI was taken. Benign — fall through to EOI.
+         * Only a genuine protocol error (-1) is fatal. */
+        if (tlb_handle_ipi(cpu_current_id())<0) {
             serial_write_public("ZEROOS PANIC: unclaimed TLB shootdown IPI.\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }

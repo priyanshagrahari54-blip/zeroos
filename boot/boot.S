@@ -130,7 +130,10 @@ boot_stack_guard_ok:
 gdt64:
     .quad 0
     .quad 0x00af9a000000ffff
-    .quad 0x00af92000000ffff
+    /* Data segment: G=1, D/B=1, L=0. SDM reserves L=1 for code segments;
+     * 0xaf set L on this data descriptor (audit D-19). Matches the
+     * runtime GDT built by gdt_set_data (0x00cf...). */
+    .quad 0x00cf92000000ffff
 gdt64_end:
 gdt64_ptr:
     .word gdt64_end - gdt64 - 1
