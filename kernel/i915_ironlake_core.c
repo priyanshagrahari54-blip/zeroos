@@ -259,3 +259,66 @@ uint32_t ilk_nits_boost_lut_entry(uint32_t index, uint32_t boost_pct) {
     if (v > 255U) v = 255U;
     return (v << 16) | (v << 8) | v;
 }
+
+static uint32_t ilk_sharp5_chan(int32_t c, int32_t l, int32_t r,
+                                int32_t u, int32_t d, uint32_t str) {
+    /* Soft-clamped 5-tap unsharp mask: zero halo overshoot past local min/max. */
+    int32_t lo = c, hi = c;
+    if (l < lo) lo = l;
+    if (l > hi) hi = l;
+    if (r < lo) lo = r;
+    if (r > hi) hi = r;
+    if (u < lo) lo = u;
+    if (u > hi) hi = u;
+    if (d < lo) lo = d;
+    if (d > hi) hi = d;
+
+    int32_t avg = (l + r + u + d) >> 2;
+    int32_t out = c + ((c - avg) * (int32_t)str) / 100;
+    if (out < lo) out = lo;
+    if (out > hi) out = hi;
+    return (uint32_t)(out < 0 ? 0 : (out > 255 ? 255 : out));
+}
+
+uint32_t ilk_subpixel_sharpen_5tap(uint32_t c, uint32_t l, uint32_t r,
+                                   uint32_t u, uint32_t d,
+                                   uint32_t strength_pct) {
+    uint32_t s = clamp_pct(strength_pct);
+    if (!s)
+        return c & 0x00FFFFFFU;
+    uint32_t cr = ilk_sharp5_chan((int32_t)((c >> 16) & 0xFFU),
+                                  (int32_t)((l >> 16) & 0xFFU),
+                                  (int32_t)((r >> 16) & 0xFFU),
+                                  (int32_t)((u >> 16) & 0xFFU),
+                                  (int32_t)((d >> 16) & 0xFFU), s);
+    uint32_t cg = ilk_sharp5_chan((int32_t)((c >> 8) & 0xFFU),
+                                  (int32_t)((l >> 8) & 0xFFU),
+                                  (int32_t)((r >> 8) & 0xFFU),
+                                  (int32_t)((u >> 8) & 0xFFU),
+                                  (int32_t)((d >> 8) & 0xFFU), s);
+    uint32_t cb = ilk_sharp5_chan((int32_t)(c & 0xFFU),
+                                  (int32_t)(l & 0xFFU),
+                                  (int32_t)(r & 0xFFU),
+                                  (int32_t)(u & 0xFFU),
+                                  (int32_t)(d & 0xFFU), s);
+    return (cr << 16) | (cg << 8) | cb;
+}
+
+static uint32_t ilk_abs_diff(uint32_t a, uint32_t b) {
+    return (a > b) ? (a - b) : (b - a);
+}
+
+uint32_t ilk_motion_blend_xrgb(uint32_t prev_xrgb, uint32_t curr_xrgb,
+                               uint32_t motion_thresh) {
+    uint32_t pr = (prev_xrgb >> 16) & 0xFFU, cr = (curr_xrgb >> 16) & 0xFFU;
+    uint32_t pg = (prev_xrgb >> 8)  & 0xFFU, cg = (curr_xrgb >> 8)  & 0xFFU;
+    uint32_t pb = prev_xrgb & 0xFFU,         cb = curr_xrgb & 0xFFU;
+    uint32_t diff = ilk_abs_diff(pr, cr) + ilk_abs_diff(pg, cg) + ilk_abs_diff(pb, cb);
+    /* Static pixels or huge scene cuts return exact current frame (zero blur!). */
+    if (diff <= motion_thresh || diff >= 240U)
+        return curr_xrgb & 0x00FFFFFFU;
+    uint32_t r = (pr + cr) >> 1;
+    uint32_t g = (pg + cg) >> 1;
+    uint32_t b = (pb + cb) >> 1;
+    return (r << 16) | (g << 8) | b;
+}

@@ -32,23 +32,28 @@ void zspatial_init(struct zspatial_ctx *ctx, enum zspatial_mode mode) {
     case ZSPATIAL_STEREO_WIDE:
         ctx->width_pct = 145U; ctx->bass_boost_pct = 20U;
         ctx->voice_lift_pct = 10U; ctx->crossfeed_pct = 0U;
+        ctx->air_treble_pct = 15U; ctx->height_refl_pct = 8U;
         break;
     case ZSPATIAL_CINEMA_3D:
         ctx->width_pct = 175U; ctx->bass_boost_pct = 45U;
-        ctx->voice_lift_pct = 20U; ctx->crossfeed_pct = 18U;
+        ctx->voice_lift_pct = 22U; ctx->crossfeed_pct = 18U;
+        ctx->air_treble_pct = 30U; ctx->height_refl_pct = 22U;
         break;
     case ZSPATIAL_HEADPHONE_HRTF:
-        ctx->width_pct = 160U; ctx->bass_boost_pct = 30U;
-        ctx->voice_lift_pct = 15U; ctx->crossfeed_pct = 28U;
+        ctx->width_pct = 160U; ctx->bass_boost_pct = 32U;
+        ctx->voice_lift_pct = 18U; ctx->crossfeed_pct = 28U;
+        ctx->air_treble_pct = 24U; ctx->height_refl_pct = 16U;
         break;
     case ZSPATIAL_NIGHT_VOICE:
         ctx->width_pct = 110U; ctx->bass_boost_pct = 0U;
         ctx->voice_lift_pct = 35U; ctx->crossfeed_pct = 10U;
+        ctx->air_treble_pct = 12U; ctx->height_refl_pct = 0U;
         break;
     case ZSPATIAL_OFF:
     default:
         ctx->width_pct = 100U; ctx->bass_boost_pct = 0U;
         ctx->voice_lift_pct = 0U; ctx->crossfeed_pct = 0U;
+        ctx->air_treble_pct = 0U; ctx->height_refl_pct = 0U;
         break;
     }
 }
@@ -85,16 +90,33 @@ int zspatial_process_stereo(struct zspatial_ctx *ctx, int16_t *pcm_lr,
             or_ += (ctx->lp_r * (int32_t)ctx->bass_boost_pct) / 100;
         }
 
-        /* 4. Haas ITD delayed crossfeed for 3D headphone/earbud spatialization. */
+        /* 4. Air treble sparkle (1-sample diff high-pass cue). */
+        int32_t air_l = ol - ctx->prev_l;
+        int32_t air_r = or_ - ctx->prev_r;
+        ctx->prev_l = ol;
+        ctx->prev_r = or_;
+        if (ctx->air_treble_pct) {
+            ol += (air_l * (int32_t)ctx->air_treble_pct) / 200;
+            or_ += (air_r * (int32_t)ctx->air_treble_pct) / 200;
+        }
+
+        /* 5. Haas ITD delayed crossfeed + virtual overhead room reflection. */
         uint8_t tap = (uint8_t)((ctx->delay_idx + 1U) & (ZSPATIAL_DELAY_LEN - 1U));
+        uint8_t htap = (uint8_t)((ctx->delay_idx + 7U) & (ZSPATIAL_DELAY_LEN - 1U));
         int32_t dl = ctx->delay_l[tap];
         int32_t dr = ctx->delay_r[tap];
+        int32_t hl = ctx->delay_l[htap];
+        int32_t hr = ctx->delay_r[htap];
         ctx->delay_l[ctx->delay_idx] = (int16_t)zsp_soft_limit(ol, 0);
         ctx->delay_r[ctx->delay_idx] = (int16_t)zsp_soft_limit(or_, 0);
         ctx->delay_idx = tap;
         if (ctx->crossfeed_pct) {
             ol += (dr * (int32_t)ctx->crossfeed_pct) / 100;
             or_ += (dl * (int32_t)ctx->crossfeed_pct) / 100;
+        }
+        if (ctx->height_refl_pct) {
+            ol += ((hl + hr) * (int32_t)ctx->height_refl_pct) / 400;
+            or_ += ((hl + hr) * (int32_t)ctx->height_refl_pct) / 400;
         }
 
         pcm_lr[i * 2U]      = zsp_soft_limit(ol, &ctx->clips_prevented);

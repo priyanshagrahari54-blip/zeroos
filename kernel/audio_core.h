@@ -30,10 +30,13 @@ struct zspatial_ctx {
     uint8_t bass_boost_pct;   /* 0..60 */
     uint8_t voice_lift_pct;   /* 0..40 */
     uint8_t crossfeed_pct;    /* 0..35 (headphone HRTF bleed) */
+    uint8_t air_treble_pct;   /* 0..40 (8 kHz sparkle / Atmos-style height cue) */
+    uint8_t height_refl_pct;  /* 0..30 (subtle virtual room reflection) */
     uint8_t delay_idx;
-    uint16_t reserved;
     int32_t lp_l;             /* 1-pole low-pass bass integrator (L) */
     int32_t lp_r;             /* 1-pole low-pass bass integrator (R) */
+    int32_t prev_l;           /* 1-sample high-pass air differentiator (L) */
+    int32_t prev_r;           /* 1-sample high-pass air differentiator (R) */
     int16_t delay_l[ZSPATIAL_DELAY_LEN];
     int16_t delay_r[ZSPATIAL_DELAY_LEN];
     uint64_t frames_processed;

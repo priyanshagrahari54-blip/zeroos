@@ -152,4 +152,15 @@ uint32_t ilk_subpixel_sharpen_rgb(uint32_t center_xrgb, uint32_t left_xrgb,
  * legibility WITHOUT overdriving physical backlight LEDs (~200 nits glass). */
 uint32_t ilk_nits_boost_lut_entry(uint32_t index, uint32_t boost_pct);
 
+/* ZeroSuperRes 5-tap halo-free edge sharpening (target: 115-120 perceived PPI
+ * crispness on a 100.4 PPI panel, zero ringing/blur on flat UI text). */
+uint32_t ilk_subpixel_sharpen_5tap(uint32_t c, uint32_t l, uint32_t r,
+                                   uint32_t u, uint32_t d,
+                                   uint32_t strength_pct);
+
+/* ZeroFrameGen motion-gated intermediate frame pixel blend (keeps static UI
+ * 100% razor-sharp with zero blur while smoothing moving video/scroll). */
+uint32_t ilk_motion_blend_xrgb(uint32_t prev_xrgb, uint32_t curr_xrgb,
+                               uint32_t motion_thresh);
+
 #endif

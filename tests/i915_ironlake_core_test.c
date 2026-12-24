@@ -81,6 +81,16 @@ int main(void) {
     assert(((nb >> 16) & 0xFFU) > 128U);  /* perceived midtone brightness lift */
     assert(ilk_nits_boost_lut_entry(0U, 100U) == 0U);
 
+    /* 8. Opt-in 90 Hz CVT-RB2 envelope check + 5-tap halo-free sharpen + motion blend. */
+    assert(ilk_plan_panel_refresh(1366U, 768U, 90U, 1, &rp) == 0);
+    assert(rp.safe_hz == 90U && rp.within_lvds_spec == 1U && rp.opt_in_overclock == 1U);
+    assert(ilk_subpixel_sharpen_5tap(0x00808080U, 0x00606060U, 0x00909090U,
+                                     0x00606060U, 0x00909090U, 60U) <= 0x00909090U);
+    /* Static pixel returns exact crisp curr_xrgb (zero blur!). */
+    assert(ilk_motion_blend_xrgb(0x00404040U, 0x00424242U, 12U) == 0x00424242U);
+    /* Moving pixel blends smoothly. */
+    assert(ilk_motion_blend_xrgb(0x00404040U, 0x00606060U, 12U) == 0x00505050U);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }
