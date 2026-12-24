@@ -25,6 +25,7 @@ struct wl_ctx {
     int32_t run_x;
     uint8_t run_scale, run_role, run_underline, run_active;
     int32_t run_link;
+    uint8_t in_flex_row;
     uint8_t in_pre;
     /* inherited CSS text state */
     uint32_t run_color;
@@ -120,6 +121,8 @@ static int32_t w_flush_run(struct wl_ctx *c) {
 
 static void w_newline(struct wl_ctx *c, uint8_t scale) {
     w_flush_run(c);
+    if (c->in_flex_row)
+        return; /* inside a flex row, <br> does not break the row */
     c->y += 8 * scale + WL_GAP;
     c->cursor_x = c->x_left;
 }
@@ -253,6 +256,8 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
                    uint8_t role, int32_t link, uint8_t underline);
 
 static void w_block_begin(struct wl_ctx *c, int32_t indent, uint8_t scale) {
+    if (c->in_flex_row)
+        return; /* flex children flow inline */
     w_flush_run(c);
     c->y += WL_PARA;
     c->x_left += indent;
@@ -261,6 +266,8 @@ static void w_block_begin(struct wl_ctx *c, int32_t indent, uint8_t scale) {
 }
 
 static void w_block_end(struct wl_ctx *c, int32_t indent) {
+    if (c->in_flex_row)
+        return;
     w_flush_run(c);
     c->x_left -= indent;
     c->cursor_x = c->x_left;
@@ -278,6 +285,119 @@ static void w_walk_children(struct wl_ctx *c, uint16_t node, uint8_t scale,
         w_walk(c, child, scale, role, link, underline);
         child = zd_webdom_node(c->dom, child)->next;
     }
+}
+
+/* Flexbox row layout: children flow left-to-right with a gap, then the
+ * whole row is shifted per justify-content / align-items.  Ops emitted
+ * per child are moved after measuring. */
+static void w_flex_row(struct wl_ctx *c, uint16_t node, uint8_t scale,
+                       uint8_t role, int32_t link, uint8_t underline,
+                       const struct zcss_computed *cs) {
+    struct zd_weblayout *lo = c->lo;
+    const struct zd_webdom_node *n = zd_webdom_node(c->dom, node);
+    uint16_t child;
+    int32_t y0 = c->y;
+    int32_t gap = cs->has_gap ? cs->gap : 8;
+    int32_t avail = c->max_x - c->x_left;
+    int32_t sw[32], sh[32];
+    uint32_t op0[32], op1[32];
+    int32_t nchild = 0, i;
+    int32_t total_w = 0, row_h = 0;
+
+    w_flush_run(c);
+    c->in_flex_row = 1;
+    c->cursor_x = c->x_left;
+    child = n->first_child;
+    while (child != ZD_WEBDOM_NIL && nchild < 32) {
+        const struct zd_webdom_node *cn = zd_webdom_node(c->dom, child);
+        /* skip whitespace-only text between flex items */
+        if (cn && cn->kind == ZD_WEBDOM_TEXT) {
+            uint32_t tl = 0;
+            const char *ts = zd_webdom_text(c->dom, cn, &tl);
+            uint32_t k;
+            int ws_only = 1;
+            for (k = 0; k < tl; ++k)
+                if (ts[k] != ' ' && ts[k] != '\t' && ts[k] != '\n' &&
+                    ts[k] != '\r') {
+                    ws_only = 0;
+                    break;
+                }
+            if (ws_only) {
+                child = cn->next;
+                continue;
+            }
+        }
+        {
+            uint32_t o0 = lo->op_count;
+            int32_t startx = c->cursor_x;
+            c->y = y0;
+            w_walk(c, child, scale, role, link, underline);
+            w_flush_run(c);
+            sw[nchild] = c->cursor_x - startx;
+            if (sw[nchild] < 0)
+                sw[nchild] = 0;
+            {
+                int32_t maxh = 0;
+                uint32_t k;
+                for (k = o0; k < lo->op_count; ++k) {
+                    int32_t oh = (lo->ops[k].y - y0) + lo->ops[k].h;
+                    if (oh > maxh)
+                        maxh = oh;
+                }
+                sh[nchild] = maxh;
+            }
+            op0[nchild] = o0;
+            op1[nchild] = lo->op_count;
+            total_w += sw[nchild];
+            if (sh[nchild] > row_h)
+                row_h = sh[nchild];
+            nchild++;
+            c->cursor_x += gap;
+        }
+        child = zd_webdom_node(c->dom, child)->next;
+    }
+    c->in_flex_row = 0;
+    if (nchild > 1)
+        total_w += gap * (nchild - 1);
+    if (row_h <= 0)
+        row_h = 8 * scale;
+
+    /* justify-content + align-items: shift each child's ops */
+    {
+        int32_t dx = 0, extra_gap = 0, acc = 0;
+        int32_t justify = cs->has_justify ? cs->justify : 0;
+        int32_t align_items = cs->has_align_items ? cs->align_items : 0;
+        if (justify == 1)
+            dx = (avail - total_w) / 2;
+        else if (justify == 2)
+            dx = avail - total_w;
+        else if (justify == 3 && nchild > 1)
+            extra_gap = (avail - total_w) / (nchild - 1);
+        else if (justify == 4 && nchild > 0) {
+            extra_gap = (avail - total_w) / nchild;
+            dx = extra_gap / 2;
+        }
+        if (dx < 0)
+            dx = 0;
+        if (extra_gap < 0)
+            extra_gap = 0;
+        for (i = 0; i < nchild; ++i) {
+            int32_t shift_x = dx + acc;
+            int32_t shift_y = 0;
+            uint32_t k;
+            if (align_items == 1)
+                shift_y = (row_h - sh[i]) / 2;
+            else if (align_items == 2)
+                shift_y = row_h - sh[i];
+            for (k = op0[i]; k < op1[i]; ++k) {
+                lo->ops[k].x += shift_x;
+                lo->ops[k].y += shift_y;
+            }
+            acc += extra_gap;
+        }
+    }
+    c->y = y0 + row_h + WL_PARA;
+    c->cursor_x = c->x_left;
 }
 
 static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
@@ -365,6 +485,17 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
     }
     css_applied = 1;
     (void)css_applied;
+
+    /* display:flex row container: lay children out horizontally */
+    if (n->kind == ZD_WEBDOM_ELEMENT && cs.has_flex_display &&
+        cs.flex_display && (!cs.has_flex_dir || cs.flex_dir == 0)) {
+        w_flex_row(c, node, scale, role, link, underline, &cs);
+        c->run_color = save_color;
+        c->run_has_color = save_has_color;
+        c->run_bold = save_bold;
+        c->run_align = save_align;
+        return;
+    }
 
     switch (n->tag) {
     case ZD_TAG_TITLE:

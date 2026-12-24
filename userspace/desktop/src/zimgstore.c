@@ -1,6 +1,8 @@
 /* zimgstore.c — decoded-image registry (freestanding). */
 #include "zeroos/desktop/zimgstore.h"
+#include <stdlib.h>
 #include "zeroos/desktop/common.h"
+#include "zeroos/desktop/zgif.h"
 
 static struct zimgstore_img g_imgs[ZIMGSTORE_MAX];
 static uint32_t g_img_dirty;
@@ -18,9 +20,12 @@ static void zis_memcpy(void *d, const void *s, size_t n) {
 }
 
 void zimgstore_init_all(void) {
+    int i;
+    for (i = 0; i < ZIMGSTORE_MAX; ++i)
+        if (g_imgs[i].anim_raw)
+            free(g_imgs[i].anim_raw);
     zis_memset(g_imgs, 0, sizeof(g_imgs));
     {
-        int i;
         for (i = 0; i < ZIMGSTORE_MAX; ++i)
             g_imgs[i].owner_node = -1;
     }
@@ -70,14 +75,75 @@ int zimgstore_put(const char *url, const uint32_t *px, int32_t w, int32_t h) {
         }
     if (slot < 0)
         return -1;
+    if (g_imgs[slot].anim_raw) {
+        free(g_imgs[slot].anim_raw);
+        g_imgs[slot].anim_raw = 0;
+    }
     g_imgs[slot].used = 1;
     g_imgs[slot].w = w;
     g_imgs[slot].h = h;
     g_imgs[slot].owner_node = -1;
+    g_imgs[slot].anim = 0;
+    g_imgs[slot].anim_frames = 0;
+    g_imgs[slot].anim_cur = 0;
+    g_imgs[slot].anim_next_ms = 0;
     zis_strcpy(g_imgs[slot].url, sizeof(g_imgs[slot].url), url);
     zis_memcpy(g_imgs[slot].px, px, (size_t)w * (size_t)h * 4);
     g_img_dirty++;
     return slot;
+}
+
+void zimgstore_set_anim(int id, const uint8_t *raw, uint32_t raw_len,
+                        int frames) {
+    uint8_t *copy;
+    if (id < 0 || id >= ZIMGSTORE_MAX || !g_imgs[id].used || !raw ||
+        frames < 2)
+        return;
+    copy = (uint8_t *)malloc(raw_len);
+    if (!copy)
+        return;
+    zis_memcpy(copy, raw, raw_len);
+    if (g_imgs[id].anim_raw)
+        free(g_imgs[id].anim_raw);
+    g_imgs[id].anim_raw = copy;
+    g_imgs[id].anim_raw_len = raw_len;
+    g_imgs[id].anim = 1;
+    g_imgs[id].anim_frames = (int16_t)(frames > ZGIF_MAX_FRAMES
+                                           ? ZGIF_MAX_FRAMES
+                                           : frames);
+    g_imgs[id].anim_cur = 0;
+    g_imgs[id].anim_next_ms = 0; /* tick will set the first deadline */
+}
+
+int zimgstore_anim_tick(uint32_t now_ms) {
+    int i, changed = 0;
+    for (i = 0; i < ZIMGSTORE_MAX; ++i) {
+        struct zimgstore_img *im = &g_imgs[i];
+        if (!im->used || !im->anim || !im->anim_raw)
+            continue;
+        if (im->anim_next_ms == 0) {
+            int d = zgif_frame_delay(im->anim_raw, im->anim_raw_len, 0);
+            im->anim_next_ms = now_ms + (d > 0 ? (uint32_t)d : 100);
+            continue;
+        }
+        if ((int32_t)(now_ms - im->anim_next_ms) >= 0) {
+            int next = im->anim_cur + 1;
+            int d;
+            if (next >= im->anim_frames)
+                next = 0;
+            if (zgif_decode_frame(im->anim_raw, im->anim_raw_len, next,
+                                  im->px) == 0) {
+                im->anim_cur = (int16_t)next;
+                changed = 1;
+            }
+            d = zgif_frame_delay(im->anim_raw, im->anim_raw_len,
+                                 im->anim_cur);
+            im->anim_next_ms = now_ms + (d > 0 ? (uint32_t)d : 100);
+        }
+    }
+    if (changed)
+        g_img_dirty++;
+    return changed;
 }
 
 int zimgstore_by_node(int32_t node) {

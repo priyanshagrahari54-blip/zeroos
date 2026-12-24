@@ -21,6 +21,8 @@
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
 #include "zeroos/desktop/zimgstore.h"
+#include "zeroos/desktop/zgif.h"
+#include "zeroos/desktop/zfmp4.h"
 
 static int checks = 0, failures = 0;
 #define CK(cond) do { checks++; if (!(cond)) { failures++; \
@@ -769,6 +771,191 @@ int main(void) {
             printf("video dark pixels=%d\n", dark);
             CK(dark > 5000); /* 200x100 player box is on screen */
         }
+    }
+
+    /* E21: localStorage round-trip through JS + host store */
+    snprintf(g_tabs[0].url, sizeof(g_tabs[0].url), "http://x.test/ls");
+    load_html(0,
+              "<html><body><p id='a'>x</p><p id='b'>x</p>"
+              "<script>"
+              "localStorage.setItem('zk', 'zv42');"
+              "document.getElementById('a').textContent = 'got:' + localStorage.getItem('zk');"
+              "document.getElementById('b').textContent = 'len:' + localStorage.length;"
+              "</script></body></html>");
+    CK(layout_has_text("got:zv42"));
+    CK(layout_has_text("len:1"));
+    {
+        char v[64];
+        CK(zwb_ls_get_cb(0, "http://x.test/ls", "zk", v, sizeof(v)) > 0);
+        CK(!strcmp(v, "zv42"));
+        zwb_ls_del_cb(0, "http://x.test/ls", "zk");
+        CK(zwb_ls_get_cb(0, "http://x.test/ls", "zk", v, sizeof(v)) < 0);
+    }
+
+    /* E22: animated GIF — decode, anim state, frame stepping */
+    {
+        static uint8_t gbuf[65536];
+        static uint32_t pxb[32 * 32];
+        int glen = 0, id2, frames;
+        FILE *f = fopen("/tmp/imgtest/anim.gif", "rb");
+        CK(f != NULL);
+        if (f) {
+            glen = (int)fread(gbuf, 1, sizeof(gbuf), f);
+            fclose(f);
+        }
+        CK(zimage_sniff(gbuf, (uint32_t)glen) == 3);
+        frames = zgif_frame_count(gbuf, (uint32_t)glen);
+        CK(frames == 4);
+        CK(zgif_decode_frame(gbuf, (uint32_t)glen, 2, pxb) == 0);
+        {
+            int x, y, reds = 0;
+            for (y = 0; y < 32; ++y)
+                for (x = 0; x < 32; ++x)
+                    if (pxb[y * 32 + x] == 0xff0000)
+                        reds++;
+            CK(reds == 60); /* red block of frame 2 */
+        }
+        zimgstore_init_all();
+        id2 = zimgstore_put("test/anim.gif", pxb, 32, 32);
+        CK(id2 >= 0);
+        zimgstore_set_anim(id2, gbuf, (uint32_t)glen, frames);
+        CK(zimgstore_get(id2)->anim == 1);
+        CK(zimgstore_get(id2)->anim_frames == 4);
+        /* tick at t=0 arms the deadline; tick at +150ms advances a frame */
+        zimgstore_anim_tick(1000);
+        CK(zimgstore_anim_tick(1150) == 1);
+        CK(zimgstore_get(id2)->anim_cur == 1);
+    }
+
+    /* E23: CSS flexbox row layout */
+    load_html(0,
+              "<html><body>"
+              "<style>.row{display:flex; gap:10px;}</style>"
+              "<div class='row'><div id='a'>AAA</div><div id='b'>BB</div></div>"
+              "</body></html>");
+    {
+        /* both items must share the same baseline y and not overlap in x */
+        int32_t ay = -1, by = -1, ax = -1, bx = -1;
+        uint32_t i;
+        for (i = 0; i < g_tabs[0].lo.op_count; ++i) {
+            if (g_tabs[0].lo.ops[i].kind == ZD_WL_OP_TEXT) {
+                const char *t = g_tabs[0].lo.text + g_tabs[0].lo.ops[i].text_off;
+                if (!strcmp(t, "AAA")) { ax = g_tabs[0].lo.ops[i].x; ay = g_tabs[0].lo.ops[i].y; }
+                if (!strcmp(t, "BB")) { bx = g_tabs[0].lo.ops[i].x; by = g_tabs[0].lo.ops[i].y; }
+            }
+        }
+        printf("flex: A(%d,%d) B(%d,%d)\n", ax, ay, bx, by);
+        CK(ax >= 0 && bx >= 0 && ay >= 0 && by >= 0);
+        CK(ay == by);            /* same row */
+        CK(bx > ax + 21);        /* gap: AAA (21px wide) + 10px gap */
+    }
+    load_html(0,
+              "<html><body>"
+              "<style>.c{display:flex; justify-content:center;}</style>"
+              "<div class='c'><div id='m'>MID</div></div>"
+              "</body></html>");
+    {
+        int32_t mx = -1;
+        uint32_t i;
+        for (i = 0; i < g_tabs[0].lo.op_count; ++i)
+            if (g_tabs[0].lo.ops[i].kind == ZD_WL_OP_TEXT &&
+                !strcmp(g_tabs[0].lo.text + g_tabs[0].lo.ops[i].text_off, "MID"))
+                mx = g_tabs[0].lo.ops[i].x;
+        {
+            struct zd_rect c = g_chrome.content;
+            printf("flex center: x=%d content.x=%d w=%d\n", mx, c.x, c.w);
+            CK(mx > c.x + c.w / 3); /* pushed toward the centre */
+        }
+    }
+
+    /* E24: MediaSource JS surface + fMP4 demuxer */
+    load_html(0,
+              "<html><body><p id='m1'>x</p><p id='m2'>x</p><p id='m3'>x</p>"
+              "<video id='v' width='160' height='90'></video>"
+              "<script>"
+              "var ms = new MediaSource();"
+              "var opened = 'no';"
+              "var ended = 'no';"
+              "ms.addEventListener('sourceopen', function(){"
+              "  opened = 'yes';"
+              "  var sb = ms.addSourceBuffer('video/mp4');"
+              "  sb.addEventListener('updateend', function(){ ended = 'yes'; });"
+              "  sb.appendBuffer('AAECAwQ=');"
+              "});"
+              "var u = URL.createObjectURL(ms);"
+              "document.getElementById('v').src = u;"
+              "MediaSource.__fireOpen(ms);"
+              "document.getElementById('m1').textContent = 'open:' + opened;"
+              "document.getElementById('m2').textContent = 'end:' + ended;"
+              "document.getElementById('m3').textContent = 'url:' + (u == 'blob:zeroos-ms-1' ? 'ok' : u);"
+              "</script></body></html>");
+    CK(layout_has_text("open:yes"));
+    CK(layout_has_text("end:yes"));
+    CK(layout_has_text("url:ok"));
+    {
+        /* programmatically built minimal fMP4:
+         * ftyp + moov(mvhd v0 + trak(mdia(hdlr 'vide'))) + moof + mdat */
+        static uint8_t fmp4[256];
+        uint32_t o = 0;
+        struct zfmp4_info mi;
+        memset(fmp4, 0, sizeof(fmp4));
+#define PB(cc, plen) do { uint32_t sz_ = 8 + (plen); \
+            fmp4[o] = sz_ >> 24; fmp4[o+1] = sz_ >> 16; fmp4[o+2] = sz_ >> 8; fmp4[o+3] = sz_; \
+            memcpy(fmp4 + o + 4, cc, 4); o += 8; } while (0)
+        PB("ftyp", 12);
+        memcpy(fmp4 + o, "isom", 4); o += 4;
+        fmp4[o+3] = 1; o += 4;                    /* minor version */
+        memcpy(fmp4 + o, "isom", 4); o += 4;
+        {
+            uint32_t moov_start = o;
+            PB("moov", 0); /* size patched below */
+            /* mvhd v0: 8 + 100 */
+            {
+                uint32_t mv = o;
+                PB("mvhd", 100);
+                fmp4[o + 14] = 0x03; fmp4[o + 15] = 0xe8; /* timescale 1000 */
+                fmp4[o + 18] = 0x03; fmp4[o + 19] = 0xe8; /* duration 1000 */
+                o += 100;
+                (void)mv;
+            }
+            /* trak -> mdia -> hdlr('vide') */
+            {
+                uint32_t trak_start = o;
+                PB("trak", 0);
+                {
+                    uint32_t mdia_start = o;
+                    PB("mdia", 0);
+                    {
+                        PB("hdlr", 20);
+                        memcpy(fmp4 + o + 8, "vide", 4);
+                        o += 20;
+                    }
+                    fmp4[mdia_start] = (o - mdia_start) >> 24;
+                    fmp4[mdia_start+1] = (o - mdia_start) >> 16;
+                    fmp4[mdia_start+2] = (o - mdia_start) >> 8;
+                    fmp4[mdia_start+3] = (o - mdia_start);
+                }
+                fmp4[trak_start] = (o - trak_start) >> 24;
+                fmp4[trak_start+1] = (o - trak_start) >> 16;
+                fmp4[trak_start+2] = (o - trak_start) >> 8;
+                fmp4[trak_start+3] = (o - trak_start);
+            }
+            fmp4[moov_start] = (o - moov_start) >> 24;
+            fmp4[moov_start+1] = (o - moov_start) >> 16;
+            fmp4[moov_start+2] = (o - moov_start) >> 8;
+            fmp4[moov_start+3] = (o - moov_start);
+        }
+        PB("moof", 8); o += 8;
+        PB("mdat", 4); fmp4[o]=1; fmp4[o+1]=2; fmp4[o+2]=3; fmp4[o+3]=4; o += 4;
+#undef PB
+        CK(zfmp4_sniff(fmp4, o) == 1);
+        CK(zfmp4_probe(fmp4, o, &mi) == 0);
+        printf("fmp4: ftyp=%d moov=%d video=%d ts=%u dur=%u frags=%u\n",
+               mi.has_ftyp, mi.has_moov, mi.has_video, mi.timescale,
+               mi.duration_ms, mi.fragments);
+        CK(mi.has_ftyp == 1 && mi.has_moov == 1 && mi.has_video == 1);
+        CK(mi.timescale == 1000 && mi.duration_ms == 1000);
+        CK(mi.fragments == 1);
     }
 
     /* ---- F: bookmarks ---- */

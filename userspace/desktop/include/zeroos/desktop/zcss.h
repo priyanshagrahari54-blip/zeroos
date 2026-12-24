@@ -32,7 +32,13 @@ enum zcss_prop {
     ZCSS_PROP_DISPLAY_NONE, /* 1 = hide */
     ZCSS_PROP_UNDERLINE,    /* 1 = underline, 0 = none */
     ZCSS_PROP_MARGIN_TOP,   /* px */
-    ZCSS_PROP_PAD_LEFT      /* px */
+    ZCSS_PROP_PAD_LEFT,     /* px */
+    ZCSS_PROP_DISPLAY_FLEX, /* 1 = display:flex */
+    ZCSS_PROP_FLEX_DIR,     /* 0 row, 1 column */
+    ZCSS_PROP_JUSTIFY,      /* 0 start, 1 center, 2 end, 3 between, 4 around */
+    ZCSS_PROP_ALIGN_ITEMS,  /* 0 start, 1 center, 2 end */
+    ZCSS_PROP_GAP,          /* px */
+    ZCSS_PROP_FLEX_GROW     /* grow factor */
 };
 
 struct zcss_decl {
@@ -83,6 +89,13 @@ struct zcss_computed {
     uint8_t has_margin;
     int32_t pad_left;
     uint8_t has_pad;
+    /* flexbox (subset: row/column, justify, align-items, gap) */
+    uint8_t flex_display, has_flex_display;
+    uint8_t flex_dir, has_flex_dir;      /* 0 row, 1 column */
+    uint8_t justify, has_justify;
+    uint8_t align_items, has_align_items;
+    int32_t gap, has_gap;
+    int32_t flex_grow, has_flex_grow;
 };
 
 void zcss_init(struct zcss_sheet *sh);

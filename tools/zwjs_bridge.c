@@ -97,6 +97,17 @@ static struct zjs_val mk_cstr(struct zjs *j, const char *s) {
 }
 
 /* val -> C string (bounded). Returns out. */
+/* direct pointer + length of a string value (binary-safe, no copy) */
+static const char *val_str_buf(struct zjs *j, struct zjs_val v,
+                               uint32_t *len_out) {
+    *len_out = 0;
+    if (v.type == ZJS_T_STRING && v.u.str < j->str_count) {
+        *len_out = j->str_len[v.u.str];
+        return j->str_arena + j->str_off[v.u.str];
+    }
+    return 0;
+}
+
 static const char *val_str(struct zjs *j, struct zjs_val v, char *out,
                            size_t cap) {
     out[0] = 0;
@@ -1626,6 +1637,203 @@ static struct zjs_val nat_cdm_available(struct zjs *j,
 }
 void zwjs_cdm_fake_set(int v) { g_cdm_fake = v; }
 
+
+/* ---- localStorage natives (per-origin, host-backed) ------------------- */
+
+static struct zjs_val nat_ls_get(struct zjs *j, const struct zjs_val *args,
+                                 uint32_t argc) {
+    char buf[2048];
+    int n = -1;
+    buf[0] = 0;
+    if (argc && g_host.ls_get) {
+        char key[256];
+        val_str(j, args[0], key, sizeof(key));
+        if (key[0])
+            n = g_host.ls_get(g_host.ud, g_page_url, key, buf, sizeof(buf));
+    }
+    if (n < 0)
+        return mk_null();
+    {
+        int idx = zjs_intern(j, buf, (uint32_t)n);
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+}
+
+static struct zjs_val nat_ls_set(struct zjs *j, const struct zjs_val *args,
+                                 uint32_t argc) {
+    char key[256], val[2048];
+    if (argc < 2 || !g_host.ls_set)
+        return mk_bool(0);
+    val_str(j, args[0], key, sizeof(key));
+    val_str(j, args[1], val, sizeof(val));
+    if (!key[0])
+        return mk_bool(0);
+    return mk_bool(g_host.ls_set(g_host.ud, g_page_url, key, val) == 0);
+}
+
+static struct zjs_val nat_ls_del(struct zjs *j, const struct zjs_val *args,
+                                 uint32_t argc) {
+    char key[256];
+    if (!argc || !g_host.ls_del)
+        return mk_bool(0);
+    val_str(j, args[0], key, sizeof(key));
+    return mk_bool(g_host.ls_del(g_host.ud, g_page_url, key) == 0);
+}
+
+static struct zjs_val nat_ls_clear(struct zjs *j, const struct zjs_val *args,
+                                   uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    return mk_bool(g_host.ls_clear &&
+                   g_host.ls_clear(g_host.ud, g_page_url) == 0);
+}
+
+static struct zjs_val nat_ls_len(struct zjs *j, const struct zjs_val *args,
+                                 uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    return mk_num((double)(g_host.ls_len ? g_host.ls_len(g_host.ud, g_page_url)
+                                         : 0));
+}
+
+static struct zjs_val nat_ls_key(struct zjs *j, const struct zjs_val *args,
+                                 uint32_t argc) {
+    char buf[256];
+    int n = -1;
+    buf[0] = 0;
+    if (argc && g_host.ls_key) {
+        int idx = (int)args[0].u.number;
+        n = g_host.ls_key(g_host.ud, g_page_url, idx, buf, sizeof(buf));
+    }
+    if (n <= 0)
+        return mk_null();
+    {
+        int idx = zjs_intern(j, buf, (uint32_t)n);
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+}
+
+
+/* ---- MediaSource (MSE-lite) natives ----------------------------------- */
+
+#define ZJS_MS_MAX 4
+#define ZJS_MS_BUF_MAX (2u * 1024u * 1024u)
+static uint8_t g_ms_buf[ZJS_MS_BUF_MAX];
+static uint32_t g_ms_len;
+static int g_ms_open_id = -1; /* ms id whose sourceopen must fire */
+static int g_ms_next_id = 1;
+
+static struct zjs_val nat_ms_new(struct zjs *j, const struct zjs_val *args,
+                                 uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    g_ms_len = 0;
+    return mk_num((double)(g_ms_next_id++));
+}
+
+static struct zjs_val nat_ms_open(struct zjs *j, const struct zjs_val *args,
+                                  uint32_t argc) {
+    (void)j;
+    (void)argc;
+    if (g_ms_open_id < 0) {
+        g_ms_open_id = (int)args[0].u.number;
+        g_dirty = 1;
+    }
+    return mk_bool(1);
+}
+
+/* appendBuffer(bytes as string) — binary string; may be called repeatedly */
+static struct zjs_val nat_ms_append(struct zjs *j, const struct zjs_val *args,
+                                    uint32_t argc) {
+    uint32_t slen = 0;
+    const char *st;
+    if (argc < 2)
+        return mk_bool(0);
+    st = val_str_buf(j, args[1], &slen);
+    if (!st || g_ms_len + slen > ZJS_MS_BUF_MAX)
+        return mk_bool(0);
+    memcpy(g_ms_buf + g_ms_len, st, slen);
+    g_ms_len += slen;
+    return mk_bool(1);
+}
+
+static struct zjs_val nat_ms_bytes(struct zjs *j, const struct zjs_val *args,
+                                   uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    return mk_num((double)g_ms_len);
+}
+
+/* the browser calls this when a <video src="blob:..."> is clicked: writes
+ * the accumulated fMP4 to a temp file and reports the path */
+char g_ms_tmp_path[512];
+int zwjs_ms_take_pending(void) {
+    int v = g_ms_open_id;
+    g_ms_open_id = -1;
+    return v;
+}
+uint32_t zwjs_ms_data(const uint8_t **out) {
+    *out = g_ms_buf;
+    return g_ms_len;
+}
+void zwjs_ms_reset(void) { g_ms_len = 0; }
+
+/* atob: base64 -> binary string (fMP4 init segments travel as base64 in
+ * JS text form in this engine — no typed arrays) */
+static struct zjs_val nat_atob(struct zjs *j, const struct zjs_val *args,
+                               uint32_t argc) {
+    static const char tbl[256] = {
+        ['A'] = 0,  ['B'] = 1,  ['C'] = 2,  ['D'] = 3,  ['E'] = 4,
+        ['F'] = 5,  ['G'] = 6,  ['H'] = 7,  ['I'] = 8,  ['J'] = 9,
+        ['K'] = 10, ['L'] = 11, ['M'] = 12, ['N'] = 13, ['O'] = 14,
+        ['P'] = 15, ['Q'] = 16, ['R'] = 17, ['S'] = 18, ['T'] = 19,
+        ['U'] = 20, ['V'] = 21, ['W'] = 22, ['X'] = 23, ['Y'] = 24,
+        ['Z'] = 25, ['a'] = 26, ['b'] = 27, ['c'] = 28, ['d'] = 29,
+        ['e'] = 30, ['f'] = 31, ['g'] = 32, ['h'] = 33, ['i'] = 34,
+        ['j'] = 35, ['k'] = 36, ['l'] = 37, ['m'] = 38, ['n'] = 39,
+        ['o'] = 40, ['p'] = 41, ['q'] = 42, ['r'] = 43, ['s'] = 44,
+        ['t'] = 45, ['u'] = 46, ['v'] = 47, ['w'] = 48, ['x'] = 49,
+        ['y'] = 50, ['z'] = 51, ['0'] = 52, ['1'] = 53, ['2'] = 54,
+        ['3'] = 55, ['4'] = 56, ['5'] = 57, ['6'] = 58, ['7'] = 59,
+        ['8'] = 60, ['9'] = 61, ['+'] = 62, ['/'] = 63};
+    char in[4096], out[3072];
+    uint32_t slen = 0, o = 0, i, v = 0;
+    const char *st;
+    int nb = 0;
+    int idx;
+    if (!argc)
+        return mk_null();
+    st = val_str_buf(j, args[0], &slen);
+    if (!st || slen >= sizeof(in))
+        return mk_null();
+    memcpy(in, st, slen);
+    in[slen] = 0;
+    for (i = 0; i < slen; ++i) {
+        char c = in[i];
+        int d;
+        if (c == '=')
+            break;
+        if (c <= 0 || (c != '+' && c != '/' &&
+                       !(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') &&
+                       !(c >= 'a' && c <= 'z')))
+            continue;
+        d = tbl[(unsigned char)c];
+        v = (v << 6) | (uint32_t)d;
+        nb += 6;
+        if (nb >= 8) {
+            nb -= 8;
+            if (o < sizeof(out))
+                out[o++] = (char)((v >> nb) & 0xff);
+        }
+    }
+    idx = zjs_intern(j, out, o);
+    return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+}
+
 /* ---- natives -------------------------------------------------------- */
 
 static struct zjs_val nat_log(struct zjs *j, const struct zjs_val *args,
@@ -1848,6 +2056,30 @@ static const char g_bootstrap[] =
     "  };"
     "  e.setAttribute = function(k, v){ __dom_set_attr(this.__n, k, v); };"
     "  e.getAttribute = function(k){ return __dom_get_attr(this.__n, k); };"
+    "  e.classList = {"
+    "    add: function(c){"
+    "      var cur = '' + __dom_get_attr(this.__n, 'class');"
+    "      var parts = cur.split(' '); var i;"
+    "      for (i = 0; i < parts.length; ++i){ if (parts[i] == c){ return 1; } }"
+    "      __dom_set_attr(this.__n, 'class', cur == '' ? c : cur + ' ' + c);"
+    "      return 1; },"
+    "    remove: function(c){"
+    "      var cur = '' + __dom_get_attr(this.__n, 'class');"
+    "      var parts = cur.split(' '); var out = ''; var i;"
+    "      for (i = 0; i < parts.length; ++i){"
+    "        if (parts[i] != c && parts[i] != ''){ out = out == '' ? parts[i] : out + ' ' + parts[i]; }"
+    "      }"
+    "      __dom_set_attr(this.__n, 'class', out);"
+    "      return 1; },"
+    "    contains: function(c){"
+    "      var cur = '' + __dom_get_attr(this.__n, 'class');"
+    "      var parts = cur.split(' '); var i;"
+    "      for (i = 0; i < parts.length; ++i){ if (parts[i] == c){ return true; } }"
+    "      return false; },"
+    "    toggle: function(c){"
+    "      if (this.contains(c)){ this.remove(c); return false; }"
+    "      this.add(c); return true; }};"
+    "  e.classList.__n = n;"
     "  e.getContext = function(type){ return __getCtx(type, this); };"
     "  __elist = e;"
     "  return e;"
@@ -1965,6 +2197,24 @@ static const char g_bootstrap[] =
     "                onLine: true, vendor: 'ZeroBrowser'};"
     "var screen = {width: 1024, height: 768, availWidth: 1024,"
     "              availHeight: 728, colorDepth: 24};"
+    "var localStorage = {"
+    "  getItem: function(k){ return __ls_get(k); },"
+    "  setItem: function(k, v){ __ls_set(k, '' + v); this.length = __ls_len(); },"
+    "  removeItem: function(k){ __ls_del(k); this.length = __ls_len(); },"
+    "  clear: function(){ __ls_clear(); this.length = __ls_len(); },"
+    "  key: function(i){ return __ls_key(i); },"
+    "  length: __ls_len()};"
+    "var sessionStorage = localStorage;"
+    "var history = {length: 1, state: null,"
+    "  pushState: function(s, t, u){ if (u != null){ __nav(u); } return 1; },"
+    "  replaceState: function(s, t, u){ return 1; },"
+    "  back: function(){ return 1; }, forward: function(){ return 1; },"
+    "  go: function(n){ return 1; }};"
+    "window.history = history;"
+    "window.scrollTo = function(x, y){ return 1; };"
+    "window.scrollBy = function(x, y){ return 1; };"
+    "window.innerWidth = 1000; window.innerHeight = 600;"
+    "window.pageXOffset = 0; window.pageYOffset = 0;"
     "function __thenable(v){"
     "  return {__v: v,"
     "    then: function(cb){ var r = cb(this.__v); return __thenable(r); },"
@@ -2015,6 +2265,70 @@ static const char g_bootstrap[] =
     "    return __thenable({supported: true, smooth: true, powerEfficient: false});"
     "  }};"
     "var MediaKeys = function(ks){ this.ks = ks; };"
+    "var __ms_seq = 0;"
+    "function __mkSourceBuffer(msid){"
+    "  return {__ms: msid, updating: false, mode: 'segments',"
+    "    buffered: {length: 0}, timestampOffset: 0, __l: null,"
+    "    addEventListener: function(t, f){ this.__l = {t: t, f: f, __next: this.__l}; },"
+    "    removeEventListener: function(t, f){ return 0; },"
+    "    appendBuffer: function(data){"
+    "      __ms_append(this.__ms, '' + data);"
+    "      this.buffered.length = __ms_bytes(this.__ms);"
+    "      this.updating = false;"
+    "      var ev = {type: 'updateend'};"
+    "      var l = this.__l;"
+    "      while (l != null){"
+    "        if (l.t == 'updateend'){ l.f(ev); }"
+    "        l = l.__next;"
+    "      }"
+    "      if (this.onupdateend != null){ this.onupdateend(ev); }"
+    "    },"
+    "    remove: function(s, e){ return 1; },"
+    "    abort: function(){ return 1; }};"
+    "}"
+    "function MediaSource(){"
+    "  this.__id = __ms_new();"
+    "  this.readyState = 'closed';"
+    "  this.__l = null;"
+    "  this.__bufs = null;"
+    "  this.__sb = null;"
+    "  this.addEventListener = function(t, f){"
+    "    this.__l = {t: t, f: f, __next: this.__l};"
+    "  };"
+    "  this.removeEventListener = function(t, f){ return 0; };"
+    "  this.addSourceBuffer = function(type){"
+    "    this.__sb = __mkSourceBuffer(this.__id);"
+    "    this.__sb.type = type;"
+    "    if (this.__bufs == null){ this.__bufs = []; }"
+    "    this.__bufs.push(this.__sb);"
+    "    return this.__sb;"
+    "  };"
+    "  this.removeSourceBuffer = function(sb){ return 1; };"
+    "  this.endOfStream = function(){ this.readyState = 'ended'; };"
+    "}"
+    "MediaSource.__fireOpen = function(ms){"
+    "  ms.readyState = 'open';"
+    "  var ev = {type: 'sourceopen'};"
+    "  if (ms.onsourceopen != null){ ms.onsourceopen(ev); }"
+    "  var l = ms.__l;"
+    "  while (l != null){"
+    "    if (l.t == 'sourceopen'){ l.f(ev); }"
+    "    l = l.__next;"
+    "  }"
+    "};"
+    "var URL = {createObjectURL: function(ms){"
+    "  if (ms != null && ms.__id != null){"
+    "    __ms_open(ms.__id);"
+    "    window.__ms_last = ms;"
+    "    return 'blob:zeroos-ms-' + ms.__id;"
+    "  }"
+    "  return 'blob:zeroos-obj';"
+    "}, revokeObjectURL: function(u){ return 1; }};"
+    "window.MediaSource = MediaSource; window.URL = URL;"
+    "window.atob = function(s){ return __atob(s); };"
+    "window.btoa = function(s){ return s; };"
+    "window.Uint8Array = function(n){ this.length = n; };"
+    "window.ArrayBuffer = function(n){ this.byteLength = n; };"
     "var alert = __alert;"
     "var window = {document: document, location: location, console: console,"
     "              alert: __alert, setTimeout: setTimeout, onload: null,"
@@ -2220,6 +2534,17 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
     zjs_register_native(&g_js, "__cookie_get", nat_cookie_get);
     zjs_register_native(&g_js, "__cookie_set", nat_cookie_set);
     zjs_register_native(&g_js, "__cdm_available", nat_cdm_available);
+    zjs_register_native(&g_js, "__ls_get", nat_ls_get);
+    zjs_register_native(&g_js, "__ls_set", nat_ls_set);
+    zjs_register_native(&g_js, "__ls_del", nat_ls_del);
+    zjs_register_native(&g_js, "__ls_clear", nat_ls_clear);
+    zjs_register_native(&g_js, "__ls_len", nat_ls_len);
+    zjs_register_native(&g_js, "__ls_key", nat_ls_key);
+    zjs_register_native(&g_js, "__ms_new", nat_ms_new);
+    zjs_register_native(&g_js, "__ms_open", nat_ms_open);
+    zjs_register_native(&g_js, "__ms_append", nat_ms_append);
+    zjs_register_native(&g_js, "__ms_bytes", nat_ms_bytes);
+    zjs_register_native(&g_js, "__atob", nat_atob);
 
     /* __cur_url / __cur_title globals used by the bootstrap */
     snprintf(cur_url, sizeof(cur_url), "%s", url ? url : "");
@@ -2231,6 +2556,7 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
 
     if (run_js(g_bootstrap) < 0) {
         g_live = 0;
+        snprintf(g_js_log, sizeof(g_js_log), "bootstrap failed");
         return -1;
     }
     g_live = 1;
@@ -2245,6 +2571,18 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
 
 int zwjs_active(void) {
     return g_live;
+}
+
+/* Fire 'sourceopen' on the page's last MediaSource and drain the DOM.
+ * Called by the browser when a <video src="blob:..."> is clicked. */
+int zwjs_ms_fire_sourceopen(void) {
+    if (!g_live)
+        return -1;
+    if (run_js("if (window.__ms_last != null){"
+               "MediaSource.__fireOpen(window.__ms_last); }") < 0)
+        return -1;
+    run_js("__drain();");
+    return 0;
 }
 
 int zwjs_take_dirty(void) {

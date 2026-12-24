@@ -27,6 +27,8 @@
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
 #include "zeroos/desktop/zimgstore.h"
+#include "zeroos/desktop/zgif.h"
+#include "zeroos/desktop/zfmp4.h"
 #include "zeroos/desktop/zimage.h"
 #include "zwbwidevine.h"
 #include "zwbvideo.h"
@@ -563,6 +565,201 @@ static uint64_t zwb_js_now_cb(void *ud) {
     return now_ms();
 }
 
+/* ---- localStorage: per-host key/value store, persisted to disk ------ */
+
+#define ZWB_LS_MAX 96
+#define ZWB_LS_VAL 384
+struct zwb_ls_entry {
+    char host[96];
+    char key[96];
+    char val[ZWB_LS_VAL];
+    uint8_t used;
+};
+static struct zwb_ls_entry g_ls[ZWB_LS_MAX];
+static int g_ls_loaded = 0;
+
+static const char *zwb_ls_path(void) {
+#ifdef ZWB_TEST_SIM
+    return "/tmp/zwb_storage.txt";
+#else
+    static char p[320];
+    char base[256];
+    if (GetEnvironmentVariableA("APPDATA", base, sizeof(base))) {
+        snprintf(p, sizeof(p), "%s\\ZeroBrowser", base);
+        CreateDirectoryA(p, 0);
+        snprintf(p, sizeof(p), "%s\\ZeroBrowser\\zstorage.txt", base);
+    } else {
+        snprintf(p, sizeof(p), "zstorage.txt");
+    }
+    return p;
+#endif
+}
+
+static void zwb_ls_load(void) {
+    FILE *f;
+    static char buf[65536];
+    size_t n, pos = 0;
+    if (g_ls_loaded)
+        return;
+    g_ls_loaded = 1;
+    f = fopen(zwb_ls_path(), "rb");
+    if (!f)
+        return;
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    /* format per line: host\tkey\tvalue */
+    while (pos < n) {
+        char *line = buf + pos, *k, *v, *nl;
+        int slot = -1, i;
+        size_t linelen;
+        nl = strchr(line, '\n');
+        if (nl) {
+            *nl = 0;
+            linelen = (size_t)(nl - line) + 1;
+        } else {
+            linelen = strlen(line);
+        }
+        pos += linelen;
+        for (i = 0; i < ZWB_LS_MAX; ++i)
+            if (!g_ls[i].used) {
+                slot = i;
+                break;
+            }
+        if (slot < 0)
+            break;
+        k = strchr(line, '\t');
+        if (!k)
+            continue;
+        *k++ = 0;
+        v = strchr(k, '\t');
+        if (!v)
+            continue;
+        *v++ = 0;
+        snprintf(g_ls[slot].host, sizeof(g_ls[slot].host), "%s", line);
+        snprintf(g_ls[slot].key, sizeof(g_ls[slot].key), "%s", k);
+        snprintf(g_ls[slot].val, sizeof(g_ls[slot].val), "%s", v);
+        g_ls[slot].used = 1;
+    }
+}
+
+static void zwb_ls_save(void) {
+    FILE *f = fopen(zwb_ls_path(), "w");
+    int i;
+    if (!f)
+        return;
+    for (i = 0; i < ZWB_LS_MAX; ++i)
+        if (g_ls[i].used)
+            fprintf(f, "%s\t%s\t%s\n", g_ls[i].host, g_ls[i].key,
+                    g_ls[i].val);
+    fclose(f);
+}
+
+static void zwb_ls_host_of(const char *url, char *host, uint32_t cap) {
+    zwb_host_of(url, host, cap);
+}
+
+static int zwb_ls_get_cb(void *ud, const char *page_url, const char *key,
+                         char *out, uint32_t cap) {
+    char host[96];
+    int i;
+    (void)ud;
+    zwb_ls_load();
+    zwb_ls_host_of(page_url, host, sizeof(host));
+    for (i = 0; i < ZWB_LS_MAX; ++i)
+        if (g_ls[i].used && !strcmp(g_ls[i].host, host) &&
+            !strcmp(g_ls[i].key, key)) {
+            snprintf(out, cap, "%s", g_ls[i].val);
+            return (int)strlen(out);
+        }
+    return -1;
+}
+
+static int zwb_ls_set_cb(void *ud, const char *page_url, const char *key,
+                         const char *val) {
+    char host[96];
+    int i, slot = -1;
+    (void)ud;
+    zwb_ls_load();
+    zwb_ls_host_of(page_url, host, sizeof(host));
+    for (i = 0; i < ZWB_LS_MAX; ++i) {
+        if (g_ls[i].used && !strcmp(g_ls[i].host, host) &&
+            !strcmp(g_ls[i].key, key)) {
+            slot = i;
+            break;
+        }
+        if (!g_ls[i].used && slot < 0)
+            slot = i;
+    }
+    if (slot < 0)
+        return -1;
+    snprintf(g_ls[slot].host, sizeof(g_ls[slot].host), "%s", host);
+    snprintf(g_ls[slot].key, sizeof(g_ls[slot].key), "%s", key);
+    snprintf(g_ls[slot].val, sizeof(g_ls[slot].val), "%s", val);
+    g_ls[slot].used = 1;
+    zwb_ls_save();
+    return 0;
+}
+
+static int zwb_ls_del_cb(void *ud, const char *page_url, const char *key) {
+    char host[96];
+    int i;
+    (void)ud;
+    zwb_ls_load();
+    zwb_ls_host_of(page_url, host, sizeof(host));
+    for (i = 0; i < ZWB_LS_MAX; ++i)
+        if (g_ls[i].used && !strcmp(g_ls[i].host, host) &&
+            !strcmp(g_ls[i].key, key)) {
+            g_ls[i].used = 0;
+            zwb_ls_save();
+            return 0;
+        }
+    return -1;
+}
+
+static int zwb_ls_clear_cb(void *ud, const char *page_url) {
+    char host[96];
+    int i;
+    (void)ud;
+    zwb_ls_load();
+    zwb_ls_host_of(page_url, host, sizeof(host));
+    for (i = 0; i < ZWB_LS_MAX; ++i)
+        if (g_ls[i].used && !strcmp(g_ls[i].host, host))
+            g_ls[i].used = 0;
+    zwb_ls_save();
+    return 0;
+}
+
+static int zwb_ls_len_cb(void *ud, const char *page_url) {
+    char host[96];
+    int i, n = 0;
+    (void)ud;
+    zwb_ls_load();
+    zwb_ls_host_of(page_url, host, sizeof(host));
+    for (i = 0; i < ZWB_LS_MAX; ++i)
+        if (g_ls[i].used && !strcmp(g_ls[i].host, host))
+            ++n;
+    return n;
+}
+
+static int zwb_ls_key_cb(void *ud, const char *page_url, int idx, char *out,
+                         uint32_t cap) {
+    char host[96];
+    int i, n = 0;
+    (void)ud;
+    zwb_ls_load();
+    zwb_ls_host_of(page_url, host, sizeof(host));
+    for (i = 0; i < ZWB_LS_MAX; ++i)
+        if (g_ls[i].used && !strcmp(g_ls[i].host, host)) {
+            if (n == idx) {
+                snprintf(out, cap, "%s", g_ls[i].key);
+                return (int)strlen(out);
+            }
+            ++n;
+        }
+    return -1;
+}
+
 /* document.cookie host hooks: the JS surface reads/writes the SAME jar
  * the network engine uses for Cookie: headers. */
 static int zwb_cookie_get_cb(void *ud, const char *page_url, char *out,
@@ -739,6 +936,12 @@ static void zwb_run_scripts(int idx) {
     host.fetch = zwb_js_fetch_cb;
     host.cookie_get = zwb_cookie_get_cb;
     host.cookie_set = zwb_cookie_set_cb;
+    host.ls_get = zwb_ls_get_cb;
+    host.ls_set = zwb_ls_set_cb;
+    host.ls_del = zwb_ls_del_cb;
+    host.ls_clear = zwb_ls_clear_cb;
+    host.ls_len = zwb_ls_len_cb;
+    host.ls_key = zwb_ls_key_cb;
     host.ud = NULL;
     n = zwjs_run_page(&t->dom, t->url, t->label, &host);
     if (n > 0) {
@@ -913,8 +1116,16 @@ static void zwb_load_images(struct zwb_tab *t) {
                 }
             } else {
                 int id = zimgstore_put(abs, g_img_decode, w, h);
-                if (id >= 0)
+                if (id >= 0) {
                     zimgstore_set_owner(id, (int32_t)n);
+                    if (kind == 3) { /* GIF: attach animation state */
+                        int frames =
+                            zgif_frame_count(g_img_fetch, (uint32_t)nbytes);
+                        if (frames > 1)
+                            zimgstore_set_anim(id, g_img_fetch,
+                                               (uint32_t)nbytes, frames);
+                    }
+                }
             }
             }
         }
@@ -945,6 +1156,53 @@ static int zwb_video_click_at(int x, int y) {
                 return 1;
             }
             zwb_resolve(t->url, src, abs, sizeof(abs));
+            if (!strncmp(abs, "blob:", 5)) {
+                /* MediaSource (MSE-lite): fire sourceopen, let the page
+                 * appendBuffer() its fMP4 segments, then play the
+                 * assembled file through DirectShow */
+                const uint8_t *msd = NULL;
+                uint32_t msn;
+                FILE *mf;
+                int r2;
+                zwjs_ms_fire_sourceopen();
+                zwb_js_apply(g_active, 1);
+                msn = zwjs_ms_data(&msd);
+                if (msn < 8) {
+                    zwb_status("MediaSource: no media appended yet");
+                    return 1;
+                }
+                snprintf(g_ms_tmp_path, sizeof(g_ms_tmp_path), "%s",
+                         "zb_media_tmp.mp4");
+#ifndef ZWB_TEST_SIM
+                {
+                    char tp[512];
+                    if (GetTempPathA(sizeof(tp), tp))
+                        snprintf(g_ms_tmp_path, sizeof(g_ms_tmp_path),
+                                 "%szb_media_tmp.mp4", tp);
+                }
+#endif
+                mf = fopen(g_ms_tmp_path, "wb");
+                if (!mf) {
+                    zwb_status("Cannot write media temp file");
+                    return 1;
+                }
+                fwrite(msd, 1, msn, mf);
+                fclose(mf);
+                {
+                    struct zd_rect c = g_chrome.content;
+                    int vx = op->x + c.x, vy = op->y - t->scroll + c.y;
+                    r2 = zwb_video_play(g_ms_tmp_path, (void *)g_hwnd, vx,
+                                        vy, op->w, op->h);
+                }
+                if (r2 == 0)
+                    zwb_status("Playing MediaSource stream");
+                else if (r2 == 1)
+                    zwb_status("Media stopped");
+                else
+                    zwb_status("Cannot play this media stream");
+                zwb_invalidate();
+                return 1;
+            }
             {
                 struct zd_rect c = g_chrome.content;
                 int vx = op->x + c.x, vy = op->y - t->scroll + c.y;
@@ -1469,6 +1727,8 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                 zwb_invalidate();
             } else if (zcanvas_take_dirty()) {
                 zwb_invalidate(); /* a <canvas> redrew (game animation) */
+            } else if (zimgstore_anim_tick(now_ms())) {
+                zwb_invalidate(); /* an animated GIF advanced a frame */
             } else if (zimgstore_take_dirty()) {
                 zwb_invalidate(); /* an image finished decoding */
             }

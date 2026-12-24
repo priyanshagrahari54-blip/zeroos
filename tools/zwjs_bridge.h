@@ -44,6 +44,16 @@ struct zwjs_host {
      * "name=value; ..." cookie string.  Both optional (NULL = no jar). */
     int (*cookie_get)(void *ud, const char *page_url, char *out, uint32_t cap);
     int (*cookie_set)(void *ud, const char *page_url, const char *cookie);
+    /* localStorage: per-origin key/value store (browser persists it). */
+    int (*ls_get)(void *ud, const char *page_url, const char *key,
+                  char *out, uint32_t cap);
+    int (*ls_set)(void *ud, const char *page_url, const char *key,
+                  const char *val);
+    int (*ls_del)(void *ud, const char *page_url, const char *key);
+    int (*ls_clear)(void *ud, const char *page_url);
+    int (*ls_len)(void *ud, const char *page_url);
+    int (*ls_key)(void *ud, const char *page_url, int idx, char *out,
+                  uint32_t cap);
     void *ud;
 };
 
@@ -87,5 +97,14 @@ int zwjs_key(int keycode);
  * for tests (-1 restores the host value). */
 extern int zwjs_cdm_probe_host;
 void zwjs_cdm_fake_set(int v);
+
+/* MediaSource (MSE-lite): the accumulated fMP4 bytes and the pending
+ * sourceopen id.  The browser writes the bytes to a temp file and plays
+ * it through DirectShow when a <video src="blob:..."> is clicked. */
+int zwjs_ms_take_pending(void);
+int zwjs_ms_fire_sourceopen(void);
+uint32_t zwjs_ms_data(const uint8_t **out);
+void zwjs_ms_reset(void);
+extern char g_ms_tmp_path[512];
 
 #endif /* ZWJS_BRIDGE_H */

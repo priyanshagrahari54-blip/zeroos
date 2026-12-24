@@ -23,6 +23,12 @@ struct zimgstore_img {
     int32_t owner_node; /* DOM <img> node, -1 = none */
     char url[256];
     uint32_t px[ZIMG_MAX_DIM * ZIMG_MAX_DIM]; /* 0x00RRGGBB */
+    /* animated GIF state (raw bytes kept for frame stepping) */
+    uint8_t anim;
+    int16_t anim_frames, anim_cur;
+    uint32_t anim_next_ms;
+    uint8_t *anim_raw;
+    uint32_t anim_raw_len;
 };
 
 void zimgstore_init_all(void);
@@ -36,5 +42,13 @@ void zimgstore_set_owner(int id, int32_t node);
 struct zimgstore_img *zimgstore_get(int id);
 void zimgstore_clear_owners(void);   /* new page: drop node bindings */
 uint32_t zimgstore_take_dirty(void);
+
+/* Animated GIF support: attach the raw GIF bytes to a stored image and
+ * drive frame changes.  zimgstore_anim_tick(now) advances any animation
+ * whose delay elapsed and bumps the dirty counter (returns 1 if any frame
+ * changed). */
+void zimgstore_set_anim(int id, const uint8_t *raw, uint32_t raw_len,
+                        int frames);
+int zimgstore_anim_tick(uint32_t now_ms);
 
 #endif

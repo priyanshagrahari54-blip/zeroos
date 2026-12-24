@@ -245,6 +245,11 @@ static int z_parse_decl(const char *prop, const char *val,
             d->ival = 0;
             return 1;
         }
+        if (z_streq_low(val, "flex") || z_streq_low(val, "inline-flex")) {
+            d->prop = ZCSS_PROP_DISPLAY_FLEX;
+            d->ival = 1;
+            return 1;
+        }
     } else if (z_streq_low(prop, "text-decoration") ||
                z_streq_low(prop, "text-decoration-line")) {
         if (z_starts_low(val, "underline")) {
@@ -267,6 +272,79 @@ static int z_parse_decl(const char *prop, const char *val,
         if (z_parse_int(val, &iv) == 0 && iv >= 0) {
             d->prop = ZCSS_PROP_PAD_LEFT;
             d->ival = iv > 200 ? 200 : iv;
+            return 1;
+        }
+    } else if (z_streq_low(prop, "display")) {
+        /* handled above; unreachable but keep structure */
+    } else if (z_streq_low(prop, "flex-direction")) {
+        if (z_streq_low(val, "column") || z_streq_low(val, "column-reverse")) {
+            d->prop = ZCSS_PROP_FLEX_DIR;
+            d->ival = 1;
+            return 1;
+        }
+        if (z_streq_low(val, "row") || z_streq_low(val, "row-reverse")) {
+            d->prop = ZCSS_PROP_FLEX_DIR;
+            d->ival = 0;
+            return 1;
+        }
+    } else if (z_streq_low(prop, "justify-content")) {
+        if (z_streq_low(val, "center")) {
+            d->prop = ZCSS_PROP_JUSTIFY;
+            d->ival = 1;
+            return 1;
+        }
+        if (z_streq_low(val, "flex-end") || z_streq_low(val, "right")) {
+            d->prop = ZCSS_PROP_JUSTIFY;
+            d->ival = 2;
+            return 1;
+        }
+        if (z_streq_low(val, "space-between")) {
+            d->prop = ZCSS_PROP_JUSTIFY;
+            d->ival = 3;
+            return 1;
+        }
+        if (z_streq_low(val, "space-around")) {
+            d->prop = ZCSS_PROP_JUSTIFY;
+            d->ival = 4;
+            return 1;
+        }
+        if (z_streq_low(val, "flex-start") || z_streq_low(val, "left")) {
+            d->prop = ZCSS_PROP_JUSTIFY;
+            d->ival = 0;
+            return 1;
+        }
+    } else if (z_streq_low(prop, "align-items")) {
+        if (z_streq_low(val, "center")) {
+            d->prop = ZCSS_PROP_ALIGN_ITEMS;
+            d->ival = 1;
+            return 1;
+        }
+        if (z_streq_low(val, "flex-end")) {
+            d->prop = ZCSS_PROP_ALIGN_ITEMS;
+            d->ival = 2;
+            return 1;
+        }
+        if (z_streq_low(val, "flex-start") || z_streq_low(val, "stretch")) {
+            d->prop = ZCSS_PROP_ALIGN_ITEMS;
+            d->ival = 0;
+            return 1;
+        }
+    } else if (z_streq_low(prop, "gap") || z_streq_low(prop, "column-gap")) {
+        if (z_parse_int(val, &iv) == 0 && iv >= 0) {
+            d->prop = ZCSS_PROP_GAP;
+            d->ival = iv > 200 ? 200 : iv;
+            return 1;
+        }
+    } else if (z_streq_low(prop, "flex-grow")) {
+        if (z_parse_int(val, &iv) == 0 && iv >= 0) {
+            d->prop = ZCSS_PROP_FLEX_GROW;
+            d->ival = iv > 8 ? 8 : iv;
+            return 1;
+        }
+    } else if (z_streq_low(prop, "flex")) {
+        if (z_parse_int(val, &iv) == 0 && iv >= 0) {
+            d->prop = ZCSS_PROP_FLEX_GROW;
+            d->ival = iv > 8 ? 8 : iv;
             return 1;
         }
     }
@@ -614,6 +692,30 @@ void zcss_parse_inline(const char *style_attr, struct zcss_computed *out) {
             out->pad_left = d->ival;
             out->has_pad = 1;
             break;
+        case ZCSS_PROP_DISPLAY_FLEX:
+            out->flex_display = (uint8_t)d->ival;
+            out->has_flex_display = 1;
+            break;
+        case ZCSS_PROP_FLEX_DIR:
+            out->flex_dir = (uint8_t)d->ival;
+            out->has_flex_dir = 1;
+            break;
+        case ZCSS_PROP_JUSTIFY:
+            out->justify = (uint8_t)d->ival;
+            out->has_justify = 1;
+            break;
+        case ZCSS_PROP_ALIGN_ITEMS:
+            out->align_items = (uint8_t)d->ival;
+            out->has_align_items = 1;
+            break;
+        case ZCSS_PROP_GAP:
+            out->gap = d->ival;
+            out->has_gap = 1;
+            break;
+        case ZCSS_PROP_FLEX_GROW:
+            out->flex_grow = d->ival;
+            out->has_flex_grow = 1;
+            break;
         default:
             break;
         }
@@ -804,6 +906,24 @@ void zcss_compute(const struct zcss_sheet *sh, const struct zd_webdom *dom,
             case ZCSS_PROP_PAD_LEFT:
                 if (sp >= best_pl) { best_pl = sp; out->pad_left = d->ival; out->has_pad = 1; }
                 break;
+            case ZCSS_PROP_DISPLAY_FLEX:
+                if (sp >= best_disp) { best_disp = sp; out->flex_display = (uint8_t)d->ival; out->has_flex_display = 1; }
+                break;
+            case ZCSS_PROP_FLEX_DIR:
+                out->flex_dir = (uint8_t)d->ival; out->has_flex_dir = 1;
+                break;
+            case ZCSS_PROP_JUSTIFY:
+                out->justify = (uint8_t)d->ival; out->has_justify = 1;
+                break;
+            case ZCSS_PROP_ALIGN_ITEMS:
+                out->align_items = (uint8_t)d->ival; out->has_align_items = 1;
+                break;
+            case ZCSS_PROP_GAP:
+                out->gap = d->ival; out->has_gap = 1;
+                break;
+            case ZCSS_PROP_FLEX_GROW:
+                out->flex_grow = d->ival; out->has_flex_grow = 1;
+                break;
             default:
                 break;
             }
@@ -825,5 +945,11 @@ void zcss_compute(const struct zcss_sheet *sh, const struct zd_webdom *dom,
         if (inl.has_underline) { out->underline = inl.underline; out->has_underline = 1; }
         if (inl.has_margin) { out->margin_top = inl.margin_top; out->has_margin = 1; }
         if (inl.has_pad) { out->pad_left = inl.pad_left; out->has_pad = 1; }
+        if (inl.has_flex_display) { out->flex_display = inl.flex_display; out->has_flex_display = 1; }
+        if (inl.has_flex_dir) { out->flex_dir = inl.flex_dir; out->has_flex_dir = 1; }
+        if (inl.has_justify) { out->justify = inl.justify; out->has_justify = 1; }
+        if (inl.has_align_items) { out->align_items = inl.align_items; out->has_align_items = 1; }
+        if (inl.has_gap) { out->gap = inl.gap; out->has_gap = 1; }
+        if (inl.has_flex_grow) { out->flex_grow = inl.flex_grow; out->has_flex_grow = 1; }
     }
 }
