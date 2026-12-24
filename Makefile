@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot zvideo_fps_core zdecode_ll_core zmem_fast_core zdecode_hd_core zbt_core zcdm_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot zvideo_fps_core zdecode_ll_core zmem_fast_core zdecode_hd_core zbt_core zcdm_core zdrv_ctl_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -111,7 +111,7 @@ desktop-check: | $(BUILD)
 		$(CC) $(DESKTOP_CFLAGS) -ffreestanding -fno-builtin -m64 -c $$src \
 			-o $(BUILD)/fs_desktop_$$(basename $$src .c).o; \
 	done
-	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c kernel/zvideo_fps_core.c kernel/zdecode_hd_core.c
+	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c kernel/zvideo_fps_core.c kernel/zdecode_hd_core.c kernel/zdrv_ctl_core.c
 	$(BUILD)/desktop-tests
 	@echo "desktop-check: PASS"
 
@@ -268,6 +268,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/zbt-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zcdm_core_test.c kernel/zcdm_core.c -o $(BUILD)/zcdm-core-test
 	$(BUILD)/zcdm-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zdrv_ctl_core_test.c kernel/zdrv_ctl_core.c -o $(BUILD)/zdrv-ctl-core-test
+	$(BUILD)/zdrv-ctl-core-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
