@@ -1,4 +1,4 @@
-/* zimage.h — image decoding for ZeroBrowser (PNG + baseline JPEG).
+/* zimage.h — image decoding for ZeroBrowser (PNG + JPEG + GIF + WebP).
  *
  * Freestanding: decoders write into a CALLER-PROVIDED pixel buffer
  * (0x00RRGGBB, row-major, `w * h` entries).  The browser probes the
@@ -9,7 +9,10 @@
  * depths 1/2/4/8/16, Adam7 interlace, zlib inflate (stored/fixed/dynamic).
  * JPEG = baseline sequential (SOF0), 8-bit, any chroma subsampling,
  * restart markers; progressive JPEG (SOF2) is rejected with -ZD_EINVAL.
- * No GIF/WEBP/BMP yet.
+ * GIF = GIF87a/89a incl. animated frames (see zgif.h).
+ * WebP = full lossless VP8L (+VP8X container +ALPH alpha); lossy VP8 is
+ * detected but rejected with -2 (alt text fallback) — see zwebp.h.
+ * No BMP yet.
  */
 #ifndef ZEROOS_DESKTOP_ZIMAGE_H
 #define ZEROOS_DESKTOP_ZIMAGE_H
@@ -17,7 +20,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Identify the format from magic bytes: 1 = PNG, 2 = JPEG, 0 = unknown. */
+/* Identify the format from magic bytes: 1 = PNG, 2 = JPEG, 3 = GIF, 4 = WebP, 0 = unknown. */
 int zimage_sniff(const uint8_t *data, uint32_t len);
 
 /* Read dimensions without decoding pixels.  Returns 0 on success. */

@@ -208,6 +208,13 @@ static const char g_home_html[] =
     "<li><a href=\"about:games\">about:games</a> - Pong + real 3D cube "
     "(canvas2D + WebGL-style, runs on the CPU)</li>"
     "</ul>"
+    "<h2>Browser:</h2><ul>"
+    "<li><a href=\"about:settings\">about:settings</a> - zoom, clear "
+    "cookies/history/storage</li>"
+    "<li><a href=\"about:history\">about:history</a> - pages you visited</li>"
+    "<li><a href=\"about:downloads\">about:downloads</a> - saved files</li>"
+    "<li><a href=\"about:bookmarks\">about:bookmarks</a></li>"
+    "</ul>"
     "<h2>Open a real website:</h2><ul>"
     "<li><a href=\"https://github.com/priyanshagrahari54-blip/zeroos\">ZeroOS "
     "on GitHub</a> (live page)</li>"
@@ -247,6 +254,7 @@ static void zwb_paint_all(void);
 static void zwb_fix_chrome(void);
 static void zwb_navigate(int idx, const char *url, int push_history);
 static void zwb_layout_content(struct zwb_tab *t);
+static int zwb_sync_fetch(const char *abs_url, char *out, uint32_t cap);
 
 static void pump_ui(void) {
 #ifdef ZWB_TEST_SIM
@@ -758,6 +766,298 @@ static int zwb_ls_key_cb(void *ud, const char *page_url, int idx, char *out,
             ++n;
         }
     return -1;
+}
+
+/* ---- global browsing history (persisted) ------------------------------ */
+
+#define ZWB_GHIST_MAX 200
+static char g_hist[ZWB_GHIST_MAX][256];
+static int g_hist_n = 0;
+static int g_hist_loaded = 0;
+
+static const char *zwb_hist_path(void) {
+#ifdef ZWB_TEST_SIM
+    return "/tmp/zwb_history.txt";
+#else
+    static char p[320];
+    char base[256];
+    if (GetEnvironmentVariableA("APPDATA", base, sizeof(base))) {
+        snprintf(p, sizeof(p), "%s\\ZeroBrowser", base);
+        CreateDirectoryA(p, 0);
+        snprintf(p, sizeof(p), "%s\\ZeroBrowser\\zhistory.txt", base);
+    } else {
+        snprintf(p, sizeof(p), "zhistory.txt");
+    }
+    return p;
+#endif
+}
+
+static void zwb_hist_load(void) {
+    FILE *f;
+    static char buf[65536];
+    size_t n, pos = 0;
+    if (g_hist_loaded)
+        return;
+    g_hist_loaded = 1;
+    f = fopen(zwb_hist_path(), "rb");
+    if (!f)
+        return;
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    while (pos < n && g_hist_n < ZWB_GHIST_MAX) {
+        char *line = buf + pos, *nl = strchr(line, '\n');
+        if (nl) {
+            *nl = 0;
+            pos = (size_t)(nl - buf) + 1;
+        } else {
+            pos = n;
+        }
+        if (line[0])
+            snprintf(g_hist[g_hist_n++], 256, "%s", line);
+    }
+}
+
+static void zwb_hist_add(const char *url) {
+    int i;
+    if (!url || !url[0] || !strncmp(url, "about:", 6))
+        return;
+    zwb_hist_load();
+    /* move to front if already present */
+    for (i = 0; i < g_hist_n; ++i)
+        if (!strcmp(g_hist[i], url)) {
+            if (i == 0)
+                return;
+            memmove(&g_hist[1], &g_hist[0], (size_t)i * sizeof(g_hist[0]));
+            snprintf(g_hist[0], 256, "%s", url);
+            return;
+        }
+    if (g_hist_n == ZWB_GHIST_MAX)
+        g_hist_n--;
+    memmove(&g_hist[1], &g_hist[0], (size_t)g_hist_n * sizeof(g_hist[0]));
+    snprintf(g_hist[0], 256, "%s", url);
+    g_hist_n++;
+    {
+        FILE *f = fopen(zwb_hist_path(), "wb");
+        if (f) {
+            for (i = 0; i < g_hist_n; ++i)
+                fprintf(f, "%s\n", g_hist[i]);
+            fclose(f);
+        }
+    }
+}
+
+static void zwb_hist_clear(void) {
+    FILE *f;
+    g_hist_n = 0;
+    g_hist_loaded = 1;
+    f = fopen(zwb_hist_path(), "wb");
+    if (f)
+        fclose(f);
+}
+
+static const char *zwb_history_html(void) {
+    static char html[16384];
+    size_t o;
+    int i;
+    zwb_hist_load();
+    snprintf(html, sizeof(html),
+             "<html><body><h1>History</h1><p><a href=\"about:do-clear-history\">"
+             "Clear all history</a></p><ul>");
+    o = strlen(html);
+    for (i = 0; i < g_hist_n && i < 100; ++i) {
+        size_t l = strlen(g_hist[i]);
+        if (o + 2 * l + 64 >= sizeof(html))
+            break;
+        snprintf(html + o, sizeof(html) - o, "<li><a href=\"%s\">%s</a></li>",
+                 g_hist[i], g_hist[i]);
+        o = strlen(html);
+    }
+    snprintf(html + o, sizeof(html) - o,
+             "</ul></body></html>");
+    return html;
+}
+
+/* ---- download manager ------------------------------------------------- */
+
+#define ZWB_DL_MAX 24
+struct zwb_download {
+    char url[512];
+    char path[320];
+    int size;   /* bytes, -1 unknown */
+    int done;   /* 1 finished, 0 failed, -1 not started */
+};
+static struct zwb_download g_dl[ZWB_DL_MAX];
+static int g_dl_n = 0;
+
+static int zwb_is_download_url(const char *url) {
+    static const char *exts[] = {".zip", ".exe", ".msi", ".pdf", ".mp3",
+                                 ".mp4", ".avi", ".mkv", ".gz",  ".tar",
+                                 ".7z",  ".doc", ".docx", ".xls", ".xlsx",
+                                 ".ppt", ".pptx", ".iso", ".apk", ".wav",
+                                 ".ogg", ".webm", ".dmg", ".deb", ".rpm", 0};
+    const char *q = strrchr(url, '?');
+    char clean[512];
+    size_t n;
+    int i;
+    if (q) {
+        n = (size_t)(q - url);
+        if (n >= sizeof(clean))
+            n = sizeof(clean) - 1;
+        memcpy(clean, url, n);
+        clean[n] = 0;
+    } else {
+        snprintf(clean, sizeof(clean), "%s", url);
+    }
+    for (i = 0; exts[i]; ++i) {
+        size_t el = strlen(exts[i]), cl = strlen(clean);
+        if (cl > el) {
+            size_t k;
+            int ok = 1;
+            for (k = 0; k < el; ++k) {
+                char a = clean[cl - el + k];
+                if (a >= 'A' && a <= 'Z')
+                    a = (char)(a + 32);
+                if (a != exts[i][k]) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static void zwb_downloads_dir(char *out, size_t cap) {
+#ifdef ZWB_TEST_SIM
+    snprintf(out, cap, "/tmp");
+#else
+    char base[256];
+    if (GetEnvironmentVariableA("USERPROFILE", base, sizeof(base)))
+        snprintf(out, cap, "%s\\Downloads", base);
+    else
+        snprintf(out, cap, ".");
+#endif
+}
+
+/* download `url` into the Downloads folder; returns 0 on success */
+static int zwb_do_download(const char *url) {
+    static uint8_t buf[256 * 1024];
+    char dir[256], fname[256], path[400];
+    const char *slash, *q;
+    struct zwb_download *d;
+    int nbytes;
+    FILE *f;
+    if (g_dl_n >= ZWB_DL_MAX) {
+        /* drop the oldest */
+        memmove(&g_dl[0], &g_dl[1], (ZWB_DL_MAX - 1) * sizeof(g_dl[0]));
+        g_dl_n = ZWB_DL_MAX - 1;
+    }
+    d = &g_dl[g_dl_n++];
+    memset(d, 0, sizeof(*d));
+    snprintf(d->url, sizeof(d->url), "%s", url);
+    d->size = -1;
+    d->done = 0;
+    /* filename: last path segment, query stripped */
+    slash = strrchr(url, '/');
+    q = strrchr(url, '?');
+    if (slash && (!q || slash < q)) {
+        size_t n2;
+        const char *st = slash + 1;
+        n2 = q && q > st ? (size_t)(q - st) : strlen(st);
+        if (n2 == 0)
+            n2 = 4;
+        if (n2 >= sizeof(fname))
+            n2 = sizeof(fname) - 1;
+        memcpy(fname, st, n2);
+        fname[n2] = 0;
+        if (!fname[0])
+            snprintf(fname, sizeof(fname), "download.bin");
+    } else {
+        snprintf(fname, sizeof(fname), "download.bin");
+    }
+    zwb_downloads_dir(dir, sizeof(dir));
+#ifndef ZWB_TEST_SIM
+    CreateDirectoryA(dir, 0);
+#endif
+    snprintf(path, sizeof(path), "%s/%s", dir, fname);
+    snprintf(d->path, sizeof(d->path), "%s", path);
+    zwb_status("Downloading ...");
+    zwb_invalidate();
+    nbytes = zwb_sync_fetch(url, (char *)buf, sizeof(buf));
+    if (nbytes <= 0)
+        return -1;
+    f = fopen(path, "wb");
+    if (!f)
+        return -1;
+    fwrite(buf, 1, (size_t)nbytes, f);
+    fclose(f);
+    d->size = nbytes;
+    d->done = 1;
+    return 0;
+}
+
+static const char *zwb_downloads_html(void) {
+    static char html[12288];
+    size_t o;
+    int i;
+    snprintf(html, sizeof(html),
+             "<html><body><h1>Downloads</h1>");
+    o = strlen(html);
+    if (g_dl_n == 0) {
+        snprintf(html + o, sizeof(html) - o,
+                 "<p>No downloads yet. Click a link to a file "
+                 "(zip, pdf, mp3, ...) and it will be saved to your "
+                 "Downloads folder.</p>");
+        o = strlen(html);
+    }
+    for (i = g_dl_n - 1; i >= 0; --i) {
+        char line[768];
+        snprintf(line, sizeof(line),
+                 "<p>%s<br>%s - %s (%d bytes)</p>",
+                 g_dl[i].url, g_dl[i].path,
+                 g_dl[i].done == 1 ? "done" : "failed",
+                 g_dl[i].size);
+        if (o + strlen(line) + 1 >= sizeof(html))
+            break;
+        snprintf(html + o, sizeof(html) - o, "%s", line);
+        o = strlen(html);
+    }
+    snprintf(html + o, sizeof(html) - o, "</body></html>");
+    return html;
+}
+
+/* ---- settings page ---------------------------------------------------- */
+
+static const char *zwb_settings_html(void) {
+    static char html[8192];
+    snprintf(html, sizeof(html),
+             "<html><body><h1>Settings</h1>"
+             "<h2>Zoom</h2><p>Current zoom: %d%%. "
+             "<a href=\"about:do-zoom-in\">Zoom in</a> | "
+             "<a href=\"about:do-zoom-out\">Zoom out</a> | "
+             "<a href=\"about:do-zoom-reset\">Reset</a></p>"
+             "<h2>Browsing data</h2><ul>"
+             "<li><a href=\"about:do-clear-history\">Clear browsing history</a></li>"
+             "<li><a href=\"about:do-clear-cookies\">Clear cookies</a></li>"
+             "<li><a href=\"about:do-clear-storage\">Clear site storage (localStorage)</a></li>"
+             "<li><a href=\"about:do-clear-all\">Clear ALL of the above</a></li>"
+             "</ul>"
+             "<h2>Pages</h2><ul>"
+             "<li><a href=\"about:home\">Home</a></li>"
+             "<li><a href=\"about:history\">History</a></li>"
+             "<li><a href=\"about:downloads\">Downloads</a></li>"
+             "<li><a href=\"about:bookmarks\">Bookmarks</a></li>"
+             "<li><a href=\"about:games\">Games</a></li>"
+             "</ul>"
+             "<h2>About</h2><p>ZeroBrowser %s - an independent browser with "
+             "its own HTML/CSS/JS engines, TLS 1.3 stack, PNG/JPEG/GIF "
+             "decoders and MediaSource support.  Built for Windows 7.</p>"
+             "</body></html>",
+             (g_zoom + 2) * 25, "0.4.0");
+    return html;
 }
 
 /* document.cookie host hooks: the JS surface reads/writes the SAME jar
@@ -1370,6 +1670,7 @@ static void zwb_fetch_and_show(int idx, const char *url) {
     snprintf(t->url, sizeof(t->url), "%s", cur);
     t->loaded = 1;
     t->scroll = 0;
+    zwb_hist_add(cur); /* global browsing history */
     zwb_set_tab_label(t);
     zwb_layout_content(t);
     {
@@ -1416,16 +1717,98 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         }
         t->fwd_n = 0;
     }
+    /* download manager: file-type URLs download to the Downloads folder */
+    if ((zwb_is_download_url(resolved) &&
+         (!strncmp(resolved, "http://", 7) ||
+          !strncmp(resolved, "https://", 8))) ||
+        !strncmp(resolved, "about:download?", 15)) {
+        const char *dlurl = resolved;
+        char abs[1024];
+        if (!strncmp(resolved, "about:download?", 15)) {
+            snprintf(abs, sizeof(abs), "%s", resolved + 15);
+            dlurl = abs;
+        }
+        if (zwb_do_download(dlurl) == 0) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Downloaded to %s",
+                     g_dl[g_dl_n - 1].path);
+            zwb_status(msg);
+        } else {
+            zwb_status("Download failed");
+        }
+        zwb_navigate(idx, "about:downloads", 0);
+        return;
+    }
     if (!strncmp(resolved, "about:home", 10) ||
         !strcmp(resolved, "about:bookmarks") ||
-        !strcmp(resolved, "about:games")) {
+        !strcmp(resolved, "about:games") ||
+        !strcmp(resolved, "about:history") ||
+        !strcmp(resolved, "about:settings") ||
+        !strcmp(resolved, "about:downloads") ||
+        !strncmp(resolved, "about:do-", 9)) {
         int done = 0, rc;
-        int bm = !strcmp(resolved, "about:bookmarks");
-        int gm = !strcmp(resolved, "about:games");
-        const char *html = bm ? zwb_bookmarks_html()
-                             : (gm ? g_games_html : g_home_html);
-        snprintf(t->url, sizeof(t->url), "%s",
-                 bm ? "about:bookmarks" : (gm ? "about:games" : "about:home"));
+        const char *html;
+        const char *label;
+        const char *st;
+        /* action pages: perform, then fall back to the referring page */
+        if (!strncmp(resolved, "about:do-", 9)) {
+            if (!strcmp(resolved, "about:do-clear-history")) {
+                zwb_hist_clear();
+                zwb_status("History cleared");
+            } else if (!strcmp(resolved, "about:do-clear-cookies")) {
+                zd_cookiejar_init(&g_cookies, 0);
+                zwb_status("Cookies cleared");
+            } else if (!strcmp(resolved, "about:do-clear-storage")) {
+                int i;
+                for (i = 0; i < ZWB_LS_MAX; ++i)
+                    g_ls[i].used = 0;
+                zwb_ls_save();
+                zwb_status("Site storage cleared");
+            } else if (!strcmp(resolved, "about:do-clear-all")) {
+                int i;
+                zwb_hist_clear();
+                zd_cookiejar_init(&g_cookies, 0);
+                for (i = 0; i < ZWB_LS_MAX; ++i)
+                    g_ls[i].used = 0;
+                zwb_ls_save();
+                zwb_status("All browsing data cleared");
+            } else if (!strcmp(resolved, "about:do-zoom-in")) {
+                if (g_zoom < 4)
+                    g_zoom++;
+            } else if (!strcmp(resolved, "about:do-zoom-out")) {
+                if (g_zoom > 1)
+                    g_zoom--;
+            } else if (!strcmp(resolved, "about:do-zoom-reset")) {
+                g_zoom = 2;
+            }
+            snprintf(resolved, sizeof(resolved), "about:settings");
+        }
+        if (!strcmp(resolved, "about:bookmarks")) {
+            html = zwb_bookmarks_html();
+            label = "Bookmarks";
+            st = "Bookmarks";
+        } else if (!strcmp(resolved, "about:games")) {
+            html = g_games_html;
+            label = "Games";
+            st = "Games - use W/S or arrows";
+        } else if (!strcmp(resolved, "about:history")) {
+            html = zwb_history_html();
+            label = "History";
+            st = "History";
+        } else if (!strcmp(resolved, "about:settings")) {
+            html = zwb_settings_html();
+            label = "Settings";
+            st = "Settings";
+        } else if (!strcmp(resolved, "about:downloads")) {
+            html = zwb_downloads_html();
+            label = "Downloads";
+            st = "Downloads";
+        } else {
+            html = g_home_html;
+            label = "Home";
+            st = "Home page";
+        }
+        snprintf(t->url, sizeof(t->url), "%s", resolved);
         zd_webdom_init(&t->dom);
         while (!done) {
             rc = zd_webdom_parse(&t->dom, html,
@@ -1436,13 +1819,12 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         }
         t->loaded = 1;
         t->scroll = 0;
-        snprintf(t->label, sizeof(t->label), "%s",
-                 bm ? "Bookmarks" : (gm ? "Games" : "Home"));
+        snprintf(t->label, sizeof(t->label), "%s", label);
         zwb_set_tab_label(t);
         zwb_layout_content(t);
         zd_chrome_set_url(&g_chrome, t->url);
         g_selall = 0;
-        zwb_status(bm ? "Bookmarks" : (gm ? "Games - use W/S or arrows" : "Home page"));
+        zwb_status(st);
         zwb_invalidate();
         zwb_run_scripts(idx);
         return;
@@ -1466,8 +1848,9 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         zwb_invalidate();
         return;
     }
-    zwb_error_page(t, resolved, "only http, https, about:home, "
-                                "about:bookmarks and about:games are supported");
+    zwb_error_page(t, resolved, "only http, https, about:home, about:bookmarks, "
+                                "about:games, about:history, about:settings and "
+                                "about:downloads are supported");
     zwb_layout_content(t);
     zwb_invalidate();
 }
@@ -1919,7 +2302,15 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             zwb_bookmark_add(t->url);
             return 0;
         }
-        if (ctrl && wp == 'B') {
+        if (ctrl && wp == 'H') {
+                zwb_navigate(g_active, "about:history", 1);
+                return 0;
+            }
+            if (ctrl && wp == 'J') {
+                zwb_navigate(g_active, "about:downloads", 1);
+                return 0;
+            }
+            if (ctrl && wp == 'B') {
             zwb_navigate(g_active, "about:bookmarks", 1);
             return 0;
         }

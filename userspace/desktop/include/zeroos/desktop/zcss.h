@@ -38,14 +38,22 @@ enum zcss_prop {
     ZCSS_PROP_JUSTIFY,      /* 0 start, 1 center, 2 end, 3 between, 4 around */
     ZCSS_PROP_ALIGN_ITEMS,  /* 0 start, 1 center, 2 end */
     ZCSS_PROP_GAP,          /* px */
-    ZCSS_PROP_FLEX_GROW     /* grow factor */
+    ZCSS_PROP_FLEX_GROW,    /* grow factor */
+    ZCSS_PROP_DISPLAY_GRID, /* 1 = display:grid */
+    ZCSS_PROP_GRID_COLS     /* grid-template-columns: tracks in the decl */
 };
+
+#define ZCSS_GRID_MAX_COLS 8
 
 struct zcss_decl {
     uint8_t prop;           /* enum zcss_prop */
     uint8_t pad[3];
     uint32_t color;         /* color props */
     int32_t ival;           /* numeric props */
+    /* grid-template-columns track list (when prop == ZCSS_PROP_GRID_COLS) */
+    int32_t grid_w[ZCSS_GRID_MAX_COLS];  /* fixed px width, -1 = fr */
+    int32_t grid_fr[ZCSS_GRID_MAX_COLS]; /* fr weight (0 = fixed px) */
+    uint8_t grid_n;
 };
 
 struct zcss_sel {
@@ -96,6 +104,11 @@ struct zcss_computed {
     uint8_t align_items, has_align_items;
     int32_t gap, has_gap;
     int32_t flex_grow, has_flex_grow;
+    /* CSS grid (subset: explicit columns, auto rows, gap) */
+    uint8_t grid_display, has_grid_display;
+    uint8_t grid_n;
+    int32_t grid_w[ZCSS_GRID_MAX_COLS];
+    int32_t grid_fr[ZCSS_GRID_MAX_COLS];
 };
 
 void zcss_init(struct zcss_sheet *sh);

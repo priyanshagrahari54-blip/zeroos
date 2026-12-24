@@ -6,6 +6,7 @@
  * Progressive (SOF2) and arithmetic-coded JPEGs are rejected (-ZD_EINVAL).
  */
 #include "zeroos/desktop/zimage.h"
+#include "zeroos/desktop/zwebp.h"
 #include "zeroos/desktop/zgif.h"
 #include "zeroos/desktop/common.h"
 
@@ -566,6 +567,8 @@ int zimage_sniff(const uint8_t *data, uint32_t len) {
     if (len >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' &&
         data[3] == '8' && (data[4] == '7' || data[4] == '9') && data[5] == 'a')
         return 3;
+    if (zwebp_sniff(data, len))
+        return 4;
     return 0;
 }
 
@@ -617,6 +620,9 @@ int zimage_probe(const uint8_t *data, uint32_t len, int32_t *w, int32_t *h) {
     if (kind == 3) {
         return zgif_probe(data, len, w, h);
     }
+    if (kind == 4) {
+        return zwebp_probe(data, len, w, h);
+    }
     return -1;
 }
 
@@ -633,6 +639,11 @@ int zimage_decode(const uint8_t *data, uint32_t len, uint32_t *out) {
             return -1;
     } else if (kind == 3) {
         if (zgif_decode(data, len, out) < 0)
+            return -1;
+        w2 = w;
+        h2 = h;
+    } else if (kind == 4) {
+        if (zwebp_decode(data, len, out) < 0)
             return -1;
         w2 = w;
         h2 = h;

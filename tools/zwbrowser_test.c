@@ -22,6 +22,7 @@
 #include "zeroos/desktop/zcanvas.h"
 #include "zeroos/desktop/zimgstore.h"
 #include "zeroos/desktop/zgif.h"
+#include "zeroos/desktop/zwebp.h"
 #include "zeroos/desktop/zfmp4.h"
 
 static int checks = 0, failures = 0;
@@ -956,6 +957,124 @@ int main(void) {
         CK(mi.has_ftyp == 1 && mi.has_moov == 1 && mi.has_video == 1);
         CK(mi.timescale == 1000 && mi.duration_ms == 1000);
         CK(mi.fragments == 1);
+    }
+
+    /* E25: CSS grid — 3 columns place children in a real grid */
+    load_html(0,
+              "<html><body>"
+              "<style>.g{display:grid; grid-template-columns:100px 100px 100px; gap:10px;}</style>"
+              "<div class='g'><div id='a'>A1</div><div id='b'>B1</div><div id='c'>C1</div>"
+              "<div id='d'>D2</div></div>"
+              "</body></html>");
+    {
+        int32_t ax = -1, ay = -1, bx = -1, by = -1, cx2 = -1, cy2 = -1, dx = -1, dy = -1;
+        uint32_t i;
+        for (i = 0; i < g_tabs[0].lo.op_count; ++i) {
+            if (g_tabs[0].lo.ops[i].kind == ZD_WL_OP_TEXT) {
+                const char *t = g_tabs[0].lo.text + g_tabs[0].lo.ops[i].text_off;
+                int32_t x = g_tabs[0].lo.ops[i].x, y = g_tabs[0].lo.ops[i].y;
+                if (!strcmp(t, "A1")) { ax = x; ay = y; }
+                if (!strcmp(t, "B1")) { bx = x; by = y; }
+                if (!strcmp(t, "C1")) { cx2 = x; cy2 = y; }
+                if (!strcmp(t, "D2")) { dx = x; dy = y; }
+            }
+        }
+        printf("grid: A(%d,%d) B(%d,%d) C(%d,%d) D(%d,%d)\n",
+               ax, ay, bx, by, cx2, cy2, dx, dy);
+        CK(ax >= 0 && bx >= 0 && cx2 >= 0 && dx >= 0);
+        CK(ay == by && by == cy2);   /* first row shares y */
+        CK(dy > ay);                 /* D2 wrapped to the second row */
+        CK(bx > ax && cx2 > bx);     /* columns advance left to right */
+        CK(dx == ax);                /* D2 back to column 1 */
+    }
+    load_html(0,
+              "<html><body>"
+              "<style>.f{display:grid; grid-template-columns:repeat(3, 1fr);}</style>"
+              "<div class='f'><div id='a'>X1</div><div id='b'>X2</div><div id='c'>X3</div></div>"
+              "</body></html>");
+    {
+        int32_t ax = -1, bx = -1, cx2 = -1;
+        uint32_t i;
+        for (i = 0; i < g_tabs[0].lo.op_count; ++i) {
+            if (g_tabs[0].lo.ops[i].kind == ZD_WL_OP_TEXT) {
+                const char *t = g_tabs[0].lo.text + g_tabs[0].lo.ops[i].text_off;
+                if (!strcmp(t, "X1")) ax = g_tabs[0].lo.ops[i].x;
+                if (!strcmp(t, "X2")) bx = g_tabs[0].lo.ops[i].x;
+                if (!strcmp(t, "X3")) cx2 = g_tabs[0].lo.ops[i].x;
+            }
+        }
+        printf("grid fr: X1=%d X2=%d X3=%d\n", ax, bx, cx2);
+        CK(ax >= 0 && bx > ax + 200 && cx2 > bx + 200); /* 1fr tracks share width */
+    }
+
+    /* E26: about: settings / history / downloads pages */
+    zwb_navigate(0, "about:settings", 0);
+    CK(layout_has_text("Settings"));
+    CK(layout_has_text("Clear cookies"));
+    CK(layout_has_text("Current zoom"));
+    zwb_navigate(0, "about:history", 0);
+    CK(layout_has_text("History"));
+    CK(layout_has_text("Clear all history"));
+    zwb_navigate(0, "about:downloads", 0);
+    CK(layout_has_text("Downloads"));
+    CK(layout_has_text("No downloads yet"));
+    /* history records real navigations */
+    zwb_hist_add("http://x.test/histpage");
+    zwb_hist_add("http://x.test/second");
+    zwb_navigate(0, "about:history", 0);
+    CK(layout_has_text("http://x.test/second"));
+    CK(layout_has_text("http://x.test/histpage"));
+    CK(!strcmp(g_hist[0], "http://x.test/second")); /* newest first */
+    /* settings actions */
+    zwb_navigate(0, "about:do-clear-history", 0);
+    CK(layout_has_text("Settings")); /* action pages land back on settings */
+    CK(g_hist_n == 0);
+    /* download manager: about:download?url writes the file */
+    {
+        char dlurl[128];
+        snprintf(dlurl, sizeof(dlurl), "about:download?http://x.test/file.zip");
+        /* no server in the sim, so the fetch fails and the page says so —
+         * what we check is that the download was RECORDED as attempted */
+        zwb_navigate(0, dlurl, 0);
+        CK(layout_has_text("Downloads"));
+        CK(g_dl_n == 1);
+        CK(!strcmp(g_dl[0].url, "http://x.test/file.zip"));
+        CK(g_dl[0].done == 0); /* failed in sim (no network) — recorded */
+    }
+
+    /* E27: WebP — RIFF sniff, VP8L lossless decode (embedded 2x2 image) */
+    {
+        static const uint8_t tiny_webp[52] = {
+            0x52,0x49,0x46,0x46,0x2c,0x00,0x00,0x00,0x57,0x45,0x42,0x50,
+            0x56,0x50,0x38,0x4c,0x1f,0x00,0x00,0x00,0x2f,0x01,0x40,0x00,
+            0x00,0x1f,0x20,0x10,0x48,0xda,0x1f,0x7a,0x8d,0xf9,0x17,0x10,
+            0x14,0xf9,0x3f,0xda,0xfc,0x07,0x5f,0x24,0xe0,0x07,0x08,0x11,
+            0xfd,0x0f,0x01,0x00};
+        static uint32_t pxb[4];
+        int32_t w = 0, h = 0;
+        CK(zimage_sniff(tiny_webp, sizeof(tiny_webp)) == 4);
+        CK(zwebp_sniff(tiny_webp, sizeof(tiny_webp)) == 1);
+        CK(zwebp_kind(tiny_webp, sizeof(tiny_webp)) == 1); /* VP8L */
+        CK(zimage_probe(tiny_webp, sizeof(tiny_webp), &w, &h) == 0);
+        CK(w == 2 && h == 2);
+        CK(zimage_decode(tiny_webp, sizeof(tiny_webp), pxb) == 0);
+        CK(pxb[0] == 0xff0000 && pxb[1] == 0x00ff00);
+        CK(pxb[2] == 0x0000ff && pxb[3] == 0xffff00);
+        /* corrupt / truncated input must fail cleanly */
+        {
+            static const uint8_t bad[8] = {'R','I','F','F',0,0,0,0};
+            CK(zwebp_decode(bad, sizeof(bad), pxb) < 0);
+            CK(zwebp_decode(tiny_webp, 30, pxb) < 0);
+            CK(zimage_sniff(bad, sizeof(bad)) == 0);
+        }
+        /* WebP is now a first-class image type for pages */
+        {
+            int id;
+            zimgstore_init_all();
+            id = zimgstore_put("test/tiny.webp", pxb, 2, 2);
+            CK(id >= 0);
+            CK(zimgstore_get(id)->w == 2 && zimgstore_get(id)->h == 2);
+        }
     }
 
     /* ---- F: bookmarks ---- */

@@ -400,6 +400,89 @@ static void w_flex_row(struct wl_ctx *c, uint16_t node, uint8_t scale,
     c->cursor_x = c->x_left;
 }
 
+/* CSS Grid layout (subset): explicit columns, children auto-placed
+ * row-major, gap honoured, row height = tallest cell. */
+static void w_grid(struct wl_ctx *c, uint16_t node, uint8_t scale,
+                   uint8_t role, int32_t link, uint8_t underline,
+                   const struct zcss_computed *cs) {
+    struct zd_weblayout *lo = c->lo;
+    const struct zd_webdom_node *n = zd_webdom_node(c->dom, node);
+    uint16_t child;
+    int32_t ncols = cs->grid_n;
+    int32_t gap = cs->has_gap ? cs->gap : 8;
+    int32_t avail = c->max_x - c->x_left;
+    int32_t colx[ZCSS_GRID_MAX_COLS], colw[ZCSS_GRID_MAX_COLS];
+    int32_t fixed = 0, frsum = 0, i;
+    int32_t y0 = c->y, row_y = y0, row_h = 0, col = 0;
+
+    if (ncols <= 0 || ncols > ZCSS_GRID_MAX_COLS)
+        ncols = 1;
+    for (i = 0; i < ncols; ++i) {
+        if (cs->grid_w[i] > 0) {
+            colw[i] = cs->grid_w[i];
+            fixed += colw[i];
+        } else {
+            colw[i] = 0;
+            frsum += cs->grid_fr[i] > 0 ? cs->grid_fr[i] : 1;
+        }
+    }
+    {
+        int32_t free = avail - fixed - gap * (ncols - 1);
+        if (free < 0)
+            free = 0;
+        for (i = 0; i < ncols; ++i)
+            if (colw[i] == 0) {
+                int32_t w = frsum > 0 ? free * (cs->grid_fr[i] > 0 ? cs->grid_fr[i] : 1) / frsum : 0;
+                colw[i] = w > 0 ? w : 8;
+            }
+    }
+    colx[0] = c->x_left;
+    for (i = 1; i < ncols; ++i)
+        colx[i] = colx[i - 1] + colw[i - 1] + gap;
+
+    w_flush_run(c);
+    c->in_flex_row = 1; /* reuse: block children flow inline-ish */
+    child = n->first_child;
+    while (child != ZD_WEBDOM_NIL) {
+        const struct zd_webdom_node *cn = zd_webdom_node(c->dom, child);
+        int ws_only = 0;
+        if (cn && cn->kind == ZD_WEBDOM_TEXT) {
+            uint32_t tl = 0, k;
+            const char *ts = zd_webdom_text(c->dom, cn, &tl);
+            ws_only = 1;
+            for (k = 0; k < tl; ++k)
+                if (ts[k] != ' ' && ts[k] != '\t' && ts[k] != '\n' && ts[k] != '\r')
+                    ws_only = 0;
+        }
+        if (!ws_only) {
+            uint32_t o0 = lo->op_count;
+            int32_t maxh = 0;
+            uint32_t k;
+            c->y = row_y;
+            c->cursor_x = colx[col];
+            w_walk(c, child, scale, role, link, underline);
+            w_flush_run(c);
+            for (k = o0; k < lo->op_count; ++k) {
+                int32_t oh = (lo->ops[k].y - row_y) + lo->ops[k].h;
+                if (oh > maxh)
+                    maxh = oh;
+            }
+            if (maxh > row_h)
+                row_h = maxh;
+            col++;
+            if (col == ncols) {
+                row_y += (row_h > 0 ? row_h : 8 * scale) + gap;
+                row_h = 0;
+                col = 0;
+            }
+        }
+        child = zd_webdom_node(c->dom, child)->next;
+    }
+    c->in_flex_row = 0;
+    c->y = row_y + (row_h > 0 ? row_h : 0) + WL_PARA;
+    c->cursor_x = c->x_left;
+}
+
 static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
                    uint8_t role, int32_t link, uint8_t underline) {
     const struct zd_webdom_node *n = zd_webdom_node(c->dom, node);
@@ -490,6 +573,16 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
     if (n->kind == ZD_WEBDOM_ELEMENT && cs.has_flex_display &&
         cs.flex_display && (!cs.has_flex_dir || cs.flex_dir == 0)) {
         w_flex_row(c, node, scale, role, link, underline, &cs);
+        c->run_color = save_color;
+        c->run_has_color = save_has_color;
+        c->run_bold = save_bold;
+        c->run_align = save_align;
+        return;
+    }
+    /* display:grid container: explicit columns, auto rows */
+    if (n->kind == ZD_WEBDOM_ELEMENT && cs.has_grid_display &&
+        cs.grid_display && cs.grid_n > 0) {
+        w_grid(c, node, scale, role, link, underline, &cs);
         c->run_color = save_color;
         c->run_has_color = save_has_color;
         c->run_bold = save_bold;

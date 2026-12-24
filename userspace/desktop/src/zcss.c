@@ -250,6 +250,11 @@ static int z_parse_decl(const char *prop, const char *val,
             d->ival = 1;
             return 1;
         }
+        if (z_streq_low(val, "grid") || z_streq_low(val, "inline-grid")) {
+            d->prop = ZCSS_PROP_DISPLAY_GRID;
+            d->ival = 1;
+            return 1;
+        }
     } else if (z_streq_low(prop, "text-decoration") ||
                z_streq_low(prop, "text-decoration-line")) {
         if (z_starts_low(val, "underline")) {
@@ -276,6 +281,95 @@ static int z_parse_decl(const char *prop, const char *val,
         }
     } else if (z_streq_low(prop, "display")) {
         /* handled above; unreachable but keep structure */
+    } else if (z_streq_low(prop, "grid-template-columns") ||
+               z_streq_low(prop, "grid-auto-columns")) {
+        /* parse a track list: "100px 200px", "1fr 2fr", "repeat(3, 1fr)",
+         * "auto auto" — up to ZCSS_GRID_MAX_COLS tracks */
+        const char *v = val;
+        int32_t ws[ZCSS_GRID_MAX_COLS], frs[ZCSS_GRID_MAX_COLS];
+        int n = 0, i;
+        while (*v == ' ')
+            ++v;
+        if (z_starts_low(v, "repeat(")) {
+            /* repeat(N, X) */
+            int32_t cnt = 0;
+            const char *p2 = v + 7;
+            while (*p2 == ' ')
+                ++p2;
+            while (*p2 >= '0' && *p2 <= '9') {
+                cnt = cnt * 10 + (*p2 - '0');
+                ++p2;
+            }
+            while (*p2 == ' ')
+                ++p2;
+            if (*p2 == ',')
+                ++p2;
+            while (*p2 == ' ')
+                ++p2;
+            if (cnt > ZCSS_GRID_MAX_COLS)
+                cnt = ZCSS_GRID_MAX_COLS;
+            for (i = 0; i < cnt; ++i) {
+                if (z_starts_low(p2, "1fr") == 0 || z_starts_low(p2, "auto") == 0) {
+                    ws[i] = -1;
+                    frs[i] = 1;
+                } else {
+                    int32_t px = 0;
+                    const char *p3 = p2;
+                    while (*p3 >= '0' && *p3 <= '9') { px = px * 10 + (*p3 - '0'); ++p3; }
+                    ws[i] = px > 0 ? px : 100;
+                    frs[i] = 0;
+                }
+                n++;
+            }
+        } else {
+            while (*v && n < ZCSS_GRID_MAX_COLS) {
+                int32_t px = 0;
+                const char *st = v;
+                while (*v && *v != ' ')
+                    ++v;
+                /* token [st, v) */
+                if ((v - st >= 3 && st[0] == 'a' && st[1] == 'u' && st[2] == 't' &&
+                     st[3] == 'o') ||
+                    (v - st >= 3 && st[0] == '1' && st[1] == 'f' && st[2] == 'r')) {
+                    ws[n] = -1;
+                    frs[n] = 1;
+                } else if (v - st >= 2 && st[0] == 'f' && st[1] == 'r') {
+                    ws[n] = -1;
+                    frs[n] = 1;
+                } else if (v - st >= 3 && (st[v - st - 3] == 'f' &&
+                                          st[v - st - 2] == 'r')) {
+                    /* Nfr */
+                    int32_t f = 0;
+                    const char *p3 = st;
+                    while (*p3 >= '0' && *p3 <= '9') { f = f * 10 + (*p3 - '0'); ++p3; }
+                    ws[n] = -1;
+                    frs[n] = f > 0 ? f : 1;
+                } else {
+                    const char *p3 = st;
+                    while (*p3 >= '0' && *p3 <= '9') { px = px * 10 + (*p3 - '0'); ++p3; }
+                    if (px > 0) {
+                        ws[n] = px;
+                        frs[n] = 0;
+                    } else {
+                        ws[n] = -1;
+                        frs[n] = 1; /* unknown track -> flexible */
+                    }
+                }
+                n++;
+                while (*v == ' ')
+                    ++v;
+            }
+        }
+        if (n > 0) {
+            d->prop = ZCSS_PROP_GRID_COLS;
+            d->ival = n;
+            d->grid_n = (uint8_t)n;
+            for (i = 0; i < n; ++i) {
+                d->grid_w[i] = ws[i];
+                d->grid_fr[i] = frs[i];
+            }
+            return 1;
+        }
     } else if (z_streq_low(prop, "flex-direction")) {
         if (z_streq_low(val, "column") || z_streq_low(val, "column-reverse")) {
             d->prop = ZCSS_PROP_FLEX_DIR;
@@ -716,6 +810,20 @@ void zcss_parse_inline(const char *style_attr, struct zcss_computed *out) {
             out->flex_grow = d->ival;
             out->has_flex_grow = 1;
             break;
+        case ZCSS_PROP_DISPLAY_GRID:
+            out->grid_display = (uint8_t)d->ival;
+            out->has_grid_display = 1;
+            break;
+        case ZCSS_PROP_GRID_COLS:
+            out->grid_n = d->grid_n;
+            {
+                int gi;
+                for (gi = 0; gi < d->grid_n && gi < ZCSS_GRID_MAX_COLS; ++gi) {
+                    out->grid_w[gi] = d->grid_w[gi];
+                    out->grid_fr[gi] = d->grid_fr[gi];
+                }
+            }
+            break;
         default:
             break;
         }
@@ -924,6 +1032,19 @@ void zcss_compute(const struct zcss_sheet *sh, const struct zd_webdom *dom,
             case ZCSS_PROP_FLEX_GROW:
                 out->flex_grow = d->ival; out->has_flex_grow = 1;
                 break;
+            case ZCSS_PROP_DISPLAY_GRID:
+                if (sp >= best_disp) { best_disp = sp; out->grid_display = (uint8_t)d->ival; out->has_grid_display = 1; }
+                break;
+            case ZCSS_PROP_GRID_COLS:
+                out->grid_n = d->grid_n;
+                {
+                    int gi;
+                    for (gi = 0; gi < d->grid_n && gi < ZCSS_GRID_MAX_COLS; ++gi) {
+                        out->grid_w[gi] = d->grid_w[gi];
+                        out->grid_fr[gi] = d->grid_fr[gi];
+                    }
+                }
+                break;
             default:
                 break;
             }
@@ -951,5 +1072,14 @@ void zcss_compute(const struct zcss_sheet *sh, const struct zd_webdom *dom,
         if (inl.has_align_items) { out->align_items = inl.align_items; out->has_align_items = 1; }
         if (inl.has_gap) { out->gap = inl.gap; out->has_gap = 1; }
         if (inl.has_flex_grow) { out->flex_grow = inl.flex_grow; out->has_flex_grow = 1; }
+        if (inl.has_grid_display) { out->grid_display = inl.grid_display; out->has_grid_display = 1; }
+        if (inl.grid_n > 0) {
+            int gi;
+            out->grid_n = inl.grid_n;
+            for (gi = 0; gi < inl.grid_n && gi < ZCSS_GRID_MAX_COLS; ++gi) {
+                out->grid_w[gi] = inl.grid_w[gi];
+                out->grid_fr[gi] = inl.grid_fr[gi];
+            }
+        }
     }
 }

@@ -1577,7 +1577,7 @@ int zwjs_key(int keycode) {
 /* ---- site-compat natives (userAgent, cookies, CDM probe) -------------- */
 
 static char g_ua[128] =
-    "Mozilla/5.0 (Windows NT 6.1; Win32; x86) ZeroBrowser/0.4 (like Chrome)";
+    "Mozilla/5.0 (Windows NT 6.1; Win32; x86) ZeroBrowser/0.4.0 (like Chrome)";
 
 static struct zjs_val nat_ua(struct zjs *j, const struct zjs_val *args,
                              uint32_t argc) {
