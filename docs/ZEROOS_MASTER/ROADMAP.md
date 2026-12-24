@@ -175,3 +175,15 @@ No Stage 0–10 requirement is removed or declared complete from documentation o
 **Evidence:** exact PR head `e7c2217d97cda2b7b6b16b53319196ca5f3241ab` passed Build #2526 [50316310589] (native x86-64, reproducible gate, kernel verification, QEMU, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and boot smoke) and Stage 1 #947 [50316310771]. No post-merge push workflow was returned for `8c7592117387d9bc2d5b4972382c4b6d040570d7`; repeat those checks on main before calling this a released/verified main build.
 
 **Next order:** post-merge main Build/Stage 1/QEMU/persistence/ISO; then kernel wait/block/shmem lifecycle candidate review and remaining storage/security findings. Keep the scheduler soak, physical G560/device matrix, power-loss recovery, ACPI, installer/recovery and physical desktop gates open. Existing UI/product work remains untouched. No stage percentage increase.
+
+
+## 2026-12-24 — priority execution queue (evidence-based)
+
+1. **Kernel/process lifecycle — immediate:** transplant only D-47 SYS_WAIT timeout wrap correction from the stale PR #100 concept onto latest main `20993f6`. Preserve elapsed unsigned-tick arithmetic, reject unsupported finite timeout range, and add wrap/zero/boundary/oversize regressions. PR #100's source branch is 63 commits behind main; do not merge it wholesale. Require exact-head host/source regression + native build + reproducible gate + QEMU + storage persistence + production ISO/smoke + Stage 1.
+2. **Storage integrity:** review outstanding journal/writeback and D-41 invariant findings; require fault-injection and guest persistence evidence, not host-only tests.
+3. **Driver/security/recovery:** review PR #107's G560 hardware claims against independent register/spec evidence and exact guest tests; physical certification remains separate. Close D-05 and D-34 with adversarial regressions. Implement and test interrupted-write recovery; do not infer power-loss safety from two-boot persistence.
+4. **Native desktop:** continue existing work; no duplicate UI implementation. Require actual boot-path integration and physical display/input testing before calling it usable on G560.
+5. **Browser/media/AI/compatibility:** continue after kernel/storage/driver/security/recovery gates. PR #106 is open proposal work; its self-reported test counts and performance measurements are not main-branch evidence until merged and exact-main CI is green.
+6. **Release proof:** verify stable release publication and SHA-256 against the production ISO; run the 600-second four-vCPU scheduler soak; close branch protection and Stage 2 IPC lifecycle gates.
+
+Latest main Build #51367566893 and Stage 1 #51367565875 passed for `20993f6bcfcd0edabaad294e19e549bbce9ab1f5`. The Build QEMU boot, AHCI/NVMe two-boot persistence, production ISO and smoke steps passed; GitHub-release publication was skipped. No physical G560 certification, power-loss recovery, QEMU milestone total or ISO digest is claimed. No completion percentage changed.
