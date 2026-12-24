@@ -26,6 +26,10 @@
 #include "zeroos/desktop/webcookie.h"
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
+#include "zeroos/desktop/zimgstore.h"
+#include "zeroos/desktop/zimage.h"
+#include "zwbwidevine.h"
+#include "zwbvideo.h"
 #include "zwjs_bridge.h"
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
@@ -559,6 +563,75 @@ static uint64_t zwb_js_now_cb(void *ud) {
     return now_ms();
 }
 
+/* document.cookie host hooks: the JS surface reads/writes the SAME jar
+ * the network engine uses for Cookie: headers. */
+static int zwb_cookie_get_cb(void *ud, const char *page_url, char *out,
+                             uint32_t cap) {
+    char host[128], path[256];
+    size_t n;
+    (void)ud;
+    out[0] = 0;
+    if (!page_url)
+        return -1;
+    zwb_host_of(page_url, host, sizeof(host));
+    {
+        const char *p = strstr(page_url, "://");
+        if (!p)
+            return -1;
+        p += 3;
+        p = strchr(p, '/');
+        if (!p)
+            p = "/";
+        n = strlen(p);
+        if (n >= sizeof(path))
+            n = sizeof(path) - 1;
+        memcpy(path, p, n);
+        path[n] = 0;
+        {
+            char *q = strchr(path, '?');
+            if (q)
+                *q = 0;
+        }
+    }
+    {
+        int n2 = (int)zd_cookiejar_header(&g_cookies, host, path, 0,
+                                          now_ms(), out, cap);
+        return n2;
+    }
+}
+
+static int zwb_cookie_set_cb(void *ud, const char *page_url,
+                             const char *cookie) {
+    char host[128], path[256];
+    size_t n;
+    (void)ud;
+    if (!page_url || !cookie)
+        return -1;
+    zwb_host_of(page_url, host, sizeof(host));
+    {
+        const char *p = strstr(page_url, "://");
+        if (!p)
+            return -1;
+        p += 3;
+        p = strchr(p, '/');
+        if (!p)
+            p = "/";
+        n = strlen(p);
+        if (n >= sizeof(path))
+            n = sizeof(path) - 1;
+        memcpy(path, p, n);
+        path[n] = 0;
+        {
+            char *q = strchr(path, '?');
+            if (q)
+                *q = 0;
+        }
+    }
+    return zd_cookiejar_set(&g_cookies, host, path, cookie, now_ms()) == 1
+               ? 0
+               : -1;
+}
+
 /* Apply pending JS side effects (title / navigation / DOM changes) to
  * tab `idx`.  `allow_nav` guards against JS redirect loops. */
 static void zwb_js_apply(int idx, int allow_nav) {
@@ -664,6 +737,8 @@ static void zwb_run_scripts(int idx) {
     host.status = zwb_js_status_cb;
     host.now_ms = zwb_js_now_cb;
     host.fetch = zwb_js_fetch_cb;
+    host.cookie_get = zwb_cookie_get_cb;
+    host.cookie_set = zwb_cookie_set_cb;
     host.ud = NULL;
     n = zwjs_run_page(&t->dom, t->url, t->label, &host);
     if (n > 0) {
@@ -759,6 +834,136 @@ static void zwb_build_css(struct zwb_tab *t, struct zcss_sheet *sheet) {
     }
 }
 
+/* ---- image loading (fetch + decode into the zimgstore registry) ---- */
+
+static uint8_t g_img_fetch[1024u * 1024u];      /* raw download scratch */
+static uint32_t g_img_decode[1024u * 1024u];    /* decode scratch (bss) */
+static uint32_t g_img_scaled[ZIMG_MAX_DIM * ZIMG_MAX_DIM];
+
+static void zwb_load_images(struct zwb_tab *t) {
+    static uint32_t imgs_seen;
+    uint16_t i;
+    if (!t->used || !t->loaded)
+        return;
+    imgs_seen = 0;
+    for (i = 0; i < t->dom.node_count && imgs_seen < 16; ++i) {
+        const char *src = NULL;
+        char abs[1024];
+        int32_t w = 0, h = 0;
+        uint16_t n = i;
+        if (t->dom.nodes[i].kind != ZD_WEBDOM_ELEMENT ||
+            t->dom.nodes[i].tag != ZD_TAG_IMG)
+            continue;
+        if (zd_webdom_attr_get(&t->dom, n, "src", &src) != 0 || !src ||
+            !src[0])
+            continue;
+        imgs_seen++;
+        zwb_resolve(t->url, src, abs, sizeof(abs));
+        if (strncmp(abs, "http://", 7) && strncmp(abs, "https://", 8) &&
+            strncmp(abs, "file://", 7))
+            continue; /* data:/blob: not supported yet */
+        if (zimgstore_by_url(abs) >= 0) {
+            /* cached: just bind the owner */
+            zimgstore_set_owner(zimgstore_by_url(abs), (int32_t)n);
+            continue;
+        }
+        {
+            int nbytes;
+            if (!strncmp(abs, "file://", 7)) {
+                FILE *f = fopen(abs + 7, "rb");
+                size_t fn;
+                if (!f)
+                    continue;
+                fn = fread(g_img_fetch, 1, sizeof(g_img_fetch), f);
+                fclose(f);
+                nbytes = (int)fn;
+            } else {
+                nbytes = zwb_sync_fetch(abs, (char *)g_img_fetch,
+                                        sizeof(g_img_fetch));
+            }
+            {
+            int kind;
+            if (nbytes <= 0)
+                continue;
+            kind = zimage_sniff(g_img_fetch, (uint32_t)nbytes);
+            if (!kind)
+                continue;
+            if (zimage_probe(g_img_fetch, (uint32_t)nbytes, &w, &h) < 0)
+                continue;
+            if (w <= 0 || h <= 0 || w > 1024 || h > 1024)
+                continue; /* honest cap */
+            if (zimage_decode(g_img_fetch, (uint32_t)nbytes, g_img_decode) < 0)
+                continue;
+            if (w > ZIMG_MAX_DIM || h > ZIMG_MAX_DIM) {
+                int32_t dw, dh;
+                if (w >= h) {
+                    dw = ZIMG_MAX_DIM;
+                    dh = (int32_t)((int64_t)h * ZIMG_MAX_DIM / w);
+                } else {
+                    dh = ZIMG_MAX_DIM;
+                    dw = (int32_t)((int64_t)w * ZIMG_MAX_DIM / h);
+                }
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+                zimage_scale_blit(g_img_decode, w, h, w, g_img_scaled, dw, dh, dw);
+                {
+                    int id = zimgstore_put(abs, g_img_scaled, dw, dh);
+                    if (id >= 0)
+                        zimgstore_set_owner(id, (int32_t)n);
+                }
+            } else {
+                int id = zimgstore_put(abs, g_img_decode, w, h);
+                if (id >= 0)
+                    zimgstore_set_owner(id, (int32_t)n);
+            }
+            }
+        }
+    }
+}
+
+/* <video>/<audio> click: find the OP_VIDEO op under the cursor and
+ * start (or stop) DirectShow playback of its src in that box. */
+static int zwb_video_click_at(int x, int y) {
+    struct zwb_tab *t = &g_tabs[g_active];
+    uint32_t i;
+    if (!t->used || t->loaded != 1)
+        return 0;
+    for (i = 0; i < t->lo.op_count; ++i) {
+        struct zd_weblayout_op *op = &t->lo.ops[i];
+        if (op->kind != ZD_WL_OP_VIDEO)
+            continue;
+        if (x >= op->x && x < op->x + op->w && y >= op->y + t->scroll &&
+            y < op->y + t->scroll + op->h) {
+            const char *src = NULL;
+            char abs[1024];
+            uint16_t node = (uint16_t)op->img_id;
+            if (op->img_id < 0)
+                return 0;
+            if (zd_webdom_attr_get(&t->dom, node, "src", &src) != 0 || !src ||
+                !src[0]) {
+                zwb_status("Video element has no src");
+                return 1;
+            }
+            zwb_resolve(t->url, src, abs, sizeof(abs));
+            {
+                struct zd_rect c = g_chrome.content;
+                int vx = op->x + c.x, vy = op->y - t->scroll + c.y;
+                int r = zwb_video_play(abs, (void *)g_hwnd, vx, vy, op->w,
+                                       op->h);
+                if (r == 0)
+                    zwb_status("Playing video");
+                else if (r == 1)
+                    zwb_status("Video stopped");
+                else
+                    zwb_status("Cannot play this media (codec/source)");
+                zwb_invalidate();
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void zwb_layout_content(struct zwb_tab *t) {
     struct zd_weblayout_viewport vp;
     struct zd_rect c = g_chrome.content;
@@ -766,6 +971,7 @@ static void zwb_layout_content(struct zwb_tab *t) {
     vp.width = c.w > 40 ? c.w : 200;
     vp.height = c.h > 40 ? c.h : 200;
     vp.base_scale = (uint8_t)g_zoom;
+    zwb_load_images(t);
     zwb_build_css(t, &sheet);
     zd_weblayout_init(&t->lo);
     zd_weblayout_run_css(&t->lo, &t->dom, &vp, &sheet);
@@ -786,6 +992,7 @@ static void zwb_set_tab_label(struct zwb_tab *t) {
 
 static void zwb_fetch_and_show(int idx, const char *url) {
     struct zwb_tab *t = &g_tabs[idx];
+    zwb_video_stop(); /* a page change stops any playing media */
     struct zd_webhttp_request req;
     const char *cur = url;
     int hops = 0, r;
@@ -1262,6 +1469,8 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                 zwb_invalidate();
             } else if (zcanvas_take_dirty()) {
                 zwb_invalidate(); /* a <canvas> redrew (game animation) */
+            } else if (zimgstore_take_dirty()) {
+                zwb_invalidate(); /* an image finished decoding */
             }
         }
         return 0;
@@ -1336,7 +1545,10 @@ static LRESULT CALLBACK zwb_wndproc(HWND hwnd, UINT msg, WPARAM wp,
             }
             if (h == ZCHROME_HIT_CONTENT) {
                 const char *href = NULL;
-                int32_t lnode = zwb_link_at(x, y, &href);
+                int32_t lnode;
+                if (zwb_video_click_at(x, y))
+                    return 0;
+                lnode = zwb_link_at(x, y, &href);
                 /* JS onclick handlers get the click first */
                 if (lnode >= 0 && zwjs_active() &&
                     zwjs_click(&g_tabs[g_active].dom, lnode)) {
@@ -1615,6 +1827,12 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     zd_cookiejar_init(&g_cookies, 0);
     zd_webhttp_set_cookie_jar(&g_http, &g_cookies);
     zcanvas_init_all();
+    zimgstore_init_all();
+    zwb_widevine_init();
+    zwb_video_init(); /* quartz.dll DirectShow for <video> playback */ /* loads Google's widevinecdm.dll when Chrome is
+                          * installed; navigator.requestMediaKeySystemAccess
+                          * then advertises Widevine to pages */
+    zwjs_cdm_probe_host = zwb_widevine_available() ? 1 : 0;
 
 #ifndef ZWB_TEST_SIM
     /* optional command-line start page: URL or .html file */

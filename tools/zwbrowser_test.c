@@ -20,6 +20,7 @@
 #include "zwbrowser_win.c"
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
+#include "zeroos/desktop/zimgstore.h"
 
 static int checks = 0, failures = 0;
 #define CK(cond) do { checks++; if (!(cond)) { failures++; \
@@ -631,6 +632,142 @@ int main(void) {
             zwb_wndproc((HWND)(intptr_t)0x1234, WM_TIMER, 1, 0);
             CK(cv->px[0] == 0x0000ff);  /* blue background drawn */
             CK(cv->px[6 * ZCANVAS_W + 42] == 0xffffff); /* white square at n=40 */
+        }
+    }
+
+    /* E18: real <img> rendering — PNG decode -> store -> layout -> paint.
+     * (the DOM security policy drops file: src attributes on purpose, so
+     * the test injects the decoded image into the registry directly — the
+     * exact path zwb_load_images takes after a network fetch.) */
+    zimgstore_init_all();
+    load_html(0,
+              "<html><body><p id='t'>pic:</p>"
+              "<img src='x'>"
+              "<p id='after'>done</p></body></html>");
+    {
+        struct zd_webdom *d = &g_tabs[0].dom;
+        int32_t in = -1, w = 0, h = 0;
+        uint16_t i;
+        struct zimgstore_img *im;
+        static uint8_t pngbuf[65536];
+        static uint32_t pxbuf[32 * 24];
+        int pnglen = 0, id;
+        FILE *f = fopen("/tmp/imgtest/rgb.png", "rb");
+        CK(f != NULL);
+        if (f) {
+            pnglen = (int)fread(pngbuf, 1, sizeof(pngbuf), f);
+            fclose(f);
+        }
+        CK(zimage_sniff(pngbuf, (uint32_t)pnglen) == 1);
+        CK(zimage_probe(pngbuf, (uint32_t)pnglen, &w, &h) == 0);
+        CK(w == 32 && h == 24);
+        CK(zimage_decode(pngbuf, (uint32_t)pnglen, pxbuf) == 0);
+        for (i = 0; i < d->node_count; ++i)
+            if (d->nodes[i].kind == ZD_WEBDOM_ELEMENT &&
+                d->nodes[i].tag == ZD_TAG_IMG)
+                in = (int32_t)i;
+        CK(in >= 0);
+        id = zimgstore_put("test/rgb.png", pxbuf, w, h);
+        CK(id >= 0);
+        zimgstore_set_owner(id, in);
+        zwb_layout_content(&g_tabs[0]); /* re-layout: now uses natural size */
+        im = zimgstore_get(zimgstore_by_node(in));
+        CK(im != NULL);
+        if (im) {
+            CK(im->w == 32 && im->h == 24);
+            CK(im->px[5] == pxbuf[5]); /* decoder output == stored pixels */
+        }
+        zwb_paint_all();
+        {
+            struct zd_rect c = g_chrome.content;
+            int x2, y2, colored = 0;
+            uint32_t want = im ? im->px[5] : 0; /* decoded gradient px (5,0) */
+            int exact = 0;
+            for (y2 = c.y; y2 < c.y + c.h && y2 < g_h; ++y2)
+                for (x2 = c.x; x2 < c.x + c.w && x2 < g_w; ++x2) {
+                    uint32_t p2 = px_at(x2, y2);
+                    if ((p2 & 0xff0000) && !(p2 & 0x00ff00) && (p2 & 0x00ffff))
+                        colored++;
+                    if (p2 == want)
+                        exact = 1;
+                }
+            printf("img: coloured=%d exact-pixel=%d\n", colored, exact);
+            CK(colored >= 20); /* red gradient pixels are really painted */
+            CK(exact);         /* the exact decoded pixel is on screen */
+        }
+    }
+
+    /* E19: navigator / screen / EME / document.cookie surface */
+    zwjs_cdm_fake_set(1);
+    snprintf(g_tabs[0].url, sizeof(g_tabs[0].url), "http://x.test/page");
+    load_html(0,
+              "<html><body><p id='ua'>x</p><p id='wv'>x</p><p id='sess'>x</p>"
+              "<p id='plat'>x</p>"
+              "<script>"
+              "document.getElementById('ua').textContent = navigator.userAgent;"
+              "document.getElementById('plat').textContent = navigator.platform + '/' + screen.width;"
+              "var r = 'no';"
+              "navigator.requestMediaKeySystemAccess('com.widevine.alpha', []).then(function(a){"
+              "  r = 'wv:' + a.keySystem;"
+              "  a.createMediaKeys().then(function(mk){"
+              "    var ss = mk.createSession();"
+              "    ss.onmessage = function(ev){"
+              "      document.getElementById('sess').textContent = 'msg:' + ev.messageType;"
+              "    };"
+              "    ss.generateRequest('cenc', 'initdata');"
+              "  });"
+              "});"
+              "document.getElementById('wv').textContent = r;"
+              "document.cookie = 'jsck=hello';"
+              "</script></body></html>");
+    CK(layout_has_text("ZeroBrowser"));
+    CK(layout_has_text("Win32/1024"));
+    CK(layout_has_text("wv:com.widevine.alpha"));
+    CK(layout_has_text("msg:license-request"));
+    {
+        char hdr[256];
+        int hl = zd_cookiejar_header(&g_cookies, "x.test", "/", 0,
+                                     2000, hdr, sizeof(hdr));
+        printf("cookie jar header=[%s] (%d)\n", hdr, hl);
+        CK(strstr(hdr, "jsck=hello") != NULL);
+    }
+    zwjs_cdm_fake_set(0);
+    load_html(0,
+              "<html><body><p id='wv'>x</p>"
+              "<script>"
+              "var r = 'pending';"
+              "navigator.requestMediaKeySystemAccess('com.widevine.alpha', []).catch(function(e){"
+              "  r = 'err:' + e.name;"
+              "});"
+              "document.getElementById('wv').textContent = r;"
+              "</script></body></html>");
+    CK(layout_has_text("err:NotSupportedError"));
+    zwjs_cdm_fake_set(-1);
+
+    /* E20: <video> element lays out and paints its player box */
+    zimgstore_clear_owners();
+    load_html(0,
+              "<html><body><p id='t'>movie:</p>"
+              "<video src='clip.mp4' width='200' height='100'></video>"
+              "<p id='after'>done</p></body></html>");
+    {
+        struct zd_rect c = g_chrome.content;
+        uint32_t i;
+        int vops = 0;
+        for (i = 0; i < g_tabs[0].lo.op_count; ++i)
+            if (g_tabs[0].lo.ops[i].kind == ZD_WL_OP_VIDEO)
+                vops++;
+        printf("video ops=%d\n", vops);
+        CK(vops == 1);
+        zwb_paint_all();
+        {
+            int x2, y2, dark = 0;
+            for (y2 = c.y; y2 < c.y + c.h && y2 < g_h; ++y2)
+                for (x2 = c.x; x2 < c.x + c.w && x2 < g_w; ++x2)
+                    if (px_at(x2, y2) == 0x101418)
+                        dark++;
+            printf("video dark pixels=%d\n", dark);
+            CK(dark > 5000); /* 200x100 player box is on screen */
         }
     }
 

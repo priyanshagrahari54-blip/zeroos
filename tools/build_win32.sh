@@ -116,6 +116,9 @@ userspace/desktop/src/theme.c userspace/desktop/src/font_atlas_data.c \
 userspace/desktop/src/font.c userspace/desktop/src/paint.c \
 userspace/desktop/src/webcookie.c userspace/desktop/src/zjs.c \
 userspace/desktop/src/zjs_vm.c userspace/desktop/src/zjs_jit.c userspace/desktop/src/zcss.c userspace/desktop/src/zcanvas.c \
+    userspace/desktop/src/zimgstore.c userspace/desktop/src/zpng.c \
+    userspace/desktop/src/zjpg.c \
+    tools/zwbwidevine.c tools/zwbvideo.c \
 tools/zwjs_bridge.c"
 
 for tgt in x86 x86_64; do

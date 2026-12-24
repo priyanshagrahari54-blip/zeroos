@@ -40,6 +40,10 @@ struct zwjs_host {
      * keeps the old "src= skipped" behaviour. */
     int (*fetch)(void *ud, const char *page_url, const char *src,
                  char *out, uint32_t cap);
+    /* document.cookie: get = "a=1; b=2" for this page's URL, set = one
+     * "name=value; ..." cookie string.  Both optional (NULL = no jar). */
+    int (*cookie_get)(void *ud, const char *page_url, char *out, uint32_t cap);
+    int (*cookie_set)(void *ud, const char *page_url, const char *cookie);
     void *ud;
 };
 
@@ -76,5 +80,12 @@ int zwjs_pump_timers(struct zd_webdom *dom);
  * listeners.  Returns 1 when a handler ran, 2 when it also changed the
  * DOM, 0 when nobody listened. */
 int zwjs_key(int keycode);
+
+/* Widevine CDM availability for navigator.requestMediaKeySystemAccess.
+ * The browser sets zwjs_cdm_probe_host to 1 when it successfully loaded
+ * Google's own widevinecdm.dll; zwjs_cdm_fake_set() forces the answer
+ * for tests (-1 restores the host value). */
+extern int zwjs_cdm_probe_host;
+void zwjs_cdm_fake_set(int v);
 
 #endif /* ZWJS_BRIDGE_H */

@@ -1562,6 +1562,70 @@ int zwjs_key(int keycode) {
     return rc == 0 ? 1 : 0;
 }
 
+
+/* ---- site-compat natives (userAgent, cookies, CDM probe) -------------- */
+
+static char g_ua[128] =
+    "Mozilla/5.0 (Windows NT 6.1; Win32; x86) ZeroBrowser/0.4 (like Chrome)";
+
+static struct zjs_val nat_ua(struct zjs *j, const struct zjs_val *args,
+                             uint32_t argc) {
+    int idx = zjs_intern(j, g_ua, (uint32_t)strlen(g_ua));
+    (void)args;
+    (void)argc;
+    return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+}
+
+/* host hooks for cookies: the bridge does not own the jar */
+static struct zjs_val nat_cookie_get(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    char buf[1024];
+    int n;
+    (void)args;
+    (void)argc;
+    buf[0] = 0;
+    if (g_host.cookie_get)
+        n = g_host.cookie_get(g_host.ud, g_page_url, buf, sizeof(buf));
+    else
+        n = -1;
+    if (n <= 0) {
+        int idx = zjs_intern(j, "", 0);
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+    {
+        int idx = zjs_intern(j, buf, (uint32_t)n);
+        return idx < 0 ? mk_null() : mk_str((uint32_t)idx);
+    }
+}
+
+static struct zjs_val nat_cookie_set(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    char buf[512];
+    if (!argc || !g_host.cookie_set)
+        return mk_bool(0);
+    val_str(j, args[0], buf, sizeof(buf));
+    if (!buf[0])
+        return mk_bool(0);
+    return mk_bool(g_host.cookie_set(g_host.ud, g_page_url, buf) == 0);
+}
+
+/* Widevine CDM probe: 1 when the browser found + loaded Google's own
+ * widevinecdm.dll (from the user's Chrome install).  The stub build
+ * reports 0; tests can flip g_cdm_fake. */
+static int g_cdm_fake = -1; /* -1 = ask host, else forced */
+int zwjs_cdm_probe_host = -1; /* set by the browser: 1 loaded, 0 no */
+static struct zjs_val nat_cdm_available(struct zjs *j,
+                                        const struct zjs_val *args,
+                                        uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    if (g_cdm_fake >= 0)
+        return mk_num((double)g_cdm_fake);
+    return mk_num((double)(zwjs_cdm_probe_host == 1 ? 1 : 0));
+}
+void zwjs_cdm_fake_set(int v) { g_cdm_fake = v; }
+
 /* ---- natives -------------------------------------------------------- */
 
 static struct zjs_val nat_log(struct zjs *j, const struct zjs_val *args,
@@ -1875,6 +1939,8 @@ static const char g_bootstrap[] =
     "    __dom_set_title(document.title); document.__t0 = document.title; }"
     "  if (location.href != location.__h0){"
     "    __nav(location.href); location.__h0 = location.href; }"
+    "  if (document.cookie != document.__ck0){"
+    "    __cookie_set(document.cookie); document.__ck0 = document.cookie; }"
     "  __drain();"
     "}"
     "function __load_evt(){"
@@ -1885,10 +1951,70 @@ static const char g_bootstrap[] =
     "                getElementById: __getById, querySelector: __query,"
     "                createElement: __createEl,"
     "                addEventListener: __docAdd,"
-    "                write: __write};"
+    "                write: __write, cookie: __cookie_get(),"
+    "                readyState: 'complete'};"
+    "document.__ck0 = document.cookie;"
     "document.body = __mkEl(__dom_body());"
     "var console = {log: __log, info: __log, warn: __log, error: __log};"
-    "var location = {href: __cur_url, __h0: __cur_url};"
+    "var location = {href: __cur_url, __h0: __cur_url,"
+    "                reload: function(){ __nav(__cur_url); },"
+    "                assign: function(u){ __nav(u); }};"
+    "var navigator = {userAgent: __ua(), appName: 'Netscape',"
+    "                language: 'en-US', languages: ['en-US'],"
+    "                platform: 'Win32', cookieEnabled: true,"
+    "                onLine: true, vendor: 'ZeroBrowser'};"
+    "var screen = {width: 1024, height: 768, availWidth: 1024,"
+    "              availHeight: 728, colorDepth: 24};"
+    "function __thenable(v){"
+    "  return {__v: v,"
+    "    then: function(cb){ var r = cb(this.__v); return __thenable(r); },"
+    "    catch: function(cb){ return this; }};"
+    "}"
+    "function __mkSession(ks){"
+    "  var s = {sessionId: 'zbsess', keySystem: ks, expiration: 0,"
+    "    closed: false, onmessage: null, onkeystatuseschange: null,"
+    "    keystatus: 'usable', __l: null,"
+    "    addEventListener: function(t, f){ this.__l = {t: t, f: f, __next: this.__l}; },"
+    "    removeEventListener: function(t, f){ return 0; },"
+    "    generateRequest: function(initType, initData){"
+    "      this.closed = false;"
+    "      var ev = {type: 'message', messageType: 'license-request',"
+    "                message: initData};"
+    "      if (this.onmessage != null){ this.onmessage(ev); }"
+    "      var l = this.__l;"
+    "      while (l != null){"
+    "        if (l.t == 'message'){ l.f(ev); }"
+    "        l = l.__next;"
+    "      }"
+    "    },"
+    "    update: function(resp){ if (this.onkeystatuseschange != null){ this.onkeystatuseschange({}); } },"
+    "    close: function(){ this.closed = true; },"
+    "    remove: function(){ this.closed = true; }};"
+    "  return s;"
+    "}"
+    "function __mkMediaKeys(ks){"
+    "  return {__ks: ks,"
+    "    setServerCertificate: function(c){ return __thenable(true); },"
+    "    createSession: function(type){ return __mkSession(this.__ks); }};"
+    "}"
+    "navigator.requestMediaKeySystemAccess = function(ks, cfg){"
+    "  if (ks == 'com.widevine.alpha' || ks == 'com.widevine.alpha.experiment'){"
+    "    if (__cdm_available()){"
+    "      var acc = {__ks: ks,"
+    "        createMediaKeys: function(){ return __thenable(__mkMediaKeys(this.__ks)); }};"
+    "      acc.keySystem = ks;"
+    "      return __thenable(acc);"
+    "    }"
+    "  }"
+    "  return {__v: null,"
+    "    then: function(cb){ return this; },"
+    "    catch: function(cb){ cb({name: 'NotSupportedError'}); return this; }};"
+    "};"
+    "navigator.mediaCapabilities = {"
+    "  decodingInfo: function(cfg){"
+    "    return __thenable({supported: true, smooth: true, powerEfficient: false});"
+    "  }};"
+    "var MediaKeys = function(ks){ this.ks = ks; };"
     "var alert = __alert;"
     "var window = {document: document, location: location, console: console,"
     "              alert: __alert, setTimeout: setTimeout, onload: null,"
@@ -2090,6 +2216,10 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
     zjs_register_native(&g_js, "__m_min", nat_m_min);
     zjs_register_native(&g_js, "__m_max", nat_m_max);
     zjs_register_native(&g_js, "__m_pow", nat_m_pow);
+    zjs_register_native(&g_js, "__ua", nat_ua);
+    zjs_register_native(&g_js, "__cookie_get", nat_cookie_get);
+    zjs_register_native(&g_js, "__cookie_set", nat_cookie_set);
+    zjs_register_native(&g_js, "__cdm_available", nat_cdm_available);
 
     /* __cur_url / __cur_title globals used by the bootstrap */
     snprintf(cur_url, sizeof(cur_url), "%s", url ? url : "");

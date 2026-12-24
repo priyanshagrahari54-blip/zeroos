@@ -3,6 +3,8 @@
 #include <zeroos/desktop/draw.h>
 #include <zeroos/desktop/zcss.h>
 #include <zeroos/desktop/zcanvas.h>
+#include <zeroos/desktop/zimgstore.h>
+#include <zeroos/desktop/zimage.h>
 
 #define WL_RUN_MAX 256
 #define WL_GAP     4
@@ -44,11 +46,23 @@ static int w_is_ws(char c) {
 
 static struct zd_weblayout_op *w_op(struct wl_ctx *c) {
     struct zd_weblayout *lo = c->lo;
+    struct zd_weblayout_op *op;
     if (lo->op_count >= ZD_WEBLAYOUT_OPS) {
         lo->stats.overflow++;
         return 0;
     }
-    return &lo->ops[lo->op_count++];
+    op = &lo->ops[lo->op_count++];
+    op->canvas_id = -1;
+    op->img_id = -1;
+    op->text_off = 0;
+    op->has_color = 0;
+    op->has_bg = 0;
+    op->bold = 0;
+    op->align = 0;
+    op->color = 0;
+    op->bg = 0;
+    op->link = -1;
+    return op;
 }
 
 static int32_t w_run_width(const struct wl_ctx *c) {
@@ -493,26 +507,99 @@ static void w_walk(struct wl_ctx *c, uint16_t node, uint8_t scale,
         w_walk_children(c, node, scale, ZD_WL_ROLE_TEXT, link, underline);
         break;
     case ZD_TAG_IMG: {
-        const char *alt = 0;
+        const char *alt = 0, *wattr = 0, *hattr = 0;
         struct zd_weblayout_op *op;
+        struct zimgstore_img *img;
+        int32_t iw = 64, ih = 48;
         w_flush_run(c);
         c->cursor_x = c->x_left;
         op = w_op(c);
+        img = zimgstore_get(zimgstore_by_node((int32_t)node));
+        if (img) {
+            iw = img->w;
+            ih = img->h;
+        } else {
+            /* attributes give the box before decode completes */
+            zd_webdom_attr_get(c->dom, node, "width", &wattr);
+            zd_webdom_attr_get(c->dom, node, "height", &hattr);
+            if (wattr) {
+                int32_t v = 0;
+                const char *p2 = wattr;
+                while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+                if (v >= 1 && v <= 4096) iw = v;
+            }
+            if (hattr) {
+                int32_t v = 0;
+                const char *p2 = hattr;
+                while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+                if (v >= 1 && v <= 4096) ih = v;
+            }
+        }
+        /* clamp to the content width, keep aspect */
+        {
+            int32_t maxw = c->max_x - c->x_left;
+            if (maxw < 16) maxw = 16;
+            if (iw > maxw) {
+                ih = (int32_t)((int64_t)ih * maxw / iw);
+                iw = maxw;
+                if (ih < 1) ih = 1;
+            }
+        }
         if (op) {
             op->kind = ZD_WL_OP_IMAGE;
             op->role = ZD_WL_ROLE_FILL;
             op->x = c->cursor_x;
             op->y = c->y;
-            op->w = 64;
-            op->h = 48;
+            op->w = iw;
+            op->h = ih;
             op->link = link;
+            op->img_id = (int32_t)node;
         }
         lo->stats.images++;
-        zd_webdom_attr_get(c->dom, node, "alt", &alt);
-        if (alt && alt[0])
-            w_text_words(c, alt, w_len(alt), scale, ZD_WL_ROLE_MUTED,
-                         link, underline);
-        c->y += 48 + WL_GAP;
+        if (!img) {
+            zd_webdom_attr_get(c->dom, node, "alt", &alt);
+            if (alt && alt[0])
+                w_text_words(c, alt, w_len(alt), scale, ZD_WL_ROLE_MUTED,
+                             link, underline);
+        }
+        c->y += ih + WL_GAP;
+        c->cursor_x = c->x_left;
+        break;
+    }
+    case ZD_TAG_VIDEO:
+    case ZD_TAG_AUDIO: {
+        const char *wattr = 0, *hattr = 0;
+        struct zd_weblayout_op *op;
+        int32_t vw = 320, vh = 180;
+        w_flush_run(c);
+        c->cursor_x = c->x_left;
+        if (n->tag == ZD_TAG_AUDIO) { vw = 200; vh = 28; }
+        zd_webdom_attr_get(c->dom, node, "width", &wattr);
+        zd_webdom_attr_get(c->dom, node, "height", &hattr);
+        if (wattr) {
+            int32_t v = 0;
+            const char *p2 = wattr;
+            while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+            if (v >= 16 && v <= 1024) vw = v;
+        }
+        if (hattr) {
+            int32_t v = 0;
+            const char *p2 = hattr;
+            while (*p2 >= '0' && *p2 <= '9') { v = v * 10 + (*p2 - '0'); ++p2; }
+            if (v >= 16 && v <= 768) vh = v;
+        }
+        op = w_op(c);
+        if (op) {
+            op->kind = ZD_WL_OP_VIDEO;
+            op->role = ZD_WL_ROLE_FILL;
+            op->x = c->cursor_x;
+            op->y = c->y;
+            op->w = vw;
+            op->h = vh;
+            op->link = link;
+            op->img_id = (int32_t)node;
+        }
+        c->y += vh + WL_GAP;
         c->cursor_x = c->x_left;
         break;
     }
@@ -741,6 +828,53 @@ void zd_weblayout_paint(const struct zd_weblayout *lo, struct zd_bitmap *bm,
                 r.h = op->h;
                 zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
             }
+        } else if (op->kind == ZD_WL_OP_IMAGE) {
+            int iid = op->img_id >= 0 ? zimgstore_by_node(op->img_id) : -1;
+            struct zimgstore_img *im = iid >= 0 ? zimgstore_get(iid) : 0;
+            if (im) {
+                int32_t cx, cy;
+                /* scale the decoded image into the op box (nearest) */
+                for (cy = 0; cy < op->h; ++cy) {
+                    int32_t py = y + cy;
+                    int32_t sy;
+                    if (py < 0 || py >= bm->height)
+                        continue;
+                    sy = (int32_t)((int64_t)cy * im->h / op->h);
+                    for (cx = 0; cx < op->w; ++cx) {
+                        int32_t px2 = op->x + cx;
+                        int32_t sx;
+                        if (px2 < 0 || px2 >= bm->width)
+                            continue;
+                        sx = (int32_t)((int64_t)cx * im->w / op->w);
+                        bm->pixels[(size_t)py * (size_t)bm->stride_px + px2] =
+                            im->px[(size_t)sy * (size_t)im->w + sx];
+                    }
+                }
+            } else {
+                /* not decoded yet: placeholder box */
+                r.x = op->x;
+                r.y = y;
+                r.w = op->w;
+                r.h = op->h;
+                zd_draw_fill_rect(bm, r, w_role_color(theme, op->role));
+            }
+        } else if (op->kind == ZD_WL_OP_VIDEO) {
+            /* dark player box with a play glyph bar */
+            r.x = op->x;
+            r.y = y;
+            r.w = op->w;
+            r.h = op->h;
+            zd_draw_fill_rect(bm, r, 0x101418);
+            r.x = op->x + 8;
+            r.y = y + op->h - 22;
+            r.w = op->w > 16 ? op->w - 16 : op->w;
+            r.h = 14;
+            zd_draw_fill_rect(bm, r, 0x2a2f36);
+            r.x = op->x + op->w / 2 - 12;
+            r.y = y + op->h / 2 - 12;
+            r.w = 24;
+            r.h = 24;
+            zd_draw_fill_rect(bm, r, 0x3d444d);
         } else if (op->kind == ZD_WL_OP_TEXT) {
             const char *s = lo->text + op->text_off;
             uint32_t col = op->has_color ? op->color
