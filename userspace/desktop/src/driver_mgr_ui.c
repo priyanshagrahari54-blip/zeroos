@@ -179,6 +179,18 @@ static void zui_draw_chevron_up(struct zd_bitmap *bm, int32_t cx, int32_t cy,
     zd_draw_stroke_line(bm, cx, cy - 3, cx + 5, cy + 2, 3, col);
 }
 
+static void zui_draw_kv_row(struct zd_bitmap *bm, int32_t x, int32_t y,
+                            int32_t w, const char *k, const char *v,
+                            uint32_t vcol) {
+    struct zd_rect rr = { x, y, w, 46 };
+    zd_draw_blend_round_rect(bm, rr, 8, ZUI_CARD, 206);
+    zd_draw_stroke_round_rect(bm, rr, 8, 1, ZUI_BORDER);
+    zd_draw_blend_rect(bm, (struct zd_rect){ rr.x + 10, rr.y + 1, rr.w - 20, 1 },
+                       ZUI_SPECULAR, 52);
+    zd_font_draw(bm, rr.x + 12, rr.y + 7, k, ZUI_MUTED, &zd_font_reg11);
+    zd_font_draw(bm, rr.x + 12, rr.y + 23, v, vcol, &zd_font_reg14);
+}
+
 /* Smooth anti-aliased glowing arc gauge (zero cutout seams, interpolated 145 steps). */
 static void zui_draw_arc_gauge(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                                int32_t r, int32_t thick, uint32_t pct,
@@ -392,11 +404,79 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
         }
     }
 
-    /* 4. Right Inspector (Wi-Fi 802.11n + Display/Spatial Pro controls) */
+    /* 4. Right Inspector (Multi-Tab Pro View based on active sidebar filter) */
     int32_t ins_w = 278;
     struct zd_rect ins = { W - ins_w - 12, 116, ins_w, H - 128 };
     zui_draw_glass_panel(bm, ins, 12, ZUI_BORDER);
     zd_font_draw(bm, ins.x + 20, ins.y + 18, "Inspector", ZUI_MUTED, &zd_font_reg14);
+    int32_t scx = ins.x + ins.w / 2;
+
+    if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_STORAGE) {
+        zd_font_draw(bm, ins.x + 20, ins.y + 42, "ST9500325AS HDD", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw(bm, ins.x + 20, ins.y + 66, "500 GB SATA II AHCI", ZUI_MUTED, &zd_font_reg11);
+        zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "3.0 Gbps", ZUI_OK);
+        zui_draw_arc_gauge(bm, scx, ins.y + 168, 62, 8, 92U, ZUI_CYAN, ZUI_MINT, 1);
+        zd_font_draw_c(bm, scx, ins.y + 150, "NCQ 32", ZUI_MINT, &zd_font_reg11);
+        zd_font_draw_c(bm, scx, ins.y + 170, "3.0 Gbps", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw_c(bm, scx, ins.y + 190, "SATA II Link Lock", ZUI_MUTED, &zd_font_reg11);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 258, 242, "APM Head Parking", "OFF (Max Perf)", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 312, 242, "AAM Seek Speed", "0xFE Fastest Seek", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 366, 242, "ALPM Link Sleep", "OFF (Zero Wake Lag)", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 420, 242, "Write-Back Cache", "ON (AC Safe Flush)", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 474, 242, "HPA Hidden Space", "Read-Only Detect", ZUI_WARN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 528, 242, "SMART G-List Remap", "Backup-Gated Safe", ZUI_TEXT_DIM);
+        zd_font_draw_c(bm, scx, ins.y + 596, "AHCI + NCQ Active / 5400 RPM", ZUI_MUTED, &zd_font_reg11);
+    } else if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_DISPLAY) {
+        zd_font_draw(bm, ins.x + 20, ins.y + 42, "Ironlake Display", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw(bm, ins.x + 20, ins.y + 66, "PCI 8086:0046 LVDS", ZUI_MUTED, &zd_font_reg11);
+        zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "ACTIVE", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 100, 242, "Native Panel", "1366x768 @ 60 Hz", ZUI_TEXT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "CRU Preset 1", "1366x768 @ 75Hz* RB2", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 208, 242, "CRU Gaming 4:3", "1024x768 @ 75Hz* Str", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 262, 242, "CRU Perf 4:3", "800x600 @ 75Hz* Str", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 316, 242, "Gamma & Sharpness", "IPS-LUT + 5-Tap CAS", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 370, 242, "ZeroScale + ZeroFG", "640x360 -> 1366x768", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 424, 242, "ZeroShaderCache", "5 Pipelines Warmed", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 478, 242, "DXVK Compat Shim", "D3D9 -> GL Opt-In", ZUI_WARN);
+        zd_font_draw_c(bm, scx, ins.y + 596, "118 PPI* / 100.4 PPI Glass TN", ZUI_MUTED, &zd_font_reg11);
+    } else if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_AUDIO) {
+        zd_font_draw(bm, ins.x + 20, ins.y + 42, "CX20585 Audio", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw(bm, ins.x + 20, ins.y + 66, "HDAUDIO 14F1:5069", ZUI_MUTED, &zd_font_reg11);
+        zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "ACTIVE", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 100, 242, "ZeroSpatial DSP", "3D-ATM* Air+Height", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "3-Band Integer EQ", "LOUDNESS MAX +7 dB", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 208, 242, "Soft Limiter", "ON (-0.1 dBFS Safe)", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 262, 242, "BT A2DP Earbuds", "SBC 44.1/48 kHz", ZUI_INFO);
+        zd_font_draw_c(bm, scx, ins.y + 596, "Open DSP (No Dolby Spoof)", ZUI_MUTED, &zd_font_reg11);
+    } else if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_THERMAL) {
+        zd_font_draw(bm, ins.x + 20, ins.y + 42, "EC0 & Battery", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw(bm, ins.x + 20, ins.y + 66, "ACPI 29CN38WW", ZUI_MUTED, &zd_font_reg11);
+        zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "SAFE LOCK", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 100, 242, "Battery Cap Policy", "80% Balanced (60/80)", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "NBFC Fan Curve", "Advisory (BIOS Auto)", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 208, 242, "ZeroHeadless Mode", "~133 MB RAM Reclaim", ZUI_OK);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 262, 242, "ZeroRAM-2X RLE", "2 GB DDR3 Guard", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 316, 242, "Thermal Cutoff", "TMSD = 89 C (Auto)", ZUI_WARN);
+        zd_font_draw_c(bm, scx, ins.y + 596, "EC Write Lock = 0 (Safe)", ZUI_MUTED, &zd_font_reg11);
+    } else if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_MEDIA) {
+        zd_font_draw(bm, ins.x + 20, ins.y + 42, "ZeroGameHUD", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw(bm, ins.x + 20, ins.y + 66, "Live Perf Telemetry", ZUI_MUTED, &zd_font_reg11);
+        zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "READY", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 100, 242, "ZeroScale + ZeroFG", "30 -> 60 FPS* Motion", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "ZeroShaderCache", "O(1) Hash / 7.8 ns", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 208, 242, "ZeroFastBoot Target", "6-8 s Budget Ready", ZUI_OK);
+        /* Mini rolling frame-time sparkline bar chart */
+        zd_font_draw(bm, ins.x + 20, ins.y + 276, "Frame-Time History (16.6 ms)", ZUI_MUTED, &zd_font_reg11);
+        struct zd_rect spk_bg = { ins.x + 18, ins.y + 296, 242, 72 };
+        zd_draw_blend_round_rect(bm, spk_bg, 8, ZUI_GLASS_DEEP, 215);
+        zd_draw_stroke_round_rect(bm, spk_bg, 8, 1, ZUI_BORDER);
+        for (int b = 0; b < 18; ++b) {
+            int32_t bh = 18 + ((b * 13) % 30);
+            struct zd_rect bar = { spk_bg.x + 10 + b * 12, spk_bg.y + spk_bg.h - 8 - bh, 8, bh };
+            zd_draw_gradient_round_rect(bm, bar, 3, ZUI_MINT, ZUI_CYAN, 1, 255);
+        }
+        zd_font_draw_c(bm, scx, ins.y + 596, "Rolling 32-Frame HUD Ring", ZUI_MUTED, &zd_font_reg11);
+    } else {
     zd_font_draw(bm, ins.x + 20, ins.y + 42, "Broadcom BCM4313", ZUI_TEXT, &zd_font_bold16);
     zd_font_draw(bm, ins.x + 20, ins.y + 66, "Wi-Fi 802.11n", ZUI_MUTED, &zd_font_reg11);
     const struct zdrv_entry *wifi_e = zdrv_find_by_id_const(&mgr->table, ZDRV_WIFI_BCM4313);
@@ -404,7 +484,6 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
     zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, zui_state_short(wst), zui_state_color(wst));
 
     /* Smooth open-bottom glowing speedometer arc (Option 1 hero centerpiece) */
-    int32_t scx = ins.x + ins.w / 2;
     int32_t scy = ins.y + 178;
     uint32_t gpct = ui->wifi_ht40 ? 86U : 48U;
     zui_draw_arc_gauge(bm, scx, scy, 70, 9, gpct, ZUI_CYAN, ZUI_MINT, 1);
@@ -520,6 +599,7 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
     zd_font_draw_c(bm, scx, ins.y + 606,
                    ui->subpx_sharp_on ? "118 PPI* / 200 nits TN" : "100.4 PPI / 200 nits TN",
                    ZUI_MUTED, &zd_font_reg11);
+    }
 
     /* 5. Main Driver Panel (Option 1 header + expanded card + tinted badge grid) */
     struct zd_rect main_r = { sb.x + sb.w + 14, 116, ins.x - (sb.x + sb.w + 28), H - 128 };

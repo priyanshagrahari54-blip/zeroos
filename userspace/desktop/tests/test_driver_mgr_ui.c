@@ -51,4 +51,14 @@ void zd_test_driver_mgr_ui_suite(void) {
     ZD_CHECK(ui.target_hz == 75U);
     ZD_CHECK(zd_drv_ui_click(&mgr, &ui, ins_x + 200, 116 + 576, 1366, 768) == ZD_DRV_UI_ACT_HZ_TOGGLE);
     ZD_CHECK(ui.target_hz == 90U);
+
+    /* Verify every dedicated Multi-Tab Inspector view renders cleanly */
+    static const uint8_t tabs[5] = {
+        ZDRV_CLS_DISPLAY, ZDRV_CLS_AUDIO, ZDRV_CLS_STORAGE,
+        ZDRV_CLS_THERMAL, ZDRV_CLS_MEDIA
+    };
+    for (int t = 0; t < 5; ++t) {
+        ZD_CHECK(zd_drv_mgr_set_filter(&mgr, 1, tabs[t]) == 0);
+        ZD_CHECK(zd_drv_ui_render(&bm, &mgr, &ui) == 0);
+    }
 }

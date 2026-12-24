@@ -162,4 +162,72 @@ int  zheadless_exit_to_gui(struct zheadless_ctx *ctx);
 int  zheadless_submit_vfb_frame(struct zheadless_ctx *ctx,
                                 const uint32_t *pixels, uint32_t pixel_count);
 
+/* ---- ZeroRAM-2X (2 GB DDR3 Compression & OOM Pressure Guard) ------------- */
+
+enum zram_pressure {
+    ZRAM_PRESS_NORMAL = 0,
+    ZRAM_PRESS_TRIM,
+    ZRAM_PRESS_COMPRESS,
+    ZRAM_PRESS_CRITICAL
+};
+
+struct zram2x_stats {
+    uint32_t total_ram_mb;
+    uint32_t free_ram_mb;
+    uint32_t compressed_in_bytes;
+    uint32_t compressed_out_bytes;
+    uint8_t  pressure_level;
+    uint8_t  reserved[3];
+};
+
+void zram2x_init(struct zram2x_stats *st, uint32_t total_ram_mb);
+enum zram_pressure zram2x_eval_pressure(struct zram2x_stats *st, uint32_t free_ram_mb);
+/* Pure integer word-RLE compressor for zero/sparse pages (returns bytes written, 0 on expand). */
+uint32_t zram2x_rle_compress(const uint32_t *in_words, uint32_t word_cnt,
+                             uint32_t *out_words, uint32_t out_cap_words,
+                             struct zram2x_stats *st);
+uint32_t zram2x_rle_decompress(const uint32_t *in_words, uint32_t in_word_cnt,
+                               uint32_t *out_words, uint32_t out_cap_words);
+
+/* ---- ZeroFastBoot (Stage Timer & Pre-Load Budget Planner) ---------------- */
+
+#define ZFB_MAX_STAGES 8U
+
+struct zfastboot_log {
+    uint32_t stage_ms[ZFB_MAX_STAGES];
+    uint32_t count;
+    uint32_t total_ms;
+    uint32_t target_ms;
+    uint8_t  within_budget;
+    uint8_t  hot_preloads;
+    uint16_t reserved;
+};
+
+void zfastboot_init(struct zfastboot_log *log, uint32_t target_ms);
+int  zfastboot_record_stage(struct zfastboot_log *log, uint32_t duration_ms, uint8_t is_preload);
+
+/* ---- ZeroGameHUD (Live Rolling Frame-Time & Telemetry Snapshot) ---------- */
+
+#define ZGHUD_RING_LEN 32U
+
+struct zgame_hud {
+    uint32_t frametime_us[ZGHUD_RING_LEN];
+    uint8_t  ring_idx;
+    uint8_t  ring_count;
+    uint8_t  cpu_temp_c;
+    uint8_t  fan_pct;
+    uint16_t ram_free_mb;
+    uint16_t charge_cap_pct;
+    uint8_t  battery_pct;
+    uint8_t  sata_gbps_x10;
+    uint8_t  fg_active;
+    uint8_t  headless_active;
+    uint32_t shader_hits;
+    uint32_t avg_fps_x10;
+    uint32_t p99_frametime_us;
+};
+
+void zgame_hud_init(struct zgame_hud *hud);
+void zgame_hud_push_frame(struct zgame_hud *hud, uint32_t frametime_us);
+
 #endif /* ZEROOS_ZPERF_SUITE_CORE_H */

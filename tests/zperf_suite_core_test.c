@@ -69,6 +69,32 @@ int main(void) {
     assert(zheadless_submit_vfb_frame(&hl, mid, 256U) == 0 && hl.dirty_frames == 1U && hl.last_frame_fnv != 0U);
     assert(zheadless_exit_to_gui(&hl) == 0 && hl.gui_suspended == 0U && hl.target_gui_fps == 60U && hl.reclaimed_ram_mb == 0U);
 
+    /* ZeroRAM-2X RLE compression & 2 GB pressure ladder */
+    struct zram2x_stats zst;
+    zram2x_init(&zst, 2048U);
+    assert(zram2x_eval_pressure(&zst, 1200U) == ZRAM_PRESS_NORMAL);
+    assert(zram2x_eval_pressure(&zst, 350U) == ZRAM_PRESS_COMPRESS);
+    assert(zram2x_eval_pressure(&zst, 100U) == ZRAM_PRESS_CRITICAL);
+    uint32_t raw_pg[128], comp[64], back[128];
+    for (uint32_t i = 0; i < 128U; ++i) raw_pg[i] = (i < 100U) ? 0U : 0xDEADBEEFU;
+    uint32_t cw = zram2x_rle_compress(raw_pg, 128U, comp, 64U, &zst);
+    assert(cw == 4U); /* 128 words compressed into 4 words (32x)! */
+    assert(zram2x_rle_decompress(comp, cw, back, 128U) == 128U);
+    assert(back[0] == 0U && back[127] == 0xDEADBEEFU);
+
+    /* ZeroFastBoot stage timer */
+    struct zfastboot_log fbl;
+    zfastboot_init(&fbl, 8000U);
+    assert(zfastboot_record_stage(&fbl, 2200U, 0U) == 0);
+    assert(zfastboot_record_stage(&fbl, 3100U, 1U) == 0);
+    assert(fbl.total_ms == 5300U && fbl.within_budget == 1U && fbl.hot_preloads == 1U);
+
+    /* ZeroGameHUD rolling frame-time ring */
+    struct zgame_hud hud;
+    zgame_hud_init(&hud);
+    for (int i = 0; i < 8; ++i) zgame_hud_push_frame(&hud, 16666U);
+    assert(hud.avg_fps_x10 >= 599U && hud.avg_fps_x10 <= 601U);
+
     printf("zperf-suite-core-test: PASS\n");
     return 0;
 }

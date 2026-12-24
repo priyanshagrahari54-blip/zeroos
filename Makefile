@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot zvideo_fps_core zdecode_ll_core zmem_fast_core zdecode_hd_core zbt_core zcdm_core zdrv_ctl_core zperf_suite_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot zvideo_fps_core zdecode_ll_core zmem_fast_core zdecode_hd_core zbt_core zcdm_core zdrv_ctl_core zperf_suite_core st9500325as_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -272,6 +272,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/zdrv-ctl-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zperf_suite_core_test.c kernel/zperf_suite_core.c -o $(BUILD)/zperf-suite-core-test
 	$(BUILD)/zperf-suite-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/st9500325as_core_test.c kernel/st9500325as_core.c -o $(BUILD)/st9500325as-core-test
+	$(BUILD)/st9500325as-core-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test

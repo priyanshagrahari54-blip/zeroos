@@ -62,31 +62,50 @@ int zfg_upscale_xrgb(const uint32_t *src, uint32_t sw, uint32_t sh,
     if (sharp_pct > 100U)
         sharp_pct = 100U;
 
-    /* Pass 1: pure integer Q8 bilinear upscale. */
-    uint32_t step_x = ((sw - 1U) << 8) / (dw - 1U);
-    uint32_t step_y = ((sh - 1U) << 8) / (dh - 1U);
-    for (uint32_t y = 0; y < dh; ++y) {
-        uint32_t sy_q8 = y * step_y;
-        uint32_t sy0 = sy_q8 >> 8;
-        uint32_t fy = sy_q8 & 0xFFU;
-        uint32_t sy1 = (sy0 + 1U < sh) ? (sy0 + 1U) : (sh - 1U);
-        const uint32_t *row0 = src + sy0 * sw;
-        const uint32_t *row1 = src + sy1 * sw;
-        uint32_t *drow = dst + y * dw;
-        for (uint32_t x = 0; x < dw; ++x) {
-            uint32_t sx_q8 = x * step_x;
-            uint32_t sx0 = sx_q8 >> 8;
-            uint32_t fx = sx_q8 & 0xFFU;
-            uint32_t sx1 = (sx0 + 1U < sw) ? (sx0 + 1U) : (sw - 1U);
-            uint32_t p00 = row0[sx0], p10 = row0[sx1];
-            uint32_t p01 = row1[sx0], p11 = row1[sx1];
-            uint32_t r = zfg_bilerp_chan((p00 >> 16) & 0xFFU, (p10 >> 16) & 0xFFU,
-                                         (p01 >> 16) & 0xFFU, (p11 >> 16) & 0xFFU, fx, fy);
-            uint32_t g = zfg_bilerp_chan((p00 >> 8) & 0xFFU, (p10 >> 8) & 0xFFU,
-                                         (p01 >> 8) & 0xFFU, (p11 >> 8) & 0xFFU, fx, fy);
-            uint32_t b = zfg_bilerp_chan(p00 & 0xFFU, p10 & 0xFFU,
-                                         p01 & 0xFFU, p11 & 0xFFU, fx, fy);
-            drow[x] = (r << 16) | (g << 8) | b;
+    /* Pass 1: fast 2x integer shift path when exact 2x, else Q8 bilinear. */
+    if (dw == sw * 2U && dh == sh * 2U) {
+        for (uint32_t y = 0; y < sh; ++y) {
+            const uint32_t *r0 = src + y * sw;
+            const uint32_t *r1 = (y + 1U < sh) ? (r0 + sw) : r0;
+            uint32_t *d0 = dst + (y * 2U) * dw;
+            uint32_t *d1 = d0 + dw;
+            for (uint32_t x = 0; x < sw; ++x) {
+                uint32_t x1 = (x + 1U < sw) ? (x + 1U) : x;
+                uint32_t p00 = r0[x], p10 = r0[x1];
+                uint32_t p01 = r1[x], p11 = r1[x1];
+                d0[x * 2U]      = p00;
+                d0[x * 2U + 1U] = zps_lerp_xrgb(p00, p10);
+                d1[x * 2U]      = zps_lerp_xrgb(p00, p01);
+                d1[x * 2U + 1U] = zps_lerp_xrgb(zps_lerp_xrgb(p00, p10),
+                                                zps_lerp_xrgb(p01, p11));
+            }
+        }
+    } else {
+        uint32_t step_x = ((sw - 1U) << 8) / (dw - 1U);
+        uint32_t step_y = ((sh - 1U) << 8) / (dh - 1U);
+        for (uint32_t y = 0; y < dh; ++y) {
+            uint32_t sy_q8 = y * step_y;
+            uint32_t sy0 = sy_q8 >> 8;
+            uint32_t fy = sy_q8 & 0xFFU;
+            uint32_t sy1 = (sy0 + 1U < sh) ? (sy0 + 1U) : (sh - 1U);
+            const uint32_t *row0 = src + sy0 * sw;
+            const uint32_t *row1 = src + sy1 * sw;
+            uint32_t *drow = dst + y * dw;
+            for (uint32_t x = 0; x < dw; ++x) {
+                uint32_t sx_q8 = x * step_x;
+                uint32_t sx0 = sx_q8 >> 8;
+                uint32_t fx = sx_q8 & 0xFFU;
+                uint32_t sx1 = (sx0 + 1U < sw) ? (sx0 + 1U) : (sw - 1U);
+                uint32_t p00 = row0[sx0], p10 = row0[sx1];
+                uint32_t p01 = row1[sx0], p11 = row1[sx1];
+                uint32_t r = zfg_bilerp_chan((p00 >> 16) & 0xFFU, (p10 >> 16) & 0xFFU,
+                                             (p01 >> 16) & 0xFFU, (p11 >> 16) & 0xFFU, fx, fy);
+                uint32_t g = zfg_bilerp_chan((p00 >> 8) & 0xFFU, (p10 >> 8) & 0xFFU,
+                                             (p01 >> 8) & 0xFFU, (p11 >> 8) & 0xFFU, fx, fy);
+                uint32_t b = zfg_bilerp_chan(p00 & 0xFFU, p10 & 0xFFU,
+                                             p01 & 0xFFU, p11 & 0xFFU, fx, fy);
+                drow[x] = (r << 16) | (g << 8) | b;
+            }
         }
     }
 
@@ -339,11 +358,21 @@ int zshc_lookup_or_compile(struct zshc_table *tbl, uint64_t hash64,
     if (!tbl || hash64 == 0ULL)
         return -1;
 
-    /* Fast scan for cache hit. */
-    uint32_t free_idx = ZSHC_MAX_ENTRIES;
-    uint32_t lfu_idx = 0U;
+    /* Fast O(1) direct-mapped hash probe first, then linear fallback. */
+    uint32_t home = (uint32_t)(hash64 & (ZSHC_MAX_ENTRIES - 1U));
+    struct zshc_entry *he = &tbl->slots[home];
+    if (he->valid && he->hash64 == hash64 && he->target_isa == target_isa && he->stage == stage) {
+        he->hits++;
+        tbl->cache_hits++;
+        tbl->compile_us_saved += he->compile_us;
+        return 1;
+    }
+
+    uint32_t free_idx = (!he->valid) ? home : ZSHC_MAX_ENTRIES;
+    uint32_t lfu_idx = home;
     uint32_t min_hits = 0xFFFFFFFFU;
-    for (uint32_t i = 0; i < ZSHC_MAX_ENTRIES; ++i) {
+    for (uint32_t k = 0; k < ZSHC_MAX_ENTRIES; ++k) {
+        uint32_t i = (home + k) & (ZSHC_MAX_ENTRIES - 1U);
         struct zshc_entry *e = &tbl->slots[i];
         if (e->valid) {
             if (e->hash64 == hash64 && e->target_isa == target_isa && e->stage == stage) {
@@ -539,4 +568,137 @@ int zheadless_submit_vfb_frame(struct zheadless_ctx *ctx,
     ctx->last_frame_fnv = zps_fnv32((const uint8_t *)pixels, pixel_count * 4U);
     ctx->dirty_frames++;
     return 0;
+}
+
+/* ============================================================================
+ * ZeroRAM-2X (2 GB DDR3 Compression & OOM Pressure Guard)
+ * ============================================================================ */
+
+void zram2x_init(struct zram2x_stats *st, uint32_t total_ram_mb) {
+    if (!st) return;
+    st->total_ram_mb = (total_ram_mb > 0U) ? total_ram_mb : 2048U;
+    st->free_ram_mb = st->total_ram_mb;
+    st->compressed_in_bytes = 0U;
+    st->compressed_out_bytes = 0U;
+    st->pressure_level = ZRAM_PRESS_NORMAL;
+    st->reserved[0] = st->reserved[1] = st->reserved[2] = 0U;
+}
+
+enum zram_pressure zram2x_eval_pressure(struct zram2x_stats *st, uint32_t free_ram_mb) {
+    if (!st) return ZRAM_PRESS_CRITICAL;
+    st->free_ram_mb = free_ram_mb;
+    uint32_t pct = (free_ram_mb * 100U) / st->total_ram_mb;
+    enum zram_pressure p = (pct < 8U)  ? ZRAM_PRESS_CRITICAL :
+                           (pct < 20U) ? ZRAM_PRESS_COMPRESS :
+                           (pct < 35U) ? ZRAM_PRESS_TRIM : ZRAM_PRESS_NORMAL;
+    st->pressure_level = (uint8_t)p;
+    return p;
+}
+
+uint32_t zram2x_rle_compress(const uint32_t *in_words, uint32_t word_cnt,
+                             uint32_t *out_words, uint32_t out_cap_words,
+                             struct zram2x_stats *st) {
+    if (!in_words || !out_words || word_cnt == 0U || out_cap_words < 2U)
+        return 0U;
+    uint32_t oi = 0U, i = 0U;
+    while (i < word_cnt) {
+        if (oi + 2U > out_cap_words)
+            return 0U; /* would expand -> abort cleanly */
+        uint32_t val = in_words[i];
+        uint32_t run = 1U;
+        while (i + run < word_cnt && in_words[i + run] == val && run < 0xFFFFFFFFU)
+            run++;
+        out_words[oi++] = run;
+        out_words[oi++] = val;
+        i += run;
+    }
+    if (st) {
+        st->compressed_in_bytes += word_cnt * 4U;
+        st->compressed_out_bytes += oi * 4U;
+    }
+    return oi;
+}
+
+uint32_t zram2x_rle_decompress(const uint32_t *in_words, uint32_t in_word_cnt,
+                               uint32_t *out_words, uint32_t out_cap_words) {
+    if (!in_words || !out_words || (in_word_cnt & 1U))
+        return 0U;
+    uint32_t oi = 0U;
+    for (uint32_t i = 0; i < in_word_cnt; i += 2U) {
+        uint32_t run = in_words[i];
+        uint32_t val = in_words[i + 1U];
+        if (oi + run > out_cap_words)
+            return 0U;
+        for (uint32_t k = 0; k < run; ++k)
+            out_words[oi++] = val;
+    }
+    return oi;
+}
+
+/* ============================================================================
+ * ZeroFastBoot (Stage Timer & Hot Preload Budget)
+ * ============================================================================ */
+
+void zfastboot_init(struct zfastboot_log *log, uint32_t target_ms) {
+    if (!log) return;
+    for (uint32_t i = 0; i < ZFB_MAX_STAGES; ++i)
+        log->stage_ms[i] = 0U;
+    log->count = 0U;
+    log->total_ms = 0U;
+    log->target_ms = (target_ms > 0U) ? target_ms : 8000U;
+    log->within_budget = 1U;
+    log->hot_preloads = 0U;
+    log->reserved = 0U;
+}
+
+int zfastboot_record_stage(struct zfastboot_log *log, uint32_t duration_ms, uint8_t is_preload) {
+    if (!log || log->count >= ZFB_MAX_STAGES)
+        return -1;
+    log->stage_ms[log->count++] = duration_ms;
+    log->total_ms += duration_ms;
+    if (is_preload) log->hot_preloads++;
+    log->within_budget = (log->total_ms <= log->target_ms) ? 1U : 0U;
+    return 0;
+}
+
+/* ============================================================================
+ * ZeroGameHUD (Rolling Frame-Time Ring & Live Telemetry Snapshot)
+ * ============================================================================ */
+
+void zgame_hud_init(struct zgame_hud *hud) {
+    if (!hud) return;
+    for (uint32_t i = 0; i < ZGHUD_RING_LEN; ++i)
+        hud->frametime_us[i] = 16667U;
+    hud->ring_idx = 0U;
+    hud->ring_count = 0U;
+    hud->cpu_temp_c = 52U;
+    hud->fan_pct = 45U;
+    hud->ram_free_mb = 1520U;
+    hud->charge_cap_pct = 80U;
+    hud->battery_pct = 74U;
+    hud->sata_gbps_x10 = 30U;
+    hud->fg_active = 0U;
+    hud->headless_active = 0U;
+    hud->shader_hits = 0U;
+    hud->avg_fps_x10 = 600U;
+    hud->p99_frametime_us = 16667U;
+}
+
+void zgame_hud_push_frame(struct zgame_hud *hud, uint32_t frametime_us) {
+    if (!hud || frametime_us == 0U) return;
+    hud->frametime_us[hud->ring_idx] = frametime_us;
+    hud->ring_idx = (uint8_t)((hud->ring_idx + 1U) & (ZGHUD_RING_LEN - 1U));
+    if (hud->ring_count < ZGHUD_RING_LEN)
+        hud->ring_count++;
+
+    uint64_t sum = 0ULL;
+    uint32_t max_ft = 0U;
+    for (uint8_t i = 0; i < hud->ring_count; ++i) {
+        uint32_t v = hud->frametime_us[i];
+        sum += v;
+        if (v > max_ft) max_ft = v;
+    }
+    uint32_t avg_ft = (uint32_t)(sum / hud->ring_count);
+    hud->avg_fps_x10 = (avg_ft > 0U) ? (uint32_t)(10000000ULL / avg_ft) : 0U;
+    hud->p99_frametime_us = max_ft;
 }
