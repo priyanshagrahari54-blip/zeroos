@@ -487,8 +487,9 @@ static const char *zbx_start_page(void) {
         "<b>Customized for you:</b> this start page, DuckDuckGo search, "
         "ad blocking (uBlock Origin), strict privacy, real Chrome features "
         "(passwords, autofill, translate) ON.<br>"
-        "<b>Also try:</b> ZeroBrowser Lite (our own engine) for light, "
-        "private browsing.</p>"
+        "<b>One browser, both engines:</b> Lite Mode (our own engine) "
+        "is inside this same ZeroBrowser - open the launcher and "
+        "pick LITE MODE for instant, light, private browsing.</p>"
         "</div></body></html>";
 }
 
@@ -560,12 +561,13 @@ static const char *zbx_status_text(const char *chrome_state,
              "  status: %s\\n"
              "  YouTube / modern sites: YES (full Gecko engine)\\n"
              "  Netflix DRM (Widevine): YES (Firefox ships Google's CDM)\\n\\n"
-             "Both engines are customized by ZeroBrowser X: the ZeroBrowser\\n"
-             "start page (with Settings/History/Downloads/Bookmarks/Extensions\\n"
-             "links), DuckDuckGo search, bookmarks, ad blocking, strict\\n"
-             "privacy, Hindi + English language preference.\\n"
-             "No admin rights needed. Downloads are SHA-256 verified and\\n"
-             "refused if verification fails.\\n",
+             "This is all INSIDE the ONE ZeroBrowser (ek hi browser):\n"
+             "the FULL INTERNET engine + LITE MODE (our own engine).\n"
+             "Both are customized: ZeroBrowser start page (Settings/History/\n"
+             "Downloads/Bookmarks/Extensions links), DuckDuckGo search,\n"
+             "bookmarks, ad blocking, strict privacy, Hindi + English.\n"
+             "No admin rights needed. Downloads are SHA-256 verified and\n"
+             "refused if verification fails.\n",
              ZBX_VERSION, chrome_state, firefox_state);
     return buf;
 }

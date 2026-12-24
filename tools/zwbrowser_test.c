@@ -21,6 +21,9 @@
 #include "zwbrowser_win.c"
 #define ZBX_TEST_SIM
 #include "zbx.c"
+#define ZB_ALL_INFO_ONLY
+#include "zbrowser_all.c"
+#undef ZB_ALL_INFO_ONLY
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
 #include "zeroos/desktop/zimgstore.h"
@@ -1408,13 +1411,14 @@ int main(void) {
         CK(strstr(zbx_start_page(), "Widevine comes from Google") != 0);
         CK(strstr(zbx_start_page(), "uBlock Origin") != 0);
         CK(strstr(zbx_start_page(), "&#2344;&#2350;&#2360;&#2381;&#2340;&#2375;!") != 0);
-        CK(strstr(zbx_start_page(), "ZeroBrowser Lite") != 0);
+        CK(strstr(zbx_start_page(), "LITE MODE") != 0);
         /* status v3: full honest checklist of the user's requirements */
         CK(strstr(zbx_status_text("a", "b"), "Everything works") != 0);
         CK(strstr(zbx_status_text("a", "b"), "Netflix DRM") != 0);
         CK(strstr(zbx_status_text("a", "b"), "passwords, autofill, translate") != 0);
         CK(strstr(zbx_status_text("a", "b"), "Google Sync") != 0);
         CK(strstr(zbx_status_text("a", "b"), "SAB kuch") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "ONE ZeroBrowser") != 0);
         CK(strstr(zbx_status_text("a", "b"), "SHA-256") != 0);
         CK(strstr(zbx_status_text("a", "b"), "No admin rights") != 0);
         /* prefs: Hindi-first language preference + real-Chrome features */
@@ -1451,6 +1455,22 @@ int main(void) {
             CK(zjs_eval(&bj, cat, (uint32_t)strlen(cat), &rv) == 0);
             CK(rv.type == ZJS_T_NUMBER && rv.u.number == 2000.0);
         }
+    }
+
+    /* E35: all-in-one (ek hi browser) + RAM/video honest facts */
+    {
+        CK(strstr(zb_allinone_info(), "EK HI BROWSER") != 0);
+        CK(strstr(zb_allinone_info(), "FULL INTERNET") != 0);
+        CK(strstr(zb_allinone_info(), "LITE MODE") != 0);
+        CK(strstr(zb_allinone_info(), "RAM (measured") != 0);
+        CK(strstr(zb_allinone_info(), "35 MB total") != 0);
+        CK(strstr(zb_allinone_info(), "1080p60 video: FULL engine = haan") != 0);
+        CK(strstr(zb_allinone_info(), "26 fps") != 0);
+        CK(strstr(zb_allinone_info(), "Task Manager") != 0);
+        CK(strstr(zb_allinone_info(), "H.264 MP4 video Windows") != 0);
+        /* about:help now explains the single-browser story */
+        CK(strstr(zwb_help_html(), "FULL INTERNET") != 0);
+        CK(strstr(zwb_help_html(), "LITE MODE") != 0);
     }
 
     /* ---- F: bookmarks ---- */

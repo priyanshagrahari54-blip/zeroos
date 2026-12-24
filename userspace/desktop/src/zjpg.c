@@ -78,10 +78,12 @@ static void zj_align(struct zj_br *b) {
 
 struct zj_huff {
     int valid;
-    int16_t mincode[17], maxcode[17];
-    int16_t valptr[17];
-    uint8_t vals[256];
+    /* real libjpeg tables contain 16-bit codes (up to 65535):
+     * these MUST be 32-bit or long codes wrap and decode fails */
+    int32_t mincode[17], maxcode[17];
+    int32_t valptr[17];
     int nvals;
+    uint8_t vals[256];
 };
 
 static int zj_huff_build(struct zj_huff *h, const uint8_t *counts,
@@ -91,15 +93,15 @@ static int zj_huff_build(struct zj_huff *h, const uint8_t *counts,
     h->nvals = nvals;
     zj_memcpy(h->vals, vals, (size_t)nvals);
     for (i = 1; i <= 16; ++i) {
-        h->valptr[i] = (int16_t)k;
-        h->mincode[i] = (int16_t)code;
+        h->valptr[i] = k;
+        h->mincode[i] = code;
         for (j = 0; j < counts[i - 1]; ++j) {
             if (k >= nvals)
                 return -1;
             code++;
             k++;
         }
-        h->maxcode[i] = (int16_t)(code - 1);
+        h->maxcode[i] = code - 1;
         code <<= 1;
     }
     return 0;

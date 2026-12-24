@@ -15,7 +15,7 @@
 #include <stddef.h>
 
 #define V8_MAX_DIM 4096
-#define V8_PIX_CAP (1024 * 1024) /* keep in sync with zwebp.c */
+#define V8_PIX_CAP (1920 * 1088) /* keep in sync with zwebp.c - full HD */
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -193,9 +193,10 @@ struct v8_finfo {
     int f_inner;
 };
 
-static uint8_t v8_yplane[1200000]; /* (mb_w*16+4) x (mb_h*16+1) */
-static uint8_t v8_uplane[320000];  /* (mb_w*8+4)  x (mb_h*8+1)  */
-static uint8_t v8_vplane[320000];
+/* 1920x1088 + padding: (mb_w*16+4) x (mb_h*16+1) <= 1924*1089 */
+static uint8_t v8_yplane[2100000];
+static uint8_t v8_uplane[530000];  /* (mb_w*8+4)  x (mb_h*8+1)  */
+static uint8_t v8_vplane[530000];
 static int16_t v8_coeffs[384]; /* shared residual buffer for current MB */
 
 static struct {

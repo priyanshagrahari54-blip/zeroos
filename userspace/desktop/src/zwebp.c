@@ -10,7 +10,9 @@
 #include <stddef.h>
 
 #define ZW_MAX_DIM 4096
-#define ZW_PIX_CAP (1024 * 1024) /* browser-side cap: 1024x1024 */
+/* 1920x1080 + padding: full-HD images (and 1080p video frames!) decode
+ * fine now - was 1024x1024, which rejected every 1080p image */
+#define ZW_PIX_CAP (1920 * 1088)
 #define ZW_MAX_XFORM 4
 
 static void zw_memset(void *d, int v, size_t n) {
