@@ -10,9 +10,8 @@
  * JPEG = baseline sequential (SOF0), 8-bit, any chroma subsampling,
  * restart markers; progressive JPEG (SOF2) is rejected with -ZD_EINVAL.
  * GIF = GIF87a/89a incl. animated frames (see zgif.h).
- * WebP = full lossless VP8L (+VP8X container +ALPH alpha); lossy VP8 is
- * detected but rejected with -2 (alt text fallback) — see zwebp.h.
- * No BMP yet.
+ * WebP = full lossless VP8L AND full lossy VP8 (+VP8X container +ALPH alpha)
+ * — see zwebp.h.  No BMP yet.
  */
 #ifndef ZEROOS_DESKTOP_ZIMAGE_H
 #define ZEROOS_DESKTOP_ZIMAGE_H

@@ -36,6 +36,7 @@
 #include "zeroos/desktop/webdom.h"
 #include "zeroos/desktop/weblayout.h"
 #include "zeroos/desktop/webhttp.h"
+#include "zeroos/desktop/webpolicy.h"
 #include "zeroos/desktop/url.h"
 #include "zeroos/desktop/zchrome.h"
 #include "zeroos/desktop/draw.h"
@@ -71,6 +72,13 @@ static struct zd_theme g_theme;
 static struct zd_weblayout_theme g_wtheme;
 static struct zd_webhttp g_http;
 static struct zd_cookiejar g_cookies; /* RFC 6265 jar (persistent per run) */
+static struct zd_webpolicy g_policy; /* security gate: blocklist/mixed/private */
+/* HSTS-lite: hosts that must always use https (preload + learned + saved) */
+#define ZWB_HSTS_MAX 48
+static char g_hsts[ZWB_HSTS_MAX][96];
+static int g_hsts_n = 0;
+static int g_mixed_blocked = 0;  /* http subresources refused on https pages */
+static int g_trackers_blocked = 0;
 static struct zwb_net g_net;
 static struct zd_bitmap g_bm;
 static uint32_t *g_pixels;
@@ -241,9 +249,17 @@ static const char g_home_html[] =
     "(fixed memory pools by design).</p>"
     "</body></html>";
 
+#ifdef ZWB_TEST_SIM
+static int g_sim_realtime = 0; /* live-network test: use the real clock */
+#endif
 static uint64_t now_ms(void) {
 #ifdef ZWB_TEST_SIM
     static uint64_t t = 1000;
+    if (g_sim_realtime) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    }
     return t += 50;
 #else
     return GetTickCount64();
@@ -255,6 +271,169 @@ static void zwb_fix_chrome(void);
 static void zwb_navigate(int idx, const char *url, int push_history);
 static void zwb_layout_content(struct zwb_tab *t);
 static int zwb_sync_fetch(const char *abs_url, char *out, uint32_t cap);
+
+/* ---- HSTS-lite ---------------------------------------------------------
+ * A small preload list of well-known https-only hosts, plus learned hosts
+ * (a host that redirects http->https is remembered) persisted to disk. */
+static const char *g_hsts_preload[] = {
+    "github.com", "www.github.com", "gist.github.com", "api.github.com",
+    "codeload.github.com", "objects.githubusercontent.com",
+    "www.google.com", "google.com", "accounts.google.com",
+    "www.youtube.com", "youtube.com", "login.live.com", "outlook.live.com",
+    "www.paypal.com", "x.com", "twitter.com", "www.wikipedia.org",
+    "en.wikipedia.org", "www.reddit.com", "old.reddit.com",
+    "stackoverflow.com", "www.netflix.com", 0};
+
+static void zwb_hsts_load(void) {
+    FILE *f;
+    static char line[128];
+    int i;
+    if (g_hsts_n)
+        return;
+    for (i = 0; g_hsts_preload[i] && g_hsts_n < ZWB_HSTS_MAX; ++i)
+        snprintf(g_hsts[g_hsts_n++], sizeof(g_hsts[0]), "%s", g_hsts_preload[i]);
+#ifdef ZWB_TEST_SIM
+    f = fopen("/tmp/zwb_hsts.txt", "r");
+#else
+    {
+        char pth[320], base[256];
+        if (GetEnvironmentVariableA("APPDATA", base, sizeof(base)))
+            snprintf(pth, sizeof(pth), "%s\\ZeroBrowser\\zhsts.txt", base);
+        else
+            snprintf(pth, sizeof(pth), "zhsts.txt");
+        f = fopen(pth, "r");
+    }
+#endif
+    if (!f)
+        return;
+    /* CRT-less build has no fgets — read whole file and split manually */
+    {
+        static char txt[4096];
+        size_t n = fread(txt, 1, sizeof(txt) - 1, f);
+        size_t pos = 0;
+        fclose(f);
+        txt[n] = 0;
+        while (pos < n) {
+            size_t e = pos;
+            while (e < n && txt[e] != '\n' && txt[e] != '\r')
+                e++;
+            {
+                size_t l = e - pos;
+                if (l > 0 && l < sizeof(g_hsts[0])) {
+                    char nm[96];
+                    memcpy(nm, txt + pos, l);
+                    nm[l] = 0;
+                    for (i = 0; i < g_hsts_n; ++i)
+                        if (!strcmp(g_hsts[i], nm))
+                            break;
+                    if (i == g_hsts_n && g_hsts_n < ZWB_HSTS_MAX)
+                        snprintf(g_hsts[g_hsts_n++], sizeof(g_hsts[0]), "%s", nm);
+                }
+            }
+            pos = e + 1;
+        }
+    }
+}
+
+static void zwb_hsts_save(void) {
+#ifdef ZWB_TEST_SIM
+    const char *pth = "/tmp/zwb_hsts.txt";
+#else
+    char pth[320], base[256];
+    if (GetEnvironmentVariableA("APPDATA", base, sizeof(base))) {
+        snprintf(pth, sizeof(pth), "%s\\ZeroBrowser", base);
+        CreateDirectoryA(pth, 0);
+        snprintf(pth, sizeof(pth), "%s\\ZeroBrowser\\zhsts.txt", base);
+    } else {
+        snprintf(pth, sizeof(pth), "zhsts.txt");
+    }
+#endif
+    {
+        FILE *f = fopen(pth, "w");
+        int i;
+        if (!f)
+            return;
+        for (i = 0; i < g_hsts_n; ++i)
+            fprintf(f, "%s\n", g_hsts[i]);
+        fclose(f);
+    }
+}
+
+/* extract the host part of an absolute http(s) URL (lowercase, no port) */
+static int zwb_url_host(const char *url, char *out, size_t cap) {
+    const char *p, *e;
+    size_t n;
+    if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8))
+        return -1;
+    p = strstr(url, "://") + 3;
+    e = p;
+    while (*e && *e != '/' && *e != '?' && *e != '#' && *e != ':')
+        e++;
+    n = (size_t)(e - p);
+    if (n == 0 || n >= cap)
+        return -1;
+    memcpy(out, p, n);
+    out[n] = 0;
+    {
+        size_t i;
+        for (i = 0; i < n; ++i)
+            if (out[i] >= 'A' && out[i] <= 'Z')
+                out[i] = (char)(out[i] + 32);
+    }
+    return 0;
+}
+
+static int zwb_hsts_has(const char *host) {
+    int i;
+    for (i = 0; i < g_hsts_n; ++i)
+        if (!strcmp(g_hsts[i], host))
+            return 1;
+    return 0;
+}
+
+static void zwb_hsts_remember(const char *host) {
+    size_t i;
+    char h[96];
+    if (!host || !host[0] || strlen(host) >= sizeof(h))
+        return;
+    snprintf(h, sizeof(h), "%s", host);
+    for (i = 0; h[i]; ++i)
+        if (h[i] >= 'A' && h[i] <= 'Z')
+            h[i] = (char)(h[i] + 32);
+    if (zwb_hsts_has(h))
+        return;
+    if (g_hsts_n < ZWB_HSTS_MAX) {
+        snprintf(g_hsts[g_hsts_n++], sizeof(g_hsts[0]), "%s", h);
+        zwb_hsts_save();
+    }
+}
+
+/* upgrade http:// -> https:// for HSTS hosts; returns 1 when upgraded */
+static int zwb_hsts_upgrade(const char *in, char *out, size_t cap) {
+    char host[96];
+    if (strncmp(in, "http://", 7))
+        return 0;
+    if (zwb_url_host(in, host, sizeof(host)) != 0)
+        return 0;
+    if (!zwb_hsts_has(host))
+        return 0;
+    snprintf(out, cap, "https://%s", in + 7);
+    return 1;
+}
+
+/* security indicator for the omnibox, from the final URL of the tab */
+static void zwb_update_security(struct zwb_tab *t) {
+    if (!t->url[0] || !strncmp(t->url, "about:", 6) ||
+        !strncmp(t->url, "file://", 7))
+        zd_chrome_set_security(&g_chrome, ZCHROME_SEC_NONE);
+    else if (!strncmp(t->url, "https://", 8))
+        zd_chrome_set_security(&g_chrome,
+                               g_mixed_blocked ? ZCHROME_SEC_MIXED
+                                               : ZCHROME_SEC_HTTPS);
+    else
+        zd_chrome_set_security(&g_chrome, ZCHROME_SEC_HTTP);
+    (void)t;
+}
 
 static void pump_ui(void) {
 #ifdef ZWB_TEST_SIM
@@ -884,6 +1063,7 @@ static const char *zwb_history_html(void) {
 struct zwb_download {
     char url[512];
     char path[320];
+    char note[96]; /* human-readable result / failure reason */
     int size;   /* bytes, -1 unknown */
     int done;   /* 1 finished, 0 failed, -1 not started */
 };
@@ -942,9 +1122,246 @@ static void zwb_downloads_dir(char *out, size_t cap) {
 #endif
 }
 
+/* Sanitize a suggested filename from a URL path: strip directory parts,
+ * drive letters and characters that are invalid or dangerous on Windows.
+ * Returns 1 when something usable remains. */
+static int zwb_sanitize_fname(const char *in, char *out, size_t cap) {
+    size_t i = 0;
+    if (!in || !out || cap < 2)
+        return 0;
+    /* basename: only the part after the last path separator / drive colon */
+    {
+        const char *b = in, *p2 = in;
+        while (*p2) {
+            if (*p2 == '/' || *p2 == '\\' || *p2 == ':')
+                b = p2 + 1;
+            p2++;
+        }
+        in = b;
+    }
+    while (*in) {
+        unsigned char c = (unsigned char)*in++;
+        if (c < 0x20 || c == 0x7f)
+            continue;
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|')
+            c = '_';
+        if (i == 0 && (c == '.' || c == ' '))
+            continue; /* no hidden/leading-dot names, no leading spaces */
+        if (i + 1 >= cap)
+            break;
+        out[i++] = (char)c;
+    }
+    while (i > 0 && out[i - 1] == ' ')
+        i--;
+    out[i] = 0;
+    /* reject empty and Windows reserved device names */
+    if (!out[0])
+        return 0;
+    {
+        static const char *res[] = {"CON", "PRN", "AUX", "NUL",
+                                    "COM1", "COM2", "COM3", "COM4",
+                                    "LPT1", "LPT2", "LPT3", 0};
+        int k;
+        for (k = 0; res[k]; ++k) {
+            const char *a = out, *b = res[k];
+            int m = 1;
+            while (*a && *b) {
+                char ca = *a++, cb = *b++;
+                if (ca >= 'a' && ca <= 'z')
+                    ca = (char)(ca - 32);
+                if (ca != cb) { m = 0; break; }
+            }
+            if (m && !*b && (*a == 0 || *a == '.'))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+#ifndef ZWB_TEST_SIM
+/* Mark-of-the-Web: NTFS alternate stream "Zone.Identifier" marks a file as
+ * coming from the Internet zone, so Windows Defender/SmartScreen warns
+ * before executing it (real Win7 security hardening). */
+static void zwb_mark_of_the_web(const char *path) {
+    char ads[400];
+    FILE *f;
+    snprintf(ads, sizeof(ads), "%s:Zone.Identifier", path);
+    f = fopen(ads, "w");
+    if (!f)
+        return;
+    fprintf(f, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    fclose(f);
+}
+#endif
+
 /* download `url` into the Downloads folder; returns 0 on success */
+/* parse filename from a Content-Disposition header value
+ * (filename="x" / filename=x / filename*=UTF-8''x).  Returns 1 when a
+ * usable filename was found (sanitized into out). */
+static int zwb_content_disp_name(const char *cd, char *out, size_t cap) {
+    const char *p, *st;
+    size_t n;
+    if (!cd || !out || cap < 2)
+        return 0;
+    /* prefer filename* (RFC 5987), fall back to filename= */
+    p = strstr(cd, "filename*=");
+    if (p) {
+        p += 10;
+        if (!strncmp(p, "UTF-8''", 7) || !strncmp(p, "utf-8''", 7)) {
+            char raw[256];
+            size_t o = 0;
+            p += 7;
+            /* percent-decode (ASCII filenames in practice) */
+            while (*p && *p != ';' && o + 1 < sizeof(raw)) {
+                if (p[0] == '%' && p[1] && p[2]) {
+                    /* manual hex decode (CRT-less build has no strtol) */
+                    int hi = -1, lo = -1;
+                    char c1 = p[1], c2 = p[2];
+                    if (c1 >= '0' && c1 <= '9') hi = c1 - '0';
+                    else if (c1 >= 'a' && c1 <= 'f') hi = c1 - 'a' + 10;
+                    else if (c1 >= 'A' && c1 <= 'F') hi = c1 - 'A' + 10;
+                    if (c2 >= '0' && c2 <= '9') lo = c2 - '0';
+                    else if (c2 >= 'a' && c2 <= 'f') lo = c2 - 'a' + 10;
+                    else if (c2 >= 'A' && c2 <= 'F') lo = c2 - 'A' + 10;
+                    if (hi >= 0 && lo >= 0) {
+                        raw[o++] = (char)(hi * 16 + lo);
+                        p += 3;
+                    } else {
+                        raw[o++] = *p++;
+                    }
+                } else {
+                    raw[o++] = *p++;
+                }
+            }
+            raw[o] = 0;
+            return zwb_sanitize_fname(raw, out, cap);
+        }
+    }
+    p = strstr(cd, "filename=");
+    if (!p)
+        return 0;
+    p += 9;
+    if (*p == '"') {
+        p++;
+        st = p;
+        while (*p && *p != '"')
+            p++;
+    } else {
+        st = p;
+        while (*p && *p != ';' && *p != ' ')
+            p++;
+    }
+    n = (size_t)(p - st);
+    if (n == 0 || n > 200)
+        return 0;
+    {
+        char raw[256];
+        if (n >= sizeof(raw))
+            n = sizeof(raw) - 1;
+        memcpy(raw, st, n);
+        raw[n] = 0;
+        return zwb_sanitize_fname(raw, out, cap);
+    }
+}
+
+/* download list persistence (zdl.txt, same dir as zhistory.txt) */
+static void zwb_dl_path(char *out, size_t cap) {
+#ifdef ZWB_TEST_SIM
+    snprintf(out, cap, "./ZeroBrowser_downloads.txt");
+#else
+    {
+        char base[256];
+        if (GetEnvironmentVariableA("APPDATA", base, sizeof(base)))
+            snprintf(out, cap, "%s\\ZeroBrowser\\zdownloads.txt", base);
+        else
+            snprintf(out, cap, "zdownloads.txt");
+    }
+#endif
+}
+
+static void zwb_dl_save(void) {
+    char pth[320];
+    FILE *f;
+    int i;
+    zwb_dl_path(pth, sizeof(pth));
+    f = fopen(pth, "w");
+    if (!f)
+        return;
+    for (i = 0; i < g_dl_n; ++i)
+        fprintf(f, "%s\t%s\t%d\t%d\t%s\n", g_dl[i].path, g_dl[i].url,
+                g_dl[i].size, g_dl[i].done, g_dl[i].note);
+    fclose(f);
+}
+
+/* small decimal parser (CRT-less build has no atoi/strtol) */
+static int zwb_atoi(const char *s) {
+    int v = 0, neg = 0;
+    if (!s)
+        return 0;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (*s == '-') {
+        neg = 1;
+        s++;
+    }
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    return neg ? -v : v;
+}
+
+static void zwb_dl_load(void) {
+    char pth[320];
+    FILE *f;
+    static char buf[32768];
+    size_t n, pos = 0;
+    zwb_dl_path(pth, sizeof(pth));
+    f = fopen(pth, "rb");
+    if (!f)
+        return;
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    while (pos < n && g_dl_n < ZWB_DL_MAX) {
+        char *line = buf + pos, *nl;
+        size_t linelen;
+        struct zwb_download *d;
+        char *tab[4];
+        int i;
+        nl = strchr(line, '\n');
+        linelen = nl ? (size_t)(nl - line) + 1 : strlen(line);
+        pos += linelen;
+        if (nl)
+            *nl = 0;
+        if (!line[0])
+            continue;
+        /* split on tabs: path	url	size	done	note */
+        {
+            char *q = line;
+            for (i = 0; i < 4; ++i) {
+                tab[i] = strchr(q, '\t');
+                if (!tab[i])
+                    break;
+                *tab[i] = 0;
+                q = tab[i] + 1;
+            }
+            if (i < 4)
+                continue;
+        }
+        d = &g_dl[g_dl_n++];
+        memset(d, 0, sizeof(*d));
+        snprintf(d->path, sizeof(d->path), "%s", line);
+        snprintf(d->url, sizeof(d->url), "%s", tab[0] + 1);
+        d->size = (int)zwb_atoi(tab[1] + 1);
+        d->done = (int)zwb_atoi(tab[2] + 1);
+        snprintf(d->note, sizeof(d->note), "%s", tab[3] + 1);
+    }
+}
+
 static int zwb_do_download(const char *url) {
-    static uint8_t buf[256 * 1024];
+    static uint8_t buf[512 * 1024];
     char dir[256], fname[256], path[400];
     const char *slash, *q;
     struct zwb_download *d;
@@ -960,42 +1377,148 @@ static int zwb_do_download(const char *url) {
     snprintf(d->url, sizeof(d->url), "%s", url);
     d->size = -1;
     d->done = 0;
-    /* filename: last path segment, query stripped */
+    if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) {
+        snprintf(d->note, sizeof(d->note), "failed: only http/https URLs can be downloaded");
+        zwb_status("Download failed (unsupported URL scheme)");
+        return -1;
+    }
+    /* filename: last path segment, query stripped, sanitized against
+     * path traversal and Windows-invalid names */
     slash = strrchr(url, '/');
     q = strrchr(url, '?');
+    fname[0] = 0;
     if (slash && (!q || slash < q)) {
+        char raw[256];
         size_t n2;
         const char *st = slash + 1;
         n2 = q && q > st ? (size_t)(q - st) : strlen(st);
-        if (n2 == 0)
-            n2 = 4;
-        if (n2 >= sizeof(fname))
-            n2 = sizeof(fname) - 1;
-        memcpy(fname, st, n2);
-        fname[n2] = 0;
-        if (!fname[0])
-            snprintf(fname, sizeof(fname), "download.bin");
-    } else {
-        snprintf(fname, sizeof(fname), "download.bin");
+        if (n2 >= sizeof(raw))
+            n2 = sizeof(raw) - 1;
+        memcpy(raw, st, n2);
+        raw[n2] = 0;
+        if (!zwb_sanitize_fname(raw, fname, sizeof(fname)))
+            fname[0] = 0;
     }
+    if (!fname[0])
+        snprintf(fname, sizeof(fname), "download.bin");
     zwb_downloads_dir(dir, sizeof(dir));
 #ifndef ZWB_TEST_SIM
     CreateDirectoryA(dir, 0);
 #endif
+    /* do not overwrite existing downloads: name(1).ext, name(2).ext, ... */
     snprintf(path, sizeof(path), "%s/%s", dir, fname);
+    {
+        FILE *probe = fopen(path, "rb");
+        if (probe) {
+            int n = 1;
+            char base[256];
+            const char *dot;
+            fclose(probe);
+            dot = strrchr(fname, '.');
+            if (dot && dot != fname && strlen(dot) < 12) {
+                size_t bl = (size_t)(dot - fname);
+                if (bl >= sizeof(base))
+                    bl = sizeof(base) - 1;
+                memcpy(base, fname, bl);
+                base[bl] = 0;
+            } else {
+                snprintf(base, sizeof(base), "%s", fname);
+                dot = "";
+            }
+            do {
+                snprintf(path, sizeof(path), "%s/%s(%d)%s", dir, base, n, dot);
+                probe = fopen(path, "rb");
+                if (probe) {
+                    fclose(probe);
+                    n++;
+                }
+            } while (probe && n < 1000);
+            if (probe)
+                snprintf(path, sizeof(path), "%s/%s", dir, fname);
+        }
+    }
     snprintf(d->path, sizeof(d->path), "%s", path);
     zwb_status("Downloading ...");
     zwb_invalidate();
     nbytes = zwb_sync_fetch(url, (char *)buf, sizeof(buf));
-    if (nbytes <= 0)
+    if (nbytes <= 0) {
+        snprintf(d->note, sizeof(d->note), "failed: network or server error");
+        zwb_status("Download failed");
+        zwb_dl_save();
         return -1;
+    }
+    if (g_http.truncated) {
+        /* never save a silently truncated file — report it honestly */
+        snprintf(d->note, sizeof(d->note),
+                 "failed: file larger than %u KB download limit",
+                 (unsigned)(sizeof(buf) / 1024));
+        zwb_status("Download failed (file too large)");
+        zwb_dl_save();
+        return -1;
+    }
+    /* the server's Content-Disposition filename wins over the URL path
+     * (real download behaviour: "attachment; filename=report.pdf") */
+    {
+        const char *cd = zd_webhttp_header(&g_http, "Content-Disposition");
+        char cdf[256];
+        if (cd && zwb_content_disp_name(cd, cdf, sizeof(cdf))) {
+            /* recompute the destination path with the server's name,
+             * keeping the collision avoidance */
+            char newpath[400];
+            int clash = 0;
+            snprintf(newpath, sizeof(newpath), "%s/%s", dir, cdf);
+            {
+                FILE *probe = fopen(newpath, "rb");
+                if (probe) {
+                    int n = 1;
+                    char base[256];
+                    const char *dot;
+                    fclose(probe);
+                    clash = 1;
+                    dot = strrchr(cdf, '.');
+                    if (dot && dot != cdf && strlen(dot) < 12) {
+                        size_t bl = (size_t)(dot - cdf);
+                        if (bl >= sizeof(base))
+                            bl = sizeof(base) - 1;
+                        memcpy(base, cdf, bl);
+                        base[bl] = 0;
+                    } else {
+                        snprintf(base, sizeof(base), "%s", cdf);
+                        dot = "";
+                    }
+                    do {
+                        snprintf(newpath, sizeof(newpath), "%s/%s(%d)%s", dir,
+                                 base, n, dot);
+                        probe = fopen(newpath, "rb");
+                        if (probe) {
+                            fclose(probe);
+                            n++;
+                        }
+                    } while (probe && n < 1000);
+                }
+            }
+            (void)clash;
+            snprintf(path, sizeof(path), "%s", newpath);
+            snprintf(d->path, sizeof(d->path), "%s", path);
+            snprintf(fname, sizeof(fname), "%s", cdf);
+        }
+    }
     f = fopen(path, "wb");
-    if (!f)
+    if (!f) {
+        snprintf(d->note, sizeof(d->note), "failed: cannot write to disk");
+        zwb_status("Download failed (cannot write file)");
+        zwb_dl_save();
         return -1;
+    }
     fwrite(buf, 1, (size_t)nbytes, f);
     fclose(f);
+#ifndef ZWB_TEST_SIM
+    zwb_mark_of_the_web(path);
+#endif
     d->size = nbytes;
     d->done = 1;
+    zwb_dl_save();
+    snprintf(d->note, sizeof(d->note), "saved %d bytes", nbytes);
     return 0;
 }
 
@@ -1010,22 +1533,114 @@ static const char *zwb_downloads_html(void) {
         snprintf(html + o, sizeof(html) - o,
                  "<p>No downloads yet. Click a link to a file "
                  "(zip, pdf, mp3, ...) and it will be saved to your "
-                 "Downloads folder.</p>");
+                 "Downloads folder. Files are marked as Internet "
+                 "downloads so Windows warns before running them.</p>");
         o = strlen(html);
     }
     for (i = g_dl_n - 1; i >= 0; --i) {
-        char line[768];
+        char line[896];
         snprintf(line, sizeof(line),
-                 "<p>%s<br>%s - %s (%d bytes)</p>",
+                 "<p>%s<br>%s - %s (%d bytes)<br><small>%s</small></p>",
                  g_dl[i].url, g_dl[i].path,
                  g_dl[i].done == 1 ? "done" : "failed",
-                 g_dl[i].size);
+                 g_dl[i].size,
+                 g_dl[i].note[0] ? g_dl[i].note : "");
         if (o + strlen(line) + 1 >= sizeof(html))
             break;
         snprintf(html + o, sizeof(html) - o, "%s", line);
         o = strlen(html);
     }
     snprintf(html + o, sizeof(html) - o, "</body></html>");
+    return html;
+}
+
+/* ---- help / capability page (honest: what works, what does not) ------- */
+
+static const char *zwb_help_html(void) {
+    static char html[12288];
+    snprintf(html, sizeof(html),
+             "<html><body><h1>ZeroBrowser %s</h1>"
+             "<p>A real-internet browser for Windows 7 (32/64-bit), written "
+             "in C. This page states honestly what works in this build.</p>"
+             "<h2>Works</h2><ul>"
+             "<li>Real internet over https: TLS 1.3 + TLS 1.2, 113 root "
+             "CAs built in, cookie jar (RFC 6265 subset), redirects</li>"
+             "<li>HTML parsing, CSS (flexbox + grid), images: PNG, JPEG, "
+             "GIF (animated), WebP (lossless AND lossy VP8 + alpha)</li>"
+             "<li>JavaScript (own engine): DOM, events, fetch/XHR, "
+             "localStorage, canvas 2D, basic WebGL, cookies</li>"
+             "<li>Downloads with filename sanitisation, collision handling, "
+             "truncation detection, Mark-of-the-Web on NTFS</li>"
+             "<li>Security: https lock + Not secure indicator, mixed-content "
+             "blocking, tracker blocklist, private mode, HSTS-lite, "
+             "about:security dashboard</li>"
+             "<li>Settings, history, bookmarks, downloads manager pages</li>"
+             "<li>Video playback through DirectShow (H.264 where the "
+             "system has codecs)</li>"
+             "</ul>"
+             "<h2>DRM / Netflix</h2>"
+             "<p>ZeroBrowser loads Google's own widevinecdm.dll from the "
+             "user's Chrome install - we never build our own DRM. The EME "
+             "license handshake is real (requestMediaKeySystemAccess -> "
+             "generateRequest -> real Widevine license challenge -> "
+             "update -> usable keys). Full Netflix VIDEO playback is not "
+             "supported yet: the decrypted-media pipeline into the video "
+             "renderer is the next milestone.</p>"
+             "<h2>Honest limits</h2><ul>"
+             "<li>No service workers, no WebAssembly, no HTTP/2 server push, "
+             "no print/PDF export</li>"
+             "<li>Downloads are capped at 512 KB per file</li>"
+             "<li>Many modern site features (complex JS frameworks) may not "
+             "run - the JS engine covers the classic web</li>"
+             "<li>file: pages cannot show images (security policy)</li>"
+             "</ul>"
+             "<p><a href=\"about:security\">Security dashboard</a> | "
+             "<a href=\"about:settings\">Settings</a></p>"
+             "</body></html>", "0.4.0");
+    return html;
+}
+
+/* ---- security page (policy state + toggles) ---------------------------- */
+
+static const char *zwb_security_html(void) {
+    static char html[12288];
+    size_t o;
+    snprintf(html, sizeof(html),
+             "<html><body><h1>Security</h1>"
+             "<h2>Transport</h2>"
+             "<p>https pages show a lock in the address bar. Plain http "
+             "pages are marked <b>Not secure</b>. Mixed content (http "
+             "images or scripts on https pages) is blocked by default.</p>"
+             "<h2>Blocked this session</h2><ul>"
+             "<li>Mixed content requests blocked: <b>%d</b></li>"
+             "<li>Tracker/blocklist requests blocked: <b>%d</b></li>"
+             "</ul>"
+             "<h2>Private browsing</h2>"
+             "<p>Private mode is <b>%s</b>. Cookies and site storage are "
+             "still kept in memory for this run only.</p>"
+             "<p><a href=\"about:do-private-on\">Turn private mode ON</a> | "
+             "<a href=\"about:do-private-off\">Turn private mode OFF</a></p>"
+             "<h2>HSTS-lite</h2>"
+             "<p>%d hosts always use https (%d built in, %d learned).</p>"
+             "<h2>Policy gate</h2>"
+             "<p>Every subresource fetch passes the security policy: "
+             "per-origin permissions (fail-closed), EasyList-style "
+             "blocklist and mixed-content refusal.</p>"
+             "<h2>DRM (Widevine)</h2>"
+             "<p>%s</p>"
+             "<p>CDM DLL: <small>%s</small></p>"
+             "<p><i>Line breaks in the status above are shown as spaces "
+             "in this simple HTML engine.</i></p>"
+             "<p><a href=\"about:settings\">Back to settings</a></p>"
+             "</body></html>",
+             g_mixed_blocked, g_trackers_blocked,
+             g_policy.private_mode ? "ON" : "OFF",
+             g_hsts_n, (int)(sizeof(g_hsts_preload) / sizeof(g_hsts_preload[0]) - 1),
+             g_hsts_n - (int)(sizeof(g_hsts_preload) / sizeof(g_hsts_preload[0]) - 1),
+             zwb_widevine_status_text(),
+             zwb_widevine_path()[0] ? zwb_widevine_path() : "(not loaded)");
+    o = strlen(html);
+    (void)o;
     return html;
 }
 
@@ -1046,6 +1661,8 @@ static const char *zwb_settings_html(void) {
              "<li><a href=\"about:do-clear-all\">Clear ALL of the above</a></li>"
              "</ul>"
              "<h2>Pages</h2><ul>"
+             "<li><a href=\"about:security\">Security</a></li>"
+             "<li><a href=\"about:help\">Help / what works</a></li>"
              "<li><a href=\"about:home\">Home</a></li>"
              "<li><a href=\"about:history\">History</a></li>"
              "<li><a href=\"about:downloads\">Downloads</a></li>"
@@ -1178,9 +1795,41 @@ static int zwb_sync_fetch(const char *abs_url, char *out, uint32_t cap) {
                 break;
             if (r == ZD_WEBHTTP_P_REDIRECT) {
                 static char next[1024];
+                const char *loc;
+                int was_https = 0, will_https = 0;
                 if (hops >= 3)
                     return -1;
-                snprintf(next, sizeof(next), "%s", zd_webhttp_location(&g_http));
+                loc = zd_webhttp_location(&g_http);
+                /* resolve relative redirect targets against the current URL */
+                if (loc[0] == '/') {
+                    const char *p2 = strstr(cur, "://");
+                    size_t n2;
+                    if (!p2)
+                        return -1;
+                    p2 += 3;
+                    while (*p2 && *p2 != '/')
+                        p2++;
+                    n2 = (size_t)(p2 - cur);
+                    if (n2 + strlen(loc) + 1 >= sizeof(next))
+                        return -1;
+                    memcpy(next, cur, n2);
+                    snprintf(next + n2, sizeof(next) - n2, "%s", loc);
+                } else if (!strncmp(loc, "http://", 7) || !strncmp(loc, "https://", 8)) {
+                    snprintf(next, sizeof(next), "%s", loc);
+                } else {
+                    return -1; /* unsupported redirect scheme */
+                }
+                /* security: never downgrade https -> http on a redirect */
+                was_https = !strncmp(cur, "https://", 8);
+                will_https = !strncmp(next, "https://", 8);
+                if (was_https && !will_https)
+                    return -1;
+                /* HSTS-lite learning: http -> https redirect remembers host */
+                if (!was_https && will_https) {
+                    char h1[96];
+                    if (zwb_url_host(next, h1, sizeof(h1)) == 0)
+                        zwb_hsts_remember(h1);
+                }
                 cur = next;
                 hops++;
                 break;
@@ -1219,8 +1868,26 @@ static int zwb_js_fetch_cb(void *ud, const char *page_url, const char *src,
         out[n] = 0;
         return (int)n;
     }
-    if (!strncmp(abs, "http://", 7) || !strncmp(abs, "https://", 8))
+    if (!strncmp(abs, "http://", 7) || !strncmp(abs, "https://", 8)) {
+        /* security policy gate: blocklisted trackers and mixed content
+         * (http subresources on an https page) are refused fail-closed */
+        char origin[128];
+        int page_secure = !strncmp(page_url, "https://", 8);
+        if (zwb_url_host(page_url, origin, sizeof(origin)) != 0)
+            origin[0] = 0;
+        if (zd_webpolicy_check_fetch(&g_policy, origin, abs, ZD_WP_IMAGES,
+                                     page_secure) != 0) {
+            if (page_secure && !strncmp(abs, "http://", 7)) {
+                g_mixed_blocked++;
+                zwb_status("Blocked mixed content (http resource on https page)");
+            } else {
+                g_trackers_blocked++;
+                zwb_status("Blocked by security policy");
+            }
+            return -1;
+        }
         return zwb_sync_fetch(abs, out, cap);
+    }
     return -1;
 }
 
@@ -1365,6 +2032,23 @@ static void zwb_load_images(struct zwb_tab *t) {
         if (strncmp(abs, "http://", 7) && strncmp(abs, "https://", 8) &&
             strncmp(abs, "file://", 7))
             continue; /* data:/blob: not supported yet */
+        if (!strncmp(abs, "http://", 7) || !strncmp(abs, "https://", 8)) {
+            /* security policy gate for images: trackers + mixed content */
+            char origin[128];
+            int page_secure = !strncmp(t->url, "https://", 8);
+            if (zwb_url_host(t->url, origin, sizeof(origin)) != 0)
+                origin[0] = 0;
+            if (zd_webpolicy_check_fetch(&g_policy, origin, abs, ZD_WP_IMAGES,
+                                         page_secure) != 0) {
+                if (page_secure && !strncmp(abs, "http://", 7)) {
+                    g_mixed_blocked++;
+                    zwb_status("Blocked mixed content (http image on https page)");
+                } else {
+                    g_trackers_blocked++;
+                }
+                continue;
+            }
+        }
         if (zimgstore_by_url(abs) >= 0) {
             /* cached: just bind the owner */
             zimgstore_set_owner(zimgstore_by_url(abs), (int32_t)n);
@@ -1672,6 +2356,7 @@ static void zwb_fetch_and_show(int idx, const char *url) {
     t->scroll = 0;
     zwb_hist_add(cur); /* global browsing history */
     zwb_set_tab_label(t);
+    zwb_update_security(t); /* lock / Not secure chip in the omnibox */
     zwb_layout_content(t);
     {
         char st[200];
@@ -1704,6 +2389,14 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
             return;
         }
         zwb_status("Searching DuckDuckGo ...");
+    }
+    /* HSTS-lite: hosts known to be https-only are upgraded before fetch */
+    {
+        char up[1024];
+        if (zwb_hsts_upgrade(resolved, up, sizeof(up))) {
+            snprintf(resolved, sizeof(resolved), "%s", up);
+            zwb_status("Upgraded to https (HSTS)");
+        }
     }
     if (push_history && t->url[0] && strcmp(t->url, resolved)) {
         if (t->back_n < ZWB_HIST) {
@@ -1739,12 +2432,15 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         zwb_navigate(idx, "about:downloads", 0);
         return;
     }
+    g_mixed_blocked = 0; /* per-page mixed-content counter */
     if (!strncmp(resolved, "about:home", 10) ||
         !strcmp(resolved, "about:bookmarks") ||
         !strcmp(resolved, "about:games") ||
         !strcmp(resolved, "about:history") ||
         !strcmp(resolved, "about:settings") ||
         !strcmp(resolved, "about:downloads") ||
+        !strcmp(resolved, "about:security") ||
+        !strcmp(resolved, "about:help") ||
         !strncmp(resolved, "about:do-", 9)) {
         int done = 0, rc;
         const char *html;
@@ -1780,6 +2476,14 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
                     g_zoom--;
             } else if (!strcmp(resolved, "about:do-zoom-reset")) {
                 g_zoom = 2;
+            } else if (!strcmp(resolved, "about:do-private-on")) {
+                zd_webpolicy_set_private(&g_policy, 1);
+                zd_cookiejar_set_private(&g_cookies, 1);
+                zwb_status("Private mode ON");
+            } else if (!strcmp(resolved, "about:do-private-off")) {
+                zd_webpolicy_set_private(&g_policy, 0);
+                zd_cookiejar_set_private(&g_cookies, 0);
+                zwb_status("Private mode OFF");
             }
             snprintf(resolved, sizeof(resolved), "about:settings");
         }
@@ -1803,12 +2507,21 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
             html = zwb_downloads_html();
             label = "Downloads";
             st = "Downloads";
+        } else if (!strcmp(resolved, "about:security")) {
+            html = zwb_security_html();
+            label = "Security";
+            st = "Security";
+        } else if (!strcmp(resolved, "about:help")) {
+            html = zwb_help_html();
+            label = "Help";
+            st = "Help";
         } else {
             html = g_home_html;
             label = "Home";
             st = "Home page";
         }
         snprintf(t->url, sizeof(t->url), "%s", resolved);
+        zd_chrome_set_security(&g_chrome, ZCHROME_SEC_NONE);
         zd_webdom_init(&t->dom);
         while (!done) {
             rc = zd_webdom_parse(&t->dom, html,
@@ -1849,8 +2562,9 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         return;
     }
     zwb_error_page(t, resolved, "only http, https, about:home, about:bookmarks, "
-                                "about:games, about:history, about:settings and "
-                                "about:downloads are supported");
+                                "about:games, about:history, about:settings, "
+                                "about:downloads, about:security and about:help "
+                                "are supported");
     zwb_layout_content(t);
     zwb_invalidate();
 }
@@ -2477,13 +3191,17 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     zd_webhttp_set_connect_ex(&g_http, zwb_http_connect_ex);
     zd_cookiejar_init(&g_cookies, 0);
     zd_webhttp_set_cookie_jar(&g_http, &g_cookies);
+    zd_webpolicy_init(&g_policy);
+    zd_webpolicy_load_defaults(&g_policy); /* EasyList-style tracker rules */
+    zwb_hsts_load(); /* HSTS-lite preload + learned hosts */
+    zwb_dl_load();  /* remembered downloads from earlier runs */
     zcanvas_init_all();
     zimgstore_init_all();
     zwb_widevine_init();
     zwb_video_init(); /* quartz.dll DirectShow for <video> playback */ /* loads Google's widevinecdm.dll when Chrome is
                           * installed; navigator.requestMediaKeySystemAccess
                           * then advertises Widevine to pages */
-    zwjs_cdm_probe_host = zwb_widevine_available() ? 1 : 0;
+    zwjs_cdm_probe_host = zwb_widevine_ready() ? 1 : 0;
 
 #ifndef ZWB_TEST_SIM
     /* optional command-line start page: URL or .html file */

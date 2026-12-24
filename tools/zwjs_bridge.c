@@ -16,6 +16,7 @@
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
 #include "zeroos/desktop/zsha.h"
+#include "zwbwidevine.h"
 
 /* ---- engine + page state ------------------------------------------- */
 
@@ -1637,6 +1638,114 @@ static struct zjs_val nat_cdm_available(struct zjs *j,
 }
 void zwjs_cdm_fake_set(int v) { g_cdm_fake = v; }
 
+/* ---- real Widevine CDM session natives (zwbwidevine.c) --------------
+ * Binary-safe: zjs strings are length-tracked, so license challenges with
+ * embedded NUL bytes survive the trip to the page. */
+static struct zjs_val nat_cdm_ready(struct zjs *j, const struct zjs_val *args,
+                                    uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    if (g_cdm_fake >= 0)
+        return mk_num((double)(g_cdm_fake == 2 ? 1 : 0));
+    return mk_num((double)(zwb_widevine_ready() ? 1 : 0));
+}
+static struct zjs_val nat_cdm_req(struct zjs *j, const struct zjs_val *args,
+                                  uint32_t argc) {
+    const char *d;
+    uint32_t len = 0;
+    if (!argc || g_cdm_fake >= 0)
+        return mk_num(-1);
+    d = val_str_buf(j, args[0], &len);
+    if (!d || !len)
+        return mk_num(-1);
+    return mk_num(zwb_widevine_session_request((const uint8_t *)d, len));
+}
+static struct zjs_val nat_cdm_upd(struct zjs *j, const struct zjs_val *args,
+                                  uint32_t argc) {
+    char sid[128];
+    const char *d;
+    uint32_t len = 0;
+    if (argc < 2 || g_cdm_fake >= 0)
+        return mk_num(-1);
+    val_str(j, args[0], sid, sizeof(sid));
+    d = val_str_buf(j, args[1], &len);
+    if (!sid[0] || !d || !len)
+        return mk_num(-1);
+    return mk_num(zwb_widevine_session_update(sid, (const uint8_t *)d, len));
+}
+static struct zjs_val nat_cdm_close(struct zjs *j, const struct zjs_val *args,
+                                    uint32_t argc) {
+    char sid[128];
+    if (!argc || g_cdm_fake >= 0)
+        return mk_num(-1);
+    val_str(j, args[0], sid, sizeof(sid));
+    if (!sid[0])
+        return mk_num(-1);
+    return mk_num(zwb_widevine_session_close(sid));
+}
+static struct zjs_val nat_cdm_ev_n(struct zjs *j, const struct zjs_val *args,
+                                   uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    return mk_num(zwb_widevine_event_count());
+}
+static struct zjs_val nat_cdm_ev_type(struct zjs *j, const struct zjs_val *args,
+                                      uint32_t argc) {
+    struct zwb_cdm_event e;
+    if (!argc || zwb_widevine_event_get((int)args[0].u.number, &e) != 0)
+        return mk_num(0);
+    return mk_num(e.type);
+}
+static struct zjs_val nat_cdm_ev_sid(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    struct zwb_cdm_event e;
+    int idx;
+    if (!argc || zwb_widevine_event_get((int)args[0].u.number, &e) != 0)
+        return mk_cstr(j, "");
+    idx = zjs_intern(j, e.session_id, (uint32_t)strlen(e.session_id));
+    return idx < 0 ? mk_cstr(j, "") : mk_str((uint32_t)idx);
+}
+static struct zjs_val nat_cdm_ev_msg(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    struct zwb_cdm_event e;
+    int idx;
+    if (!argc || zwb_widevine_event_get((int)args[0].u.number, &e) != 0)
+        return mk_cstr(j, "");
+    idx = zjs_intern(j, (const char *)e.msg, e.msg_len);
+    return idx < 0 ? mk_cstr(j, "") : mk_str((uint32_t)idx);
+}
+static struct zjs_val nat_cdm_ev_msgtype(struct zjs *j, const struct zjs_val *args,
+                                         uint32_t argc) {
+    struct zwb_cdm_event e;
+    if (!argc || zwb_widevine_event_get((int)args[0].u.number, &e) != 0)
+        return mk_num(0);
+    return mk_num(e.msg_type);
+}
+static struct zjs_val nat_cdm_ev_key(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    struct zwb_cdm_event e;
+    if (!argc || zwb_widevine_event_get((int)args[0].u.number, &e) != 0)
+        return mk_num(0);
+    return mk_num(e.has_usable_key);
+}
+static struct zjs_val nat_cdm_ev_exc(struct zjs *j, const struct zjs_val *args,
+                                     uint32_t argc) {
+    struct zwb_cdm_event e;
+    if (!argc || zwb_widevine_event_get((int)args[0].u.number, &e) != 0)
+        return mk_num(0);
+    return mk_num(e.exception);
+}
+static struct zjs_val nat_cdm_ev_clear(struct zjs *j, const struct zjs_val *args,
+                                       uint32_t argc) {
+    (void)j;
+    (void)args;
+    (void)argc;
+    zwb_widevine_events_clear();
+    return mk_num(0);
+}
+
 
 /* ---- localStorage natives (per-origin, host-backed) ------------------- */
 
@@ -2220,7 +2329,38 @@ static const char g_bootstrap[] =
     "    then: function(cb){ var r = cb(this.__v); return __thenable(r); },"
     "    catch: function(cb){ return this; }};"
     "}"
+    "function __cdmFire(sess, t, ev){"
+    "  if (t == 'message' && sess.onmessage != null){ sess.onmessage(ev); }"
+    "  if (t == 'keystatuseschange' && sess.onkeystatuseschange != null){"
+    "    sess.onkeystatuseschange(ev); }"
+    "  var l = sess.__l;"
+    "  while (l != null){"
+    "    if (l.t == t){ l.f(ev); }"
+    "    l = l.__next;"
+    "  }"
+    "}"
+    "function __cdmDrain(sess){"
+    "  var n = __cdm_ev_n(); var i;"
+    "  for (i = 0; i < n; i++){"
+    "    var t = __cdm_ev_type(i);"
+    "    if (t == 1){ var sid = __cdm_ev_sid(i); if (sid != ''){ sess.sessionId = sid; } }"
+    "    if (t == 2){"
+    "      var ev = {type: 'message', messageType: 'license-request',"
+    "                message: __cdm_ev_msg(i)};"
+    "      var mt = __cdm_ev_msgtype(i);"
+    "      if (mt == 1){ ev.messageType = 'license-renewal'; }"
+    "      if (mt == 2){ ev.messageType = 'license-release'; }"
+    "      if (mt == 3){ ev.messageType = 'individualization-request'; }"
+    "      __cdmFire(sess, 'message', ev);"
+    "    }"
+    "    if (t == 5){ sess.keystatus = 'usable';"
+    "      __cdmFire(sess, 'keystatuseschange', {type: 'keystatuseschange'}); }"
+    "    if (t == 6){ sess.closed = true; }"
+    "  }"
+    "  __cdm_ev_clear();"
+    "}"
     "function __mkSession(ks){"
+    "  var real = __cdm_ready();"
     "  var s = {sessionId: 'zbsess', keySystem: ks, expiration: 0,"
     "    closed: false, onmessage: null, onkeystatuseschange: null,"
     "    keystatus: 'usable', __l: null,"
@@ -2228,6 +2368,11 @@ static const char g_bootstrap[] =
     "    removeEventListener: function(t, f){ return 0; },"
     "    generateRequest: function(initType, initData){"
     "      this.closed = false;"
+    "      if (real){"
+    "        __cdm_req(initData);"
+    "        __cdmDrain(this);"
+    "        return 1;"
+    "      }"
     "      var ev = {type: 'message', messageType: 'license-request',"
     "                message: initData};"
     "      if (this.onmessage != null){ this.onmessage(ev); }"
@@ -2237,9 +2382,16 @@ static const char g_bootstrap[] =
     "        l = l.__next;"
     "      }"
     "    },"
-    "    update: function(resp){ if (this.onkeystatuseschange != null){ this.onkeystatuseschange({}); } },"
-    "    close: function(){ this.closed = true; },"
-    "    remove: function(){ this.closed = true; }};"
+    "    update: function(resp){"
+    "      if (real){"
+    "        __cdm_upd(this.sessionId, resp);"
+    "        __cdmDrain(this);"
+    "        return 1;"
+    "      }"
+    "      if (this.onkeystatuseschange != null){ this.onkeystatuseschange({}); }"
+    "    },"
+    "    close: function(){ if (real){ __cdm_close(this.sessionId); } this.closed = true; },"
+    "    remove: function(){ if (real){ __cdm_close(this.sessionId); } this.closed = true; }};"
     "  return s;"
     "}"
     "function __mkMediaKeys(ks){"
@@ -2262,7 +2414,20 @@ static const char g_bootstrap[] =
     "};"
     "navigator.mediaCapabilities = {"
     "  decodingInfo: function(cfg){"
-    "    return __thenable({supported: true, smooth: true, powerEfficient: false});"
+    "    var vmime = '';"
+    "    if (cfg != null && cfg.video != null && cfg.video.contentType != null){"
+    "      vmime = '' + cfg.video.contentType; }"
+    "    var ok = true;"
+    "    if (vmime != ''){"
+    "      var hit = 0;"
+    "      if (vmime.indexOf('avc1') >= 0){ hit = 1; }"
+    "      if (vmime.indexOf('vp8') >= 0){ hit = 1; }"
+    "      if (vmime.indexOf('vp9') >= 0){ hit = 1; }"
+    "      if (vmime.indexOf('av01') >= 0){ hit = 1; }"
+    "      if (vmime.indexOf('mp4v') >= 0){ hit = 1; }"
+    "      ok = (hit == 1);"
+    "    }"
+    "    return __thenable({supported: ok, smooth: ok, powerEfficient: false});"
     "  }};"
     "var MediaKeys = function(ks){ this.ks = ks; };"
     "var __ms_seq = 0;"
@@ -2533,18 +2698,37 @@ int zwjs_run_page(struct zd_webdom *dom, const char *url, const char *title,
     zjs_register_native(&g_js, "__ua", nat_ua);
     zjs_register_native(&g_js, "__cookie_get", nat_cookie_get);
     zjs_register_native(&g_js, "__cookie_set", nat_cookie_set);
-    zjs_register_native(&g_js, "__cdm_available", nat_cdm_available);
-    zjs_register_native(&g_js, "__ls_get", nat_ls_get);
-    zjs_register_native(&g_js, "__ls_set", nat_ls_set);
-    zjs_register_native(&g_js, "__ls_del", nat_ls_del);
-    zjs_register_native(&g_js, "__ls_clear", nat_ls_clear);
-    zjs_register_native(&g_js, "__ls_len", nat_ls_len);
-    zjs_register_native(&g_js, "__ls_key", nat_ls_key);
-    zjs_register_native(&g_js, "__ms_new", nat_ms_new);
-    zjs_register_native(&g_js, "__ms_open", nat_ms_open);
-    zjs_register_native(&g_js, "__ms_append", nat_ms_append);
-    zjs_register_native(&g_js, "__ms_bytes", nat_ms_bytes);
-    zjs_register_native(&g_js, "__atob", nat_atob);
+    /* helper: every native registration must succeed — a silent drop
+     * would disable page JS (the ZJS_NATIVES overflow bug class) */
+#define REG_NATIVE(name, fn) do { \
+        if (zjs_register_native(&g_js, name, fn) < 0) { \
+            snprintf(g_js_log, sizeof(g_js_log), "native table full: %s", name); \
+        } \
+    } while (0)
+    REG_NATIVE("__cdm_available", nat_cdm_available);
+    REG_NATIVE("__cdm_ready", nat_cdm_ready);
+    REG_NATIVE("__cdm_req", nat_cdm_req);
+    REG_NATIVE("__cdm_upd", nat_cdm_upd);
+    REG_NATIVE("__cdm_close", nat_cdm_close);
+    REG_NATIVE("__cdm_ev_n", nat_cdm_ev_n);
+    REG_NATIVE("__cdm_ev_type", nat_cdm_ev_type);
+    REG_NATIVE("__cdm_ev_sid", nat_cdm_ev_sid);
+    REG_NATIVE("__cdm_ev_msg", nat_cdm_ev_msg);
+    REG_NATIVE("__cdm_ev_msgtype", nat_cdm_ev_msgtype);
+    REG_NATIVE("__cdm_ev_key", nat_cdm_ev_key);
+    REG_NATIVE("__cdm_ev_exc", nat_cdm_ev_exc);
+    REG_NATIVE("__cdm_ev_clear", nat_cdm_ev_clear);
+    REG_NATIVE("__ls_get", nat_ls_get);
+    REG_NATIVE("__ls_set", nat_ls_set);
+    REG_NATIVE("__ls_del", nat_ls_del);
+    REG_NATIVE("__ls_clear", nat_ls_clear);
+    REG_NATIVE("__ls_len", nat_ls_len);
+    REG_NATIVE("__ls_key", nat_ls_key);
+    REG_NATIVE("__ms_new", nat_ms_new);
+    REG_NATIVE("__ms_open", nat_ms_open);
+    REG_NATIVE("__ms_append", nat_ms_append);
+    REG_NATIVE("__ms_bytes", nat_ms_bytes);
+    REG_NATIVE("__atob", nat_atob);
 
     /* __cur_url / __cur_title globals used by the bootstrap */
     snprintf(cur_url, sizeof(cur_url), "%s", url ? url : "");

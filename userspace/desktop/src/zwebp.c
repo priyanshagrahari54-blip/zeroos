@@ -1,8 +1,10 @@
-/* zwebp.c — WebP decoder: RIFF container + full VP8L lossless + ALPH.
+/* zwebp.c — WebP decoder: RIFF container + full VP8L lossless + VP8 lossy
+ * + ALPH.
  *
- * Freestanding C11.  Static pools.  Algorithm follows the published WebP
- * lossless bitstream specification (RFC-less, Google's spec doc); the
- * VP8 lossy format is detected but not decoded (returns -2).
+ * Freestanding C11.  Static pools.  The lossless algorithm follows the
+ * published WebP lossless bitstream specification (RFC-less, Google's spec
+ * doc); the lossy path (zwebp_vp8.c) implements the VP8 keyframe bitstream
+ * (RFC 6386).
  */
 #include "zeroos/desktop/zwebp.h"
 #include <stddef.h>
@@ -946,15 +948,20 @@ int zwebp_sniff(const uint8_t *d, uint32_t len) {
 }
 
 int zwebp_kind(const uint8_t *d, uint32_t len) {
-    struct zw_chunk c;
-    if (!zwebp_sniff(d, len))
+    /* the FIRST chunk after "WEBP" decides the format (WebP container
+     * spec): "VP8 " simple lossy, "VP8L" simple lossless, "VP8X" extended.
+     * Scanning for "VP8 " anywhere would misclassify VP8X files that carry
+     * a lossy "VP8 " image chunk. */
+    if (!zwebp_sniff(d, len) || len < 16)
         return 0;
-    if (zw_find_chunk(d, len, 12, "VP8L", &c) == 0)
-        return 1;
-    if (zw_find_chunk(d, len, 12, "VP8 ", &c) == 0)
-        return 2;
-    if (zw_find_chunk(d, len, 12, "VP8X", &c) == 0)
-        return 3;
+    if (d[12] == 'V' && d[13] == 'P' && d[14] == '8') {
+        if (d[15] == 'L')
+            return 1;
+        if (d[15] == ' ')
+            return 2;
+        if (d[15] == 'X')
+            return 3;
+    }
     return 0;
 }
 
@@ -1005,113 +1012,146 @@ int zwebp_probe(const uint8_t *d, uint32_t len, int32_t *w, int32_t *h) {
     return -1;
 }
 
-/* ALPH chunk: filter byte + VP8L-compressed alpha plane */
-static int zw_decode_alpha(const uint8_t *ad, uint32_t alen, uint32_t *out,
-                           int w, int h, int has_alpha_plane) {
-    struct zw_dec dec;
-    int filter;
-    int i, x, y;
-    uint32_t *alpha_img;
-    if (alen < 2)
-        return -1;
-    filter = ad[0] & 3;
-    /* the alpha payload is a VP8L stream where each pixel's ALPHA byte is
-     * the alpha value */
-    zw_memset(&dec, 0, sizeof(dec));
-    zw_reset_pools();
-    zw_br_init(&dec.br, ad + 1, alen - 1);
-    if (zw_br_bits(&dec.br, 8) != ZW_MAGIC)
-        return -1;
-    {
-        int aw = zw_br_bits(&dec.br, 14) + 1;
-        int ah = zw_br_bits(&dec.br, 14) + 1;
-        int av = zw_br_bits(&dec.br, 3);
-        zw_br_bits(&dec.br, 1);
-        if (av != 0 || aw < w || ah < h)
-            return -1;
-        w = aw < w ? aw : w;
-        h = ah < h ? ah : h;
-        (void)has_alpha_plane;
-    }
-    dec.width = w;
-    dec.height = h;
-    if (zw_decode_stream(&dec, w, h, 1, 0) < 0) { return -1; }
-    /* NOTE: transforms in the alpha stream are handled the same way, but
-     * alpha streams from real encoders only use color-indexing; apply the
-     * same inverse path as the main image */
-    alpha_img = zw_pool_a;
-    {
-        int tx = w, ty = h;
-        for (i = 0; i < dec.n_xform; ++i)
-            if (dec.xform[i].type == 3) {
-                int bits = dec.xform[i].bits;
-                tx = (w + (1 << bits) - 1) >> bits;
+/* ALPH chunk: 1 header byte then the alpha plane.  Per the WebP container
+ * spec: bits 0-1 = compression method (0 = raw deltas, 1 = VP8L lossless),
+ * bits 2-3 = spatial filter (0 none, 1 horizontal, 2 vertical, 3 gradient),
+ * bits 4-5 = preprocessing (level dithering, skipped), bits 6-7 reserved.
+ * The spatial filter is applied to the extracted alpha bytes for BOTH
+ * methods (libwebp AlphaApplyFilter / WebPUnfilters). */
+static void zw_alpha_unfilter_row(int filter, uint8_t *row,
+                                  const uint8_t *prev, int w) {
+    /* in-place unfilter; prev = row above (NULL for the first row).
+     * Matches libwebp src/dsp/filters.c: the first row of vertical and
+     * gradient filters falls back to the horizontal filter. */
+    int x;
+    if (filter == 1) { /* horizontal */
+        uint8_t pred = prev ? prev[0] : 0;
+        for (x = 0; x < w; ++x) {
+            row[x] = (uint8_t)(pred + row[x]);
+            pred = row[x];
+        }
+    } else if (filter == 2) { /* vertical */
+        if (!prev) {
+            uint8_t pred = 0;
+            for (x = 0; x < w; ++x) {
+                row[x] = (uint8_t)(pred + row[x]);
+                pred = row[x];
             }
-        dec.img_w = tx;
-        if (zw_decode_image_data(&dec, alpha_img, tx, ty) < 0)
-            return -1;
-        for (i = dec.n_xform - 1; i >= 0; --i) {
-            struct zw_xform *t = &dec.xform[i];
-            switch (t->type) {
-            case 2:
-                zw_inverse_subtract_green(tx, ty, alpha_img);
-                break;
-            case 0:
-                zw_inverse_predictor(t, alpha_img);
-                break;
-            case 1:
-                zw_inverse_cross_color(t, alpha_img);
-                break;
-            case 3:
-                t->xsize = tx;
-                zw_inverse_color_index(t, alpha_img, w);
-                tx = w;
-                break;
+        } else {
+            for (x = 0; x < w; ++x)
+                row[x] = (uint8_t)(prev[x] + row[x]);
+        }
+    } else if (filter == 3) { /* gradient */
+        if (!prev) {
+            uint8_t pred = 0;
+            for (x = 0; x < w; ++x) {
+                row[x] = (uint8_t)(pred + row[x]);
+                pred = row[x];
+            }
+        } else {
+            uint8_t top = prev[0], top_left = top, left = top;
+            for (x = 0; x < w; ++x) {
+                int g, pred;
+                top = prev[x];
+                g = left + top - top_left;
+                pred = ((g & ~0xff) == 0) ? g : (g < 0) ? 0 : 255;
+                left = (uint8_t)(row[x] + pred);
+                top_left = top;
+                row[x] = left;
             }
         }
     }
-    /* PNG-style unfilter on the ALPHA bytes (row-wise) */
-    {
-        uint8_t prev[4096];
-        int stride = w;
-        zw_memset(prev, 0, sizeof(prev));
-        for (y = 0; y < h; ++y) {
-            uint8_t *cur = (uint8_t *)(alpha_img + (size_t)y * w) + 3; /* alpha byte */
-            uint8_t tmp[4096];
-            (void)stride;
+}
+
+static int zw_decode_alpha(const uint8_t *ad, uint32_t alen, uint32_t *out,
+                           int w, int h, int has_alpha_plane) {
+    struct zw_dec dec;
+    int method, filter;
+    int i, x, y;
+    uint32_t *alpha_img;
+    uint8_t alpha_plane[1024 * 1024]; /* w*h bytes, capped like ZW_PIX_CAP */
+    uint8_t *prev_row = 0;
+    if (alen < 2 || w <= 0 || h <= 0 || (int64_t)w * h > 1024 * 1024)
+        return -1;
+    method = ad[0] & 3;
+    filter = (ad[0] >> 2) & 3;
+    (void)has_alpha_plane;
+    if (method == 0) { /* raw: w*h delta bytes */
+        const uint8_t *deltas = ad + 1;
+        if (alen - 1 < (uint32_t)w * (uint32_t)h)
+            return -1;
+        for (y = 0; y < h; ++y)
             for (x = 0; x < w; ++x)
-                tmp[x] = cur[(size_t)x * 4];
-            if (filter == 1) { /* horizontal */
-                for (x = 1; x < w; ++x)
-                    tmp[x] = (uint8_t)(tmp[x] + tmp[x - 1]);
-            } else if (filter == 2) { /* vertical */
-                for (x = 0; x < w; ++x)
-                    tmp[x] = (uint8_t)(tmp[x] + prev[x]);
-            } else if (filter == 3) { /* gradient */
-                for (x = 0; x < w; ++x) {
-                    int a = x > 0 ? tmp[x - 1] : 0;
-                    int b = prev[x];
-                    int c = x > 0 ? prev[x - 1] : 0;
-                    int p = a + b - c;
-                    int pa = p > a ? p - a : a - p;
-                    int pb = p > b ? p - b : b - p;
-                    int pc = p > c ? p - c : c - p;
-                    int pred = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
-                    tmp[x] = (uint8_t)(tmp[x] + pred);
+                alpha_plane[(size_t)y * w + x] = deltas[(size_t)y * w + x];
+    } else if (method == 1) {
+        /* VP8L-compressed alpha.  Per VP8LDecodeAlphaHeader the stream starts
+         * DIRECTLY at the transform bits: NO 0x2f signature, NO width /
+         * height / version header (the image dimensions are the known ones).
+         * The alpha value lives in the GREEN channel of each decoded pixel
+         * (libwebp ExtractGreen_C: alpha[i] = argb[i] >> 8). */
+        zw_memset(&dec, 0, sizeof(dec));
+        zw_reset_pools();
+        zw_br_init(&dec.br, ad + 1, alen - 1);
+        dec.width = w;
+        dec.height = h;
+        if (zw_decode_stream(&dec, w, h, 1, 0) < 0)
+            return -1;
+        alpha_img = zw_pool_a;
+        {
+            int tx = w, ty = h;
+            for (i = 0; i < dec.n_xform; ++i)
+                if (dec.xform[i].type == 3) {
+                    int bits = dec.xform[i].bits;
+                    tx = (w + (1 << bits) - 1) >> bits;
+                }
+            dec.img_w = tx;
+            if (zw_decode_image_data(&dec, alpha_img, tx, ty) < 0)
+                return -1;
+            for (i = dec.n_xform - 1; i >= 0; --i) {
+                struct zw_xform *t = &dec.xform[i];
+                switch (t->type) {
+                case 2:
+                    zw_inverse_subtract_green(tx, ty, alpha_img);
+                    break;
+                case 0:
+                    zw_inverse_predictor(t, alpha_img);
+                    break;
+                case 1:
+                    zw_inverse_cross_color(t, alpha_img);
+                    break;
+                case 3:
+                    t->xsize = tx;
+                    zw_inverse_color_index(t, alpha_img, w);
+                    tx = w;
+                    break;
                 }
             }
-            for (x = 0; x < w; ++x) {
-                uint32_t px = out[(size_t)y * w + x];
-                uint32_t a = tmp[x];
-                uint32_t r = (px >> 16) & 0xff;
-                uint32_t g = (px >> 8) & 0xff;
-                uint32_t b = px & 0xff;
-                r = (r * a + 255 * (255 - a) + 127) / 255;
-                g = (g * a + 255 * (255 - a) + 127) / 255;
-                b = (b * a + 255 * (255 - a) + 127) / 255;
-                out[(size_t)y * w + x] = (r << 16) | (g << 8) | b;
-                prev[x] = tmp[x];
-            }
+        }
+        for (y = 0; y < h; ++y)
+            for (x = 0; x < w; ++x)
+                alpha_plane[(size_t)y * w + x] =
+                    (uint8_t)(alpha_img[(size_t)y * w + x] >> 8);
+    } else {
+        return -1;
+    }
+    /* spatial unfilter on the extracted alpha bytes (both methods) */
+    for (y = 0; y < h; ++y) {
+        uint8_t *row = alpha_plane + (size_t)y * w;
+        zw_alpha_unfilter_row(filter, row, prev_row, w);
+        prev_row = row;
+    }
+    /* composite over white like the rest of the image decoders */
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            uint32_t px = out[(size_t)y * w + x];
+            uint32_t a = alpha_plane[(size_t)y * w + x];
+            uint32_t r = (px >> 16) & 0xff;
+            uint32_t g = (px >> 8) & 0xff;
+            uint32_t b = px & 0xff;
+            r = (r * a + 255 * (255 - a) + 127) / 255;
+            g = (g * a + 255 * (255 - a) + 127) / 255;
+            b = (b * a + 255 * (255 - a) + 127) / 255;
+            out[(size_t)y * w + x] = (r << 16) | (g << 8) | b;
         }
     }
     return 0;
@@ -1126,8 +1166,16 @@ int zwebp_decode(const uint8_t *d, uint32_t len, uint32_t *out) {
     if (w <= 0 || h <= 0 || w > ZW_MAX_DIM || h > ZW_MAX_DIM ||
         (int64_t)w * h > ZW_PIX_CAP)
         return -1;
-    if (kind == 2)
-        return -2; /* lossy VP8: not supported yet */
+    if (kind == 2) {
+        int32_t aw = 0, ah = 0;
+        if (zw_find_chunk(d, len, 12, "VP8 ", &c) < 0)
+            return -1;
+        if (zwebp_vp8_decode(c.data, c.len, out, &aw, &ah) < 0)
+            return -1;
+        if (aw != w || ah != h)
+            return -1;
+        return 0;
+    }
     if (kind == 1) {
         int aw = 0, ah = 0;
         if (zw_find_chunk(d, len, 12, "VP8L", &c) < 0)
@@ -1135,12 +1183,16 @@ int zwebp_decode(const uint8_t *d, uint32_t len, uint32_t *out) {
         return zw_vp8l_decode_image(c.data, c.len, out, &aw, &ah);
     }
     if (kind == 3) {
-        /* VP8X: optional ALPH + VP8L image */
+        /* VP8X: optional ALPH + VP8L (lossless) or "VP8 " (lossy) image */
         int r;
-        int aw = 0, ah = 0;
-        if (zw_find_chunk(d, len, 12, "VP8L", &c) < 0)
+        int32_t aw = 0, ah = 0;
+        if (zw_find_chunk(d, len, 12, "VP8L", &c) == 0) {
+            r = zw_vp8l_decode_image(c.data, c.len, out, &aw, &ah);
+        } else if (zw_find_chunk(d, len, 12, "VP8 ", &c) == 0) {
+            r = zwebp_vp8_decode(c.data, c.len, out, &aw, &ah);
+        } else {
             return -1;
-        r = zw_vp8l_decode_image(c.data, c.len, out, &aw, &ah);
+        }
         if (r < 0)
             return r;
         if (aw != w || ah != h)

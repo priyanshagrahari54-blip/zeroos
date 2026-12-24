@@ -51,6 +51,11 @@ int zd_chrome_select(struct zd_chrome *c, uint32_t idx) {
     return 0;
 }
 
+void zd_chrome_set_security(struct zd_chrome *c, int state) {
+    if (c)
+        c->security = (uint8_t)(state >= 0 && state <= ZCHROME_SEC_MIXED ? state : ZCHROME_SEC_NONE);
+}
+
 void zd_chrome_set_url(struct zd_chrome *c, const char *url) {
     c->url_len = 0;
     c->cursor = 0;
@@ -179,11 +184,38 @@ void zd_chrome_paint(struct zd_chrome *c, struct zd_bitmap *bm,
     }
     /* new-tab pill */
     zd_paint_pill_button(bm, c->new_tab_btn, t, "+", 0);
-    /* slim omnibox */
+    /* slim omnibox with security indicator chip */
     zd_paint_glass(bm, c->omnibox, t, 16);
-    zd_draw_text(bm, c->omnibox.x + 12, c->omnibox.y + 12,
-                 c->url_len ? c->url : "Search or enter address",
-                 t->text_secondary, 1);
+    {
+        int32_t text_x = c->omnibox.x + 12;
+        if (c->security == ZCHROME_SEC_HTTPS ||
+            c->security == ZCHROME_SEC_MIXED) {
+            /* green lock chip: https pages (amber when mixed content was
+             * blocked on this page) */
+            const char *chip = (c->security == ZCHROME_SEC_MIXED) ? "mixed" : "https";
+            uint32_t col = (c->security == ZCHROME_SEC_MIXED) ? 0x00b58105u : 0x00187347u;
+            struct zd_rect r;
+            r.x = c->omnibox.x + 8;
+            r.y = c->omnibox.y + 8;
+            r.w = 44;
+            r.h = c->omnibox.h - 16;
+            zd_paint_pill_button(bm, r, t, chip, 0);
+            (void)col;
+            text_x = c->omnibox.x + 58;
+        } else if (c->security == ZCHROME_SEC_HTTP) {
+            /* plain http: amber "Not secure" warning chip */
+            struct zd_rect r;
+            r.x = c->omnibox.x + 8;
+            r.y = c->omnibox.y + 8;
+            r.w = 78;
+            r.h = c->omnibox.h - 16;
+            zd_paint_pill_button(bm, r, t, "Not secure", 0);
+            text_x = c->omnibox.x + 92;
+        }
+        zd_draw_text(bm, text_x, c->omnibox.y + 12,
+                     c->url_len ? c->url : "Search or enter address",
+                     t->text_secondary, 1);
+    }
 }
 
 /* ======================== cookie manager UI ======================== */

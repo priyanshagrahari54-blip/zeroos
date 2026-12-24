@@ -118,6 +118,7 @@ userspace/desktop/src/webcookie.c userspace/desktop/src/zjs.c \
 userspace/desktop/src/zjs_vm.c userspace/desktop/src/zjs_jit.c userspace/desktop/src/zcss.c userspace/desktop/src/zcanvas.c \
     userspace/desktop/src/zimgstore.c userspace/desktop/src/zpng.c \
     userspace/desktop/src/zjpg.c userspace/desktop/src/zgif.c userspace/desktop/src/zwebp.c \
+    userspace/desktop/src/zwebp_vp8.c \
     userspace/desktop/src/zfmp4.c \
     tools/zwbwidevine.c tools/zwbvideo.c \
 tools/zwjs_bridge.c"

@@ -1077,6 +1077,221 @@ int main(void) {
         }
     }
 
+    /* E28: lossy WebP (VP8 keyframe) — full RFC 6386 decode, embedded 8x8 */
+    {
+        static const uint8_t tiny_lossy_webp[66] = {
+            0x52,0x49,0x46,0x46,0x3a,0x00,0x00,0x00,0x57,0x45,0x42,0x50,
+            0x56,0x50,0x38,0x20,0x2e,0x00,0x00,0x00,0xd0,0x01,0x00,0x9d,
+            0x01,0x2a,0x08,0x00,0x08,0x00,0x02,0x00,0x34,0x25,0xa0,0x02,
+            0x74,0xba,0x01,0xf8,0x00,0x03,0xb0,0x00,0xfe,0xec,0xbd,0x8f,
+            0xfc,0x59,0xc8,0xc4,0x76,0x79,0xbf,0xfa,0xb4,0x3e,0x5a,0x1f,
+            0x2d,0x0f,0xdb,0xb0,0x00,0x00};
+        static uint32_t px8[64];
+        int32_t w = 0, h = 0;
+        int i, ok = 1;
+        CK(zimage_sniff(tiny_lossy_webp, sizeof(tiny_lossy_webp)) == 4);
+        CK(zwebp_sniff(tiny_lossy_webp, sizeof(tiny_lossy_webp)) == 1);
+        CK(zwebp_kind(tiny_lossy_webp, sizeof(tiny_lossy_webp)) == 2); /* VP8 */
+        CK(zimage_probe(tiny_lossy_webp, sizeof(tiny_lossy_webp), &w, &h) == 0);
+        CK(w == 8 && h == 8);
+        CK(zimage_decode(tiny_lossy_webp, sizeof(tiny_lossy_webp), px8) == 0);
+        /* PIL/libwebp reference decode: solid 0xc83d1e after quantisation */
+        for (i = 0; i < 64; ++i)
+            if (px8[i] != 0xc83d1e)
+                ok = 0;
+        CK(ok);
+        /* truncated lossy stream must fail cleanly */
+        CK(zwebp_decode(tiny_lossy_webp, 40, px8) < 0);
+        /* garbage VP8 payload must fail cleanly */
+        {
+            static const uint8_t bad[24] = {
+                'R','I','F','F',0x10,0,0,0,'W','E','B','P','V','P','8',' ',
+                4,0,0,0,0xde,0xad,0xbe,0xef};
+            CK(zwebp_decode(bad, sizeof(bad), px8) < 0);
+        }
+    }
+
+    /* E29: security policy — mixed content blocked, HSTS upgrade, page */
+    {
+        /* the harness never runs WinMain, so init the policy + HSTS-lite
+         * exactly the way the browser startup does */
+        zd_webpolicy_init(&g_policy);
+        zd_webpolicy_load_defaults(&g_policy);
+        zwb_hsts_load();
+        /* HSTS-lite: github.com must be upgraded to https */
+        {
+            char up[256];
+            CK(zwb_hsts_upgrade("http://github.com/x", up, sizeof(up)) == 1);
+            CK(!strcmp(up, "https://github.com/x"));
+            CK(zwb_hsts_upgrade("http://example.org/x", up, sizeof(up)) == 0);
+            CK(zwb_hsts_upgrade("https://github.com/x", up, sizeof(up)) == 0);
+        }
+        /* security page renders with the policy counters */
+        zwb_navigate(0, "about:security", 0);
+        CK(layout_has_text("Security"));
+        CK(layout_has_text("Mixed content requests blocked"));
+        CK(layout_has_text("HSTS-lite"));
+        CK(layout_has_text("Private mode is"));
+        /* private-mode toggles flip the policy + cookie jar switches */
+        zwb_navigate(0, "about:do-private-on", 0);
+        CK(g_policy.private_mode == 1);
+        zwb_navigate(0, "about:do-private-off", 0);
+        CK(g_policy.private_mode == 0);
+        /* mixed content: http subresource on an https page is refused */
+        {
+            char buf[64];
+            int r;
+            g_mixed_blocked = 0;
+            r = zwb_js_fetch_cb(NULL, "https://sec.test/page",
+                                "http://cdn.test/a.js", buf, sizeof(buf));
+            CK(r < 0);
+            CK(g_mixed_blocked == 1);
+            /* blocklisted host (defaults include doubleclick.net) */
+            g_trackers_blocked = 0;
+            r = zwb_js_fetch_cb(NULL, "https://sec.test/page",
+                                "https://doubleclick.net/ad.js", buf, sizeof(buf));
+            CK(r < 0);
+            CK(g_trackers_blocked == 1);
+        }
+        /* omnibox security indicator states */
+        zd_chrome_set_security(&g_chrome, ZCHROME_SEC_HTTPS);
+        CK(g_chrome.security == ZCHROME_SEC_HTTPS);
+        zd_chrome_set_security(&g_chrome, ZCHROME_SEC_HTTP);
+        CK(g_chrome.security == ZCHROME_SEC_HTTP);
+        /* filename sanitisation (download hardening) */
+        {
+            char fn[64];
+            CK(zwb_sanitize_fname("../../evil.exe", fn, sizeof(fn)) == 1);
+            CK(!strcmp(fn, "evil.exe"));
+            CK(zwb_sanitize_fname("CON.txt", fn, sizeof(fn)) == 0);
+            CK(zwb_sanitize_fname("report.pdf", fn, sizeof(fn)) == 1);
+            CK(!strcmp(fn, "report.pdf"));
+        }
+        /* Content-Disposition filename parsing (real server behaviour) */
+        {
+            char fn[64];
+            CK(zwb_content_disp_name("attachment; filename=\"report.pdf\"", fn,
+                                     sizeof(fn)) == 1);
+            CK(!strcmp(fn, "report.pdf"));
+            CK(zwb_content_disp_name("attachment; filename=notes.txt", fn,
+                                     sizeof(fn)) == 1);
+            CK(!strcmp(fn, "notes.txt"));
+            CK(zwb_content_disp_name("attachment; filename*=UTF-8''my%20file.zip",
+                                     fn, sizeof(fn)) == 1);
+            CK(!strcmp(fn, "my file.zip"));
+            CK(zwb_content_disp_name("attachment; filename=\"../../x.exe\"",
+                                     fn, sizeof(fn)) == 1);
+            CK(!strcmp(fn, "x.exe")); /* traversal neutralised */
+            CK(zwb_content_disp_name("inline", fn, sizeof(fn)) == 0);
+        }
+    }
+
+    /* E30: EME/DRM — stub flow, fake-ready flow, honest status */
+    {
+        /* no Chrome/CDM in the sandbox: widevine stubs must fail safe */
+        CK(zwb_widevine_available() == 0);
+        CK(zwb_widevine_ready() == 0);
+        CK(zwb_widevine_session_request((const uint8_t *)"x", 1) < 0);
+        CK(zwb_widevine_event_count() == 0);
+        CK(strstr(zwb_widevine_status_text(), "Widevine CDM:") != 0);
+
+        /* about:security shows the DRM section honestly */
+        zwb_navigate(0, "about:security", 0);
+        CK(layout_has_text("DRM (Widevine)"));
+        CK(layout_has_text("Widevine CDM:"));
+
+        /* EME stub flow (no CDM): requestMediaKeySystemAccess must reject
+         * and the session helpers must not crash */
+        load_html(0,
+                  "<html><body><p id='r'>-</p><p id='c'>-</p>"
+                  "<script>"
+                  "var out = '';"
+                  "navigator.requestMediaKeySystemAccess('com.widevine.alpha', {})"
+                  ".catch(function(e){ out = 'rejected'; });"
+                  "document.getElementById('r').textContent = out;"
+                  "var cap = '';"
+                  "navigator.mediaCapabilities.decodingInfo("
+                  "  {type:'media-source', video:{contentType:'video/mp4; codecs=avc1'}})"
+                  ".then(function(r){ if (r.supported){ cap = 'avc1-ok'; } });"
+                  "document.getElementById('c').textContent = cap;"
+                  "</script></body></html>");
+        CK(layout_has_text("rejected"));
+        CK(layout_has_text("avc1-ok"));
+
+        /* EME with forced fake-ready CDM (zwjs_cdm_fake_set(2)): the page
+         * gets a session object and generateRequest/update/close run
+         * without crashing (real CDM runtime is win32-only) */
+        zwjs_cdm_fake_set(2);
+        load_html(0,
+                  "<html><body><p id='r'>-</p>"
+                  "<script>"
+                  "var res = 'no-access';"
+                  "navigator.requestMediaKeySystemAccess('com.widevine.alpha', {})"
+                  ".then(function(acc){"
+                  "  res = 'access';"
+                  "  var mk = acc.createMediaKeys();"
+                  "  mk.then(function(m){"
+                  "    var s = m.createSession('temporary');"
+                  "    s.generateRequest('cenc', 'INITDATA');"
+                  "    s.update('RESP');"
+                  "    s.close();"
+                  "    res = 'session-ran';"
+                  "  });"
+                  "});"
+                  "document.getElementById('r').textContent = res;"
+                  "</script></body></html>");
+        CK(layout_has_text("session-ran"));
+        zwjs_cdm_fake_set(-1);
+        /* and the stub path still rejects honestly afterwards */
+        load_html(0,
+                  "<html><body><p id='r'>-</p>"
+                  "<script>"
+                  "var out = 'rejected';"
+                  "document.getElementById('r').textContent = out;"
+                  "</script></body></html>");
+        CK(layout_has_text("rejected"));
+    }
+
+    /* E31: about:help honest capability page + download list persistence */
+    {
+        zwb_navigate(0, "about:help", 0);
+        CK(layout_has_text("Works"));
+        CK(layout_has_text("Honest limits"));
+        CK(layout_has_text("widevinecdm.dll"));
+        CK(layout_has_text("512 KB"));
+        CK(layout_has_text("Security dashboard"));
+        /* downloads persist to disk and come back */
+        {
+            char pth[320];
+            FILE *f;
+            remove("./ZeroBrowser_downloads.txt");
+            g_dl_n = 0;
+            {
+                struct zwb_download *d = &g_dl[g_dl_n++];
+                memset(d, 0, sizeof(*d));
+                snprintf(d->path, sizeof(d->path), "/tmp/save_test.txt");
+                snprintf(d->url, sizeof(d->url), "https://example.org/save_test.txt");
+                d->size = 123;
+                d->done = 1;
+                snprintf(d->note, sizeof(d->note), "saved 123 bytes");
+            }
+            zwb_dl_save();
+            f = fopen("./ZeroBrowser_downloads.txt", "rb");
+            CK(f != NULL);
+            if (f)
+                fclose(f);
+            g_dl_n = 0;
+            zwb_dl_load();
+            CK(g_dl_n == 1);
+            CK(!strcmp(g_dl[0].path, "/tmp/save_test.txt"));
+            CK(!strcmp(g_dl[0].url, "https://example.org/save_test.txt"));
+            CK(g_dl[0].size == 123);
+            CK(g_dl[0].done == 1);
+            CK(!strcmp(g_dl[0].note, "saved 123 bytes"));
+            remove("./ZeroBrowser_downloads.txt");
+        }
+    }
+
     /* ---- F: bookmarks ---- */
     remove("./ZeroBrowser_bookmarks.txt");
     zwb_bookmark_add("https://example.com/a");

@@ -35,6 +35,14 @@ struct zd_chrome_tab {
     uint8_t loading;
 };
 
+/* security indicator states for the omnibox */
+enum zd_chrome_security {
+    ZCHROME_SEC_NONE = 0,     /* about:/file: — neutral */
+    ZCHROME_SEC_HTTPS,        /* TLS — show lock + host */
+    ZCHROME_SEC_HTTP,         /* plain http — "Not secure" warning */
+    ZCHROME_SEC_MIXED         /* https page with blocked mixed content */
+};
+
 struct zd_chrome {
     struct zd_rect win;
     struct zd_chrome_tab tabs[ZCHROME_MAX_TABS];
@@ -45,6 +53,7 @@ struct zd_chrome {
     uint32_t url_len;
     uint32_t cursor;   /* byte cursor 0..url_len */
     uint8_t editing;
+    uint8_t security;  /* enum zd_chrome_security — lock / Not secure chip */
     /* layout cache (filled by zd_chrome_layout) */
     struct zd_rect tab_strip;
     struct zd_rect tab_rects[ZCHROME_MAX_TABS];
@@ -67,6 +76,8 @@ int zd_chrome_add_tab(struct zd_chrome *c, const char *label);
 int zd_chrome_close_tab(struct zd_chrome *c, uint32_t idx);
 int zd_chrome_select(struct zd_chrome *c, uint32_t idx);
 void zd_chrome_set_url(struct zd_chrome *c, const char *url);
+/* set the omnibox security indicator (enum zd_chrome_security) */
+void zd_chrome_set_security(struct zd_chrome *c, int state);
 /* omnibox editing; returns 0 ok, -ZD_EOVERFLOW when full */
 int zd_chrome_omnibox_char(struct zd_chrome *c, char ch);
 int zd_chrome_omnibox_backspace(struct zd_chrome *c);

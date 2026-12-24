@@ -23,7 +23,7 @@
 #define ZJS_JIT_HOT_THRESHOLD 24u /* calls before type-specialized recompile */
 #define ZJS_FB_ARGS        8   /* type-feedback arity cap */
 #define ZJS_LOCALS       64
-#define ZJS_NATIVES      64
+#define ZJS_NATIVES      96
 #define ZJS_PRINT_CAP    512
 
 enum zjs_type {
