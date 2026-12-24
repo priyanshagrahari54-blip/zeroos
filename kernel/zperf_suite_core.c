@@ -109,42 +109,91 @@ int zfg_upscale_xrgb(const uint32_t *src, uint32_t sw, uint32_t sh,
         }
     }
 
-    /* Pass 2: soft-clamped CAS-style edge sharpening (zero ringing/halos). */
+    /* Pass 2: unrolled division-free Q8 soft-clamped CAS sharpening (zero idiv!). */
     if (sharp_pct > 0U && dw >= 3U && dh >= 3U) {
+        int32_t sharp_q8 = (int32_t)(((uint32_t)sharp_pct * 256U) / 100U);
         for (uint32_t y = 1U; y + 1U < dh; ++y) {
             uint32_t *drow = dst + y * dw;
             const uint32_t *urow = dst + (y - 1U) * dw;
             const uint32_t *brow = dst + (y + 1U) * dw;
-            uint32_t prev_p = drow[0];
+            uint32_t l = drow[0];
+            uint32_t c = drow[1U];
             for (uint32_t x = 1U; x + 1U < dw; ++x) {
-                uint32_t c = drow[x];
-                uint32_t l = prev_p;
                 uint32_t r = drow[x + 1U];
+                /* Fast skip when flat solid UI/background region (zero compute!). */
+                if (l == c && r == c) {
+                    l = c;
+                    c = r;
+                    continue;
+                }
                 uint32_t u = urow[x];
                 uint32_t d = brow[x];
-                prev_p = c;
-                int32_t out_c[3];
-                for (int k = 0; k < 3; ++k) {
-                    int shf = (2 - k) * 8;
-                    int32_t cv = (int32_t)((c >> shf) & 0xFFU);
-                    int32_t lv = (int32_t)((l >> shf) & 0xFFU);
-                    int32_t rv = (int32_t)((r >> shf) & 0xFFU);
-                    int32_t uv = (int32_t)((u >> shf) & 0xFFU);
-                    int32_t dv = (int32_t)((d >> shf) & 0xFFU);
-                    int32_t lo = cv, hi = cv;
-                    if (lv < lo) lo = lv;
-                    if (lv > hi) hi = lv;
-                    if (rv < lo) lo = rv;
-                    if (rv > hi) hi = rv;
-                    if (uv < lo) lo = uv;
-                    if (uv > hi) hi = uv;
-                    if (dv < lo) lo = dv;
-                    if (dv > hi) hi = dv;
-                    int32_t avg = (lv + rv + uv + dv) >> 2;
-                    int32_t boosted = cv + (((cv - avg) * (int32_t)sharp_pct) / 100);
-                    out_c[k] = zps_clamp_i32(boosted, lo, hi);
+                if (u == c && d == c && l == c && r == c) {
+                    l = c;
+                    c = r;
+                    continue;
                 }
-                drow[x] = zps_pack_rgb(out_c[0], out_c[1], out_c[2]);
+
+                /* Red channel */
+                int32_t cr = (int32_t)((c >> 16) & 0xFFU);
+                int32_t lr = (int32_t)((l >> 16) & 0xFFU);
+                int32_t rr = (int32_t)((r >> 16) & 0xFFU);
+                int32_t ur = (int32_t)((u >> 16) & 0xFFU);
+                int32_t dr = (int32_t)((d >> 16) & 0xFFU);
+                int32_t lor = cr, hir = cr;
+                if (lr < lor) lor = lr;
+                if (lr > hir) hir = lr;
+                if (rr < lor) lor = rr;
+                if (rr > hir) hir = rr;
+                if (ur < lor) lor = ur;
+                if (ur > hir) hir = ur;
+                if (dr < lor) lor = dr;
+                if (dr > hir) hir = dr;
+                int32_t or_ = cr + (((cr - ((lr + rr + ur + dr) >> 2)) * sharp_q8) >> 8);
+                if (or_ < lor) or_ = lor;
+                if (or_ > hir) or_ = hir;
+
+                /* Green channel */
+                int32_t cg = (int32_t)((c >> 8) & 0xFFU);
+                int32_t lg = (int32_t)((l >> 8) & 0xFFU);
+                int32_t rg = (int32_t)((r >> 8) & 0xFFU);
+                int32_t ug = (int32_t)((u >> 8) & 0xFFU);
+                int32_t dg = (int32_t)((d >> 8) & 0xFFU);
+                int32_t log = cg, hig = cg;
+                if (lg < log) log = lg;
+                if (lg > hig) hig = lg;
+                if (rg < log) log = rg;
+                if (rg > hig) hig = rg;
+                if (ug < log) log = ug;
+                if (ug > hig) hig = ug;
+                if (dg < log) log = dg;
+                if (dg > hig) hig = dg;
+                int32_t og = cg + (((cg - ((lg + rg + ug + dg) >> 2)) * sharp_q8) >> 8);
+                if (og < log) og = log;
+                if (og > hig) og = hig;
+
+                /* Blue channel */
+                int32_t cb = (int32_t)(c & 0xFFU);
+                int32_t lb = (int32_t)(l & 0xFFU);
+                int32_t rb = (int32_t)(r & 0xFFU);
+                int32_t ub = (int32_t)(u & 0xFFU);
+                int32_t db = (int32_t)(d & 0xFFU);
+                int32_t lob = cb, hib = cb;
+                if (lb < lob) lob = lb;
+                if (lb > hib) hib = lb;
+                if (rb < lob) lob = rb;
+                if (rb > hib) hib = rb;
+                if (ub < lob) lob = ub;
+                if (ub > hib) hib = ub;
+                if (db < lob) lob = db;
+                if (db > hib) hib = db;
+                int32_t ob = cb + (((cb - ((lb + rb + ub + db) >> 2)) * sharp_q8) >> 8);
+                if (ob < lob) ob = lob;
+                if (ob > hib) ob = hib;
+
+                drow[x] = ((uint32_t)or_ << 16) | ((uint32_t)og << 8) | (uint32_t)ob;
+                l = c;
+                c = r;
             }
         }
     }
@@ -166,20 +215,23 @@ int zfg_generate_mid_frame(const uint32_t *prev, const uint32_t *curr,
         for (uint32_t bx = 0; bx < w; bx += ZFG_BLOCK_SIZE) {
             uint32_t bw = (bx + ZFG_BLOCK_SIZE <= w) ? ZFG_BLOCK_SIZE : (w - bx);
 
-            /* Measure zero-motion SAD first (fast path for static UI/text). */
+            /* Measure zero-motion SAD with fast exact-pixel equality skip. */
             uint32_t sad0 = 0U;
             for (uint32_t j = 0; j < bh; ++j) {
+                const uint32_t *pr = prev + (by + j) * w + bx;
+                const uint32_t *cr = curr + (by + j) * w + bx;
                 for (uint32_t i = 0; i < bw; ++i) {
-                    uint32_t idx = (by + j) * w + (bx + i);
-                    sad0 += zps_abs_diff(zps_luma(prev[idx]), zps_luma(curr[idx]));
+                    uint32_t pa = pr[i], pb = cr[i];
+                    if (pa != pb)
+                        sad0 += zps_abs_diff(zps_luma(pa), zps_luma(pb));
                 }
             }
             if (sad0 == 0U) {
                 for (uint32_t j = 0; j < bh; ++j) {
-                    for (uint32_t i = 0; i < bw; ++i) {
-                        uint32_t idx = (by + j) * w + (bx + i);
-                        mid_out[idx] = curr[idx];
-                    }
+                    const uint32_t *cr = curr + (by + j) * w + bx;
+                    uint32_t *mr = mid_out + (by + j) * w + bx;
+                    for (uint32_t i = 0; i < bw; ++i)
+                        mr[i] = cr[i];
                 }
                 stat_blk++;
                 continue;
@@ -605,12 +657,13 @@ uint32_t zram2x_rle_compress(const uint32_t *in_words, uint32_t word_cnt,
         if (oi + 2U > out_cap_words)
             return 0U; /* would expand -> abort cleanly */
         uint32_t val = in_words[i];
-        uint32_t run = 1U;
-        while (i + run < word_cnt && in_words[i + run] == val && run < 0xFFFFFFFFU)
-            run++;
+        uint32_t j = i + 1U;
+        while (j < word_cnt && in_words[j] == val)
+            ++j;
+        uint32_t run = j - i;
         out_words[oi++] = run;
         out_words[oi++] = val;
-        i += run;
+        i = j;
     }
     if (st) {
         st->compressed_in_bytes += word_cnt * 4U;

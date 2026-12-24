@@ -66,62 +66,78 @@ int zspatial_process_stereo(struct zspatial_ctx *ctx, int16_t *pcm_lr,
         ctx->frames_processed += frames;
         return 0;
     }
+    /* Precompute Q8 gains once per buffer (zero integer division in hot loop!). */
+    int32_t width_q8  = (int32_t)(((uint32_t)ctx->width_pct * 256U) / 100U);
+    int32_t voice_q8  = (int32_t)(((uint32_t)ctx->voice_lift_pct * 256U) / 200U);
+    int32_t bass_q8   = (int32_t)(((uint32_t)ctx->bass_boost_pct * 256U) / 100U);
+    int32_t air_q8    = (int32_t)(((uint32_t)ctx->air_treble_pct * 256U) / 200U);
+    int32_t xfeed_q8  = (int32_t)(((uint32_t)ctx->crossfeed_pct * 256U) / 100U);
+    int32_t height_q8 = (int32_t)(((uint32_t)ctx->height_refl_pct * 256U) / 400U);
+    int32_t lp_l = ctx->lp_l, lp_r = ctx->lp_r;
+    int32_t prev_l = ctx->prev_l, prev_r = ctx->prev_r;
+    uint8_t d_idx = ctx->delay_idx;
+
     for (uint32_t i = 0; i < frames; ++i) {
         int32_t l = pcm_lr[i * 2U];
         int32_t r = pcm_lr[i * 2U + 1U];
 
         /* 1. Mid/Side decomposition for true stereo soundstage expansion. */
         int32_t mid = (l + r) >> 1;
-        int32_t side = (l - r) >> 1;
-        side = (side * (int32_t)ctx->width_pct) / 100;
+        int32_t side = (((l - r) >> 1) * width_q8) >> 8;
 
         /* 2. Voice clarity presence lift on center (Mid) channel. */
-        if (ctx->voice_lift_pct)
-            mid += (mid * (int32_t)ctx->voice_lift_pct) / 200;
+        if (voice_q8)
+            mid += (mid * voice_q8) >> 8;
 
         int32_t ol = mid + side;
         int32_t or_ = mid - side;
 
-        /* 3. 1-pole low-pass bass shelf (~140 Hz @ 48 kHz, Q3 shift). */
-        ctx->lp_l += (ol - ctx->lp_l) >> 4;
-        ctx->lp_r += (or_ - ctx->lp_r) >> 4;
-        if (ctx->bass_boost_pct) {
-            ol += (ctx->lp_l * (int32_t)ctx->bass_boost_pct) / 100;
-            or_ += (ctx->lp_r * (int32_t)ctx->bass_boost_pct) / 100;
+        /* 3. 1-pole low-pass bass shelf (~140 Hz @ 48 kHz, Q4 shift). */
+        lp_l += (ol - lp_l) >> 4;
+        lp_r += (or_ - lp_r) >> 4;
+        if (bass_q8) {
+            ol += (lp_l * bass_q8) >> 8;
+            or_ += (lp_r * bass_q8) >> 8;
         }
 
         /* 4. Air treble sparkle (1-sample diff high-pass cue). */
-        int32_t air_l = ol - ctx->prev_l;
-        int32_t air_r = or_ - ctx->prev_r;
-        ctx->prev_l = ol;
-        ctx->prev_r = or_;
-        if (ctx->air_treble_pct) {
-            ol += (air_l * (int32_t)ctx->air_treble_pct) / 200;
-            or_ += (air_r * (int32_t)ctx->air_treble_pct) / 200;
+        int32_t air_l = ol - prev_l;
+        int32_t air_r = or_ - prev_r;
+        prev_l = ol;
+        prev_r = or_;
+        if (air_q8) {
+            ol += (air_l * air_q8) >> 8;
+            or_ += (air_r * air_q8) >> 8;
         }
 
         /* 5. Haas ITD delayed crossfeed + virtual overhead room reflection. */
-        uint8_t tap = (uint8_t)((ctx->delay_idx + 1U) & (ZSPATIAL_DELAY_LEN - 1U));
-        uint8_t htap = (uint8_t)((ctx->delay_idx + 7U) & (ZSPATIAL_DELAY_LEN - 1U));
+        uint8_t tap = (uint8_t)((d_idx + 1U) & (ZSPATIAL_DELAY_LEN - 1U));
+        uint8_t htap = (uint8_t)((d_idx + 7U) & (ZSPATIAL_DELAY_LEN - 1U));
         int32_t dl = ctx->delay_l[tap];
         int32_t dr = ctx->delay_r[tap];
         int32_t hl = ctx->delay_l[htap];
         int32_t hr = ctx->delay_r[htap];
-        ctx->delay_l[ctx->delay_idx] = (int16_t)zsp_soft_limit(ol, 0);
-        ctx->delay_r[ctx->delay_idx] = (int16_t)zsp_soft_limit(or_, 0);
-        ctx->delay_idx = tap;
-        if (ctx->crossfeed_pct) {
-            ol += (dr * (int32_t)ctx->crossfeed_pct) / 100;
-            or_ += (dl * (int32_t)ctx->crossfeed_pct) / 100;
+        ctx->delay_l[d_idx] = (int16_t)zsp_soft_limit(ol, 0);
+        ctx->delay_r[d_idx] = (int16_t)zsp_soft_limit(or_, 0);
+        d_idx = tap;
+        if (xfeed_q8) {
+            ol += (dr * xfeed_q8) >> 8;
+            or_ += (dl * xfeed_q8) >> 8;
         }
-        if (ctx->height_refl_pct) {
-            ol += ((hl + hr) * (int32_t)ctx->height_refl_pct) / 400;
-            or_ += ((hl + hr) * (int32_t)ctx->height_refl_pct) / 400;
+        if (height_q8) {
+            int32_t hsum = ((hl + hr) * height_q8) >> 8;
+            ol += hsum;
+            or_ += hsum;
         }
 
         pcm_lr[i * 2U]      = zsp_soft_limit(ol, &ctx->clips_prevented);
         pcm_lr[i * 2U + 1U] = zsp_soft_limit(or_, &ctx->clips_prevented);
     }
+    ctx->lp_l = lp_l;
+    ctx->lp_r = lp_r;
+    ctx->prev_l = prev_l;
+    ctx->prev_r = prev_r;
+    ctx->delay_idx = d_idx;
     ctx->frames_processed += frames;
     return 0;
 }
@@ -171,22 +187,26 @@ int zeq_process_stereo(struct zeq_ctx *ctx, int16_t *pcm_lr, uint32_t frames) {
     int32_t g_bas = zeq_db_to_q8(ctx->bass_db) - 256;
     int32_t g_mid = zeq_db_to_q8(ctx->mid_db) - 256;
     int32_t g_trb = zeq_db_to_q8(ctx->treble_db) - 256;
+    int32_t lp_l = ctx->lp_l, lp_r = ctx->lp_r;
+    int32_t prev_l = ctx->prev_l, prev_r = ctx->prev_r;
+    uint8_t lim_on = ctx->limiter_on;
+    uint32_t clips = ctx->clips_limited;
     for (uint32_t i = 0; i < frames; ++i) {
         int32_t l = (pcm_lr[i * 2U] * g_pre) >> 8;
         int32_t r = (pcm_lr[i * 2U + 1U] * g_pre) >> 8;
-        ctx->lp_l += (l - ctx->lp_l) >> 4;
-        ctx->lp_r += (r - ctx->lp_r) >> 4;
-        int32_t hi_l = l - ctx->prev_l;
-        int32_t hi_r = r - ctx->prev_r;
-        ctx->prev_l = l;
-        ctx->prev_r = r;
-        int32_t mid_l = l - ctx->lp_l - (hi_l >> 1);
-        int32_t mid_r = r - ctx->lp_r - (hi_r >> 1);
-        int32_t ol = l + ((ctx->lp_l * g_bas + mid_l * g_mid + hi_l * g_trb) >> 8);
-        int32_t or_ = r + ((ctx->lp_r * g_bas + mid_r * g_mid + hi_r * g_trb) >> 8);
-        if (ctx->limiter_on) {
-            pcm_lr[i * 2U]      = zsp_soft_limit(ol, &ctx->clips_limited);
-            pcm_lr[i * 2U + 1U] = zsp_soft_limit(or_, &ctx->clips_limited);
+        lp_l += (l - lp_l) >> 4;
+        lp_r += (r - lp_r) >> 4;
+        int32_t hi_l = l - prev_l;
+        int32_t hi_r = r - prev_r;
+        prev_l = l;
+        prev_r = r;
+        int32_t mid_l = l - lp_l - (hi_l >> 1);
+        int32_t mid_r = r - lp_r - (hi_r >> 1);
+        int32_t ol = l + ((lp_l * g_bas + mid_l * g_mid + hi_l * g_trb) >> 8);
+        int32_t or_ = r + ((lp_r * g_bas + mid_r * g_mid + hi_r * g_trb) >> 8);
+        if (lim_on) {
+            pcm_lr[i * 2U]      = zsp_soft_limit(ol, &clips);
+            pcm_lr[i * 2U + 1U] = zsp_soft_limit(or_, &clips);
         } else {
             if (ol > 32767) ol = 32767;
             if (ol < -32768) ol = -32768;
@@ -196,6 +216,11 @@ int zeq_process_stereo(struct zeq_ctx *ctx, int16_t *pcm_lr, uint32_t frames) {
             pcm_lr[i * 2U + 1U] = (int16_t)or_;
         }
     }
+    ctx->lp_l = lp_l;
+    ctx->lp_r = lp_r;
+    ctx->prev_l = prev_l;
+    ctx->prev_r = prev_r;
+    ctx->clips_limited = clips;
     return 0;
 }
 
