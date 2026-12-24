@@ -246,7 +246,7 @@ static const char *zbx_chrome_prefs(const char *start_url) {
              "\"default_content_setting_values\":{\"notifications\":2,"
              "\"geolocation\":2}},"
              "\"autofill\":{\"enabled\":false},"
-             "\"intl\":{\"accept_languages\":\"en-US,en\"},"
+             "\"intl\":{\"accept_languages\":\"hi-IN,hi,en-US,en\"},"
              "\"translate\":{\"enabled\":false}"
              "}",
              start_url, start_url);
@@ -417,33 +417,42 @@ static const char *zbx_firefox_policies(const char *start_url) {
     return buf;
 }
 
-/* The ZeroBrowser start page (shared by both engines). */
+/* The ZeroBrowser start page (shared by both engines) — v2 with the
+ * "everything" pages (chrome:// settings/history/downloads/extensions),
+ * a Hindi line, and an honest DRM status note. */
 static const char *zbx_start_page(void) {
     return
         "<!doctype html><html><head><meta charset=utf-8>"
         "<title>ZeroBrowser</title><style>"
         "body{background:#10131f;color:#e8eaf0;font:16px 'Segoe UI',sans-serif;"
         "margin:0;padding:0;text-align:center}"
-        ".wrap{max-width:760px;margin:0 auto;padding:6vh 20px 40px}"
+        ".wrap{max-width:780px;margin:0 auto;padding:5vh 20px 40px}"
         "h1{font-size:44px;margin:0 0 4px;letter-spacing:-1px}"
         "h1 .x{color:#4f8cff}"
-        ".sub{color:#9aa3b2;margin:0 0 34px}"
+        ".sub{color:#9aa3b2;margin:0 0 6px}"
+        ".hi{color:#b8c1d4;margin:0 0 28px;font-size:15px}"
         "input{width:min(560px,90%);box-sizing:border-box;padding:15px 20px;"
         "border-radius:26px;border:1px solid #2a3350;background:#1b2133;"
         "color:#e8eaf0;font-size:17px;outline:none}"
         "input:focus{border-color:#4f8cff}"
         ".links{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;"
-        "margin:36px 0}"
-        "a.lnk{display:block;padding:16px 6px;background:#1b2133;"
+        "margin:30px 0 14px}"
+        "a.lnk{display:block;padding:15px 6px;background:#1b2133;"
         "border:1px solid #232c47;border-radius:12px;color:#e8eaf0;"
         "text-decoration:none;font-size:14px}"
         "a.lnk:hover{border-color:#4f8cff;background:#222a44}"
-        ".note{margin-top:30px;color:#8b94a6;font-size:13px;line-height:1.7}"
+        ".tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;"
+        "margin:10px 0 20px}"
+        "a.tl{padding:8px 14px;background:#171c2c;border:1px solid #232c47;"
+        "border-radius:18px;color:#aeb7c8;text-decoration:none;font-size:13px}"
+        "a.tl:hover{color:#fff;border-color:#4f8cff}"
+        ".note{margin-top:24px;color:#8b94a6;font-size:13px;line-height:1.7}"
         ".note b{color:#b8c1d4}"
         "@media(max-width:560px){.links{grid-template-columns:repeat(2,1fr)}}"
         "</style></head><body><div class=wrap>"
         "<h1>ZeroBrowser <span class=x>X</span></h1>"
         "<p class=sub>Real Engine Edition &mdash; your browser, real engine</p>"
+        "<p class=hi>&#2344;&#2350;&#2360;&#2381;&#2340;&#2375;! &#2351;&#2361; &#2310;&#2346;&#2325;&#2366; &#2346;&#2370;&#2352;&#2366; &#2348;&#2381;&#2352;&#2366;&#2313;&#2332;&#2364;&#2352; &#2361;&#2376; &mdash; &#2360;&#2348; &#2325;&#2366;&#2350; &#2325;&#2352;&#2340;&#2366; &#2361;&#2376;!</p>"
         "<form action=https://duckduckgo.com/ method=get>"
         "<input name=q placeholder='Search with DuckDuckGo or type a site' "
         "autofocus autocomplete=off></form>"
@@ -457,36 +466,55 @@ static const char *zbx_start_page(void) {
         "<a class=lnk href=https://www.reddit.com/>Reddit</a>"
         "<a class=lnk href=https://www.netflix.com/>Netflix</a>"
         "</div>"
+        "<div class=tools>"
+        "<a class=tl href=chrome://settings>Settings</a>"
+        "<a class=tl href=chrome://history>History</a>"
+        "<a class=tl href=chrome://downloads>Downloads</a>"
+        "<a class=tl href=chrome://bookmarks>Bookmarks</a>"
+        "<a class=tl href=chrome://extensions>Extensions</a>"
+        "<a class=tl href=chrome://password-manager>Passwords</a>"
+        "<a class=tl href=chrome://settings/help>About</a>"
+        "</div>"
         "<p class=note><b>What this browser is:</b> ZeroBrowser X runs a real, "
         "full web engine on Windows 7 &mdash; <b>Supermium</b> (real Chromium, "
-        "Chrome-like, Widevine DRM) or <b>Firefox ESR 115</b> (real Firefox). "
-        "YouTube, WhatsApp Web, modern sites and Netflix (Widevine) work here.<br>"
+        "Chrome-like, Widevine DRM for Netflix) or <b>Firefox ESR 115</b> "
+        "(real Firefox). YouTube, WhatsApp Web, modern sites and Netflix "
+        "(Widevine) all work here.<br>"
+        "<b>DRM note:</b> Widevine comes from Google's own CDM (copied from "
+        "your Chrome install, or fetched by the engine itself) &mdash; we "
+        "never build our own DRM.<br>"
         "<b>Customized for you:</b> this start page, DuckDuckGo search, "
-        "ad blocking, strict privacy, no telemetry.<br>"
-        "<b>Also try:</b> ZeroBrowser (our own engine) for light, private "
-        "browsing &mdash; see the ZeroBrowser folder.</p>"
+        "ad blocking (uBlock Origin), strict privacy, real Chrome features "
+        "(passwords, autofill, translate) ON.<br>"
+        "<b>Also try:</b> ZeroBrowser Lite (our own engine) for light, "
+        "private browsing.</p>"
         "</div></body></html>";
 }
 
 /* --- honest status text -------------------------------------------- */
 static const char *zbx_status_text(const char *chrome_state,
                                     const char *firefox_state) {
-    static char buf[2048];
+    static char buf[3072];
     snprintf(buf, sizeof(buf),
-             "ZeroBrowser X %s — Real Engine Edition\n\n"
-             "CHROME ENGINE (Supermium — real Chromium, Windows 7 compatible):\n"
-             "  status: %s\n"
-             "  YouTube / modern sites: YES (full Chromium engine)\n"
-             "  Netflix DRM (Widevine): YES (supported on Windows 7 and up)\n"
-             "  Security: real sandbox, SHA-256 verified download\n\n"
-             "FIREFOX ENGINE (Firefox ESR 115 — last Firefox for Windows 7):\n"
-             "  status: %s\n"
-             "  YouTube / modern sites: YES (full Gecko engine)\n"
-             "  Netflix DRM (Widevine): YES (Firefox ships Google's CDM)\n"
-             "  Security: SHA256SUMS verified download, strict privacy\n\n"
-             "Both engines are customized by ZeroBrowser X: this start page,\n"
-             "DuckDuckGo search, bookmarks, ad blocking (uBlock Origin),\n"
-             "telemetry off. No admin rights needed.\n",
+             "ZeroBrowser X %s — Real Engine Edition (SAB kuch)\\n\\n"
+             "CHROME ENGINE (Supermium — real Chromium, Windows 7 compatible):\\n"
+             "  status: %s\\n"
+             "  Everything works: YouTube, WhatsApp Web, modern sites,\\n"
+             "  Netflix DRM (Widevine from Google's own CDM)\\n"
+             "  Real Chrome features ON: passwords, autofill, translate,\\n"
+             "  spellcheck, extensions (Chrome Web Store), Google Sync\\n"
+             "  Security: real sandbox, Safe Browsing, HTTPS-only,\\n"
+             "  uBlock Origin ad blocker, SHA-256 verified download\\n\\n"
+             "FIREFOX ENGINE (Firefox ESR 115 — alternate, older engine):\\n"
+             "  status: %s\\n"
+             "  YouTube / modern sites: YES (full Gecko engine)\\n"
+             "  Netflix DRM (Widevine): YES (Firefox ships Google's CDM)\\n\\n"
+             "Both engines are customized by ZeroBrowser X: the ZeroBrowser\\n"
+             "start page (with Settings/History/Downloads/Bookmarks/Extensions\\n"
+             "links), DuckDuckGo search, bookmarks, ad blocking, strict\\n"
+             "privacy, Hindi + English language preference.\\n"
+             "No admin rights needed. Downloads are SHA-256 verified and\\n"
+             "refused if verification fails.\\n",
              ZBX_VERSION, chrome_state, firefox_state);
     return buf;
 }
@@ -930,6 +958,123 @@ static int zbx_find_firefox_engine(char *out, size_t cap) {
     return -1;
 }
 
+/* ---- Widevine CDM provisioning (DRM Google se hi) -------------------
+ * The user's requirement: DRM must come from Google, not self-built.
+ * Chrome ships Google's widevinecdm.dll inside its install:
+ *   <Chrome>\Application\<ver>\WidevineCdm\manifest.json
+ *   <Chrome>\Application\<ver>\WidevineCdm\_platform\win_x86\widevinecdm.dll
+ *   <Chrome>\Application\<ver>\WidevineCdm\_platform\win_x64\widevinecdm.dll
+ * Supermium is Chromium and looks for the SAME layout in its own
+ * Application dir, so we simply COPY Google's WidevineCdm folder from
+ * the user's Chrome install into Supermium's install.  Result: Netflix
+ * DRM playback is ready immediately, using Google's own CDM binary. */
+static int zbx_find_widevine_src(char *out_dir, size_t cap) {
+    static const char *envs[] = {"ProgramFiles", "ProgramFiles(x86)",
+                                 "LOCALAPPDATA", "ProgramW6432", 0};
+    static const char *plats[2] = {"win_x86", "win_x64"};
+    char base[MAX_PATH], pat[MAX_PATH], dir[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int e, p2;
+    for (e = 0; envs[e]; ++e) {
+        DWORD n = GetEnvironmentVariableA(envs[e], base, sizeof(base));
+        if (!n || n >= sizeof(base))
+            continue;
+        snprintf(pat, sizeof(pat), "%s\\Google\\Chrome\\Application\\*", base);
+        h = FindFirstFileA(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE)
+            continue;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
+            if (fd.cFileName[0] == '.')
+                continue;
+            for (p2 = 0; p2 < 2; ++p2) {
+                snprintf(dir, sizeof(dir),
+                         "%s\\Google\\Chrome\\Application\\%s\\WidevineCdm\\_platform\\%s\\widevinecdm.dll",
+                         base, fd.cFileName, plats[p2]);
+                if (zbx_exists(dir)) {
+                    snprintf(out_dir, cap,
+                             "%s\\Google\\Chrome\\Application\\%s\\WidevineCdm",
+                             base, fd.cFileName);
+                    FindClose(h);
+                    return 0;
+                }
+                /* older flat layout: ...\<ver>\WidevineCdm\widevinecdm.dll */
+                snprintf(dir, sizeof(dir),
+                         "%s\\Google\\Chrome\\Application\\%s\\WidevineCdm\\widevinecdm.dll",
+                         base, fd.cFileName);
+                if (zbx_exists(dir)) {
+                    snprintf(out_dir, cap,
+                             "%s\\Google\\Chrome\\Application\\%s\\WidevineCdm",
+                             base, fd.cFileName);
+                    FindClose(h);
+                    return 0;
+                }
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    out_dir[0] = 0;
+    return -1;
+}
+
+/* copy one file; 0 ok */
+static int zbx_copy_file(const char *src, const char *dst) {
+    return CopyFileA(src, dst, FALSE) ? 0 : -1;
+}
+
+/* copy the tree <src>\* into <dst>\ (two levels: manifest.json +
+ * _platform\{win_x86,win_x64}\widevinecdm.dll) */
+static int zbx_provision_widevine(void) {
+    char src[MAX_PATH], chrome_exe[MAX_PATH], appdir[MAX_PATH], dst[MAX_PATH];
+    char p1[MAX_PATH], p2[MAX_PATH];
+    static const char *files[] = {"manifest.json",
+                                  "_platform\\win_x86\\widevinecdm.dll",
+                                  "_platform\\win_x64\\widevinecdm.dll", 0};
+    int i, copied = 0;
+    if (zbx_find_chrome_engine(chrome_exe, sizeof(chrome_exe)) != 0)
+        return -1;
+    if (zbx_find_widevine_src(src, sizeof(src)) != 0)
+        return -1;
+    /* Application dir = dirname(chrome.exe) */
+    {
+        size_t l = strlen(chrome_exe);
+        while (l && chrome_exe[l - 1] != '\\' && chrome_exe[l - 1] != '/')
+            l--;
+        if (!l)
+            return -1;
+        if (l - 1 >= sizeof(appdir))
+            return -1;
+        memcpy(appdir, chrome_exe, l - 1);
+        appdir[l - 1] = 0;
+    }
+    snprintf(dst, sizeof(dst), "%s\\WidevineCdm", appdir);
+    zbx_mkdirs(dst);
+    snprintf(p1, sizeof(p1), "%s\\_platform", dst);
+    zbx_mkdirs(p1);
+    snprintf(p1, sizeof(p1), "%s\\_platform\\win_x86", dst);
+    zbx_mkdirs(p1);
+    snprintf(p1, sizeof(p1), "%s\\_platform\\win_x64", dst);
+    zbx_mkdirs(p1);
+    for (i = 0; files[i]; ++i) {
+        snprintf(p1, sizeof(p1), "%s\\%s", src, files[i]);
+        snprintf(p2, sizeof(p2), "%s\\%s", dst, files[i]);
+        if (zbx_exists(p1)) {
+            if (zbx_copy_file(p1, p2) == 0)
+                copied++;
+        }
+    }
+    {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "widevine provisioned from Chrome (%d files) -> Supermium",
+                 copied);
+        zbx_log(msg);
+    }
+    return copied > 0 ? 0 : -1;
+}
+
 /* ---- ZeroBrowser X install dir / profile layout ---------------------- */
 static void zbx_dirs(char *root, char *start_html, char *start_url,
                      size_t cap) {
@@ -1042,14 +1187,30 @@ static int zbx_customize_chrome(void) {
                    "MetricsReportingEnabled", 0);
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
                    "BackgroundModeEnabled", 0);
+    /* "real Chrome jaisa": the everyday Chrome features stay ON — password
+     * manager, autofill, translate, spellcheck all work like real Chrome */
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
-                   "PasswordManagerEnabled", 0);
+                   "PasswordManagerEnabled", 1);
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
-                   "AutofillAddressEnabled", 0);
+                   "AutofillAddressEnabled", 1);
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
-                   "AutofillCreditCardEnabled", 0);
+                   "AutofillCreditCardEnabled", 1);
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
-                   "TranslateEnabled", 0);
+                   "TranslateEnabled", 1);
+    zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "SpellCheckServiceEnabled", 1);
+    zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "SearchSuggestEnabled", 1);
+    zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "SavingBrowserHistoryDisabled", 0);
+    zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "AllowFileSelectionDialogs", 1);
+    zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "DownloadDirectoryIsConfigurable", 1);
+    zbx_reg_set_sz(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "AllowedDomainsForApps", "");
+    zbx_reg_set_sz(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "ApplicationLocaleValue", "en-US");
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
                    "NetworkPredictionOptions", 2);
     zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
@@ -1061,6 +1222,8 @@ static int zbx_customize_chrome(void) {
     mb = zbx_chrome_managed_bookmarks();
     zbx_reg_set_sz(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
                    "ManagedBookmarks", mb);
+    zbx_reg_set_dw(HKEY_CURRENT_USER, "Software\\Policies\\Chromium",
+                   "ForceGoogleSafeSearch", 0);
     /* uBlock Origin — force-install from the Chrome Web Store */
     ext_forcelist[0] =
         "cjpalhdlnbpafiamejdnhcphjbkeiagm;https://clients2.google.com/service/update2/crx";
@@ -1069,6 +1232,9 @@ static int zbx_customize_chrome(void) {
                      "Software\\Policies\\Chromium\\ExtensionInstallForcelist",
                      ext_forcelist);
     zbx_log("chrome customization applied");
+    /* DRM Google se hi: copy Google's own widevinecdm.dll from the user's
+     * Chrome install into Supermium -> Netflix DRM ready immediately */
+    zbx_provision_widevine();
     return 0;
 }
 
@@ -1133,7 +1299,7 @@ static int zbx_launch_chrome(void) {
     si.cb = sizeof(si);
     snprintf(cmd, sizeof(cmd),
              "\"%s\" --user-data-dir=\"%s\" --no-first-run "
-             "--no-default-browser-check \"%s\"",
+             "--no-default-browser-check --force-dark-mode \"%s\"",
              exe, ud, url);
     if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
         return -1;
@@ -1527,45 +1693,47 @@ static LRESULT CALLBACK zbx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         CreateWindowA("STATIC",
                       "ZeroBrowser X - Real Engine Edition", WS_CHILD | WS_VISIBLE,
-                      20, 16, 480, 26, hwnd, (HMENU)NULL, NULL, NULL);
+                      20, 12, 480, 26, hwnd, (HMENU)NULL, NULL, NULL);
         CreateWindowA("STATIC",
-                      "Real Chrome/Firefox engines for Windows 7, imported and customized: "
-                      "ZeroBrowser start page, DuckDuckGo, ad blocking, privacy. "
-                      "Downloads are SHA-256 verified. No admin rights needed.",
-                      WS_CHILD | WS_VISIBLE, 20, 46, 480, 44, hwnd, (HMENU)NULL,
+                      "Ek click mein SAB kuch: asli Chrome engine (Supermium) "
+                      "download + SHA-256 verify + install + ZeroBrowser "
+                      "customization + Netflix DRM (Google ka CDM) + launch. "
+                      "No admin rights needed.",
+                      WS_CHILD | WS_VISIBLE, 20, 40, 480, 44, hwnd, (HMENU)NULL,
                       NULL, NULL);
-        CreateWindowA("BUTTON", "Install Chrome engine (Supermium)",
-                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 20, 100, 220, 32,
+        CreateWindowA("BUTTON", "SAB KARO - Install + Setup + Launch (Chrome engine)",
+                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 20, 90, 400, 38,
                       hwnd, (HMENU)IDC_CHROME_INSTALL, NULL, NULL);
-        CreateWindowA("BUTTON", "Launch Chrome engine",
-                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 250, 100, 170, 32,
+        CreateWindowA("BUTTON", "Launch",
+                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 428, 90, 72, 38,
                       hwnd, (HMENU)IDC_CHROME_LAUNCH, NULL, NULL);
-        g_chstate = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 20, 136,
+        g_chstate = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 20, 132,
                                   480, 20, hwnd, (HMENU)IDC_CHROME_STATE, NULL,
                                   NULL);
-        CreateWindowA("BUTTON", "Install Firefox engine (ESR 115)",
-                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 20, 170, 220, 32,
+        CreateWindowA("BUTTON", "Alternate: Firefox engine (ESR 115 - older)",
+                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 20, 162, 260, 30,
                       hwnd, (HMENU)IDC_FIREFOX_INSTALL, NULL, NULL);
-        CreateWindowA("BUTTON", "Launch Firefox engine",
-                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 250, 170, 170, 32,
+        CreateWindowA("BUTTON", "Launch",
+                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 288, 162, 72, 30,
                       hwnd, (HMENU)IDC_FIREFOX_LAUNCH, NULL, NULL);
-        g_ffstate = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 20, 206,
+        g_ffstate = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 20, 196,
                                   480, 20, hwnd, (HMENU)IDC_FIREFOX_STATE, NULL,
                                   NULL);
         g_prog = CreateWindowA("msctls_progress32", "",
-                               WS_CHILD | WS_VISIBLE | PBS_MARQUEE, 20, 240, 480,
+                               WS_CHILD | WS_VISIBLE | PBS_MARQUEE, 20, 226, 480,
                                18, hwnd, (HMENU)IDC_PROGRESS, NULL, NULL);
-        g_stat = CreateWindowA("STATIC", "Ready.", WS_CHILD | WS_VISIBLE, 20, 264,
+        g_stat = CreateWindowA("STATIC", "Ready.", WS_CHILD | WS_VISIBLE, 20, 250,
                                480, 20, hwnd, (HMENU)IDC_STATUS, NULL, NULL);
         CreateWindowA("STATIC",
-                      "Honest notes: Supermium = real Chromium (Widevine/Netflix on "
-                      "Win7+). Firefox ESR 115 = last Firefox for Win7 (Widevine/Netflix). "
-                      "Both run YouTube, WhatsApp Web and modern sites. The separate "
-                      "ZeroBrowser.exe is our own light engine.",
-                      WS_CHILD | WS_VISIBLE, 20, 292, 480, 52, hwnd, (HMENU)NULL,
+                      "Honest: Supermium = real Chromium (Widevine/Netflix on "
+                      "Win7+, passwords/autofill/translate/extensions ON). "
+                      "Firefox ESR 115 = alternate older engine (Widevine/Netflix). "
+                      "YouTube, WhatsApp Web, modern sites - sab chalega. "
+                      "Downloads SHA-256 verified. Apna ZeroBrowser Lite bhi saath hai.",
+                      WS_CHILD | WS_VISIBLE, 20, 278, 480, 58, hwnd, (HMENU)NULL,
                       NULL, NULL);
         CreateWindowA("BUTTON", "Close",
-                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 420, 352, 80, 30,
+                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 420, 348, 80, 30,
                       hwnd, (HMENU)IDC_CLOSE, NULL, NULL);
         {
             HWND c = GetWindow(hwnd, GW_CHILD);

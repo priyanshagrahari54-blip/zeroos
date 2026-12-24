@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "zwbrowser_payload.h" /* generated: zwb_payload[], zwb_payload_len */
+#include "zbx_payload.h"       /* generated: zbx_payload[], zbx_payload_len */
 
 /* GUIDs normally provided by libuuid (which drags in the UCRT-era
  * startup object); defined here so the exe stays CRT-less. */
@@ -94,12 +95,14 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     (void)hi; (void)hp; (void)cmdline; (void)show;
 
     if (MessageBoxA(NULL,
-                    "ZeroBrowser install karein?\n\n"
-                    "- Browser %LOCALAPPDATA%\\ZeroBrowser me copy hoga\n"
+                    "ZeroBrowser X install karein?\n\n"
+                    "- ZeroBrowser X (Real Engine Edition - asli Chrome/Firefox\n"
+                    "  engine, Netflix DRM, sab kuch) install hoga\n"
+                    "- ZeroBrowser Lite (apna engine) bhi saath aayega\n"
                     "- Desktop + Start Menu shortcut banega\n"
                     "- Turant khul jayega\n"
                     "- Koi admin rights nahi chahiye",
-                    "ZeroBrowser Setup", MB_YESNO | MB_ICONQUESTION) != IDYES)
+                    "ZeroBrowser X Setup", MB_YESNO | MB_ICONQUESTION) != IDYES)
         return 0;
 
     n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
@@ -120,17 +123,33 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe.manifest", dir);
     write_file(path, g_manifest, (DWORD)strlen(g_manifest));
 
-    /* shortcuts */
+    /* ZeroBrowser X (Real Engine Edition) - MAIN browser */
+    snprintf(path, sizeof(path), "%s\\ZeroBrowserX.exe", dir);
+    if (write_file(path, zbx_payload, zbx_payload_len) != 0) {
+        MessageBoxA(NULL, "ZeroBrowserX.exe likh nahi paya!", "ZeroBrowser X Setup",
+                    MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    snprintf(path, sizeof(path), "%s\\ZeroBrowserX.exe.manifest", dir);
+    write_file(path, g_manifest, (DWORD)strlen(g_manifest));
+
+    /* shortcuts: ZeroBrowser X primary, ZeroBrowser Lite secondary */
     n = GetEnvironmentVariableA("USERPROFILE", desk, sizeof(desk));
-    snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe", dir);
     if (n) {
-        snprintf(lnk, sizeof(lnk), "%s\\Desktop\\ZeroBrowser.lnk", desk);
+        snprintf(path, sizeof(path), "%s\\ZeroBrowserX.exe", dir);
+        snprintf(lnk, sizeof(lnk), "%s\\Desktop\\ZeroBrowser X.lnk", desk);
         make_shortcut(path, lnk);
     }
     n = GetEnvironmentVariableA("APPDATA", startm, sizeof(startm));
     if (n) {
+        snprintf(path, sizeof(path), "%s\\ZeroBrowserX.exe", dir);
         snprintf(lnk, sizeof(lnk),
-                 "%s\\Microsoft\\Windows\\Start Menu\\Programs\\ZeroBrowser.lnk",
+                 "%s\\Microsoft\\Windows\\Start Menu\\Programs\\ZeroBrowser X.lnk",
+                 startm);
+        make_shortcut(path, lnk);
+        snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe", dir);
+        snprintf(lnk, sizeof(lnk),
+                 "%s\\Microsoft\\Windows\\Start Menu\\Programs\\ZeroBrowser Lite.lnk",
                  startm);
         make_shortcut(path, lnk);
     }
@@ -141,8 +160,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
                         0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL) ==
         ERROR_SUCCESS) {
         DWORD zero = 0;
-        const char *nm = "ZeroBrowser";
-        const char *ver = "0.2.1";
+        const char *nm = "ZeroBrowser X";
+        const char *ver = "1.0.0";
         const char *pub = "ZeroOS project";
         snprintf(path, sizeof(path), "\"%s\\ZeroBrowser.exe\" --uninstall", dir);
         RegSetValueExA(key, "DisplayName", 0, REG_SZ, (const BYTE *)nm,
@@ -158,8 +177,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
         RegCloseKey(key);
     }
 
-    /* launch the installed browser */
-    snprintf(path, sizeof(path), "%s\\ZeroBrowser.exe", dir);
+    /* launch the installed browser: ZeroBrowser X (main product) */
+    snprintf(path, sizeof(path), "%s\\ZeroBrowserX.exe", dir);
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     if (CreateProcessA(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
@@ -168,10 +187,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmdline, int show) {
     }
 
     MessageBoxA(NULL,
-                "ZeroBrowser install ho gaya!\n\n"
-                "Desktop par 'ZeroBrowser' shortcut ban gaya hai.\n"
-                "Browser abhi khul raha hai.\n\n"
-                "Hataana ho to: Control Panel > Programs > ZeroBrowser",
-                "ZeroBrowser Setup", MB_OK | MB_ICONINFORMATION);
+                "ZeroBrowser X install ho gaya!\n\n"
+                "Desktop par 'ZeroBrowser X' shortcut ban gaya hai.\n"
+                "Ab usme 'SAB KARO' dabao - asli Chrome engine download,\n"
+                "verify, install aur customize ho jayega (Netflix DRM ke saath).\n\n"
+                "Hataana ho to: Control Panel > Programs > ZeroBrowser X",
+                "ZeroBrowser X Setup", MB_OK | MB_ICONINFORMATION);
     return 0;
 }

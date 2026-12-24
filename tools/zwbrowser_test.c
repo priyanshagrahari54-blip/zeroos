@@ -1395,6 +1395,34 @@ int main(void) {
         }
     }
 
+    /* E33: ZeroBrowser X v3 "SAB KARO" — start page v2 + status v3 */
+    {
+        /* start page v2: everything links + Hindi line + DRM note */
+        CK(strstr(zbx_start_page(), "chrome://settings") != 0);
+        CK(strstr(zbx_start_page(), "chrome://history") != 0);
+        CK(strstr(zbx_start_page(), "chrome://downloads") != 0);
+        CK(strstr(zbx_start_page(), "chrome://extensions") != 0);
+        CK(strstr(zbx_start_page(), "chrome://password-manager") != 0);
+        CK(strstr(zbx_start_page(), "Netflix") != 0);
+        CK(strstr(zbx_start_page(), "Widevine comes from Google") != 0);
+        CK(strstr(zbx_start_page(), "uBlock Origin") != 0);
+        CK(strstr(zbx_start_page(), "&#2344;&#2350;&#2360;&#2381;&#2340;&#2375;!") != 0);
+        CK(strstr(zbx_start_page(), "ZeroBrowser Lite") != 0);
+        /* status v3: full honest checklist of the user's requirements */
+        CK(strstr(zbx_status_text("a", "b"), "Everything works") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "Netflix DRM") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "passwords, autofill, translate") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "Google Sync") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "SAB kuch") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "SHA-256") != 0);
+        CK(strstr(zbx_status_text("a", "b"), "No admin rights") != 0);
+        /* prefs: Hindi-first language preference + real-Chrome features */
+        CK(strstr(zbx_chrome_prefs("file:///x"),
+                  "hi-IN,hi,en-US,en") != 0);
+        CK(strstr(zbx_chrome_prefs("file:///x"),
+                  "password_manager_enabled") != 0);
+    }
+
     /* ---- F: bookmarks ---- */
     remove("./ZeroBrowser_bookmarks.txt");
     zwb_bookmark_add("https://example.com/a");
