@@ -29,6 +29,8 @@ _start:
     cli
 
     # Preserve Multiboot2 handoff before any diagnostic code can clobber EAX/EBX.
+    # 32-bit movs zero-extend into RDI/RSI (audit D-14), so the pointers
+    # handed to 64-bit code have clean upper halves.
     mov %ebx, %edi
     mov %eax, %esi
 

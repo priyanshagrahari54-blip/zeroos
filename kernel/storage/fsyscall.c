@@ -176,6 +176,11 @@ static int fs_mmap(struct process *process, uint64_t fd, uint64_t offset,
                    uint64_t length, uint64_t prot, uint64_t *address_out) {
     if ((offset&4095U) || length==0 || prot&~(uint64_t)ZEROOS_MMAP_PROT_WRITE)
         return -SE_INVAL;
+    /* Bound length before the rounding add so it cannot wrap (audit
+     * D-13): length near 2^64 previously wrapped to a tiny page count
+     * that sailed through the MAX_PAGES check with a bogus length. */
+    if (length>(uint64_t)ZEROOS_MMAP_MAX_PAGES*4096ULL)
+        return -SE_INVAL;
     uint64_t pages=(length+4095U)/4096U;
     if (pages>ZEROOS_MMAP_MAX_PAGES)
         return -SE_INVAL;
@@ -230,8 +235,16 @@ static int fs_mmap(struct process *process, uint64_t fd, uint64_t offset,
     /* Populate: map existing blocks (allocate for writable mappings so
      * msync has somewhere to write). Mapping past EOF is refused. */
     kmutex_lock(&inode->lock);
-    if (offset+pages*4096U>((inode->size+4095U)&~4095ULL))
-        rc=-SE_NXIO;
+    /* Wrap-safe past-EOF test (audit D-13): offset is caller-controlled
+     * and was previously added to pages*4096 unchecked, so offsets near
+     * 2^64 wrapped to a small end that passed the guard. `pages` is
+     * bounded above, so pages*4096 cannot wrap; a wrapped inode->size
+     * (corrupt metadata) only shrinks end_limit — the safe direction. */
+    {
+        uint64_t end_limit=(inode->size+4095U)&~4095ULL;
+        if (offset>end_limit || pages*4096U>end_limit-offset)
+            rc=-SE_NXIO;
+    }
     for (uint64_t i=0; rc==0 && i<pages; ++i) {
         uint64_t index=offset/4096U+i;
         uint64_t block;

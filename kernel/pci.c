@@ -305,9 +305,19 @@ int pci_msi_supported(void) {
 }
 
 static uint32_t pci_msi_address(void) {
-    struct cpu_local *bsp=cpu_local_for_id(0);
-    uint32_t apic_id=bsp ? bsp->apic_id : 0;
-    return 0xFEE00000U|((apic_id&0xffU)<<12);
+    /* Round-robin across online CPUs (audit D-28): pinning every device
+     * on the BSP serialised all MSI/MSI-X delivery onto CPU 0. Each
+     * enable call picks the next online CPU; fall back to CPU 0's id
+     * encoding only if no CPU local state is published yet. */
+    static uint32_t next_cpu;
+    for (uint32_t tries=0; tries<ZEROOS_MAX_CPUS; ++tries) {
+        uint32_t cpu_id=next_cpu%ZEROOS_MAX_CPUS;
+        ++next_cpu;
+        const struct cpu_local *local=cpu_local_for_id(cpu_id);
+        if (local && local->online)
+            return 0xFEE00000U|((local->apic_id&0xffU)<<12);
+    }
+    return 0xFEE00000U;
 }
 
 int pci_enable_msi(struct pci_device *device, uint8_t vector) {

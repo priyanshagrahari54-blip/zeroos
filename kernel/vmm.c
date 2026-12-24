@@ -205,6 +205,23 @@ int vmm_init(void) {
     return 0;
 }
 
+/* Unlink and free the table at parent[index] when it is present, not a
+ * huge entry, and completely empty (audit D-17). Used to unwind page
+ * tables a failing vmm_map_page call just created, instead of leaking
+ * one physical page per failed map. */
+static void vmm_prune_empty_table(uint64_t *parent, uint64_t index) {
+    uint64_t entry=parent[index];
+    uint64_t *table;
+    if (!(entry&VMM_PRESENT) || (entry&HUGE_PAGE_2M))
+        return;
+    table=table_from_entry(entry);
+    for (uint32_t i=0; i<512U; ++i)
+        if (table[i]!=0)
+            return;
+    parent[index]=0;
+    page_free(table);
+}
+
 int vmm_map_page(uint64_t virtual_address,
                  uint64_t physical_address,
                  uint64_t flags) {
@@ -222,27 +239,48 @@ int vmm_map_page(uint64_t virtual_address,
     uint64_t pd_index = (virtual_address >> 21) & 0x1ff;
     uint64_t pt_index = (virtual_address >> 12) & 0x1ff;
 
+    /* Remember which levels this call creates so late failures can
+     * unwind them (audit D-17); pre-existing tables are never pruned
+     * (and an emptiness check in the prune guards every level). */
+    int pdpt_created=!(root_table[pml4_index]&VMM_PRESENT);
     uint64_t *pdpt = ensure_table(root_table, pml4_index, flags);
     if (!pdpt)
         return -1;
 
+    int pd_created=!(pdpt[pdpt_index]&VMM_PRESENT);
     uint64_t *pd = ensure_table(pdpt, pdpt_index, flags);
-    if (!pd)
+    if (!pd) {
+        if (pdpt_created)
+            vmm_prune_empty_table(root_table,pml4_index);
         return -1;
+    }
 
     if (pd[pd_index] & HUGE_PAGE_2M) {
         if (split_2m(pd, pd_index, root_physical) != 0)
             return -1;
     }
 
+    int pt_created=!(pd[pd_index]&VMM_PRESENT);
     uint64_t *pt = ensure_table(pd, pd_index, flags);
-    if (!pt)
+    if (!pt) {
+        if (pd_created)
+            vmm_prune_empty_table(pdpt,pdpt_index);
+        if (pdpt_created)
+            vmm_prune_empty_table(root_table,pml4_index);
         return -1;
+    }
 
     if (pt[pt_index] & VMM_PRESENT)
         return -1;
-    if (memory_page_retain(physical_address)!=0)
+    if (memory_page_retain(physical_address)!=0) {
+        if (pt_created)
+            vmm_prune_empty_table(pd,pd_index);
+        if (pd_created)
+            vmm_prune_empty_table(pdpt,pdpt_index);
+        if (pdpt_created)
+            vmm_prune_empty_table(root_table,pml4_index);
         return -1;
+    }
 
     pt[pt_index] = (physical_address & PHYS_MASK) |
                    VMM_PRESENT | VMM_INTERNAL_OWNED |
@@ -358,6 +396,11 @@ int vmm_map_range(uint64_t virtual_address, uint64_t physical_address,
     return 0;
 }
 
+/* Unmaps page-by-page with NO rollback (audit D-10): on failure the
+ * already-unmapped prefix stays unmapped and the caller sees -1.
+ * Callers needing atomicity must preflight the whole range first
+ * (elf_unload_image revalidates frames before unmapping); the direct
+ * caller today is a 2-page probe range that checks the return. */
 int vmm_unmap_range(uint64_t virtual_address, uint64_t page_count) {
     if (page_count==0)
         return 0;

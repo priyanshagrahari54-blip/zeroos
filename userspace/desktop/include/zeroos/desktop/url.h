@@ -29,6 +29,7 @@ struct zd_url {
 
 enum zd_url_reject {
     ZD_URL_OK_REJECT = 0,
+    ZD_URL_R_NONE = 0,             /* parse succeeded (audit D-38) */
     ZD_URL_R_NULL = 1,
     ZD_URL_R_TOO_LONG = 2,
     ZD_URL_R_BAD_SCHEME = 3,      /* javascript:, data:, vbscript:, … */

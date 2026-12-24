@@ -276,10 +276,12 @@ int tlb_unregister_current_cpu(uint32_t cpu_id) {
         cpu_current_id()!=cpu_id)
         return -1;
     uint64_t flags=spin_lock_irqsave(&tlb_lock);
-    if (request_busy || request_poisoned) {
-        spin_unlock_irqrestore(&tlb_lock,flags);
-        return -1;
-    }
+    /* Only refuse when a live request is actually waiting on this CPU
+     * (audit D-22): shootdown publication snapshots online_mask under
+     * this same lock, so if our bit is absent from target_mask no
+     * in-flight waiter needs us — even while another request is busy.
+     * The previous unconditional busy/poison refusal made an AP that
+     * failed during bring-up unable to unregister before parking. */
     if (!(online_mask&(1ULL<<cpu_id)) ||
         (__atomic_load_n(&request.target_mask,__ATOMIC_ACQUIRE) &
          (1ULL<<cpu_id))) {

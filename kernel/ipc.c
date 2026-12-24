@@ -199,16 +199,11 @@ static void capability_drop_locked(struct ipc_capability *capability) {
     capability->owner=0;
     capability->endpoint=0;
     capability->rights=0;
-    if (endpoint && endpoint->used && endpoint->count==0) {
+    if (endpoint && endpoint->used) {
         /* `count` is the queued-message count; the capability reference
-         * count is kept in the reserved field of the endpoint. */
-        uint16_t references=endpoint->reserved;
-        if (references)
-            --references;
-        endpoint->reserved=references;
-        if (references==0)
-            endpoint_destroy_locked(endpoint);
-    } else if (endpoint && endpoint->used) {
+         * count is kept in the reserved field of the endpoint. (Audit
+         * D-24/D-55: this used to be two branches split on count==0 with
+         * byte-identical bodies — a dead condition. One path now.) */
         uint16_t references=endpoint->reserved;
         if (references)
             --references;

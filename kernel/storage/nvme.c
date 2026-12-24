@@ -227,10 +227,16 @@ static int nvme_admin(struct nvme_controller *c, struct nvme_sqe *command,
 
     uint64_t deadline=timer_ticks()+timer_frequency_hz()*2ULL;
     for (;;) {
+        /* Claim the completion under the queue lock (audit D-25): this
+         * waiter previously polled cq_head lock-free and advanced it
+         * even for another command's completion, so concurrent admin
+         * callers could consume each other's CQEs. The head now moves
+         * only under the lock, and only for our own cid; a foreign CQE
+         * at the head is left for its owner. */
+        flags=spin_lock_irqsave(&q->lock);
         volatile struct nvme_cqe *cqe=&q->cq[q->cq_head];
-        if ((cqe->status&1U)==q->phase) {
+        if ((cqe->status&1U)==q->phase && cqe->cid==cid) {
             uint16_t status=cqe->status>>1;
-            uint16_t got=cqe->cid;
             if (result)
                 *result=cqe->result;
             q->sq_head=cqe->sq_head;
@@ -238,10 +244,10 @@ static int nvme_admin(struct nvme_controller *c, struct nvme_sqe *command,
             if (q->cq_head==0)
                 q->phase^=1U;
             nvme_cq_doorbell(c,0,q->cq_head);
-            if (got!=cid)
-                continue;
+            spin_unlock_irqrestore(&q->lock,flags);
             return status ? -SE_IO : 0;
         }
+        spin_unlock_irqrestore(&q->lock,flags);
         if (nvme_read32(c,NVME_REG_CSTS)==0xffffffffU)
             return -SE_NODEV;
         if (timer_ticks()>deadline)

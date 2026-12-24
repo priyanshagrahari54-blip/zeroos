@@ -142,6 +142,20 @@ require_binary() {
       echo "$label: build it first (hardware-core-test / desktop-check / compat-check)" >&2
       return 1
     fi
+    # Freshness gate (audit D-39, generalised from stage9's loop): refuse
+    # to certify a binary older than any C source/header in the tree. The
+    # Makefile path rebuilds these binaries first (phony recipes), so
+    # this only bites direct invocation against a stale artifact.
+    local stale
+    stale=$(find "$cert_repo_root/kernel" "$cert_repo_root/userspace" \
+                  "$cert_repo_root/tests" -type f \
+                  \( -name '*.c' -o -name '*.h' \) -newer "$path" \
+                  -print -quit 2>/dev/null)
+    if [ -n "$stale" ]; then
+      echo "$label: stale test binary: $path is older than source $stale" >&2
+      echo "$label: rebuild it first (make hardware-core-test / desktop-check / compat-check)" >&2
+      return 1
+    fi
     if ! "$path" >/dev/null; then
       echo "$label: test binary failed: $path" >&2
       return 1

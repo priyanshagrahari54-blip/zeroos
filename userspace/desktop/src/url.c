@@ -73,10 +73,15 @@ int zd_url_parse(const char *input, struct zd_url *out) {
     out->port = 0;
     out->path[0] = 0;
     out->is_secure = 0;
-    out->reject_reason = ZD_URL_R_NULL;
+    /* Cleared on entry (audit D-38): every failure path overwrites this
+     * with its specific reason, so a successful parse leaves
+     * ZD_URL_R_NONE instead of a stale reason from a previous call. */
+    out->reject_reason = ZD_URL_R_NONE;
 
-    if (!input)
+    if (!input) {
+        out->reject_reason = ZD_URL_R_NULL;
         return -22;
+    }
     n = u_len(input);
     if (n == 0) {
         out->reject_reason = ZD_URL_R_MALFORMED;

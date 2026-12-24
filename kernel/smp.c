@@ -152,8 +152,17 @@ static void smp_ap_fail(uint32_t cpu_id, uint32_t generation) {
             atomic_store_u32(&records[cpu_id].state,ZEROOS_SMP_CPU_FAILED);
         /* The TLB mask is independent of the SMP record state. Remove this
          * CPU before parking so a later BSP shootdown cannot wait forever,
-         * including when the BSP timed out between AP initialization steps. */
-        (void)tlb_unregister_current_cpu(cpu_id);
+         * including when the BSP timed out between AP initialization steps.
+         * Retry briefly (audit D-22): refusal means a request is still
+         * waiting on this CPU's acknowledgement; with local IRQs able to
+         * service the IPI between retries, the handler acks and the
+         * unregister then succeeds. Parking while still targeted would
+         * strand that waiter until it poisons the mailbox. */
+        for (uint32_t tries=0; tries<10000000U; ++tries) {
+            if (tlb_unregister_current_cpu(cpu_id)==0)
+                break;
+            cpu_relax();
+        }
         (void)cpu_mark_offline(cpu_id);
     }
     smp_ap_park();

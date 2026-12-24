@@ -248,14 +248,15 @@ int shmem_grant(struct process *owner, zeroos_shmem_handle_t source,
             capability_lookup_locked(owner,source);
         if (!capability || !(capability->rights&ZEROOS_SHMEM_RIGHT_GRANT))
             result=-ZEROOS_EBADF;
-        else {
-            rights&=capability->rights;
-            if (!rights)
-                result=-ZEROOS_EPERM;
-            else
-                result=capability_alloc_locked(target,capability->object,
-                                               rights,target_out);
-        }
+        else if ((rights & ~capability->rights)!=0)
+            /* Subset-or-refuse (audit D-57), mirroring ipc_grant_rights:
+             * the previous mask-and-truncate silently downscoped
+             * partial overlaps, so callers could not tell a full grant
+             * from a reduced one. */
+            result=-ZEROOS_EPERM;
+        else
+            result=capability_alloc_locked(target,capability->object,
+                                           rights,target_out);
     }
     spin_unlock_irqrestore(&shmem_lock,irq_flags);
     (void)process_release_live(target);
@@ -452,6 +453,7 @@ int shmem_close(struct process *owner, zeroos_shmem_handle_t handle) {
 int shmem_process_revoke(struct process *owner) {
     uint64_t irq_flags;
     uint64_t pages_to_unmap=0;
+    uint32_t revoked=0;
     if (!owner)
         return -ZEROOS_EINVAL;
     irq_flags=spin_lock_irqsave(&shmem_lock);
@@ -518,12 +520,16 @@ int shmem_process_revoke(struct process *owner) {
         mapping->page_count=0;
     }
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_CAPABILITIES; ++i)
-        if (capabilities[i].used && capabilities[i].owner==owner)
+        if (capabilities[i].used && capabilities[i].owner==owner) {
+            ++revoked;
             capability_drop_locked(&capabilities[i]);
+        }
     for (uint32_t i=0; i<ZEROOS_SHMEM_MAX_OBJECTS; ++i)
         object_destroy_locked(&objects[i]);
     spin_unlock_irqrestore(&shmem_lock,irq_flags);
-    return 0;
+    /* Return the number revoked, mirroring ipc_process_revoke (audit
+     * D-56): a hardcoded 0 made any count-based caller diagnostic lie. */
+    return (int)revoked;
 }
 
 int shmem_process_revoke_handles(struct process *owner) {

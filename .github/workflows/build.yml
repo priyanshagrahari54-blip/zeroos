@@ -223,6 +223,9 @@ jobs:
       - name: Verify LOW-audit (D-06..D-60) regressions fail closed
         run: python3 tools/test_low_audit_regressions.py
 
+      - name: Verify PERF/INFO-audit (D-13, D-07..D-61) regressions fail closed
+        run: python3 tools/test_info_audit_regressions.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 

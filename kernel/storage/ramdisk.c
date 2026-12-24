@@ -275,9 +275,14 @@ struct block_device *ramdisk_create(const char *name, uint64_t bytes,
     device->timeout_ticks=50U;
     disk->device=device;
     if (block_register(device)!=0) {
+        /* Registration failure frees everything (audit D-33): this path
+         * previously returned with every data page, the page-pointer
+         * array and the crash log still allocated. */
         device->in_use=0;
         disk->device=0;
-        return 0;
+        for (uint64_t j=0; j<disk->page_count; ++j)
+            page_free((void *)disk->pages[j]);
+        goto fail;
     }
     return device;
 fail:

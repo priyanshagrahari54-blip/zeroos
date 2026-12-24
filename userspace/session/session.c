@@ -3111,12 +3111,23 @@ int session_main(void) {
     say("ZEROOS: interactive desktop session ready.");
     shell_puts("ZEROOS shell ready - type 'help' for commands.");
     shell_prompt();
+    uint32_t input_errors = 0;
     for (;;) {
         sys_result = zeroos_input_wait(&event, 0, 0);
         if (sys_result == -ZEROOS_EINTR)
             continue;
-        if (sys_result != 0)
-            return fail("persistent input wait", sys_result);
+        if (sys_result != 0) {
+            /* Transient kernel input errors must not kill the desktop
+             * (audit D-36): this process is the only session and the
+             * kernel launcher does not respawn it. Log rate-limited,
+             * yield so a hard fault cannot spin-hammer the syscall,
+             * and keep waiting — a recovered IRQ layer resumes input. */
+            if (++input_errors == 1 || (input_errors % 1000U) == 0)
+                say("ZEROOS: input wait error; desktop continuing.\n");
+            zeroos_yield();
+            continue;
+        }
+        input_errors = 0;
         if (event.kind != ZEROOS_INPUT_KIND_KEY ||
             !(event.flags & ZEROOS_INPUT_FLAG_DOWN))
             continue;
