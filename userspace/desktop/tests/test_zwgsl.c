@@ -191,7 +191,7 @@ static void wgsl_neg(void) {
         "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
         for (i = 0; i < sizeof(head) - 1; ++i)
             big[off++] = head[i];
-        for (i = 0; i < 30; ++i) {
+        for (i = 0; i < 60; ++i) { /* ZWGSL_REGS 48: 60 pinned lets overflow */
             big[off++] = ' ';
             big[off++] = ' ';
             big[off++] = 'l';
@@ -220,10 +220,276 @@ static void wgsl_neg(void) {
     ZD_CHECK_ERR(zwgsl_run(&ir, 0, 0, NULL), ZD_EINVAL);
 }
 
+
+/* §5.3 goldens: the same math builtins as GLSL */
+static const char TRIG_SRC[] =
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  let r = radians(180.0);\n"
+"  let d = degrees(r);\n"
+"  let s = sin(r) + cos(0.0) + tan(0.0);\n"
+"  let as = asin(0.5) + acos(0.5);\n"
+"  let at = atan(1.0) + atan2(1.0, 1.0);\n"
+"  let pw = pow(2.0, 10.0);\n"
+"  let ex = exp(0.0) + log(1.0) + exp2(3.0) + log2(8.0);\n"
+"  let iv = inverseSqrt(4.0);\n"
+"  let sg = sign(-3.0);\n"
+"  let ce = ceil(1.2);\n"
+"  let fr = fract(1.25);\n"
+"  let md = mod(7.0, 3.0);\n"
+"  let ss = smoothstep(0.2, 0.6, 0.35);\n"
+"  return vec4<f32>(r + s + as + at + pw + ex + iv + sg + ce + fr + md + ss + d,\n"
+"                   a.x, 0.0, 1.0);\n"
+"}\n"
+"@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+static void wgsl_builtins_math(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 1, 2, 3, 4 };
+    /* r=pi d=180 s=0+1+0=1 as=0.5236+1.0472=1.5708 at=0.7854*2=1.5708
+     * pw=1024 ex=1+0+8+3=12 iv=0.5 sg=-1 ce=2 fr=0.25 md=1 ss=0.316406
+     * sum = 3.14159+1+1.5708+1.5708+1024+12+0.5-1+2+0.25+1+0.316406+180 */
+    float expect = 3.14159265f + 1 + 1.5707963f + 1.5707963f + 1024 + 12 +
+                   0.5f - 1 + 2 + 0.25f + 1 + 0.316406f + 180;
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, TRIG_SRC, (uint32_t)sizeof(TRIG_SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] > expect - 0.02f && ctx.pos[0] < expect + 0.02f);
+}
+
+static const char VEC_SRC[] =
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  let di = distance(vec2<f32>(0.0, 0.0), vec2<f32>(3.0, 4.0));\n"
+"  let cr = cross(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));\n"
+"  let rf = reflect(vec3<f32>(1.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));\n"
+"  let ra = refract(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 1.0);\n"
+"  return vec4<f32>(di + cr.z + rf.y + ra.y, a.x, 0.0, 1.0);\n"
+"}\n"
+"@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+static void wgsl_builtins_vec(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 1, 2, 3, 4 };
+    /* di=5 cr.z=1 rf.y=1 ra.y=-1 -> 5+1+1-1 = 6 */
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, VEC_SRC, (uint32_t)sizeof(VEC_SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] > 5.99f && ctx.pos[0] < 6.01f);
+}
+
+static const char LOOP_SRC[] =
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  var i = 0.0;\n"
+"  var acc = 0.0;\n"
+"  while (i < 3.0) { acc = acc + 0.25; i = i + 1.0; }\n"
+"  var j = 0.0;\n"
+"  for (var k = 0.0; k < 4.0; k = k + 1.0) { acc = acc + k * 2.0; }\n"
+"  return vec4<f32>(acc, a.x, 0.0, 1.0);\n"
+"}\n"
+"@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+static void wgsl_loops(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 1, 2, 3, 4 };
+    /* while: 0.75; for: 0+2+4+6 = 12 -> 12.75 */
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, LOOP_SRC, (uint32_t)sizeof(LOOP_SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] > 12.74f && ctx.pos[0] < 12.76f);
+}
+
+static const char FS_GLSL_STYLE[] =
+"@group(0) @binding(1) var samp : sampler;\n"
+"@group(0) @binding(0) var tex : texture_2d<f32>;\n"
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  return a;\n"
+"}\n"
+"@fragment fn fs(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {\n"
+"  let t = textureSample(tex, samp, uv);\n"
+"  let tb = textureSample(tex, samp, uv);\n"
+"  return vec4<f32>(t.x + tb.x, t.y, 0.0, 1.0);\n"
+"}\n";
+
+static void wgsl_fs_tex(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    static uint8_t tex[2 * 2 * 4];
+    uint32_t i;
+    for (i = 0; i < 2 * 2 * 4; ++i)
+        tex[i] = (uint8_t)(i / 4) * 64;
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, FS_GLSL_STYLE,
+                              (uint32_t)sizeof(FS_GLSL_STYLE) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.tex = tex;
+    ctx.tex_w = 2;
+    ctx.tex_h = 2;
+    ctx.tex_wrap_s = 1;
+    ctx.tex_wrap_t = 1;
+    ctx.varyings[0][0] = 0.5f;
+    ctx.varyings[0][1] = 0.5f;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.fs_start, p.fs_len, &ctx));
+    /* texel bilinear at center = 0.375 avg of row sums -> t.x = 0.5+0.75/.. */
+    ZD_CHECK(ctx.frag[3] == 1);
+    ZD_CHECK(ctx.frag[0] > ctx.frag[1]); /* 2 samples summed */
+}
+
+static void wgsl_swizzle_write(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 1, 2, 3, 4 };
+    static const char SRC[] =
+    "@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+    "  var v = a;\n"
+    "  v.xz = a.wy;\n"
+    "  return vec4<f32>(v.x, v.y, v.z, 1.0);\n"
+    "}\n"
+    "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, SRC, (uint32_t)sizeof(SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    /* v.xz = (a.w, a.y) = (4, 2) -> v = (4, 2, 2, 4) */
+    ZD_CHECK(ctx.pos[0] == 4 && ctx.pos[1] == 2 && ctx.pos[2] == 2);
+}
+
+static void wgsl_if_nested(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 3, 0, 0, 1 };
+    static const char SRC[] =
+    "@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+    "  var r = 0.0;\n"
+    "  if (a.x > 5.0) { r = 1.0; }\n"
+    "  else if (a.x > 2.0) { if (a.x > 4.0) { r = 2.0; } else { r = 3.0; } }\n"
+    "  else { r = 4.0; }\n"
+    "  return vec4<f32>(r, 0.0, 0.0, 1.0);\n"
+    "}\n"
+    "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, SRC, (uint32_t)sizeof(SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] == 3); /* else-if branch, inner else */
+}
+
+
+/* §5.3 goldens: user fn, pointer params, arrays */
+static const char FN_SRC[] =
+"fn add2(a : f32, b : f32) -> f32 {\n"
+"  return a + b;\n"
+"}\n"
+"fn pick(x : f32) -> f32 {\n"
+"  if (x > 0.0) { return 10.0; }\n"
+"  return -10.0;\n"
+"}\n"
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  let s = add2(1.5, 2.25);\n"
+"  let t = pick(a.x) + pick(-1.0);\n"
+"  return vec4<f32>(s, t, add2(s, s), 1.0);\n"
+"}\n"
+"@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+static void wgsl_user_fn(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 3, 0, 0, 1 };
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, FN_SRC, (uint32_t)sizeof(FN_SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] == 3.75f);   /* add2(1.5, 2.25) */
+    ZD_CHECK(ctx.pos[1] == 0);       /* 10 + (-10) */
+    ZD_CHECK(ctx.pos[2] == 7.5f);    /* add2(s, s) */
+}
+
+static const char PTR_SRC[] =
+"fn bump(p : ptr<function, f32>) {\n"
+"  *p = *p + 1.0;\n"
+"}\n"
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  var n = 0.0;\n"
+"  bump(&n);\n"
+"  bump(&n);\n"
+"  bump(&n);\n"
+"  return vec4<f32>(n, a.x, 0.0, 1.0);\n"
+"}\n"
+"@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+static void wgsl_ptr_params(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 1, 2, 3, 4 };
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, PTR_SRC, (uint32_t)sizeof(PTR_SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] == 3); /* bumped 3 times */
+}
+
+static const char ARR_SRC[] =
+"fn sum(p : ptr<function, f32>, n : f32) -> f32 {\n"
+"  var s = 0.0;\n"
+"  for (var i = 0.0; i < n; i = i + 1.0) {\n"
+"    s = s + p[i];\n"
+"  }\n"
+"  return s;\n"
+"}\n"
+"@vertex fn vs(@location(0) a : vec4<f32>) -> @builtin(position) vec4<f32> {\n"
+"  var v = array<f32, 4>(1.0, 2.0, 3.0, 4.0);\n"
+"  v[1] = 10.0;\n"
+"  let s = sum(&v, 4.0);\n"
+"  return vec4<f32>(s, v[1], 0.0, 1.0);\n"
+"}\n"
+"@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+
+static void wgsl_array(void) {
+    static struct zwgsl_ir ir;
+    static struct zwgsl_prog p;
+    static struct zwgsl_vctx ctx;
+    float a[4] = { 1, 2, 3, 4 };
+    zwgsl_ir_reset(&ir);
+    ZD_CHECK_OK(zwgsl_compile(&ir, &p, ARR_SRC, (uint32_t)sizeof(ARR_SRC) - 1));
+    zd_memset(&ctx, 0, sizeof(ctx));
+    ctx.attrs[0] = a;
+    ZD_CHECK_OK(zwgsl_run(&ir, p.vs_start, p.vs_len, &ctx));
+    ZD_CHECK(ctx.pos[0] == 18);  /* 1+10+3+4 */
+    ZD_CHECK(ctx.pos[1] == 10);  /* v[1] store visible */
+}
+
 void zd_test_zwgsl_suite(void) {
     ZD_RUN(wgsl_compile_basic);
     ZD_RUN(wgsl_run_vs);
     ZD_RUN(wgsl_exprs);
     ZD_RUN(wgsl_std140);
     ZD_RUN(wgsl_neg);
+    ZD_RUN(wgsl_builtins_math);
+    ZD_RUN(wgsl_builtins_vec);
+    ZD_RUN(wgsl_loops);
+    ZD_RUN(wgsl_fs_tex);
+    ZD_RUN(wgsl_swizzle_write);
+    ZD_RUN(wgsl_if_nested);
+    ZD_RUN(wgsl_user_fn);
+    ZD_RUN(wgsl_ptr_params);
+    ZD_RUN(wgsl_array);
 }

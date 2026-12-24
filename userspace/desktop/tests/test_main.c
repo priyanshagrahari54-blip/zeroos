@@ -93,6 +93,8 @@ void zd_test_zquic_suite(void);
 void zd_test_zhttp3_suite(void);
 void zd_test_zwgsl_suite(void);
 void zd_test_zwebgl2_suite(void);
+void zd_test_zglsl_suite(void);
+void zd_test_zchrome_suite(void);
 void zd_test_zwebgpu_suite(void);
 void zd_test_webcookie_suite(void);
 void zd_test_zspeedial_suite(void);
@@ -188,6 +190,8 @@ int main(void) {
     zd_test_zhttp3_suite();
     zd_test_zwgsl_suite();
     zd_test_zwebgl2_suite();
+    zd_test_zglsl_suite();
+    zd_test_zchrome_suite();
     zd_test_zwebgpu_suite();
     zd_test_webcookie_suite();
     zd_test_zspeedial_suite();

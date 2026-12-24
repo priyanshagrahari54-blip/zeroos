@@ -9,6 +9,8 @@
  *  - script/style content is captured as INERT text and never executed;
  *    ZBrowser has no script engine — XSS surface is gone, not mitigated;
  *  - event-handler attributes (on*) are dropped at parse time;
+ *  - inline style attributes are kept for the zcss engine (which parses
+ *    a safe property subset: colours, sizes, alignment, display)
  *  - javascript:, vbscript:, data: and file: URL values are dropped
  *    from href/src/action attributes;
  *  - nesting depth, tag length and attribute sizes are hard-capped.
@@ -19,12 +21,21 @@
 #include <stdint.h>
 #include <zeroos/desktop/common.h>
 
-#define ZD_WEBDOM_NODES      256
-#define ZD_WEBDOM_TEXT_CAP   8192u
-#define ZD_WEBDOM_ATTRS      160
+/* Real-page budget (tools/realweb fixtures): a stripped GitHub repo
+ * page is ~1.3k elements / ~1.4k attrs / depth ~36; pools carry 2x that
+ * so live pages lay out past the fold.  Fixed caps, no growth. */
+#ifndef ZD_WEBDOM_NODES
+#define ZD_WEBDOM_NODES      2048
+#endif
+#ifndef ZD_WEBDOM_TEXT_CAP
+#define ZD_WEBDOM_TEXT_CAP   32768u
+#endif
+#ifndef ZD_WEBDOM_ATTRS
+#define ZD_WEBDOM_ATTRS      1536
+#endif
 #define ZD_WEBDOM_ATTR_NAME  16
-#define ZD_WEBDOM_ATTR_VALUE 128
-#define ZD_WEBDOM_DEPTH      16
+#define ZD_WEBDOM_ATTR_VALUE 96
+#define ZD_WEBDOM_DEPTH      48
 #define ZD_WEBDOM_TAG_NAME   12
 #define ZD_WEBDOM_NIL        0xffffu
 
@@ -48,7 +59,8 @@ enum zd_webdom_tag {
     ZD_TAG_FORM, ZD_TAG_INPUT, ZD_TAG_BUTTON, ZD_TAG_LABEL,
     ZD_TAG_DL, ZD_TAG_DT, ZD_TAG_DD,
     ZD_TAG_SCRIPT, ZD_TAG_STYLE,
-    ZD_TAG_META, ZD_TAG_LINK, ZD_TAG_COUNT
+    ZD_TAG_META, ZD_TAG_LINK, ZD_TAG_CANVAS,
+    ZD_TAG_VIDEO, ZD_TAG_AUDIO, ZD_TAG_COUNT
 };
 
 enum zd_webdom_flags {

@@ -23,14 +23,16 @@
 #include <stdint.h>
 #include <zeroos/desktop/common.h>
 
+struct zd_cookiejar; /* webcookie.h */
+
 #define ZD_WEBHTTP_HOST_MAX    128
 #define ZD_WEBHTTP_URL_MAX     1024
 #define ZD_WEBHTTP_ORIGIN_MAX  (ZD_WEBHTTP_HOST_MAX + 8)
 #define ZD_WEBHTTP_REQ_MAX     1536
-#define ZD_WEBHTTP_HEAD_MAX    4096
-#define ZD_WEBHTTP_HEADERS     24
-#define ZD_WEBHTTP_HNAME_MAX   32
-#define ZD_WEBHTTP_HVAL_MAX    160
+#define ZD_WEBHTTP_HEAD_MAX    16384 /* real sites (github: ~7KB of headers) */
+#define ZD_WEBHTTP_HEADERS     48 /* real sites (pypi/npm send ~30) */
+#define ZD_WEBHTTP_HNAME_MAX   40
+#define ZD_WEBHTTP_HVAL_MAX    256
 #define ZD_WEBHTTP_DNS_SLOTS   8
 #define ZD_WEBHTTP_CONN_SLOTS  4
 #define ZD_WEBHTTP_MAX_REDIRECTS 5
@@ -42,6 +44,11 @@
  * block, <0 error.  Connect returns a connection id >= 0 or <0 error. */
 typedef int (*zd_webhttp_connect_fn)(void *ctx, const char *host,
                                      uint16_t port);
+/* Scheme-aware connect: `https` is 1 when the request URL is https://.
+ * Transports that support TLS on non-443 ports (local test servers,
+ * unusual mirrors) register this instead of connect. */
+typedef int (*zd_webhttp_connect_ex_fn)(void *ctx, const char *host,
+                                        uint16_t port, int https);
 typedef int (*zd_webhttp_read_fn)(void *ctx, int conn, void *buf,
                                   uint32_t capacity);
 typedef int (*zd_webhttp_write_fn)(void *ctx, int conn, const void *buf,
@@ -102,6 +109,9 @@ struct zd_webhttp_timing {
 struct zd_webhttp {
     /* hooks */
     zd_webhttp_connect_fn connect;
+    zd_webhttp_connect_ex_fn connect_ex; /* optional, wins over connect */
+    struct zd_cookiejar *cookie_jar; /* optional cookie store */
+    uint64_t cookie_now_ms;   /* clock latched at begin() for cookies */
     zd_webhttp_read_fn read;
     zd_webhttp_write_fn write;
     zd_webhttp_close_fn close;
@@ -117,6 +127,9 @@ struct zd_webhttp {
 
     /* active exchange */
     int state;                 /* enum zd_webhttp_state */
+    int https;                 /* current request scheme is https */
+    int conn_reused;           /* current conn came from the keep-alive pool */
+    int conn_retries;          /* stale-connection retries used this request */
     int method;                /* enum zd_webhttp_method */
     char url[ZD_WEBHTTP_URL_MAX];
     char host[ZD_WEBHTTP_HOST_MAX];
@@ -203,6 +216,14 @@ void zd_webhttp_set_policy(struct zd_webhttp *h,
 int zd_webhttp_doh_resolve(struct zd_webhttp *h, const char *host,
                            uint32_t *addr_out, uint64_t now_ms);
 
+/* Register a scheme-aware connect hook (see zd_webhttp_connect_ex_fn). */
+void zd_webhttp_set_connect_ex(struct zd_webhttp *h,
+                               zd_webhttp_connect_ex_fn connect_ex);
+/* Attach a cookie jar: Set-Cookie response headers are stored in it and
+ * matching Cookie request headers are sent (RFC 6265 subset, see
+ * webcookie.h).  NULL detaches. */
+void zd_webhttp_set_cookie_jar(struct zd_webhttp *h,
+                               struct zd_cookiejar *jar);
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,
                      zd_webhttp_close_fn close,

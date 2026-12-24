@@ -1,5 +1,6 @@
 /* ZBrowser HTTP/1.1 fetch engine.  See webhttp.h. */
 #include <zeroos/desktop/webhttp.h>
+#include <zeroos/desktop/webcookie.h>
 #include <zeroos/desktop/webpolicy.h>
 #include <zeroos/desktop/zdoh.h>
 #include <zeroos/desktop/url.h>
@@ -378,6 +379,23 @@ static int h_build_request(struct zd_webhttp *h) {
                    "\r\nConnection: keep-alive\r\n");
     if (r < 0)
         return r;
+    if (h->cookie_jar) {
+        char cbuf[256];
+        uint32_t cl = zd_cookiejar_header(h->cookie_jar, h->host, h->path,
+                                          h->https, h->cookie_now_ms, cbuf,
+                                          sizeof(cbuf));
+        if (cl > 0) {
+            r = req_append(h->request, ZD_WEBHTTP_REQ_MAX, &len, "Cookie: ");
+            if (r < 0)
+                return r;
+            r = req_append(h->request, ZD_WEBHTTP_REQ_MAX, &len, cbuf);
+            if (r < 0)
+                return r;
+            r = req_append(h->request, ZD_WEBHTTP_REQ_MAX, &len, "\r\n");
+            if (r < 0)
+                return r;
+        }
+    }
     h->request_len = len;
     return 0;
 }
@@ -647,6 +665,18 @@ int zd_webhttp_resolve_relative(const char *base, const char *rel,
 
 /* ---- lifecycle ---- */
 
+void zd_webhttp_set_connect_ex(struct zd_webhttp *h,
+                               zd_webhttp_connect_ex_fn connect_ex) {
+    if (h)
+        h->connect_ex = connect_ex;
+}
+
+void zd_webhttp_set_cookie_jar(struct zd_webhttp *h,
+                               struct zd_cookiejar *jar) {
+    if (h)
+        h->cookie_jar = jar;
+}
+
 void zd_webhttp_init(struct zd_webhttp *h, zd_webhttp_connect_fn connect,
                      zd_webhttp_read_fn read, zd_webhttp_write_fn write,
                      zd_webhttp_close_fn close,
@@ -701,6 +731,7 @@ int zd_webhttp_begin(struct zd_webhttp *h,
 
     if (!h || !req || !req->url)
         return -ZD_EINVAL;
+    h->cookie_now_ms = now_ms;
     if (h->state != ZD_WEBHTTP_IDLE && h->state != ZD_WEBHTTP_DONE &&
         h->state != ZD_WEBHTTP_FAILED)
         return -ZD_EBUSY;
@@ -739,6 +770,7 @@ int zd_webhttp_begin(struct zd_webhttp *h,
     h->port = parsed.port ? parsed.port
                           : (parsed.scheme == ZD_URL_SCHEME_HTTPS ? 443u
                                                                   : 80u);
+    h->https = parsed.scheme == ZD_URL_SCHEME_HTTPS ? 1 : 0;
     h_copy(h->path, ZD_WEBHTTP_URL_MAX, parsed.path[0] ? parsed.path : "/");
     h->request_len = h->request_sent = 0;
     h->head_len = 0;
@@ -790,14 +822,18 @@ int zd_webhttp_begin(struct zd_webhttp *h,
     if (slot) {
         slot->busy = 1;
         h->conn = slot->id;
+        h->conn_reused = 1;
         h->stats.conn_reuses++;
     } else {
         slot = conn_alloc(h);
-        if (!slot || !h->connect) {
+        if (!slot || (!h->connect && !h->connect_ex)) {
             h->state = ZD_WEBHTTP_FAILED;
             return -ZD_ENOSPC;
         }
-        h->conn = h->connect(h->io_ctx, h->host, h->port);
+        if (h->connect_ex)
+            h->conn = h->connect_ex(h->io_ctx, h->host, h->port, h->https);
+        else
+            h->conn = h->connect(h->io_ctx, h->host, h->port);
         if (h->conn < 0) {
             h->conn = -1;
             h->state = ZD_WEBHTTP_FAILED;
@@ -815,8 +851,33 @@ int zd_webhttp_begin(struct zd_webhttp *h,
 
 /* Decide body mode once the head is parsed.  Returns 1 = exchange over
  * (no body), 2 = redirect (location captured), 0 = body follows. */
+/* Store every Set-Cookie of the response in the jar (all headers, not
+ * just the first match).  Query strings are stripped from the request
+ * path first — they never form part of the default cookie path. */
+static void h_store_cookies(struct zd_webhttp *h) {
+    uint32_t i, qpos = 0;
+    char req_path[ZD_WEBHTTP_URL_MAX];
+    if (!h->cookie_jar)
+        return;
+    while (h->path[qpos] && h->path[qpos] != '?')
+        ++qpos;
+    if (qpos >= sizeof(req_path))
+        qpos = sizeof(req_path) - 1;
+    zd_memcpy(req_path, h->path, qpos);
+    req_path[qpos] = 0;
+    for (i = 0; i < ZD_WEBHTTP_HEADERS; ++i) {
+        if (h->headers[i].used && h_equal_ci_n(h->headers[i].name,
+                                                "set-cookie", 10) &&
+            h_len(h->headers[i].name) == 10)
+            (void)zd_cookiejar_set(h->cookie_jar, h->host, req_path,
+                                   h->headers[i].value, h->cookie_now_ms);
+    }
+}
+
 static int h_after_head(struct zd_webhttp *h) {
     const char *v;
+
+    h_store_cookies(h);
 
     v = zd_webhttp_header(h, "content-length");
     if (v) {
@@ -832,6 +893,11 @@ static int h_after_head(struct zd_webhttp *h) {
         h->chunked = 1;
         h->content_length = UINT64_MAX;
     }
+    /* HTTP/1.0 responses default to connection close (RFC 7230 6.3);
+     * only an explicit keep-alive header overrides that. */
+    if (h->head_len >= 8 && h->head[5] == '1' && h->head[6] == '.' &&
+        h->head[7] == '0')
+        h->keep_alive = 0;
     v = zd_webhttp_header(h, "connection");
     if (v && h_starts_ci(v, "close"))
         h->keep_alive = 0;
@@ -924,6 +990,49 @@ static int h_chunk_feed(struct zd_webhttp *h, const uint8_t *data,
     return 0;
 }
 
+/* A pooled keep-alive connection can be stale (server closed it between
+ * exchanges).  Close it, open a fresh one and let the caller resend the
+ * request — done at most once per request.  Returns 0 when a fresh
+ * connection is ready. */
+static int h_retry_fresh_conn(struct zd_webhttp *h) {
+    uint32_t i;
+    if (!h->conn_reused || h->conn_retries > 0)
+        return -1;
+    if (h->close && h->conn >= 0)
+        h->close(h->io_ctx, h->conn);
+    for (i = 0; i < ZD_WEBHTTP_CONN_SLOTS; ++i)
+        if (h->conns[i].id == h->conn) {
+            h->conns[i].id = -1;
+            h->conns[i].busy = 0;
+        }
+    h->conn = -1;
+    if (!h->connect && !h->connect_ex)
+        return -1;
+    if (h->connect_ex)
+        h->conn = h->connect_ex(h->io_ctx, h->host, h->port, h->https);
+    else
+        h->conn = h->connect(h->io_ctx, h->host, h->port);
+    if (h->conn < 0) {
+        h->conn = -1;
+        return -1;
+    }
+    {
+        struct zd_webhttp_conn_slot *slot = conn_alloc(h);
+        if (!slot)
+            return -1;
+        slot->id = h->conn;
+        slot->port = h->port;
+        slot->busy = 1;
+        h_copy(slot->origin, ZD_WEBHTTP_ORIGIN_MAX, h->host);
+    }
+    h->conn_reused = 0;
+    h->conn_retries = 1;
+    h->request_sent = 0;
+    h->head_len = 0;
+    h->state = ZD_WEBHTTP_SENDING;
+    return 0;
+}
+
 /* Close out an exchange: timestamp, pool release, terminal state. */
 static int h_finish(struct zd_webhttp *h, uint64_t now_ms, int failed) {
     h->timing.done_ms = now_ms;
@@ -961,6 +1070,8 @@ int zd_webhttp_pump(struct zd_webhttp *h, uint64_t now_ms) {
             if (r == 0)
                 return ZD_WEBHTTP_P_PROGRESS; /* would block */
             if (r < 0) {
+                if (h_retry_fresh_conn(h) == 0)
+                    return ZD_WEBHTTP_P_PROGRESS; /* resend on fresh conn */
                 h->stats.protocol_errors++;
                 return h_finish(h, now_ms, 1);
             }
@@ -985,6 +1096,8 @@ int zd_webhttp_pump(struct zd_webhttp *h, uint64_t now_ms) {
             if (r == 0)
                 return ZD_WEBHTTP_P_PROGRESS;
             if (r < 0) {
+                if (h->head_len == 0 && h_retry_fresh_conn(h) == 0)
+                    return ZD_WEBHTTP_P_PROGRESS; /* stale conn: retry */
                 h->stats.protocol_errors++;
                 return h_finish(h, now_ms, 1);
             }

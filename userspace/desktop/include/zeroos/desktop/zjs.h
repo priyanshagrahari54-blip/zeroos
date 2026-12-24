@@ -8,14 +8,14 @@
 #include <zeroos/desktop/common.h>
 
 #define ZJS_SRC_MAX      65536u
-#define ZJS_STRINGS      2048
-#define ZJS_STR_ARENA    32768u
+#define ZJS_STRINGS      32768
+#define ZJS_STR_ARENA    8388608u
 #define ZJS_OBJECTS      256
-#define ZJS_PROPS        8      /* per object */
+#define ZJS_PROPS       24      /* per object (DOM wrappers use ~15) */
 #define ZJS_SHAPES       128    /* hidden classes (shared prop layouts) */
 #define ZJS_IC           48     /* monomorphic inline-cache slots */
 #define ZJS_GLOBALS      128
-#define ZJS_ARR_ARENA    4096
+#define ZJS_ARR_ARENA    131072
 #define ZJS_CODE_ARENA   32768u
 #define ZJS_STACK        2048
 #define ZJS_FRAMES       256
@@ -23,7 +23,7 @@
 #define ZJS_JIT_HOT_THRESHOLD 24u /* calls before type-specialized recompile */
 #define ZJS_FB_ARGS        8   /* type-feedback arity cap */
 #define ZJS_LOCALS       64
-#define ZJS_NATIVES      32
+#define ZJS_NATIVES      96
 #define ZJS_PRINT_CAP    512
 
 enum zjs_type {
@@ -35,7 +35,21 @@ enum zjs_type {
     ZJS_T_OBJECT,
     ZJS_T_FUNCTION,
     ZJS_T_NATIVE,
-    ZJS_T_ARRAY
+    ZJS_T_ARRAY,
+    ZJS_T_BMETHOD /* builtin method value: u.obj = enum zjs_bm id, receiver
+                  * travels in the call's this-slot */
+};
+
+/* builtin methods exposed on string/array/object values */
+enum zjs_bm {
+    ZJS_BM_NONE = 0,
+    ZJS_BM_STR_TOUPPER, ZJS_BM_STR_TOLOWER, ZJS_BM_STR_CHARAT,
+    ZJS_BM_STR_CHARCODEAT, ZJS_BM_STR_INDEXOF, ZJS_BM_STR_SUBSTRING,
+    ZJS_BM_STR_SUBSTR, ZJS_BM_STR_SLICE, ZJS_BM_STR_SPLIT,
+    ZJS_BM_STR_REPLACE, ZJS_BM_STR_TRIM, ZJS_BM_STR_CONCAT,
+    ZJS_BM_ARR_PUSH, ZJS_BM_ARR_POP, ZJS_BM_ARR_JOIN, ZJS_BM_ARR_INDEXOF,
+    ZJS_BM_ARR_SLICE, ZJS_BM_ARR_SHIFT, ZJS_BM_ARR_CONCAT,
+    ZJS_BM_ARR_SORT, ZJS_BM_OBJ_HASOWN
 };
 
 struct zjs_val {
@@ -145,7 +159,7 @@ struct zjs {
     uint16_t str_len[ZJS_STRINGS];
     char str_arena[ZJS_STR_ARENA];
     uint32_t str_count, str_used;
-    double numbers[256];
+    double numbers[2048];
     uint32_t number_count;
     uint8_t code[ZJS_CODE_ARENA];
     uint32_t code_len;
@@ -167,6 +181,7 @@ struct zjs {
     uint32_t print_len;
     struct zjs_stats stats;
     int last_error;
+    int intern_oom;   /* string/array pool exhausted during this run */
     /* baseline JIT (tier 2): host-supplied executable arena */
     uint8_t *jit_code;
     uint32_t jit_cap, jit_used;
@@ -187,7 +202,31 @@ int zjs_load(struct zjs *j, const char *src, uint32_t len);
 int zjs_intern(struct zjs *j, const char *s, uint32_t len);
 
 /* Register a host function under `name`.  0 / -ZD_ENOSPC. */
+/* Dispatch a builtin method call (internal to the VM). */
+struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
+                                 struct zjs_val this_val,
+                                 const struct zjs_val *args, uint32_t argc);
+
 int zjs_register_native(struct zjs *j, const char *name, zjs_native_fn fn);
+
+/* Host-side value construction (JSON parsers, DOM wrappers, ...). */
+struct zjs_val zjs_new_object(struct zjs *j);
+struct zjs_val zjs_new_array(struct zjs *j);
+/* Set a named property on an object value; returns 0 or <0. */
+int zjs_obj_set(struct zjs *j, struct zjs_val obj, const char *name,
+                struct zjs_val v);
+/* Append to an array value; returns 0 or <0. */
+int zjs_arr_push(struct zjs *j, struct zjs_val arr, struct zjs_val v);
+/* String value from C text (NULL-safe, capped). */
+struct zjs_val zjs_str_val(struct zjs *j, const char *s);
+/* Read side (JSON.stringify, debugging, ...). */
+uint32_t zjs_arr_len(struct zjs *j, struct zjs_val arr);
+struct zjs_val zjs_arr_get(struct zjs *j, struct zjs_val arr, uint32_t i);
+uint32_t zjs_obj_nprops(struct zjs *j, struct zjs_val obj);
+int zjs_obj_prop_at(struct zjs *j, struct zjs_val obj, uint32_t i,
+                    char *name_out, uint32_t cap, struct zjs_val *val_out);
+/* Render any value as text into out (NUL-terminated, capped). */
+int zjs_val_as_str(struct zjs *j, struct zjs_val v, char *out, uint32_t cap);
 
 /* Compile + run `src`.  `result` gets the completion value (last
  * expression / return of top-level code).  0, or -ZD_EINVAL syntax /

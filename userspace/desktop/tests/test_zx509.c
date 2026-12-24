@@ -112,6 +112,46 @@ static void test_hostname_rules(void) {
     ZD_CHECK(!zx509_hostname_match(NULL, 0, "a.example.org"));
 }
 
+static void test_pool_skip_unparseable(void) {
+    /* A real CA bundle (certifi's Mozilla roots) always contains anchors
+     * whose algorithms this minimal verifier does not implement.  The pool
+     * scanner must SKIP them and keep scanning, not abort: one bad root
+     * would otherwise break verification for every anchor behind it. */
+    struct zx509_cert chain[3];
+    uint8_t big_pool[2048];
+    uint32_t big_len = 0;
+    load_certs();
+    /* junk-but-well-formed TLV first (SEQUENCE { INTEGER 0 }) */
+    static const uint8_t junk[] = {0x30, 0x03, 0x02, 0x01, 0x00};
+    zd_memcpy(big_pool, junk, sizeof(junk));
+    big_len = sizeof(junk);
+    /* then a second unparseable cert-shaped blob (truncated cert body) */
+    {
+        static const uint8_t junk2[] = {0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x02, 0x00};
+        zd_memcpy(big_pool + big_len, junk2, sizeof(junk2));
+        big_len += sizeof(junk2);
+    }
+    /* then the real root anchor */
+    zd_memcpy(big_pool + big_len, c_root, l_root);
+    big_len += l_root;
+    ZD_CHECK_OK(zx509_parse(&chain[0], c_leaf, l_leaf));
+    ZD_CHECK_OK(zx509_parse(&chain[1], c_inter, l_inter));
+    ZD_CHECK_OK(zx509_verify_chain(chain, 2, big_pool, big_len, NOW_2026,
+                                   "example.test"));
+    /* and with the real anchor buried behind ALL the junk (no anchor at
+     * all) it must still fail closed with ENOENT, not crash */
+    ZD_CHECK(zx509_verify_chain(chain, 2, big_pool,
+                                (uint32_t)(sizeof(junk) + 8), NOW_2026,
+                                "example.test") == -ZD_ENOENT);
+    /* structurally broken TLV (length says more than the pool holds) is
+     * a hard EINVAL: the scanner cannot resync */
+    {
+        static const uint8_t broken[] = {0x30, 0x7f, 0x02, 0x01, 0x00};
+        ZD_CHECK(zx509_verify_chain(chain, 2, broken, sizeof(broken),
+                                    NOW_2026, "example.test") == -ZD_EINVAL);
+    }
+}
+
 static void test_chain_accept(void) {
     struct zx509_cert chain[3];
     load_certs();
@@ -206,6 +246,7 @@ void zd_test_zx509_suite(void) {
     ZD_RUN(test_parse_fields);
     ZD_RUN(test_hostname_rules);
     ZD_RUN(test_chain_accept);
+    ZD_RUN(test_pool_skip_unparseable);
     ZD_RUN(test_chain_reject);
     ZD_RUN(test_der_negative);
 }

@@ -97,7 +97,10 @@ static const struct d_tag_info d_tags[] = {
     {"script", ZD_TAG_SCRIPT, ZD_WEBDOM_F_INERT},
     {"style", ZD_TAG_STYLE, ZD_WEBDOM_F_INERT},
     {"meta", ZD_TAG_META, ZD_WEBDOM_F_VOID},
-    {"link", ZD_TAG_LINK, ZD_WEBDOM_F_VOID}
+    {"link", ZD_TAG_LINK, ZD_WEBDOM_F_VOID},
+    {"canvas", ZD_TAG_CANVAS, ZD_WEBDOM_F_BLOCK},
+    {"video", ZD_TAG_VIDEO, ZD_WEBDOM_F_BLOCK},
+    {"audio", ZD_TAG_AUDIO, ZD_WEBDOM_F_BLOCK}
 };
 
 static const struct d_tag_info *d_tag_lookup(const char *name, uint32_t n) {
@@ -315,12 +318,14 @@ static void d_attr_add(struct zd_webdom *d, uint16_t node,
     struct zd_webdom_node *n;
     uint16_t idx;
 
-    /* security: drop event handlers and inline style entirely */
+    /* security: drop event handlers; inline style is KEPT for the CSS
+     * engine (zcss parses a safe property subset — colours/sizes only,
+     * never URLs or expressions) */
     if (name_len >= 2 && d_lower(name[0]) == 'o' && d_lower(name[1]) == 'n') {
         d->stats.dropped_attrs++;
         return;
     }
-    if (name_len == 5 && d_eq_ci_n(name, "style", 5)) {
+    if (name_len == 5 && d_eq_ci_n(name, "style", 5) && 0) {
         d->stats.dropped_attrs++;
         return;
     }

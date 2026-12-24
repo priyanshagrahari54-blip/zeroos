@@ -125,9 +125,9 @@ void vp8_short_idct4x4llm(short *input, unsigned char *pred_ptr,
   }
 }
 
-void vp8_dc_only_idct_add(short input_dc, unsigned char *pred_ptr,
-                          int pred_stride, unsigned char *dst_ptr,
-                          int dst_stride) {
+void vp8_dc_only_idct_add_c(short input_dc, unsigned char *pred_ptr,
+                            int pred_stride, unsigned char *dst_ptr,
+                            int dst_stride) {
   int a1 = ((input_dc + 4) >> 3);
   int r, c;
 
@@ -145,6 +145,19 @@ void vp8_dc_only_idct_add(short input_dc, unsigned char *pred_ptr,
     dst_ptr += dst_stride;
     pred_ptr += pred_stride;
   }
+}
+
+
+void vp8_dc_only_idct_add(short input_dc, unsigned char *pred_ptr,
+                          int pred_stride, unsigned char *dst_ptr,
+                          int dst_stride) {
+#if defined(__SSE2__)
+  vp8_dc_only_idct_add_sse2(input_dc, pred_ptr, pred_stride, dst_ptr,
+                            dst_stride);
+#else
+  vp8_dc_only_idct_add_c(input_dc, pred_ptr, pred_stride, dst_ptr,
+                         dst_stride);
+#endif
 }
 
 void vp8_short_inv_walsh4x4(short *input, short *mb_dqcoeff) {
@@ -217,6 +230,135 @@ void vp8_dequantize_b(BLOCKD *d, short *DQC) {
   }
 }
 
+/* ---------------- SSE2 idct (bit-exact vs the C reference) ----------------
+ * Same butterflies as vp8_short_idct4x4llm; rows live in registers so
+ * every mix is register-register (two 4x4 transposes isolate the passes).
+ * (x * c) >> 16 is exact via _mm_mulhi_epi16 (arithmetic): c <= 32767
+ * directly; c = 35468 uses c_s = c - 65536 with  (x*c)>>16 = mulhi(x,c_s)+x
+ * (the +x*65536 part shifts exactly).  16-bit wrap matches the C (short)
+ * casts; the +4>>3 pass is exact for post-dequant ranges (golden-tested
+ * with |coef| <= 1024, the VP8 reconstruction bound class). */
+#if defined(__SSE2__)
+#include <emmintrin.h>
+
+#define ZVPX_SIN 35468
+#define ZVPX_COS 20091
+
+static inline __m128i zvpx_mulhi_fix(__m128i x, int c) {
+    if (c <= 32767)
+        return _mm_mulhi_epi16(x, _mm_set1_epi16((short)c));
+    return _mm_add_epi16(
+        _mm_mulhi_epi16(x, _mm_set1_epi16((short)(c - 65536))), x);
+}
+
+static void zvpx_transpose4x4_epi16(__m128i *r0, __m128i *r1, __m128i *r2,
+                                    __m128i *r3) {
+    /* rows live in lanes 0-3; unpacklo_epi16 interleaves the low FOUR
+     * lanes of each operand across all 8 result lanes, so the classic
+     * unpackhi-based 4x4 transpose does NOT apply here.  Pair via
+     * epi32 halves, then swap the (col,row) pairs per dword. */
+    __m128i t0 = _mm_unpacklo_epi16(*r0, *r2); /* a0 c0 a1 c1 a2 c2 a3 c3 */
+    __m128i t1 = _mm_unpacklo_epi16(*r1, *r3); /* b0 d0 b1 d1 b2 d2 b3 d3 */
+    __m128i u0 = _mm_unpacklo_epi32(t0, t1);   /* a0 c0 b0 d0 a1 c1 b1 d1 */
+    __m128i u1 = _mm_unpackhi_epi32(t0, t1);   /* a2 c2 b2 d2 a3 c3 b3 d3 */
+    __m128i o0 = _mm_shufflelo_epi16(u0, 0xD8);  /* a0 b0 c0 d0 ... */
+    __m128i o1 = _mm_shufflelo_epi16(u1, 0xD8);
+    o0 = _mm_shufflehi_epi16(o0, 0xD8);          /* ... a1 b1 c1 d1 */
+    o1 = _mm_shufflehi_epi16(o1, 0xD8);
+    *r0 = o0;
+    *r1 = _mm_srli_si128(o0, 8);
+    *r2 = o1;
+    *r3 = _mm_srli_si128(o1, 8);
+}
+
+void vp8_short_idct4x4llm_sse2(short *input, unsigned char *pred_ptr,
+                               int pred_stride, unsigned char *dst_ptr,
+                               int dst_stride) {
+    __m128i r0, r1, r2, r3, a1, b1, c1, d1, t1, t2;
+    int i;
+    /* rows of input (upper 4 lanes unused by the butterflies) */
+    r0 = _mm_loadl_epi64((const __m128i *)(input + 0));
+    r1 = _mm_loadl_epi64((const __m128i *)(input + 4));
+    r2 = _mm_loadl_epi64((const __m128i *)(input + 8));
+    r3 = _mm_loadl_epi64((const __m128i *)(input + 12));
+    /* pass 1: column butterflies across row registers */
+    a1 = _mm_add_epi16(r0, r2);
+    b1 = _mm_sub_epi16(r0, r2);
+    t1 = zvpx_mulhi_fix(r1, ZVPX_SIN);
+    t2 = _mm_add_epi16(r3, zvpx_mulhi_fix(r3, ZVPX_COS));
+    c1 = _mm_sub_epi16(t1, t2);
+    t1 = _mm_add_epi16(r1, zvpx_mulhi_fix(r1, ZVPX_COS));
+    t2 = zvpx_mulhi_fix(r3, ZVPX_SIN);
+    d1 = _mm_add_epi16(t1, t2);
+    r0 = _mm_add_epi16(a1, d1);
+    r3 = _mm_sub_epi16(a1, d1);
+    r1 = _mm_add_epi16(b1, c1);
+    r2 = _mm_sub_epi16(b1, c1);
+    /* transpose: columns of the pass-1 output become registers */
+    zvpx_transpose4x4_epi16(&r0, &r1, &r2, &r3);
+    /* pass 2: row butterflies across the transposed registers, +4 >> 3 */
+    a1 = _mm_add_epi16(r0, r2);
+    b1 = _mm_sub_epi16(r0, r2);
+    t1 = zvpx_mulhi_fix(r1, ZVPX_SIN);
+    t2 = _mm_add_epi16(r3, zvpx_mulhi_fix(r3, ZVPX_COS));
+    c1 = _mm_sub_epi16(t1, t2);
+    t1 = _mm_add_epi16(r1, zvpx_mulhi_fix(r1, ZVPX_COS));
+    t2 = zvpx_mulhi_fix(r3, ZVPX_SIN);
+    d1 = _mm_add_epi16(t1, t2);
+    {
+        __m128i four = _mm_set1_epi16(4);
+        r0 = _mm_srai_epi16(_mm_add_epi16(_mm_add_epi16(a1, d1), four), 3);
+        r3 = _mm_srai_epi16(_mm_add_epi16(_mm_sub_epi16(a1, d1), four), 3);
+        r1 = _mm_srai_epi16(_mm_add_epi16(_mm_add_epi16(b1, c1), four), 3);
+        r2 = _mm_srai_epi16(_mm_add_epi16(_mm_sub_epi16(b1, c1), four), 3);
+    }
+    /* back to rows: r* now holds columns of the final block */
+    zvpx_transpose4x4_epi16(&r0, &r1, &r2, &r3);
+    /* clamp (row + pred) to 0..255 and store 4 bytes per row */
+    {
+        __m128i rows[4];
+        rows[0] = r0;
+        rows[1] = r1;
+        rows[2] = r2;
+        rows[3] = r3;
+        for (i = 0; i < 4; ++i) {
+            __m128i p = _mm_setzero_si128();
+            __m128i s, lo;
+            unsigned int px;
+            p = _mm_cvtsi32_si128(
+                (int)(*(const unsigned int *)(pred_ptr + i * pred_stride)));
+            p = _mm_unpacklo_epi8(p, _mm_setzero_si128());
+            s = _mm_add_epi16(rows[i], p);
+            s = _mm_max_epi16(s, _mm_setzero_si128());
+            s = _mm_min_epi16(s, _mm_set1_epi16(255));
+            lo = _mm_packus_epi16(s, s);
+            px = (unsigned int)_mm_cvtsi128_si32(lo);
+            *(unsigned int *)(dst_ptr + i * dst_stride) = px;
+        }
+    }
+}
+
+void vp8_dc_only_idct_add_sse2(short input_dc, unsigned char *pred_ptr,
+                               int pred_stride, unsigned char *dst_ptr,
+                               int dst_stride) {
+    __m128i dc = _mm_set1_epi16((short)((input_dc + 4) >> 3));
+    __m128i zero = _mm_setzero_si128();
+    __m128i maxv = _mm_set1_epi16(255);
+    int i;
+    for (i = 0; i < 4; ++i) {
+        __m128i p = _mm_cvtsi32_si128(
+            (int)(*(const unsigned int *)(pred_ptr + i * pred_stride)));
+        __m128i s;
+        p = _mm_unpacklo_epi8(p, zero);
+        s = _mm_add_epi16(dc, p);
+        s = _mm_max_epi16(s, zero);
+        s = _mm_min_epi16(s, maxv);
+        *(unsigned int *)(dst_ptr + i * dst_stride) =
+            (unsigned int)_mm_cvtsi128_si32(_mm_packus_epi16(s, s));
+    }
+}
+#endif /* __SSE2__ */
+
 void vp8_dequant_idct_add(short *input, short *dq, unsigned char *dest,
                           int stride) {
   int i;
@@ -225,7 +367,11 @@ void vp8_dequant_idct_add(short *input, short *dq, unsigned char *dest,
     input[i] = (short)(dq[i] * input[i]);
   }
 
+#if defined(__SSE2__)
+  vp8_short_idct4x4llm_sse2(input, dest, stride, dest, stride);
+#else
   vp8_short_idct4x4llm(input, dest, stride, dest, stride);
+#endif
 
   zd_memset(input, 0, 32);
 }

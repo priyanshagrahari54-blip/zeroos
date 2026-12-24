@@ -28,14 +28,14 @@
  *
  * IR: one op = 16 bytes (op, dst, a, b, imm). Pool: ZWGSL_IR_MAX 8192 ops
  * shared by all programs; each program owns an [start,len) window. Registers
- * are vec4<f32> slots (ZWGSL_REGS 24) — scalars live in .x.
+ * are vec4<f32> slots (ZWGSL_REGS 48) — scalars live in .x.
  *
  * Errors: -ZD_EINVAL syntax/semantics, -ZD_EOVERFLOW pools/bounds. */
 
 #include <zeroos/desktop/common.h>
 
 #define ZWGSL_IR_MAX     8192
-#define ZWGSL_REGS       24
+#define ZWGSL_REGS       48
 #define ZWGSL_MAX_UNIFORMS 64
 #define ZWGSL_MAX_ATTRS  8
 #define ZWGSL_MAX_VARYS  16
@@ -76,7 +76,36 @@ enum zwgsl_op {
     ZWGSL_OP_TEX,        /* dst = textureSample(tex0, a.xy) */
     ZWGSL_OP_JZ,         /* if a.x == 0 jump to imm */
     ZWGSL_OP_JMP,        /* jump to imm */
-    ZWGSL_OP_RET
+    ZWGSL_OP_RET,
+    /* GLSL ES 3.00 builtins (§4.2); componentwise unless noted */
+    ZWGSL_OP_RADIANS,
+    ZWGSL_OP_DEGREES,
+    ZWGSL_OP_SIN,
+    ZWGSL_OP_COS,
+    ZWGSL_OP_TAN,
+    ZWGSL_OP_ASIN,
+    ZWGSL_OP_ACOS,
+    ZWGSL_OP_ATAN,       /* atan(a) */
+    ZWGSL_OP_ATAN2,      /* atan(a, b) = atan2(y=a, x=b) */
+    ZWGSL_OP_POW,        /* pow(a, b) */
+    ZWGSL_OP_EXP,
+    ZWGSL_OP_LOG,
+    ZWGSL_OP_EXP2,
+    ZWGSL_OP_LOG2,
+    ZWGSL_OP_INVERSESQRT,
+    ZWGSL_OP_SIGN,
+    ZWGSL_OP_CEIL,
+    ZWGSL_OP_FRACT,
+    ZWGSL_OP_MOD,        /* a - b*floor(a/b) */
+    ZWGSL_OP_SMOOTHSTEP, /* smoothstep(a, b, regs[imm]) */
+    ZWGSL_OP_DISTANCE,   /* d.x = length(a-b) */
+    ZWGSL_OP_CROSS,      /* cross(a, b) xyz */
+    ZWGSL_OP_REFLECT,    /* I - 2*dot(N,I)*N  (a=I, b=N) */
+    ZWGSL_OP_REFRACT,    /* refract(a, b, regs[imm].x) */
+    ZWGSL_OP_TEXBIAS,    /* texture(tex, a.xy, regs[imm].x); bias ignored */
+    ZWGSL_OP_TEXLOD,     /* textureLod: LOD-0 only (documented) */
+    ZWGSL_OP_LD_PTR,     /* dst = regs[(int)regs[a].x + (b==255?0:(int)regs[b].x)] */
+    ZWGSL_OP_ST_PTR      /* regs[(int)regs[a].x + (imm==255?0:(int)regs[imm].x)] = regs[b] */
 };
 
 struct zwgsl_opq {
@@ -151,10 +180,20 @@ struct zwgsl_vctx {
     float frag[4];
     float depth;
     int discard;
-    /* texture unit 0 (rgba8), sampled by OP_TEX */
+    /* texture unit 0 (rgba8), sampled by OP_TEX/TEXBIAS/TEXLOD */
     const uint8_t *tex;
     int tex_w, tex_h;
+    int tex_wrap_s, tex_wrap_t; /* 0 = clamp, 1 = repeat */
 };
+
+/* SSE2 4-wide kernel (§4.2 second executor, same IR + same semantics;
+ * vec4 <-> __m128).  Falls back to zwgsl_run on non-SSE2 targets. */
+int zwgsl_run_sse2(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                   struct zwgsl_vctx *ctx);
+/* register-window variant: only regs 0..nregs-1 are loaded/stored (the
+ * caller clears exactly those, per prog->reg_n) */
+int zwgsl_run_sse2n(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
+                    struct zwgsl_vctx *ctx, uint8_t nregs);
 
 int zwgsl_run(const struct zwgsl_ir *ir, uint32_t start, uint32_t len,
               struct zwgsl_vctx *ctx);

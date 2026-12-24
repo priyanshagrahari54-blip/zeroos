@@ -97,9 +97,16 @@ static struct dr dr_sub(const uint8_t *v, uint32_t l) {
 
 static const uint8_t OID_RSA_ENC[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
 static const uint8_t OID_SHA256_RSA[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b};
+static const uint8_t OID_SHA384_RSA[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c};
+static const uint8_t OID_RSASSA_PSS[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a};
+static const uint8_t OID_MGF1[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08};
+static const uint8_t OID_HASH_SHA256[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01};
+static const uint8_t OID_HASH_SHA384[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02};
 static const uint8_t OID_EC_PUBKEY[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
 static const uint8_t OID_P256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+static const uint8_t OID_P384[] = {0x2b, 0x81, 0x04, 0x00, 0x22};
 static const uint8_t OID_ECDSA_SHA256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02};
+static const uint8_t OID_ECDSA_SHA384[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03};
 static const uint8_t OID_CN[] = {0x55, 0x04, 0x03};
 static const uint8_t OID_SAN[] = {0x55, 0x1d, 0x11};
 static const uint8_t OID_BC[] = {0x55, 0x1d, 0x13};
@@ -200,6 +207,131 @@ static void name_cn(const uint8_t *v, uint32_t l, const uint8_t **cn, uint32_t *
 
 /* ---- certificate parsing ------------------------------------------------- */
 
+/* RSASSA-PSS-params (RFC 4055): require an explicit sha256/sha384 hash with
+ * matching MGF1 hash; extract the salt length (default 20). */
+static int parse_pss_params(const uint8_t *v, uint32_t l, uint8_t *out_alg,
+                            uint16_t *salt_len) {
+    struct dr r = dr_sub(v, l);
+    int have_hash = 0, mgf_ok = 0;
+    uint16_t halg = 0;
+    *salt_len = 20;
+    while (!dr_is_empty(&r)) {
+        uint8_t t;
+        const uint8_t *ev;
+        uint32_t el;
+        if (dr_next(&r, &t, &ev, &el, NULL, NULL) != 0)
+            return -ZD_EINVAL;
+        if (t == 0xa0) { /* [0] hashAlgorithm */
+            struct dr inner = dr_sub(ev, el), aid;
+            const uint8_t *av, *ov;
+            uint32_t al, ol;
+            if (dr_expect(&inner, 0x30, &av, &al, NULL, NULL) != 0)
+                return -ZD_EINVAL;
+            aid = dr_sub(av, al);
+            if (dr_expect(&aid, 0x06, &ov, &ol, NULL, NULL) != 0)
+                return -ZD_EINVAL;
+            if (OID_IS(ov, ol, OID_HASH_SHA256))
+                halg = 256;
+            else if (OID_IS(ov, ol, OID_HASH_SHA384))
+                halg = 384;
+            else
+                return -ZD_EINVAL;
+            have_hash = 1;
+        } else if (t == 0xa1) { /* [1] maskGenAlgorithm: mgf1 + same hash */
+            struct dr inner = dr_sub(ev, el), aid;
+            const uint8_t *av, *ov;
+            uint32_t al, ol;
+            if (dr_expect(&inner, 0x30, &av, &al, NULL, NULL) != 0)
+                return -ZD_EINVAL;
+            aid = dr_sub(av, al);
+            if (dr_expect(&aid, 0x06, &ov, &ol, NULL, NULL) != 0 ||
+                !OID_IS(ov, ol, OID_MGF1))
+                return -ZD_EINVAL;
+            {
+                struct dr mai;
+                const uint8_t *mv;
+                uint32_t ml;
+                if (dr_expect(&aid, 0x30, &mv, &ml, NULL, NULL) != 0)
+                    return -ZD_EINVAL;
+                mai = dr_sub(mv, ml);
+                if (dr_expect(&mai, 0x06, &ov, &ol, NULL, NULL) != 0)
+                    return -ZD_EINVAL;
+                if (!((halg == 256 && OID_IS(ov, ol, OID_HASH_SHA256)) ||
+                      (halg == 384 && OID_IS(ov, ol, OID_HASH_SHA384))))
+                    return -ZD_EINVAL;
+            }
+            mgf_ok = 1;
+        } else if (t == 0xa2) { /* [2] saltLength */
+            struct dr inner = dr_sub(ev, el);
+            const uint8_t *iv;
+            uint32_t il, sl = 0, i;
+            if (dr_expect(&inner, 0x02, &iv, &il, NULL, NULL) != 0)
+                return -ZD_EINVAL;
+            if (il == 0 || il > 2 || (iv[0] & 0x80))
+                return -ZD_EINVAL;
+            for (i = 0; i < il; ++i)
+                sl = (sl << 8) | iv[i];
+            if (sl > 64)
+                return -ZD_EINVAL;
+            *salt_len = (uint16_t)sl;
+        } else if (t == 0xa3) { /* [3] trailerField: must be 1 */
+            struct dr inner = dr_sub(ev, el);
+            const uint8_t *iv;
+            uint32_t il;
+            if (dr_expect(&inner, 0x02, &iv, &il, NULL, NULL) != 0)
+                return -ZD_EINVAL;
+            if (il != 1 || iv[0] != 1)
+                return -ZD_EINVAL;
+        } else {
+            return -ZD_EINVAL;
+        }
+    }
+    if (!have_hash || !mgf_ok)
+        return -ZD_EINVAL;
+    *out_alg = halg == 384 ? ZX509_SIG_RSA_PSS_SHA384 : ZX509_SIG_RSA_PSS_SHA256;
+    return 0;
+}
+
+/* AlgorithmIdentifier content -> enum zx509_sig_alg (+ PSS salt length). */
+static int parse_sig_algid(struct dr *alg, uint8_t *out_alg,
+                           uint16_t *salt_len) {
+    const uint8_t *ov;
+    uint32_t ol;
+    *salt_len = 0;
+    if (dr_expect(alg, 0x06, &ov, &ol, NULL, NULL) != 0)
+        return -ZD_EINVAL;
+    if (OID_IS(ov, ol, OID_SHA256_RSA)) {
+        *out_alg = ZX509_SIG_RSA_PKCS1_SHA256;
+    } else if (OID_IS(ov, ol, OID_SHA384_RSA)) {
+        *out_alg = ZX509_SIG_RSA_PKCS1_SHA384;
+    } else if (OID_IS(ov, ol, OID_ECDSA_SHA256)) {
+        *out_alg = ZX509_SIG_ECDSA_SHA256;
+    } else if (OID_IS(ov, ol, OID_ECDSA_SHA384)) {
+        *out_alg = ZX509_SIG_ECDSA_SHA384;
+    } else if (OID_IS(ov, ol, OID_RSASSA_PSS)) {
+        const uint8_t *pv;
+        uint32_t pl;
+        if (dr_is_empty(alg))
+            return -ZD_EINVAL; /* absent params = SHA-1: unsupported */
+        if (dr_expect(alg, 0x30, &pv, &pl, NULL, NULL) != 0)
+            return -ZD_EINVAL;
+        if (parse_pss_params(pv, pl, out_alg, salt_len) != 0)
+            return -ZD_EINVAL;
+        return dr_is_empty(alg) ? 0 : -ZD_EINVAL;
+    } else {
+        return -ZD_EINVAL;
+    }
+    /* non-PSS: NULL parameters tolerated but nothing else */
+    if (!dr_is_empty(alg)) {
+        uint8_t t;
+        const uint8_t *pv;
+        uint32_t pl;
+        if (dr_next(alg, &t, &pv, &pl, NULL, NULL) != 0 || t != 0x05 || pl != 0)
+            return -ZD_EINVAL;
+    }
+    return dr_is_empty(alg) ? 0 : -ZD_EINVAL;
+}
+
 static int parse_spki(struct dr *spki, struct zx509_cert *c) {
     const uint8_t *av, *bv, *nv, *ev;
     uint32_t al, bl, nl, el;
@@ -210,20 +342,31 @@ static int parse_spki(struct dr *spki, struct zx509_cert *c) {
     if (dr_expect(&alg, 0x06, &av, &al, NULL, NULL) != 0)
         return -ZD_EINVAL;
     if (OID_IS(av, al, OID_EC_PUBKEY)) {
-        /* parameters: the P-256 named curve OID, nothing else */
+        /* parameters: the named curve OID (P-256 or P-384), nothing else */
         const uint8_t *cv;
         uint32_t cl;
-        if (dr_expect(&alg, 0x06, &cv, &cl, NULL, NULL) != 0 || !OID_IS(cv, cl, OID_P256))
+        if (dr_expect(&alg, 0x06, &cv, &cl, NULL, NULL) != 0)
             return -ZD_EINVAL;
         if (!dr_is_empty(&alg))
             return -ZD_EINVAL;
         if (dr_expect(spki, 0x03, &bv, &bl, NULL, NULL) != 0)
             return -ZD_EINVAL;
         /* unused bits = 0, uncompressed point 0x04 || X || Y, nothing else */
-        if (bl != 66 || bv[0] != 0x00 || bv[1] != 0x04)
+        if (OID_IS(cv, cl, OID_P256)) {
+            if (bl != 66 || bv[0] != 0x00 || bv[1] != 0x04)
+                return -ZD_EINVAL;
+            zd_memcpy(c->ec_x, bv + 2, 32);
+            zd_memcpy(c->ec_y, bv + 34, 32);
+            c->ec_bits = 256;
+        } else if (OID_IS(cv, cl, OID_P384)) {
+            if (bl != 98 || bv[0] != 0x00 || bv[1] != 0x04)
+                return -ZD_EINVAL;
+            zd_memcpy(c->ec_x, bv + 2, 48);
+            zd_memcpy(c->ec_y, bv + 50, 48);
+            c->ec_bits = 384;
+        } else {
             return -ZD_EINVAL;
-        zd_memcpy(c->ec_x, bv + 2, 32);
-        zd_memcpy(c->ec_y, bv + 34, 32);
+        }
         c->key_is_ec = 1;
         return dr_is_empty(spki) ? 0 : -ZD_EINVAL;
     }
@@ -420,15 +563,7 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
         return -ZD_EINVAL;
     {
         struct dr alg = dr_sub(alg_v, alg_l);
-        const uint8_t *ov;
-        uint32_t ol;
-        if (dr_expect(&alg, 0x06, &ov, &ol, NULL, NULL) != 0)
-            return -ZD_EINVAL;
-        if (OID_IS(ov, ol, OID_SHA256_RSA))
-            out->sig_is_ecdsa = 0;
-        else if (OID_IS(ov, ol, OID_ECDSA_SHA256))
-            out->sig_is_ecdsa = 1;
-        else
+        if (parse_sig_algid(&alg, &out->sig_alg, &out->pss_salt_len) != 0)
             return -ZD_EINVAL;
     }
     /* signatureValue BIT STRING */
@@ -466,19 +601,15 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
         return -ZD_EINVAL;
     {
         struct dr alg = dr_sub(alg_v, alg_l);
-        const uint8_t *ov;
-        uint32_t ol;
-        if (dr_expect(&alg, 0x06, &ov, &ol, NULL, NULL) != 0)
+        uint8_t inner_alg = ZX509_SIG_NONE;
+        uint16_t inner_salt = 0;
+        if (parse_sig_algid(&alg, &inner_alg, &inner_salt) != 0)
             return -ZD_EINVAL;
-        if (OID_IS(ov, ol, OID_SHA256_RSA)) {
-            if (out->sig_is_ecdsa)
-                return -ZD_EINVAL;
-        } else if (OID_IS(ov, ol, OID_ECDSA_SHA256)) {
-            if (!out->sig_is_ecdsa)
-                return -ZD_EINVAL;
-        } else {
+        if (inner_alg != out->sig_alg ||
+            (inner_alg == ZX509_SIG_RSA_PSS_SHA256 ||
+             inner_alg == ZX509_SIG_RSA_PSS_SHA384) &&
+                inner_salt != out->pss_salt_len)
             return -ZD_EINVAL;
-        }
     }
     /* issuer Name (keep TLV) */
     if (dr_expect(&tbs_r, 0x30, &bsv, &bsl, &out->issuer, &out->issuer_len) != 0)
@@ -635,19 +766,77 @@ static int valid_at(const struct zx509_cert *c, int64_t now) {
     return now >= c->not_before && now <= c->not_after;
 }
 
+/* Cross-signed roots (GTS R4 signed by the old GlobalSign Root CA, ISRG
+ * Root X1 signed by DST Root CA X3, ...): the presented certificate has
+ * the same subject and public key as a self-signed anchor in the pool.
+ * Browsers dedupe those; so do we. */
+static int same_subject_key(const struct zx509_cert *a,
+                            const struct zx509_cert *b) {
+    if (a->subject_len != b->subject_len ||
+        zd_memcmp(a->subject, b->subject, a->subject_len) != 0)
+        return 0;
+    if (a->key_is_ec != b->key_is_ec)
+        return 0;
+    if (a->key_is_ec) {
+        if (a->ec_bits != b->ec_bits)
+            return 0;
+        return zd_memcmp(a->ec_x, b->ec_x, sizeof(a->ec_x)) == 0 &&
+               zd_memcmp(a->ec_y, b->ec_y, sizeof(a->ec_y)) == 0;
+    }
+    if (a->pub.n_len != b->pub.n_len || a->pub.e_len != b->pub.e_len)
+        return 0;
+    return a->pub.n_len != 0 &&
+           zd_memcmp(a->pub.n, b->pub.n, a->pub.n_len) == 0 &&
+           zd_memcmp(a->pub.e, b->pub.e, a->pub.e_len) == 0;
+}
+
 /* Is child signed by issuer (name chaining is checked by the caller)? */
 static int signed_by(const struct zx509_cert *child, const struct zx509_cert *issuer) {
-    uint8_t digest[32];
-    zsha256_hash(child->tbs, child->tbs_len, digest);
-    if (issuer->key_is_ec) {
-        /* ECDSA signatures only verify under an EC issuer key */
-        if (!child->sig_is_ecdsa)
-            return 0;
-        return zecdsa_p256_verify_der(issuer->ec_x, issuer->ec_y, digest, child->sig, child->sig_len) == 0;
-    }
-    if (child->sig_is_ecdsa || issuer->pub.n_len == 0)
+    uint8_t digest[48];
+    uint32_t dlen;
+    switch (child->sig_alg) {
+    case ZX509_SIG_RSA_PKCS1_SHA384:
+    case ZX509_SIG_RSA_PSS_SHA384:
+    case ZX509_SIG_ECDSA_SHA384:
+        dlen = 48;
+        zsha384_hash(child->tbs, child->tbs_len, digest);
+        break;
+    case ZX509_SIG_RSA_PKCS1_SHA256:
+    case ZX509_SIG_RSA_PSS_SHA256:
+    case ZX509_SIG_ECDSA_SHA256:
+        dlen = 32;
+        zsha256_hash(child->tbs, child->tbs_len, digest);
+        break;
+    default:
         return 0;
-    return zrsa_verify_pkcs1_sha256(&issuer->pub, child->sig, child->sig_len, digest) == 0;
+    }
+    switch (child->sig_alg) {
+    case ZX509_SIG_ECDSA_SHA256:
+    case ZX509_SIG_ECDSA_SHA384:
+        if (!issuer->key_is_ec)
+            return 0;
+        if (issuer->ec_bits == 384)
+            return zecdsa_p384_verify_der(issuer->ec_x, issuer->ec_y, digest,
+                                          dlen, child->sig, child->sig_len) == 0;
+        if (issuer->ec_bits == 256)
+            return zecdsa_p256_verify_der_digest(issuer->ec_x, issuer->ec_y,
+                                                 digest, dlen, child->sig,
+                                                 child->sig_len) == 0;
+        return 0;
+    case ZX509_SIG_RSA_PKCS1_SHA256:
+    case ZX509_SIG_RSA_PKCS1_SHA384:
+        if (issuer->key_is_ec || issuer->pub.n_len == 0)
+            return 0;
+        return zrsa_verify_pkcs1(&issuer->pub, child->sig, child->sig_len,
+                                 digest, dlen) == 0;
+    case ZX509_SIG_RSA_PSS_SHA256:
+    case ZX509_SIG_RSA_PSS_SHA384:
+        if (issuer->key_is_ec || issuer->pub.n_len == 0)
+            return 0;
+        return zrsa_verify_pss(&issuer->pub, child->sig, child->sig_len, digest,
+                               dlen, child->pss_salt_len) == 0;
+    }
+    return 0;
 }
 
 static int names_chain(const struct zx509_cert *child, const struct zx509_cert *issuer) {
@@ -663,24 +852,33 @@ struct pool_iter {
 };
 
 static int pool_next(struct pool_iter *it, struct zx509_cert *out, int *got) {
-    struct dr r;
-    uint8_t t;
-    const uint8_t *v, *start;
-    uint32_t l, total;
+    /* Scan the concatenated-DER pool.  Anchors that cannot be parsed
+     * (unsupported key/signature algorithm, non-cert TLV) are SKIPPED,
+     * not fatal: a real root bundle (e.g. certifi's 113 Mozilla roots)
+     * always contains algorithms this minimal verifier does not
+     * implement, and aborting the scan would break verification for
+     * every anchor behind it.  Only a structurally broken TLV (cannot
+     * find the next boundary) aborts. */
     *got = 0;
-    if (it->p >= it->end)
+    for (;;) {
+        struct dr r;
+        uint8_t t;
+        const uint8_t *v, *start;
+        uint32_t l, total;
+        if (it->p >= it->end)
+            return 0;
+        if (it->count++ >= ZX509_MAX_POOL_CERTS)
+            return -ZD_EOVERFLOW;
+        r.p = it->p;
+        r.end = it->end;
+        if (dr_next(&r, &t, &v, &l, &start, &total) != 0 || t != 0x30)
+            return -ZD_EINVAL;
+        it->p = start + total;
+        if (zx509_parse(out, start, total) != 0)
+            continue; /* unsupported anchor: skip, keep scanning */
+        *got = 1;
         return 0;
-    if (it->count++ >= ZX509_MAX_POOL_CERTS)
-        return -ZD_EOVERFLOW;
-    r.p = it->p;
-    r.end = it->end;
-    if (dr_next(&r, &t, &v, &l, &start, &total) != 0 || t != 0x30)
-        return -ZD_EINVAL;
-    if (zx509_parse(out, start, total) != 0)
-        return -ZD_EINVAL;
-    it->p = start + total;
-    *got = 1;
-    return 0;
+    }
 }
 
 int zx509_verify_chain(const struct zx509_cert *chain, uint32_t n,
@@ -719,6 +917,12 @@ int zx509_verify_chain(const struct zx509_cert *chain, uint32_t n,
                 if (anchor.der_len == c->der_len &&
                     zd_memcmp(anchor.der, c->der, c->der_len) == 0)
                     return valid_at(&anchor, now) ? 0 : -ZD_EPERM;
+                /* cross-signed root presented: same subject + same key as
+                 * a pool anchor ends the chain (the anchor's own validity
+                 * governs) */
+                if (anchor.is_ca && anchor.has_bc && anchor.key_is_ec == c->key_is_ec &&
+                    same_subject_key(c, &anchor))
+                    return valid_at(&anchor, now) ? 0 : -ZD_EPERM;
             }
         }
 
@@ -749,7 +953,20 @@ int zx509_verify_chain(const struct zx509_cert *chain, uint32_t n,
                     return -ZD_EINVAL;
                 if (!got)
                     break;
-                if (!names_chain(c, &anchor) || !anchor.is_ca || !anchor.has_bc)
+                if (!anchor.is_ca || !anchor.has_bc)
+                    continue;
+                if (same_subject_key(c, &anchor)) {
+                    /* presented cross-signed cert IS this anchor's key:
+                     * valid chain even though its own issuer is not in the
+                     * pool */
+                    if (!valid_at(&anchor, now))
+                        return -ZD_EPERM;
+                    if (anchor.path_len >= 0 &&
+                        (int64_t)(n - 1) > (int64_t)anchor.path_len)
+                        return -ZD_EPERM;
+                    return 0;
+                }
+                if (!names_chain(c, &anchor))
                     continue;
                 if (!signed_by(c, &anchor)) {
                     name_bad_sig = 1;

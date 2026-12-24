@@ -219,74 +219,110 @@ int zrsa_pub_init(struct zrsa_pub *pub, const uint8_t *n, size_t n_len,
     return 0;
 }
 
-/* DigestInfo prefix for SHA-256 (RFC 8017 section 9.2 note 1) */
+/* DigestInfo prefixes (RFC 8017 section 9.2 note 1) */
 static const uint8_t SHA256_DI[19] = {0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60,
                                       0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
                                       0x01, 0x05, 0x00, 0x04, 0x20};
+static const uint8_t SHA384_DI[19] = {0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60,
+                                      0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                                      0x02, 0x05, 0x00, 0x04, 0x30};
 
-int zrsa_verify_pkcs1_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
-                             size_t sig_len, const uint8_t digest[32]) {
+/* hash id by digest length: 32 -> SHA-256, 48 -> SHA-384 */
+static int hid_of(size_t digest_len) {
+    if (digest_len == 32)
+        return 256;
+    if (digest_len == 48)
+        return 384;
+    return 0;
+}
+
+static void hash_of(int hid, const uint8_t *d, size_t n, uint8_t *out) {
+    if (hid == 384)
+        zsha384_hash(d, n, out);
+    else
+        zsha256_hash(d, n, out);
+}
+
+int zrsa_verify_pkcs1(const struct zrsa_pub *pub, const uint8_t *sig,
+                      size_t sig_len, const uint8_t *digest,
+                      size_t digest_len) {
     uint8_t em[ZRSA_MAX_MODULUS_BYTES], want[ZRSA_MAX_MODULUS_BYTES];
+    const uint8_t *di;
     size_t k, ps, i;
-    int rc;
+    int rc, hid;
     if (!pub || !sig || !digest || pub->n_len == 0)
         return -ZD_EINVAL;
+    hid = hid_of(digest_len);
+    if (!hid)
+        return -ZD_EINVAL;
+    di = hid == 384 ? SHA384_DI : SHA256_DI;
     k = pub->n_len;
-    if (k < 11 + sizeof(SHA256_DI) + 32)
+    if (k < 11 + 19 + digest_len)
         return -ZD_EINVAL;
     rc = rsa_public_op(pub, sig, sig_len, em, k);
     if (rc)
         return rc;
-    /* EM = 0x00 || 0x01 || PS (0xff..) || 0x00 || T */
-    ps = k - 3 - sizeof(SHA256_DI) - 32;
+    /* EM = 0x00 || 0x01 || PS (0xff..) || 0x00 || DigestInfo */
+    ps = k - 3 - 19 - digest_len;
     want[0] = 0x00;
     want[1] = 0x01;
     for (i = 0; i < ps; ++i)
         want[2 + i] = 0xff;
     want[2 + ps] = 0x00;
-    zd_memcpy(want + 3 + ps, SHA256_DI, sizeof(SHA256_DI));
-    zd_memcpy(want + 3 + ps + sizeof(SHA256_DI), digest, 32);
+    zd_memcpy(want + 3 + ps, di, 19);
+    zd_memcpy(want + 3 + ps + 19, digest, digest_len);
     return zd_memcmp(em, want, k) == 0 ? 0 : -ZD_EPERM;
 }
 
-/* MGF1 with SHA-256 (RFC 8017 appendix B.2.1) */
-static void mgf1(const uint8_t *seed, size_t seed_len, uint8_t *mask,
-                 size_t mask_len) {
+int zrsa_verify_pkcs1_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
+                             size_t sig_len, const uint8_t digest[32]) {
+    return zrsa_verify_pkcs1(pub, sig, sig_len, digest, 32);
+}
+
+/* MGF1 with SHA-256 or SHA-384 (RFC 8017 appendix B.2.1) */
+static void mgf1_gen(int hid, const uint8_t *seed, size_t seed_len,
+                     uint8_t *mask, size_t mask_len) {
     uint32_t counter = 0;
-    size_t done = 0;
+    size_t done = 0, hl = hid == 384 ? 48 : 32;
     while (done < mask_len) {
-        uint8_t c[4], h[32];
-        struct zsha256 ctx;
-        size_t take = mask_len - done < 32 ? mask_len - done : 32;
+        uint8_t c[4], h[48];
+        size_t take = mask_len - done < hl ? mask_len - done : hl;
         c[0] = (uint8_t)(counter >> 24);
         c[1] = (uint8_t)(counter >> 16);
         c[2] = (uint8_t)(counter >> 8);
         c[3] = (uint8_t)counter;
-        zsha256_init(&ctx);
-        zsha256_update(&ctx, seed, seed_len);
-        zsha256_update(&ctx, c, 4);
-        zsha256_final(&ctx, h);
+        {
+            uint8_t buf[ZRSA_MAX_MODULUS_BYTES + 4];
+            if (seed_len > ZRSA_MAX_MODULUS_BYTES)
+                return;
+            zd_memcpy(buf, seed, seed_len);
+            zd_memcpy(buf + seed_len, c, 4);
+            hash_of(hid, buf, seed_len + 4, h);
+        }
         zd_memcpy(mask + done, h, take);
         done += take;
         ++counter;
     }
 }
 
-int zrsa_verify_pss_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
-                           size_t sig_len, const uint8_t digest[32],
-                           size_t salt_len) {
+int zrsa_verify_pss(const struct zrsa_pub *pub, const uint8_t *sig,
+                    size_t sig_len, const uint8_t *digest, size_t digest_len,
+                    size_t salt_len) {
     uint8_t em[ZRSA_MAX_MODULUS_BYTES];
     uint8_t db[ZRSA_MAX_MODULUS_BYTES];
-    uint8_t mprime_h[32];
-    uint8_t mprime[8 + 32 + ZRSA_MAX_MODULUS_BYTES];
+    uint8_t mprime_h[48];
+    uint8_t mprime[8 + 48 + 64];
     uint8_t *masked_db, *h;
-    size_t k, em_len, db_len, top_bits, i;
+    size_t k, em_len, db_len, top_bits, i, hl;
     unsigned em_bits;
-    int rc;
-    struct zsha256 ctx;
+    int rc, hid;
 
     if (!pub || !sig || !digest || pub->n_len == 0)
         return -ZD_EINVAL;
+    hid = hid_of(digest_len);
+    if (!hid)
+        return -ZD_EINVAL;
+    hl = digest_len;
     if (salt_len > 64)
         return -ZD_EINVAL;
     k = pub->n_len;
@@ -301,7 +337,7 @@ int zrsa_verify_pss_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
         em_bits = (unsigned)(8 * (k - 1) + bits - 1);
     }
     em_len = (em_bits + 7) / 8;
-    if (em_len < 32 + salt_len + 2)
+    if (em_len < hl + salt_len + 2)
         return -ZD_EINVAL;
     rc = rsa_public_op(pub, sig, sig_len, em, k);
     if (rc)
@@ -315,13 +351,13 @@ int zrsa_verify_pss_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
         uint8_t *emp = em + (k - em_len);
         if (emp[em_len - 1] != 0xbc)
             return -ZD_EPERM;
-        db_len = em_len - 32 - 1;
+        db_len = em_len - hl - 1;
         masked_db = emp;
         h = emp + db_len;
         top_bits = 8 * em_len - em_bits;
         if (masked_db[0] & (uint8_t)~(0xffu >> top_bits))
             return -ZD_EPERM;
-        mgf1(h, 32, db, db_len);
+        mgf1_gen(hid, h, hl, db, db_len);
         for (i = 0; i < db_len; ++i)
             db[i] ^= masked_db[i];
         db[0] &= (uint8_t)(0xffu >> top_bits);
@@ -334,13 +370,17 @@ int zrsa_verify_pss_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
             return -ZD_EPERM;
         /* M' = 0^8 || mHash || salt ; H' = Hash(M') */
         zd_memset(mprime, 0, 8);
-        zd_memcpy(mprime + 8, digest, 32);
-        zd_memcpy(mprime + 40, db + db_len - salt_len, salt_len);
-        zsha256_init(&ctx);
-        zsha256_update(&ctx, mprime, 40 + salt_len);
-        zsha256_final(&ctx, mprime_h);
-        if (zd_memcmp(mprime_h, h, 32) != 0)
+        zd_memcpy(mprime + 8, digest, hl);
+        zd_memcpy(mprime + 8 + hl, db + db_len - salt_len, salt_len);
+        hash_of(hid, mprime, 8 + hl + salt_len, mprime_h);
+        if (zd_memcmp(mprime_h, h, hl) != 0)
             return -ZD_EPERM;
     }
     return 0;
+}
+
+int zrsa_verify_pss_sha256(const struct zrsa_pub *pub, const uint8_t *sig,
+                           size_t sig_len, const uint8_t digest[32],
+                           size_t salt_len) {
+    return zrsa_verify_pss(pub, sig, sig_len, digest, 32, salt_len);
 }

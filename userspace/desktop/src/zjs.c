@@ -48,8 +48,10 @@ int zjs_intern(struct zjs *j, const char *s, uint32_t len) {
         }
     }
     if (j->str_count >= ZJS_STRINGS ||
-        j->str_used + len + 1 > ZJS_STR_ARENA)
+        j->str_used + len + 1 > ZJS_STR_ARENA) {
+        j->intern_oom = 1; /* honest failure: never return silent garbage */
         return -ZD_ENOSPC;
+    }
     i = j->str_count++;
     j->str_off[i] = j->str_used;
     j->str_len[i] = (uint16_t)len;
