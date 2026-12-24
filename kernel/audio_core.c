@@ -125,3 +125,76 @@ int zspatial_process_stereo(struct zspatial_ctx *ctx, int16_t *pcm_lr,
     ctx->frames_processed += frames;
     return 0;
 }
+
+static int32_t zeq_db_to_q8(int8_t db) {
+    /* Exact integer Q8 lookup for -6..+9 dB (256 = 0 dB unity). */
+    static const uint16_t lut[16] = {
+        128, 144, 161, 181, 203, 228, /* -6..-1 dB */
+        256,                          /*  0 dB */
+        287, 322, 362, 406, 455, 511, 573, 643, 721 /* +1..+9 dB */
+    };
+    int32_t idx = (int32_t)db + 6;
+    if (idx < 0) idx = 0;
+    if (idx > 15) idx = 15;
+    return (int32_t)lut[idx];
+}
+
+void zeq_init_preset(struct zeq_ctx *ctx, enum zeq_preset preset) {
+    if (!ctx) return;
+    ctx->preset = (uint8_t)preset;
+    ctx->limiter_on = 1U;
+    ctx->lp_l = ctx->lp_r = ctx->prev_l = ctx->prev_r = 0;
+    ctx->clips_limited = 0U;
+    switch (preset) {
+    case ZEQ_BASS_BOOST:
+        ctx->preamp_db = 2; ctx->bass_db = 6; ctx->mid_db = 0; ctx->treble_db = 2;
+        break;
+    case ZEQ_VOCAL_CLARITY:
+        ctx->preamp_db = 3; ctx->bass_db = -1; ctx->mid_db = 5; ctx->treble_db = 3;
+        break;
+    case ZEQ_LOUDNESS_MAX:
+        ctx->preamp_db = 7; ctx->bass_db = 4; ctx->mid_db = 2; ctx->treble_db = 4;
+        break;
+    case ZEQ_CINEMA:
+        ctx->preamp_db = 4; ctx->bass_db = 5; ctx->mid_db = 2; ctx->treble_db = 3;
+        break;
+    default:
+        ctx->preamp_db = 0; ctx->bass_db = 0; ctx->mid_db = 0; ctx->treble_db = 0;
+        break;
+    }
+}
+
+int zeq_process_stereo(struct zeq_ctx *ctx, int16_t *pcm_lr, uint32_t frames) {
+    if (!ctx || (!pcm_lr && frames))
+        return -1;
+    int32_t g_pre = zeq_db_to_q8(ctx->preamp_db);
+    int32_t g_bas = zeq_db_to_q8(ctx->bass_db) - 256;
+    int32_t g_mid = zeq_db_to_q8(ctx->mid_db) - 256;
+    int32_t g_trb = zeq_db_to_q8(ctx->treble_db) - 256;
+    for (uint32_t i = 0; i < frames; ++i) {
+        int32_t l = (pcm_lr[i * 2U] * g_pre) >> 8;
+        int32_t r = (pcm_lr[i * 2U + 1U] * g_pre) >> 8;
+        ctx->lp_l += (l - ctx->lp_l) >> 4;
+        ctx->lp_r += (r - ctx->lp_r) >> 4;
+        int32_t hi_l = l - ctx->prev_l;
+        int32_t hi_r = r - ctx->prev_r;
+        ctx->prev_l = l;
+        ctx->prev_r = r;
+        int32_t mid_l = l - ctx->lp_l - (hi_l >> 1);
+        int32_t mid_r = r - ctx->lp_r - (hi_r >> 1);
+        int32_t ol = l + ((ctx->lp_l * g_bas + mid_l * g_mid + hi_l * g_trb) >> 8);
+        int32_t or_ = r + ((ctx->lp_r * g_bas + mid_r * g_mid + hi_r * g_trb) >> 8);
+        if (ctx->limiter_on) {
+            pcm_lr[i * 2U]      = zsp_soft_limit(ol, &ctx->clips_limited);
+            pcm_lr[i * 2U + 1U] = zsp_soft_limit(or_, &ctx->clips_limited);
+        } else {
+            if (ol > 32767) ol = 32767;
+            if (ol < -32768) ol = -32768;
+            if (or_ > 32767) or_ = 32767;
+            if (or_ < -32768) or_ = -32768;
+            pcm_lr[i * 2U] = (int16_t)ol;
+            pcm_lr[i * 2U + 1U] = (int16_t)or_;
+        }
+    }
+    return 0;
+}

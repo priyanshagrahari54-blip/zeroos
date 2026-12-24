@@ -89,6 +89,21 @@ int main(void) {
     assert(touchpad_elantech_v3_feed(&edec, 0x00U, &p) == 0);
     assert(edec.idx == 0U && edec.resync_drops == 2U);
 
+    /* 7. Modern multi-finger gestures (3-finger swipes + 2-finger pinch-to-zoom). */
+    struct touchpad_gesture_state gs;
+    touchpad_gesture_init(&gs, 150, 100);
+    assert(touchpad_gesture_step(&gs, 3U, 500, 300, 0) == TP_GEST_NONE);
+    assert(touchpad_gesture_step(&gs, 3U, 680, 310, 0) == TP_GEST_SWIPE_RIGHT);
+    assert(touchpad_gesture_step(&gs, 3U, 900, 310, 0) == TP_GEST_NONE); /* single-fire latch */
+    assert(touchpad_gesture_step(&gs, 0U, 0, 0, 0) == TP_GEST_NONE);
+    assert(touchpad_gesture_step(&gs, 3U, 500, 300, 0) == TP_GEST_NONE);
+    assert(touchpad_gesture_step(&gs, 3U, 500, 120, 0) == TP_GEST_SWIPE_DOWN);
+    assert(touchpad_gesture_step(&gs, 2U, 400, 300, 200) == TP_GEST_NONE);
+    assert(touchpad_gesture_step(&gs, 2U, 400, 300, 320) == TP_GEST_PINCH_OUT);
+    assert(touchpad_gesture_step(&gs, 0U, 0, 0, 0) == TP_GEST_NONE);
+    assert(touchpad_gesture_step(&gs, 2U, 400, 300, 320) == TP_GEST_NONE);
+    assert(touchpad_gesture_step(&gs, 2U, 400, 300, 200) == TP_GEST_PINCH_IN);
+
     puts("touchpad-g560-core-test: PASS");
     return 0;
 }

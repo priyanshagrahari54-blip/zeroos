@@ -115,4 +115,26 @@ uint32_t ec_g560_diff_regs(const uint8_t idle_dump[256],
                            struct ec_g560_diff_entry *out,
                            uint32_t max_out);
 
+/* Lenovo Energy Management-style battery conservation policy (advisory only;
+ * NEVER bypasses ec_g560_write_allowed() == 0 hardware write lock). */
+enum ec_charge_mode {
+    EC_CHARGE_FULL_100 = 0,
+    EC_CHARGE_BALANCED_80,
+    EC_CHARGE_CONSERVE_60
+};
+
+/* Returns 1 if battery should charge, 0 if conservation threshold reached
+ * (3% hysteresis stops rapid trickle cycling). */
+int ec_g560_battery_should_charge(uint8_t gauge_pct, enum ec_charge_mode mode,
+                                  int currently_charging);
+
+/* NBFC-style advisory fan curve planner (0..100%). Emergency 100% >= 85 C. */
+enum ec_fan_profile {
+    EC_FAN_QUIET = 0,
+    EC_FAN_BALANCED,
+    EC_FAN_TURBO
+};
+
+uint8_t ec_g560_plan_fan_pct(uint8_t cpu_temp_c, enum ec_fan_profile profile);
+
 #endif

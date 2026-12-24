@@ -18,6 +18,18 @@ int main(void){
     assert(sp.frames_processed == 32ULL);
     /* Widening must increase stereo separation (L - R). */
     assert((pcm[0] - pcm[1]) > 10000);
+
+    /* Equalizer APO / Peace-style 3-band EQ + zero-clipping loudness maximizer. */
+    struct zeq_ctx eq;
+    zeq_init_preset(&eq, ZEQ_LOUDNESS_MAX);
+    int16_t spk[16];
+    for (int i = 0; i < 8; ++i) { spk[i * 2] = 6000; spk[i * 2 + 1] = 6000; }
+    assert(zeq_process_stereo(&eq, spk, 8U) == 0);
+    assert(spk[0] > 6000); /* safe preamp loudness boost applied */
+    for (int i = 0; i < 8; ++i) { spk[i * 2] = 28000; spk[i * 2 + 1] = -28000; }
+    assert(zeq_process_stereo(&eq, spk, 8U) == 0);
+    assert(eq.clips_limited > 0U); /* brickwall soft limiter caught hot peak */
+
     puts("audio-core-test: PASS");
     return 0;
 }

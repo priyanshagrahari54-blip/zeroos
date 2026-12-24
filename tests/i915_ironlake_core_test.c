@@ -91,6 +91,15 @@ int main(void) {
     /* Moving pixel blends smoothly. */
     assert(ilk_motion_blend_xrgb(0x00404040U, 0x00606060U, 12U) == 0x00505050U);
 
+    /* 9. CRU-style custom & stretched gaming resolutions (all LVDS-checked). */
+    struct ilk_cru_preset cru;
+    for (uint32_t i = 0; i < ILK_CRU_PRESET_COUNT; ++i) {
+        assert(ilk_get_cru_preset(i, &cru) == 0);
+        assert(cru.within_lvds_spec == 1U && cru.dotclock_khz <= ILK_LVDS_SINGLE_MAX_KHZ);
+    }
+    assert(ilk_get_cru_preset(2U, &cru) == 0 && cru.width == 1024U && cru.stretched_4_3 == 1U);
+    assert(ilk_get_cru_preset(ILK_CRU_PRESET_COUNT, &cru) == -1);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

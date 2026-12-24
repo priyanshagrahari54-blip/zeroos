@@ -163,4 +163,20 @@ uint32_t ilk_subpixel_sharpen_5tap(uint32_t c, uint32_t l, uint32_t r,
 uint32_t ilk_motion_blend_xrgb(uint32_t prev_xrgb, uint32_t curr_xrgb,
                                uint32_t motion_thresh);
 
+/* CRU-style custom & stretched gaming resolution table (all verified against
+ * ILK_LVDS_SINGLE_MAX_KHZ = 108 MHz single-link LVDS ceiling). */
+#define ILK_CRU_PRESET_COUNT 5U
+
+struct ilk_cru_preset {
+    const char *label;
+    uint16_t width;
+    uint16_t height;
+    uint16_t target_hz;
+    uint8_t  stretched_4_3;
+    uint8_t  within_lvds_spec;
+    uint32_t dotclock_khz;
+};
+
+int ilk_get_cru_preset(uint32_t idx, struct ilk_cru_preset *out);
+
 #endif

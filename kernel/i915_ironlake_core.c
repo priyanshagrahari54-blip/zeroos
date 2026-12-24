@@ -322,3 +322,32 @@ uint32_t ilk_motion_blend_xrgb(uint32_t prev_xrgb, uint32_t curr_xrgb,
     uint32_t b = (pb + cb) >> 1;
     return (r << 16) | (g << 8) | b;
 }
+
+int ilk_get_cru_preset(uint32_t idx, struct ilk_cru_preset *out) {
+    static const struct {
+        const char *label;
+        uint16_t w, h, hz;
+        uint8_t stretched;
+    } presets[ILK_CRU_PRESET_COUNT] = {
+        { "1366x768@60 Native",    1366U, 768U, 60U, 0U },
+        { "1366x768@75* RB2",      1366U, 768U, 75U, 0U },
+        { "1024x768@75* 4:3 Str",  1024U, 768U, 75U, 1U },
+        { "800x600@75* 4:3 Str",    800U, 600U, 75U, 1U },
+        { "1280x720@60 HD Perf",   1280U, 720U, 60U, 0U },
+    };
+    if (!out || idx >= ILK_CRU_PRESET_COUNT)
+        return -1;
+    struct ilk_refresh_plan plan;
+    if (ilk_plan_panel_refresh(presets[idx].w, presets[idx].h,
+                               presets[idx].hz, presets[idx].hz > 60U,
+                               &plan) != 0)
+        return -2;
+    out->label = presets[idx].label;
+    out->width = presets[idx].w;
+    out->height = presets[idx].h;
+    out->target_hz = plan.safe_hz;
+    out->stretched_4_3 = presets[idx].stretched;
+    out->within_lvds_spec = plan.within_lvds_spec;
+    out->dotclock_khz = plan.dotclock_khz;
+    return 0;
+}

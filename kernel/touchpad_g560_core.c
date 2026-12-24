@@ -181,3 +181,63 @@ void touchpad_scroll_step(struct touchpad_scroll_state *st,
     if (scroll_dx_out) *scroll_dx_out = out_x;
     if (scroll_dy_out) *scroll_dy_out = out_y;
 }
+
+void touchpad_gesture_init(struct touchpad_gesture_state *st,
+                           int32_t swipe_thresh, int32_t pinch_thresh) {
+    if (!st) return;
+    st->active_fingers = 0U;
+    st->fired = 0U;
+    st->reserved = 0U;
+    st->start_x = 0;
+    st->start_y = 0;
+    st->start_span = 0;
+    st->swipe_thresh = (swipe_thresh > 0) ? swipe_thresh : 180;
+    st->pinch_thresh = (pinch_thresh > 0) ? pinch_thresh : 120;
+}
+
+enum touchpad_gesture touchpad_gesture_step(struct touchpad_gesture_state *st,
+                                            uint8_t fingers, int32_t x,
+                                            int32_t y, int32_t finger_span) {
+    if (!st) return TP_GEST_NONE;
+    if (fingers < 2U) {
+        st->active_fingers = 0U;
+        st->fired = 0U;
+        return TP_GEST_NONE;
+    }
+    if (st->active_fingers != fingers) {
+        st->active_fingers = fingers;
+        st->fired = 0U;
+        st->start_x = x;
+        st->start_y = y;
+        st->start_span = finger_span;
+        return TP_GEST_NONE;
+    }
+    if (st->fired)
+        return TP_GEST_NONE;
+
+    if (fingers == 3U) {
+        int32_t dx = x - st->start_x;
+        int32_t dy = y - st->start_y;
+        int32_t adx = (dx >= 0) ? dx : -dx;
+        int32_t ady = (dy >= 0) ? dy : -dy;
+        if (adx >= st->swipe_thresh && adx >= ady) {
+            st->fired = 1U;
+            return (dx > 0) ? TP_GEST_SWIPE_RIGHT : TP_GEST_SWIPE_LEFT;
+        }
+        if (ady >= st->swipe_thresh && ady > adx) {
+            st->fired = 1U;
+            return (dy > 0) ? TP_GEST_SWIPE_UP : TP_GEST_SWIPE_DOWN;
+        }
+    } else if (fingers == 2U && finger_span > 0 && st->start_span > 0) {
+        int32_t ds = finger_span - st->start_span;
+        if (ds >= st->pinch_thresh) {
+            st->fired = 1U;
+            return TP_GEST_PINCH_OUT;
+        }
+        if (ds <= -st->pinch_thresh) {
+            st->fired = 1U;
+            return TP_GEST_PINCH_IN;
+        }
+    }
+    return TP_GEST_NONE;
+}

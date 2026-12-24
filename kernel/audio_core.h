@@ -47,4 +47,31 @@ void zspatial_init(struct zspatial_ctx *ctx, enum zspatial_mode mode);
 int zspatial_process_stereo(struct zspatial_ctx *ctx, int16_t *pcm_lr,
                             uint32_t frames);
 
+/* Equalizer APO / Peace-style 3-band integer EQ + zero-clipping loudness
+ * maximizer (designed for weak G560 laptop speakers, zero float/heap). */
+enum zeq_preset {
+    ZEQ_FLAT = 0,
+    ZEQ_BASS_BOOST,
+    ZEQ_VOCAL_CLARITY,
+    ZEQ_LOUDNESS_MAX,
+    ZEQ_CINEMA
+};
+
+struct zeq_ctx {
+    uint8_t preset;
+    int8_t  preamp_db;   /* -6..+9 dB safe digital gain */
+    int8_t  bass_db;     /* -6..+8 dB low shelf */
+    int8_t  mid_db;      /* -6..+6 dB vocal band */
+    int8_t  treble_db;   /* -6..+8 dB air/clarity shelf */
+    uint8_t limiter_on;  /* 1 = brickwall soft-limiter prevents clipping */
+    int32_t lp_l;
+    int32_t lp_r;
+    int32_t prev_l;
+    int32_t prev_r;
+    uint32_t clips_limited;
+};
+
+void zeq_init_preset(struct zeq_ctx *ctx, enum zeq_preset preset);
+int  zeq_process_stereo(struct zeq_ctx *ctx, int16_t *pcm_lr, uint32_t frames);
+
 #endif

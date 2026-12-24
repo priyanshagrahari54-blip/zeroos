@@ -47,6 +47,17 @@ int main(void) {
     assert(diffs[3].offset == 0xB7U && diffs[3].delta == 92);
     assert(diffs[4].offset == 0xF0U && diffs[4].delta == -128);
 
+    /* Advisory battery conservation cap (60% / 80% / 100% + hysteresis) & NBFC fan plan. */
+    assert(ec_g560_write_allowed() == 0); /* safety lock strictly enforced */
+    assert(ec_g560_battery_should_charge(55U, EC_CHARGE_CONSERVE_60, 1) == 1);
+    assert(ec_g560_battery_should_charge(60U, EC_CHARGE_CONSERVE_60, 1) == 0);
+    assert(ec_g560_battery_should_charge(58U, EC_CHARGE_CONSERVE_60, 0) == 0); /* hysteresis */
+    assert(ec_g560_battery_should_charge(79U, EC_CHARGE_BALANCED_80, 1) == 1);
+    assert(ec_g560_battery_should_charge(80U, EC_CHARGE_BALANCED_80, 1) == 0);
+    assert(ec_g560_plan_fan_pct(40U, EC_FAN_QUIET) == 30U);
+    assert(ec_g560_plan_fan_pct(65U, EC_FAN_BALANCED) == 70U);
+    assert(ec_g560_plan_fan_pct(85U, EC_FAN_QUIET) == 100U); /* emergency override */
+
     puts("ec-g560-core-test: PASS");
     return 0;
 }

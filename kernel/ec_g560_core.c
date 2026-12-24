@@ -53,3 +53,30 @@ uint32_t ec_g560_diff_regs(const uint8_t idle_dump[256],
     }
     return found;
 }
+
+int ec_g560_battery_should_charge(uint8_t gauge_pct, enum ec_charge_mode mode,
+                                  int currently_charging) {
+    uint8_t cap = 100U;
+    if (mode == EC_CHARGE_BALANCED_80)
+        cap = 80U;
+    else if (mode == EC_CHARGE_CONSERVE_60)
+        cap = 60U;
+    if (gauge_pct >= cap)
+        return 0;
+    if (!currently_charging && cap < 100U && gauge_pct + 3U > cap)
+        return 0; /* 3% hysteresis prevents micro-cycling */
+    return 1;
+}
+
+uint8_t ec_g560_plan_fan_pct(uint8_t cpu_temp_c, enum ec_fan_profile profile) {
+    /* Hardware thermal safety: emergency full fan at >= 85 C (TMSD = 89 C). */
+    if (cpu_temp_c >= 85U)
+        return 100U;
+    uint8_t base = (profile == EC_FAN_TURBO) ? 60U :
+                   ((profile == EC_FAN_BALANCED) ? 40U : 30U);
+    if (cpu_temp_c <= 45U)
+        return base;
+    uint32_t span = (uint32_t)(cpu_temp_c - 45U);
+    uint32_t ramp = (uint32_t)base + (span * (uint32_t)(100U - base)) / 40U;
+    return (uint8_t)(ramp > 100U ? 100U : ramp);
+}

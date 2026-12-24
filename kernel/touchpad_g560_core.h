@@ -82,4 +82,32 @@ void touchpad_scroll_step(struct touchpad_scroll_state *st,
                           const struct touchpad_abs_packet *pkt,
                           int32_t *scroll_dx_out, int32_t *scroll_dy_out);
 
+/* Modern multi-finger gesture classifier (3-finger swipes + pinch-to-zoom). */
+enum touchpad_gesture {
+    TP_GEST_NONE = 0,
+    TP_GEST_SWIPE_LEFT,   /* 3-finger swipe left  -> next tab / window */
+    TP_GEST_SWIPE_RIGHT,  /* 3-finger swipe right -> prev tab / window */
+    TP_GEST_SWIPE_UP,     /* 3-finger swipe up    -> overview / task view */
+    TP_GEST_SWIPE_DOWN,   /* 3-finger swipe down  -> minimize / show desktop */
+    TP_GEST_PINCH_IN,     /* 2-finger pinch in    -> zoom out */
+    TP_GEST_PINCH_OUT     /* 2-finger pinch out   -> zoom in */
+};
+
+struct touchpad_gesture_state {
+    uint8_t active_fingers;
+    uint8_t fired;
+    uint16_t reserved;
+    int32_t start_x;
+    int32_t start_y;
+    int32_t start_span;
+    int32_t swipe_thresh;
+    int32_t pinch_thresh;
+};
+
+void touchpad_gesture_init(struct touchpad_gesture_state *st,
+                           int32_t swipe_thresh, int32_t pinch_thresh);
+enum touchpad_gesture touchpad_gesture_step(struct touchpad_gesture_state *st,
+                                            uint8_t fingers, int32_t x,
+                                            int32_t y, int32_t finger_span);
+
 #endif
