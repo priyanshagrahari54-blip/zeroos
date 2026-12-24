@@ -199,3 +199,63 @@ void ilk_g560_panel_spec(enum ilk_display_preset preset,
     out->is_physical_ips = 0U; /* physical LP156WH2 is TN */
     out->lut_ips_like_active = (preset != ILK_DISP_DEFAULT) ? 1U : 0U;
 }
+
+int ilk_plan_panel_refresh(uint32_t width, uint32_t height, uint16_t target_hz,
+                           int allow_reduced_blanking,
+                           struct ilk_refresh_plan *out) {
+    if (!out || !width || !height || target_hz < 30U || target_hz > 120U)
+        return -1;
+    /* Reduced blanking adds ~8% H/V overhead vs ~18% CVT standard blanking. */
+    uint32_t htotal = allow_reduced_blanking ? (width + 80U) : (width + 160U);
+    uint32_t vtotal = allow_reduced_blanking ? (height + 24U) : (height + 38U);
+    uint64_t khz = ((uint64_t)htotal * (uint64_t)vtotal * (uint64_t)target_hz) / 1000ULL;
+
+    out->target_hz = target_hz;
+    out->dotclock_khz = (khz > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (uint32_t)khz;
+    out->opt_in_overclock = (target_hz > 60U) ? 1U : 0U;
+
+    if (khz <= ILK_LVDS_SINGLE_MAX_KHZ && (target_hz <= 60U || allow_reduced_blanking)) {
+        out->safe_hz = target_hz;
+        out->within_lvds_spec = 1U;
+    } else {
+        out->safe_hz = 60U; /* safe fallback — never risk panel damage */
+        out->within_lvds_spec = 0U;
+    }
+    return 0;
+}
+
+static uint32_t ilk_sharp_chan(int32_t c, int32_t l, int32_t r, uint32_t str) {
+    int32_t avg = (l + r) >> 1;
+    int32_t out = c + ((c - avg) * (int32_t)str) / 100;
+    if (out < 0) out = 0;
+    if (out > 255) out = 255;
+    return (uint32_t)out;
+}
+
+uint32_t ilk_subpixel_sharpen_rgb(uint32_t center_xrgb, uint32_t left_xrgb,
+                                  uint32_t right_xrgb, uint32_t strength_pct) {
+    uint32_t s = clamp_pct(strength_pct);
+    if (!s)
+        return center_xrgb & 0x00FFFFFFU;
+    uint32_t r = ilk_sharp_chan((int32_t)((center_xrgb >> 16) & 0xFFU),
+                                (int32_t)((left_xrgb >> 16) & 0xFFU),
+                                (int32_t)((right_xrgb >> 16) & 0xFFU), s);
+    uint32_t g = ilk_sharp_chan((int32_t)((center_xrgb >> 8) & 0xFFU),
+                                (int32_t)((left_xrgb >> 8) & 0xFFU),
+                                (int32_t)((right_xrgb >> 8) & 0xFFU), s);
+    uint32_t b = ilk_sharp_chan((int32_t)(center_xrgb & 0xFFU),
+                                (int32_t)(left_xrgb & 0xFFU),
+                                (int32_t)(right_xrgb & 0xFFU), s);
+    return (r << 16) | (g << 8) | b;
+}
+
+uint32_t ilk_nits_boost_lut_entry(uint32_t index, uint32_t boost_pct) {
+    if (index >= ILK_GAMMA_LUT_ENTRIES)
+        index = ILK_GAMMA_LUT_ENTRIES - 1U;
+    uint32_t b = clamp_pct(boost_pct);
+    /* Parabolic midtone/shadow lift: 0 stays 0, 255 stays 255, mids pop bright. */
+    uint32_t lift = (index * (255U - index) * b) / (255U * 140U);
+    uint32_t v = index + lift;
+    if (v > 255U) v = 255U;
+    return (v << 16) | (v << 8) | v;
+}

@@ -66,6 +66,21 @@ int main(void) {
     assert(pspec.ppi_x10 >= 1000U && pspec.est_nits_max == 200U && pspec.refresh_hz == 60U);
     assert(pspec.is_physical_ips == 0U && pspec.lut_ips_like_active == 1U);
 
+    /* 7. ZeroSmooth-Hz, ZeroSubpixel-Sharp & ZeroBoost-Nits engines. */
+    struct ilk_refresh_plan rp;
+    assert(ilk_plan_panel_refresh(1366U, 768U, 60U, 0, &rp) == 0);
+    assert(rp.safe_hz == 60U && rp.within_lvds_spec == 1U);
+    assert(ilk_plan_panel_refresh(1366U, 768U, 70U, 1, &rp) == 0);
+    assert(rp.safe_hz == 70U && rp.within_lvds_spec == 1U && rp.opt_in_overclock == 1U);
+    assert(ilk_plan_panel_refresh(1366U, 768U, 120U, 1, &rp) == 0);
+    assert(rp.safe_hz == 60U && rp.within_lvds_spec == 0U); /* unsafe -> fallback 60 Hz */
+
+    uint32_t sh = ilk_subpixel_sharpen_rgb(0x00808080U, 0x00404040U, 0x00404040U, 50U);
+    assert(((sh >> 16) & 0xFFU) > 0x80U); /* crisp edge boost */
+    uint32_t nb = ilk_nits_boost_lut_entry(128U, 80U);
+    assert(((nb >> 16) & 0xFFU) > 128U);  /* perceived midtone brightness lift */
+    assert(ilk_nits_boost_lut_entry(0U, 100U) == 0U);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

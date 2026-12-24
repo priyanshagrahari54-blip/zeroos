@@ -85,6 +85,12 @@ void zd_drv_ui_init(struct zd_drv_ui_state *ui) {
     ui->wifi_ht40 = 1U;
     ui->wifi_cam = 1U;
     ui->wifi_rssi_dbm = -48;
+    ui->disp_preset = 1U;    /* IPS_VIVID default */
+    ui->spatial_mode = 2U;   /* CINEMA_3D default */
+    ui->subpx_sharp_on = 1U;
+    ui->nits_boost_on = 1U;
+    ui->target_hz = 60U;
+    ui->reserved[0] = ui->reserved[1] = ui->reserved[2] = 0U;
     ui->pixels_painted = 0U;
     ui->render_count = 0U;
 }
@@ -218,14 +224,37 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
     }
 
     /* Bottom mini cards: Band + Signal */
-    struct zd_rect bcard = { ins.x + 18,  ins.y + 480, 116, 62 };
-    struct zd_rect scard = { ins.x + 144, ins.y + 480, 116, 62 };
-    zd_draw_fill_round_rect(bm, bcard, 10, ZUI_CARD);
-    zd_draw_text(bm, bcard.x + 12, bcard.y + 12, "Band", ZUI_MUTED, 1);
-    zd_draw_text(bm, bcard.x + 12, bcard.y + 34, "2.4 GHz", ZUI_TEXT, 1);
-    zd_draw_fill_round_rect(bm, scard, 10, ZUI_CARD);
-    zd_draw_text(bm, scard.x + 12, scard.y + 12, "Signal", ZUI_MUTED, 1);
-    zd_draw_text(bm, scard.x + 12, scard.y + 34, "-48 dBm", ZUI_TEXT, 1);
+    struct zd_rect bcard = { ins.x + 18,  ins.y + 468, 116, 48 };
+    struct zd_rect scard = { ins.x + 144, ins.y + 468, 116, 48 };
+    zd_draw_fill_round_rect(bm, bcard, 8, ZUI_CARD);
+    zd_draw_text(bm, bcard.x + 10, bcard.y + 8,  "Band", ZUI_MUTED, 1);
+    zd_draw_text(bm, bcard.x + 10, bcard.y + 26, "2.4 GHz", ZUI_TEXT, 1);
+    zd_draw_fill_round_rect(bm, scard, 8, ZUI_CARD);
+    zd_draw_text(bm, scard.x + 10, scard.y + 8,  "Signal", ZUI_MUTED, 1);
+    zd_draw_text(bm, scard.x + 10, scard.y + 26, "-48 dBm", ZUI_TEXT, 1);
+
+    /* Display (IPS-LUT / Sharp / Nits / Hz) & ZeroSpatial 3D controls */
+    static const char *disp_lbl[5] = { "STD", "IPS-LUT", "sRGB", "NIGHT", "BRIGHT" };
+    static const char *sp_lbl[5]   = { "OFF", "WIDE", "3D-CIN", "HRTF", "VOICE" };
+    struct zd_rect d_btn = { ins.x + 18,  ins.y + 528, 116, 30 };
+    struct zd_rect s_btn = { ins.x + 144, ins.y + 528, 116, 30 };
+    zd_draw_fill_round_rect(bm, d_btn, 7, ZUI_ACCENT_DARK);
+    zd_draw_stroke_round_rect(bm, d_btn, 7, 1, ZUI_ACCENT);
+    zd_draw_text(bm, d_btn.x + 10, d_btn.y + 11, disp_lbl[ui->disp_preset % 5U], ZUI_ACCENT, 1);
+    zd_draw_fill_round_rect(bm, s_btn, 7, ZUI_CARD_SEL);
+    zd_draw_stroke_round_rect(bm, s_btn, 7, 1, ZUI_CYAN);
+    zd_draw_text(bm, s_btn.x + 10, s_btn.y + 11, sp_lbl[ui->spatial_mode % 5U], ZUI_CYAN, 1);
+
+    struct zd_rect p_btn = { ins.x + 18,  ins.y + 568, 74, 28 };
+    struct zd_rect n_btn = { ins.x + 102, ins.y + 568, 74, 28 };
+    struct zd_rect h_btn = { ins.x + 186, ins.y + 568, 74, 28 };
+    zd_draw_fill_round_rect(bm, p_btn, 6, ui->subpx_sharp_on ? ZUI_ACCENT : ZUI_CARD);
+    zd_draw_text(bm, p_btn.x + 10, p_btn.y + 10, "SHARP", ui->subpx_sharp_on ? ZUI_BG_TOP : ZUI_MUTED, 1);
+    zd_draw_fill_round_rect(bm, n_btn, 6, ui->nits_boost_on ? ZUI_ACCENT : ZUI_CARD);
+    zd_draw_text(bm, n_btn.x + 12, n_btn.y + 10, "NITS+", ui->nits_boost_on ? ZUI_BG_TOP : ZUI_MUTED, 1);
+    zd_draw_fill_round_rect(bm, h_btn, 6, ui->target_hz > 60U ? ZUI_WARN : ZUI_CARD);
+    zd_draw_text(bm, h_btn.x + 12, h_btn.y + 10, ui->target_hz > 60U ? "70Hz*" : "60Hz", ui->target_hz > 60U ? ZUI_BG_TOP : ZUI_TEXT, 1);
+    zd_draw_text(bm, ins.x + 18, ins.y + 608, "100.4 PPI | 200 nits TN", ZUI_MUTED, 1);
 
     /* 5. Main Driver Panel (expanded selected card + verified G560 list) */
     struct zd_rect main_r = { sb.x + sb.w + 14, 116, ins.x - (sb.x + sb.w + 28), H - 128 };
@@ -375,6 +404,28 @@ enum zd_drv_ui_action zd_drv_ui_click(struct zd_driver_mgr *mgr,
                                             ui->wifi_ht40 ? 1500U : 722U, 7U, 32U);
             return ZD_DRV_UI_ACT_WIFI_CHANNEL;
         }
+    }
+
+    /* Display LUT / ZeroSpatial 3D / Sharp / Nits+ / Hz clicks */
+    if (zui_in_rect(x, y, (struct zd_rect){ ins.x + 18, ins.y + 528, 116, 30 })) {
+        ui->disp_preset = (uint8_t)((ui->disp_preset + 1U) % 5U);
+        return ZD_DRV_UI_ACT_DISP_PRESET;
+    }
+    if (zui_in_rect(x, y, (struct zd_rect){ ins.x + 144, ins.y + 528, 116, 30 })) {
+        ui->spatial_mode = (uint8_t)((ui->spatial_mode + 1U) % 5U);
+        return ZD_DRV_UI_ACT_SPATIAL_MODE;
+    }
+    if (zui_in_rect(x, y, (struct zd_rect){ ins.x + 18, ins.y + 568, 74, 28 })) {
+        ui->subpx_sharp_on = ui->subpx_sharp_on ? 0U : 1U;
+        return ZD_DRV_UI_ACT_SUBPX_TOGGLE;
+    }
+    if (zui_in_rect(x, y, (struct zd_rect){ ins.x + 102, ins.y + 568, 74, 28 })) {
+        ui->nits_boost_on = ui->nits_boost_on ? 0U : 1U;
+        return ZD_DRV_UI_ACT_NITS_TOGGLE;
+    }
+    if (zui_in_rect(x, y, (struct zd_rect){ ins.x + 186, ins.y + 568, 74, 28 })) {
+        ui->target_hz = (ui->target_hz > 60U) ? 60U : 70U;
+        return ZD_DRV_UI_ACT_HZ_TOGGLE;
     }
 
     /* Driver grid card click selection */

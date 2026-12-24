@@ -29,7 +29,12 @@ enum zd_drv_ui_action {
     ZD_DRV_UI_ACT_WIFI_HT40,
     ZD_DRV_UI_ACT_WIFI_CAM_TOGGLE,
     ZD_DRV_UI_ACT_WIFI_CHANNEL,
-    ZD_DRV_UI_ACT_APPLY_OK
+    ZD_DRV_UI_ACT_APPLY_OK,
+    ZD_DRV_UI_ACT_DISP_PRESET,
+    ZD_DRV_UI_ACT_SPATIAL_MODE,
+    ZD_DRV_UI_ACT_SUBPX_TOGGLE,
+    ZD_DRV_UI_ACT_NITS_TOGGLE,
+    ZD_DRV_UI_ACT_HZ_TOGGLE
 };
 
 struct zd_drv_ui_state {
@@ -37,6 +42,12 @@ struct zd_drv_ui_state {
     uint8_t wifi_ht40;        /* 0 = HT20, 1 = HT40 */
     uint8_t wifi_cam;         /* 0/1 low-latency CAM */
     int8_t wifi_rssi_dbm;     /* e.g. -48 */
+    uint8_t disp_preset;      /* enum ilk_display_preset (0..4) */
+    uint8_t spatial_mode;     /* enum zspatial_mode (0..4) */
+    uint8_t subpx_sharp_on;   /* 0/1 ZeroSubpixel-Sharp */
+    uint8_t nits_boost_on;    /* 0/1 ZeroBoost-Nits */
+    uint8_t target_hz;        /* 60 safe or 70 opt-in reduced-blanking */
+    uint8_t reserved[3];
     uint32_t pixels_painted;  /* diagnostic counter */
     uint32_t render_count;
 };

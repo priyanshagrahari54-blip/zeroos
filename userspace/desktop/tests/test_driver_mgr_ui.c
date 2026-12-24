@@ -41,4 +41,12 @@ void zd_test_driver_mgr_ui_suite(void) {
     ZD_CHECK(ui.wifi_ht40 == 0U && mgr.wifi_link_mbps_x10 == 722U);
     ZD_CHECK(zd_drv_ui_click(&mgr, &ui, ins_x + 18 + 2 * 84 + 20, 116 + 434, 1366, 768) == ZD_DRV_UI_ACT_WIFI_CHANNEL);
     ZD_CHECK(ui.wifi_channel == 11U);
+
+    /* Display LUT / ZeroSpatial 3D / Sharp / Nits+ / Hz inspector toggles */
+    ZD_CHECK(zd_drv_ui_click(&mgr, &ui, ins_x + 40, 116 + 540, 1366, 768) == ZD_DRV_UI_ACT_DISP_PRESET);
+    ZD_CHECK(ui.disp_preset == 2U);
+    ZD_CHECK(zd_drv_ui_click(&mgr, &ui, ins_x + 160, 116 + 540, 1366, 768) == ZD_DRV_UI_ACT_SPATIAL_MODE);
+    ZD_CHECK(ui.spatial_mode == 3U);
+    ZD_CHECK(zd_drv_ui_click(&mgr, &ui, ins_x + 200, 116 + 580, 1366, 768) == ZD_DRV_UI_ACT_HZ_TOGGLE);
+    ZD_CHECK(ui.target_hz == 70U);
 }

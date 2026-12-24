@@ -127,4 +127,29 @@ int ilk_fill_lut_preset(uint32_t out_lut[ILK_GAMMA_LUT_ENTRIES],
 void ilk_g560_panel_spec(enum ilk_display_preset preset,
                          struct ilk_panel_spec *out);
 
+/* --- ZeroBoost-Nits / ZeroSubpixel-Sharp / ZeroSmooth-Hz Opt-In Engines --- */
+#define ILK_LVDS_SINGLE_MAX_KHZ 108000U /* safe single-link 18-bit LVDS ceiling */
+
+struct ilk_refresh_plan {
+    uint16_t target_hz;
+    uint16_t safe_hz;          /* clamped to dotclock limit (always safe fallback) */
+    uint32_t dotclock_khz;     /* exact reduced-blanking pixel clock estimate */
+    uint8_t within_lvds_spec;  /* 1 = safe on single-link LVDS, 0 = fell back */
+    uint8_t opt_in_overclock;  /* 1 if > 60 Hz reduced-blanking requested */
+};
+
+/* Safe LVDS refresh planner (60 Hz default; cautious opt-in 65..75 Hz check
+ * against single-link 108 MHz pixel-clock envelope with auto-fallback). */
+int ilk_plan_panel_refresh(uint32_t width, uint32_t height, uint16_t target_hz,
+                           int allow_reduced_blanking,
+                           struct ilk_refresh_plan *out);
+
+/* Perceived-PPI subpixel edge sharpening (integer unsharp mask, 0..100%). */
+uint32_t ilk_subpixel_sharpen_rgb(uint32_t center_xrgb, uint32_t left_xrgb,
+                                  uint32_t right_xrgb, uint32_t strength_pct);
+
+/* ZeroBoost-Nits: lifts midtones/shadows for ~15-25% higher perceived daylight
+ * legibility WITHOUT overdriving physical backlight LEDs (~200 nits glass). */
+uint32_t ilk_nits_boost_lut_entry(uint32_t index, uint32_t boost_pct);
+
 #endif
