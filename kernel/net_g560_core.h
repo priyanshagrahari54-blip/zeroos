@@ -91,4 +91,22 @@ int zpulsenet_dns_lookup(struct zpulsenet_dns_cache *cache, const char *name,
 enum zpulsenet_qos zpulsenet_classify_qos(uint8_t ip_proto, uint16_t dst_port,
                                           uint16_t payload_len, uint8_t tcp_flags);
 
+/* --- G560 TCP Speed & Latency Tuner (BDP / MSS / IW10 / NoDelay) --- */
+#define ZNET_MAX_WIN_G560_BYTES (256U * 1024U) /* 256 KiB safe cap for 2 GB RAM */
+
+struct znet_tcp_tune {
+    uint16_t mtu;
+    uint16_t mss;
+    uint32_t rcv_win_bytes;
+    uint32_t snd_win_bytes;
+    uint8_t init_cwnd_segs; /* RFC 6928 IW10 fast-start */
+    uint8_t tcp_nodelay;    /* 1 = disable Nagle for interactive/Wi-Fi */
+    uint16_t pacing_kb_s;   /* honest link cap hint in KiB/s */
+};
+
+/* Computes BDP-sized TCP buffers, MSS, IW10, and pacing hint for a link. */
+int znet_tune_tcp_for_link(uint16_t link_mbps_x10, uint16_t rtt_ms,
+                           uint16_t mtu, int interactive,
+                           struct znet_tcp_tune *out);
+
 #endif

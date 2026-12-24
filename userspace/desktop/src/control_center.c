@@ -116,3 +116,19 @@ int zd_cc_sync_zdecode_hd(struct zd_control_center *cc, const char *mode_label,
     cc->stats.telemetry_refreshes++;
     return 0;
 }
+
+int zd_cc_sync_wifi_speed(struct zd_control_center *cc, int connected,
+                          uint16_t link_mbps_x10, uint8_t mcs_index,
+                          uint8_t ampdu_frames, int ht40_active,
+                          int cam_low_latency) {
+    if (!cc || mcs_index > 7U)
+        return -22;
+    cc->g560.wifi_connected = connected ? 1U : 0U;
+    cc->g560.wifi_link_mbps_x10 = connected ? link_mbps_x10 : 0U;
+    cc->g560.wifi_mcs_index = mcs_index;
+    cc->g560.wifi_ampdu_frames = ampdu_frames ? ampdu_frames : 1U;
+    cc->g560.wifi_ht40_active = ht40_active ? 1U : 0U;
+    cc->g560.wifi_cam_low_latency = cam_low_latency ? 1U : 0U;
+    cc->stats.telemetry_refreshes++;
+    return 0;
+}

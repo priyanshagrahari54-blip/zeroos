@@ -55,4 +55,10 @@ void zd_test_control_center_suite(void) {
     ZD_CHECK(strcmp(cc.g560.zdecode_mode_label, "BOX_4K") == 0);
     ZD_CHECK(cc.g560.zdecode_out_w == 1366U && cc.g560.zdecode_out_h == 768U);
     ZD_CHECK(cc.g560.zdecode_fps == 30U);
+
+    /* Wi-Fi 802.11n live speed telemetry sync */
+    ZD_CHECK(zd_cc_sync_wifi_speed(&cc, 1, 722U, 7U, 32U, 0, 1) == 0);
+    ZD_CHECK(cc.g560.wifi_connected == 1U && cc.g560.wifi_link_mbps_x10 == 722U);
+    ZD_CHECK(cc.g560.wifi_mcs_index == 7U && cc.g560.wifi_ampdu_frames == 32U);
+    ZD_CHECK(cc.g560.wifi_cam_low_latency == 1U);
 }

@@ -55,6 +55,15 @@ int main(void) {
     assert(zpulsenet_classify_qos(6U, 443U, 1400U, 0x18U) == ZNET_QOS_BULK);
     assert(zpulsenet_classify_qos(6U, 443U, 512U, 0x18U) == ZNET_QOS_NORMAL);
 
+    /* 5. G560 TCP BDP/MSS/IW10/pacing tuner (BCM4313 HT20 & RTL810xE 100M). */
+    struct znet_tcp_tune tn;
+    assert(znet_tune_tcp_for_link(722U, 20U, 1500U, 1, &tn) == 0);
+    assert(tn.mtu == 1500U && tn.mss == 1460U && tn.init_cwnd_segs == 10U);
+    assert(tn.tcp_nodelay == 1U && tn.rcv_win_bytes <= ZNET_MAX_WIN_G560_BYTES);
+    assert(tn.rcv_win_bytes >= 180000U && tn.pacing_kb_s > 8000U);
+    assert(znet_tune_tcp_for_link(1000U, 100U, 1500U, 0, &tn) == 0);
+    assert(tn.rcv_win_bytes == ZNET_MAX_WIN_G560_BYTES); /* capped for 2 GB RAM */
+
     puts("net-g560-core-test: PASS");
     return 0;
 }

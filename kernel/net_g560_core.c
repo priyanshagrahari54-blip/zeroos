@@ -155,3 +155,32 @@ enum zpulsenet_qos zpulsenet_classify_qos(uint8_t ip_proto, uint16_t dst_port,
         return ZNET_QOS_BULK;
     return ZNET_QOS_NORMAL;
 }
+
+int znet_tune_tcp_for_link(uint16_t link_mbps_x10, uint16_t rtt_ms,
+                           uint16_t mtu, int interactive,
+                           struct znet_tcp_tune *out) {
+    if (!out || link_mbps_x10 == 0U)
+        return -1;
+    uint16_t eff_mtu = (mtu < 576U) ? 576U : (mtu > 1500U ? 1500U : mtu);
+    uint16_t mss = (uint16_t)(eff_mtu - 40U);
+    uint16_t eff_rtt = (rtt_ms == 0U) ? 1U : (rtt_ms > 500U ? 500U : rtt_ms);
+
+    /* BDP (bytes) = (link_mbps * 125_000) * rtt_ms / 1000 = link_mbps_x10 * 125 * rtt_ms / 10 */
+    uint32_t bdp = ((uint32_t)link_mbps_x10 * 25U * (uint32_t)eff_rtt) / 2U;
+    uint32_t win = bdp * 2U; /* 2x BDP covers wireless jitter / ACK compression */
+    if (win < (uint32_t)mss * 10U)
+        win = (uint32_t)mss * 10U;
+    if (win > ZNET_MAX_WIN_G560_BYTES)
+        win = ZNET_MAX_WIN_G560_BYTES;
+
+    out->mtu = eff_mtu;
+    out->mss = mss;
+    out->rcv_win_bytes = win;
+    out->snd_win_bytes = win;
+    out->init_cwnd_segs = 10U; /* RFC 6928 IW10 fast page/video start */
+    out->tcp_nodelay = interactive ? 1U : 0U;
+    /* Pacing hint = ~95% of link speed in KiB/s to cut bufferbloat. */
+    uint32_t kb_s = ((uint32_t)link_mbps_x10 * 119U) / 10U;
+    out->pacing_kb_s = (kb_s > 65535U) ? 65535U : (uint16_t)kb_s;
+    return 0;
+}

@@ -74,6 +74,12 @@ struct zd_g560_dashboard {
     uint16_t zdecode_out_w;
     uint16_t zdecode_out_h;
     uint8_t zdecode_fps;
+    /* Win11-style Wi-Fi live speed telemetry */
+    uint16_t wifi_link_mbps_x10;  /* e.g. 722 = 72.2 Mbps, 1500 = 150.0 Mbps */
+    uint8_t wifi_mcs_index;       /* 0..7 (802.11n) */
+    uint8_t wifi_ampdu_frames;    /* 1..32 */
+    uint8_t wifi_ht40_active;     /* 1 = 40 MHz bonded */
+    uint8_t wifi_cam_low_latency; /* 1 = active zero-sleep mode */
 };
 
 struct zd_control_center {
@@ -107,5 +113,11 @@ int zd_cc_sync_bt_earbuds(struct zd_control_center *cc, int connected,
 /* Sync ZeroDecode-HD active mode/resolution/FPS into Control Center. */
 int zd_cc_sync_zdecode_hd(struct zd_control_center *cc, const char *mode_label,
                           uint16_t out_w, uint16_t out_h, uint8_t fps);
+
+/* Sync Wi-Fi 802.11n live speed telemetry into Control Center. */
+int zd_cc_sync_wifi_speed(struct zd_control_center *cc, int connected,
+                          uint16_t link_mbps_x10, uint8_t mcs_index,
+                          uint8_t ampdu_frames, int ht40_active,
+                          int cam_low_latency);
 
 #endif /* ZEROOS_DESKTOP_CONTROL_CENTER_H */
