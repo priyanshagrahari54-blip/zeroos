@@ -124,12 +124,12 @@ assert_log() {
 
   # Arithmetic coherence of the printed 64-bit counts.
   local i_used i_total i_free d_used d_total d_free
-  i_used=$(field "$log" "session interactive" idle_used_pages)
-  i_total=$(field "$log" "session interactive" total_pages)
-  i_free=$(field "$log" "session interactive" free_pages)
-  d_used=$(field "$log" "session desktop" used_pages)
-  d_total=$(field "$log" "session desktop" total_pages)
-  d_free=$(field "$log" "session desktop" free_pages)
+  i_used=$(field "$log" "g560measure0: session interactive" idle_used_pages)
+  i_total=$(field "$log" "g560measure0: session interactive" total_pages)
+  i_free=$(field "$log" "g560measure0: session interactive" free_pages)
+  d_used=$(field "$log" "g560measure0: session desktop" used_pages)
+  d_total=$(field "$log" "g560measure0: session desktop" total_pages)
+  d_free=$(field "$log" "g560measure0: session desktop" free_pages)
   if [ -z "$i_used" ] || [ -z "$i_total" ] || [ -z "$i_free" ] ||
      [ -z "$d_used" ] || [ -z "$d_total" ] || [ -z "$d_free" ] ||
      [ "$d_total" -ne "$i_total" ] ||
