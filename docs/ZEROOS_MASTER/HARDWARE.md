@@ -70,3 +70,32 @@ PIT, ACPI RSDP/root/MADT validation, and the bounded APIC/SMP functionality
 documented in `ACPI.md`. QEMU and physical-device certification are distinct;
 no real-hardware certification is implied by compilation.
 \n\n## 10-stage hardware alignment\n\nHardware certification is evidence-gated. The Lenovo G560 class is the reference low-resource profile, but exact CPU, RAM, GPU, display and network adapter must be detected per machine. Native 1366x768 is the reference display target; 1080p source playback is a capability test, not a panel-resolution claim. Network throughput is recorded from the actual adapter/link. Thermal, power, HDD, memory-pressure and long-duration results must be recorded in the validation matrix.\n\nDo not convert detection, enumeration or host tests into support claims. Controller/gamepad support is claimed only for tested devices: the kernel controller core (Stage 8, scope re-authorized 2026-12-17) registers devices fail-closed and claims a controller only when it is registered, tested and connected, with input reports from unclaimed devices refused; production claims zero controllers until a real gamepad passes guest/hardware testing (see kernel/controller_core.h).\n
+## Measuring a physical G560 (evidence producer)
+
+The schema-v1 G560 benchmark (`tools/g560_benchmark.py`) is producer-less
+without the collection path below; nothing in it may be filled from
+examples. To collect a run on a real Lenovo G560 (2048 MiB profile):
+
+1. Build the measurement image (`make iso-g560-measure`) and boot it on
+   the machine with serial logging. The guest probe
+   (`kernel/g560_measure_probe.c`, `ZEROOS_TEST_G560_MEASURE_PROBE` only)
+   waits for the session-launch marker, prints boot time and raw
+   managed-page counts, samples zone-0 idle temperature once per second
+   for 60 s, prints a settled-desktop page reading, then powers off.
+2. Run `tools/g560_hardware_report.py` on the machine (any OS) to produce
+   the inventory JSON.
+3. Assemble the operator JSON (run identity, device attestations the
+   inventory cannot supply, operator-rig measurement sections, artifact
+   paths) and run `tools/g560_collect.py` with the serial log, inventory,
+   operator JSON, kernel ELF and ISO. It merges sources, refuses any
+   missing/conflicting/gapped input (exit 2, no report retained), hashes
+   the five raw artifacts, binds commit/tree/ELF/ISO hashes, and writes
+   `g560_measurements.json` only after the benchmark validator accepts it.
+
+Honesty boundary: zone-0 temperatures count only when a genuine sensor
+reading exists (`temp_mc != 0`). No production path feeds
+`thermal_report()` yet, so on current kernels the probe reports gaps and
+the collector refuses that data. The QEMU guest gate
+(`tools/g560_guest_test.sh`) proves probe execution only. Passing targets
+yields `TARGETS_PASS_NOT_CERTIFIED`, never certification; the collector
+cannot authenticate that inputs came from real hardware.

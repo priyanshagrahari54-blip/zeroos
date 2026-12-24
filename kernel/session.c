@@ -17,6 +17,7 @@ extern void serial_write_public(const char *text);
 
 static volatile int session_started;
 static volatile int session_done;
+static uint64_t session_interactive_stamp;
 static uint64_t session_task_id;
 
 extern const uint8_t session_probe_image_start[];
@@ -130,4 +131,8 @@ void session_start(void) {
 
 int session_finished(void) {
     return session_done;
+}
+
+uint64_t session_interactive_ns(void) {
+    return session_interactive_stamp;
 }

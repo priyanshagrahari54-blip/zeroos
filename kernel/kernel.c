@@ -45,6 +45,9 @@
 #ifdef ZEROOS_TEST_CONTROLLER_PROBE
 #include "controller_probe.h"
 #endif
+#ifdef ZEROOS_TEST_G560_MEASURE_PROBE
+#include "g560_measure_probe.h"
+#endif
 #include "elf_dynload.h"
 #include "access.h"
 #include "shutdown.h"
@@ -1920,6 +1923,15 @@ static void scheduler_probe_monitor(void *argument) {
                  * policy in the guest; no device is bound (none is
                  * bound in production until actually tested). */
                 controller_probe_start();
+#endif
+#ifdef ZEROOS_TEST_G560_MEASURE_PROBE
+                /* Physical G560 measurement probe: waits for the
+                 * session-launch marker, samples idle memory and
+                 * zone-0 thermal readings for 60 s, reports raw
+                 * counts over serial for the host collector, then
+                 * powers off. Guest-only test gate; default build
+                 * has it off. */
+                g560_measure_probe_start();
 #endif
                 /* Ring-3 socket table: bind the shared UDP socket table to
                  * the live NIC path. Failure is diagnostic only; the socket

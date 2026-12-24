@@ -35,6 +35,9 @@ jobs:
       - name: Verify G560 hardware inventory remains observation-only
         run: python3 tools/test_g560_hardware_report.py
 
+      - name: Verify G560 measurement collector fails closed
+        run: python3 tools/test_g560_collect_fail_closed.py
+
       - name: Verify kernel FPU/SIMD ownership boundary
         run: python3 tools/test_kernel_fp_policy.py
 
@@ -890,6 +893,26 @@ jobs:
           bash tools/controller_guest_test.sh --build-dir build-controllerprobe --timeout 90
           grep -q "ZEROOS: ctrl0: capability controllers_registered=0" build-controllerprobe/serial.log
           grep -q "ZEROOS: ctrl0: controller capability probe complete" build-controllerprobe/serial.log
+
+      - name: Guest G560 measurement probe certification
+        run: |
+          # Physical-measurement producer, guest execution proof: boot
+          # the certification kernel built with
+          # ZEROOS_TEST_G560_MEASURE_PROBE. The probe waits for the
+          # session-launch marker, prints boot time and raw page counts,
+          # samples zone-0 idle temperatures for 60 s (gaps counted,
+          # never fabricated), prints a settled-desktop reading, then
+          # powers off. QEMU has no thermal sensor feed (none exists in
+          # production yet), so the thermal line reports gaps here; the
+          # host collector refuses gap-ful data. This gate proves the
+          # probe runs and its printed arithmetic is coherent.
+          source tools/ci/boot_gate_failure.sh
+          trap 'zeroos_boot_gate_failure "$?" build-g560measure/serial.log' ERR
+          make iso-g560-measure
+          bash tools/g560_guest_test.sh --build-dir build-g560measure --timeout 180
+          grep -Eq "ZEROOS: g560measure0: session interactive boot_ms=[0-9]+" build-g560measure/serial.log
+          grep -Eq "ZEROOS: g560measure0: thermal idle samples=[0-9]+ gaps=[0-9]+" build-g560measure/serial.log
+          grep -q "ZEROOS: g560measure0: measure probe complete." build-g560measure/serial.log
 
       - name: Build production release image
         run: |

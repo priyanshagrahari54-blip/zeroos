@@ -402,6 +402,13 @@ ALLOW = {
     ("bypass-flag", "kernel/kernel.c", "ZEROOS_TEST_CONTROLLER_PROBE", None):
         "launch site paired with the controller_probe.c gate; default build "
         "has it off",
+    ("bypass-flag", "kernel/g560_measure_probe.c",
+     "ZEROOS_TEST_G560_MEASURE_PROBE", None):
+        "explicit guest G560 measurement-probe test gate; default build "
+        "compiles an empty translation unit",
+    ("bypass-flag", "kernel/kernel.c", "ZEROOS_TEST_G560_MEASURE_PROBE", None):
+        "launch site paired with the g560_measure_probe.c gate; default "
+        "build has it off",
     ("bypass-flag", "kernel/sync.c", "ZEROOS_HOST_TEST", None):
         "host-test portability shim (Ring-3 cannot execute CLI/STI); the "
         "kernel build compiles the real implementation",
