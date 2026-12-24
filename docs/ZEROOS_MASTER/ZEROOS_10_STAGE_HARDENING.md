@@ -146,13 +146,13 @@ on initialized subsystems. No scheduler probe chain, storage manager, network st
 
 ## Stage 10 — Hardware / soak / release
 
-- [ ] Lenovo G560-class boot certification is executed on physical hardware — open: no physical hardware run. `tools/g560_hardware_report.py` collects host inventory only (explicitly not performance evidence), and the G560 certification report records declared targets with no physical boot; `docs/ZEROOS_MASTER/MASTER_INDEX.md` states physical Lenovo G560 certification remains open.
+- [ ] Lenovo G560-class boot certification is executed on physical hardware — open: no physical hardware run. The measurement producer exists (`make iso-g560-measure` guest probe + fail-closed `tools/g560_collect.py` + CI guest gate prove execution/coherence in QEMU), but no physical G560 run has produced accepted evidence. `tools/g560_hardware_report.py` collects host inventory only (explicitly not performance evidence), and the G560 certification report records declared targets with no physical boot; `docs/ZEROOS_MASTER/MASTER_INDEX.md` states physical Lenovo G560 certification remains open.
 - [ ] native 1366x768 path is measured — open: physical-panel measurement; reference target only, unmeasured.
 - [ ] HDD persistence and long-running I/O are measured — open: QEMU two-boot storage persistence passes, but physical HDD long-running I/O is unmeasured.
 - [ ] 1080p media is tested where hardware permits — open: no hardware media test; unmeasured.
 - [ ] Wi-Fi/link performance is measured on supported adapters — open: no Wi-Fi driver and no link measurement.
 - [ ] thermal behavior is measured with real sensors where available — open: no thermal sensor driver and no physical thermal measurement.
-- [ ] cold/warm reboot and recovery are tested repeatedly — open: QEMU reboot-active gate and two-boot storage persistence pass; repeated physical cold/warm reboot plus recovery boot is not available (no recovery boot path).
+- [ ] cold/warm reboot and recovery are tested repeatedly — open: QEMU reboot-active gate and two-boot storage persistence pass; repeated physical cold/warm reboot plus recovery cycles are not available (the recovery boot path itself exists and is guest-tested — `kernel/recovery_boot.c`, `make iso-recovery` / `recovery-boot-test`, stage6 cert — but no repeated physical reboot/recovery run has been executed).
 - [ ] long-duration idle and active soak are completed — open: the ten-minute four-vCPU scheduler soak is green, but a long-duration idle/active soak on hardware is not.
 - [ ] update/rollback/recovery cycle is repeated — open: transactional update activate/commit/rollback is host fail-injection tested and snapshot/rollback suites pass; a repeated end-to-end update/rollback/recovery cycle on hardware is unmeasured.
 - [ ] security regression suite is green — open: `make check` and both CI workflows are green on this revision, but this item is a release-gate statement covering the physical-hardware stages and cannot be marked from host/QEMU evidence alone.
