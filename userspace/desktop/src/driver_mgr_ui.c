@@ -1,23 +1,31 @@
 #include <zeroos/desktop/driver_mgr_ui.h>
 #include <zeroos/desktop/draw.h>
+#include <zeroos/desktop/font_atlas.h>
 
-/* Option 1 approved palette (dark glassmorphic slate-charcoal + cyan/emerald). */
-#define ZUI_BG_TOP        0x0C1319U
-#define ZUI_BG_BOT        0x152029U
-#define ZUI_GLASS         0x1B262EU
-#define ZUI_CARD          0x212E37U
-#define ZUI_CARD_SEL      0x1A3234U
-#define ZUI_BORDER        0x344B57U
-#define ZUI_BORDER_SOFT   0x283943U
-#define ZUI_ACCENT        0x52F2C6U
-#define ZUI_ACCENT_DARK   0x123C34U
-#define ZUI_CYAN          0x38D9F5U
-#define ZUI_TEXT          0xEDF6F9U
-#define ZUI_MUTED         0x8DA3B0U
-#define ZUI_OK            0x2ECC71U
-#define ZUI_INFO          0x3498DBU
-#define ZUI_WARN          0xF39C12U
-#define ZUI_DANGER        0xE74C3CU
+/* Option 1 frosted slate-teal glassmorphic palette (matched to mockup). */
+#define ZUI_BG_TOP        0x142129U
+#define ZUI_BG_BOT        0x1E2F38U
+#define ZUI_TITLE_BG      0x18252CU
+#define ZUI_GLASS         0x25343DU
+#define ZUI_GLASS_DEEP    0x1C2931U
+#define ZUI_CARD          0x2A3B45U
+#define ZUI_CARD_SEL      0x223B40U
+#define ZUI_BORDER        0x48606BU
+#define ZUI_BORDER_SOFT   0x384E59U
+#define ZUI_SPECULAR      0x6F8E9AU
+#define ZUI_TRACK         0x30424BU
+#define ZUI_ACCENT        0x5EF5C4U
+#define ZUI_ACCENT_SOFT   0x1E4D46U
+#define ZUI_CYAN          0x4AE6F6U
+#define ZUI_MINT          0x76FBB8U
+#define ZUI_TEXT          0xF0F6F9U
+#define ZUI_TEXT_DIM      0xB9CBD4U
+#define ZUI_MUTED         0x8DA5B2U
+#define ZUI_OK            0x4EE289U
+#define ZUI_INFO          0x38B6F0U
+#define ZUI_WARN          0xF5B041U
+#define ZUI_DANGER        0xF0615AU
+#define ZUI_INK_DARK      0x0E2422U
 
 static int zui_in_rect(int32_t x, int32_t y, struct zd_rect r) {
     return x >= r.x && x < (r.x + r.w) && y >= r.y && y < (r.y + r.h);
@@ -40,16 +48,34 @@ static void zui_fmt_u32(uint32_t v, char *buf, uint32_t cap) {
     buf[i] = 0;
 }
 
+static void zui_fmt_pct(uint32_t v, char *buf, uint32_t cap) {
+    uint32_t i = 0;
+    zui_fmt_u32(v, buf, cap);
+    while (i + 1U < cap && buf[i]) ++i;
+    if (i + 1U < cap) { buf[i++] = '%'; buf[i] = 0; }
+}
+
 static void zui_fmt_hw_id(const struct zdrv_entry *e, char *buf, uint32_t cap) {
     static const char hx[] = "0123456789ABCDEF";
-    const char *pfx = (e->cls == ZDRV_CLS_AUDIO) ? "HDA " :
-                      (e->cls == ZDRV_CLS_THERMAL) ? "ACPI " :
-                      (e->cls == ZDRV_CLS_BLUETOOTH) ? "USB " : "PCI ";
+    const char *pfx = (e->cls == ZDRV_CLS_AUDIO) ? "HDAUDIO  " :
+                      (e->cls == ZDRV_CLS_THERMAL) ? "ACPI  " :
+                      (e->cls == ZDRV_CLS_BLUETOOTH) ? "USB  " : "PCI  ";
     uint32_t i = 0;
     while (pfx[i] && i + 1U < cap) { buf[i] = pfx[i]; ++i; }
     if (e->vendor_id == 0U && e->device_id == 0U) {
         const char *auto_s = (e->cls == ZDRV_CLS_DRM) ? "W3C-EME" : "AUTO";
         for (uint32_t j = 0; auto_s[j] && i + 1U < cap; ++j) buf[i++] = auto_s[j];
+        buf[i] = 0;
+        return;
+    }
+    if (e->vendor_id != 0U && e->device_id == 0U) {
+        if (i + 11U >= cap) { buf[i] = 0; return; }
+        buf[i++] = hx[(e->vendor_id >> 12) & 0xFU];
+        buf[i++] = hx[(e->vendor_id >> 8)  & 0xFU];
+        buf[i++] = hx[(e->vendor_id >> 4)  & 0xFU];
+        buf[i++] = hx[e->vendor_id & 0xFU];
+        const char *suf = " (UHCI)";
+        for (uint32_t j = 0; suf[j] && i + 1U < cap; ++j) buf[i++] = suf[j];
         buf[i] = 0;
         return;
     }
@@ -78,6 +104,18 @@ static uint32_t zui_state_color(uint8_t st) {
     }
 }
 
+static const char *zui_state_short(uint8_t st) {
+    switch (st) {
+    case ZDRV_STATE_ACTIVE:       return "ACTIVE";
+    case ZDRV_STATE_READY:        return "READY";
+    case ZDRV_STATE_STANDBY:      return "STANDBY";
+    case ZDRV_STATE_MISSING_BLOB: return "NO FW BLOB";
+    case ZDRV_STATE_UNLICENSED:   return "UNLICENSED";
+    case ZDRV_STATE_ERROR:        return "ERROR";
+    default:                      return "IDLE";
+    }
+}
+
 static enum zd_draw_icon zui_class_icon(uint8_t cls) {
     switch (cls) {
     case ZDRV_CLS_DISPLAY:   return ZD_ICON_IMAGE;
@@ -94,20 +132,54 @@ static enum zd_draw_icon zui_class_icon(uint8_t cls) {
     }
 }
 
-/* Pure-integer antialiased squircle tile using full Font Awesome atlas. */
+static void zui_draw_glass_panel(struct zd_bitmap *bm, struct zd_rect r,
+                                 int32_t radius, uint32_t border_col) {
+    zd_draw_soft_shadow(bm, r, radius, 6, 42);
+    zd_draw_blend_round_rect(bm, r, radius, ZUI_GLASS, 212);
+    zd_draw_stroke_round_rect(bm, r, radius, 1, border_col);
+    /* Top specular glass rim highlight */
+    zd_draw_blend_rect(bm, (struct zd_rect){ r.x + radius, r.y + 1, r.w - radius * 2, 1 },
+                       ZUI_SPECULAR, 88);
+}
+
 static void zui_draw_fa_tile(struct zd_bitmap *bm, struct zd_rect r,
                              uint32_t bg, enum zd_draw_icon icon, uint32_t fg) {
-    int32_t radius = (r.w * 26) / 100;
+    int32_t radius = (r.w * 28) / 100;
     zd_draw_gradient_round_rect(bm, r, radius,
-                                zd_color_lerp(bg, 0xFFFFFFU, 22), bg, 1, 255);
-    zd_draw_stroke_round_rect(bm, r, radius, 1, ZUI_BORDER_SOFT);
+                                zd_color_lerp(bg, 0xFFFFFFU, 26), bg, 1, 225);
+    zd_draw_stroke_round_rect(bm, r, radius, 1, ZUI_BORDER);
     int32_t sz = (r.w >= 34) ? 20 : 16;
     zd_icon_draw(bm, r.x + r.w / 2, r.y + r.h / 2, sz, icon, fg);
 }
 
-/* Pure-integer open-bottom arc gauge (zero triangle cutout seam!).
- * 73 precomputed unit-circle points spanning 135 deg -> 405 deg (270 deg sweep)
- * in Q8 fixed-point (-256..256), clockwise on screen (+y down). */
+/* Tinted status pill badge (dot + crisp reg11 label inside soft tinted pill). */
+static void zui_draw_badge(struct zd_bitmap *bm, int32_t right_x, int32_t y,
+                           const char *label, uint32_t col) {
+    int32_t tw = zd_font_width(&zd_font_reg11, label);
+    int32_t pw = tw + 26;
+    if (pw < 56) pw = 56;
+    struct zd_rect pr = { right_x - pw, y, pw, 20 };
+    uint32_t bg = zd_color_lerp(ZUI_GLASS_DEEP, col, 48);
+    uint32_t br = zd_color_lerp(ZUI_GLASS, col, 130);
+    zd_draw_fill_pill(bm, pr, bg);
+    zd_draw_stroke_round_rect(bm, pr, 10, 1, br);
+    zd_draw_fill_circle(bm, pr.x + 10, pr.y + 10, 3, col);
+    zd_font_draw(bm, pr.x + 18, pr.y + 4, label, zd_color_lerp(col, 0xFFFFFFU, 95), &zd_font_reg11);
+}
+
+static void zui_draw_chevron_right(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                                   uint32_t col) {
+    zd_draw_stroke_line(bm, cx - 3, cy - 5, cx + 2, cy, 3, col);
+    zd_draw_stroke_line(bm, cx + 2, cy, cx - 3, cy + 5, 3, col);
+}
+
+static void zui_draw_chevron_up(struct zd_bitmap *bm, int32_t cx, int32_t cy,
+                                uint32_t col) {
+    zd_draw_stroke_line(bm, cx - 5, cy + 2, cx, cy - 3, 3, col);
+    zd_draw_stroke_line(bm, cx, cy - 3, cx + 5, cy + 2, 3, col);
+}
+
+/* Smooth anti-aliased glowing arc gauge (zero cutout seams, interpolated 145 steps). */
 static void zui_draw_arc_gauge(struct zd_bitmap *bm, int32_t cx, int32_t cy,
                                int32_t r, int32_t thick, uint32_t pct,
                                uint32_t c0, uint32_t c1, int open_bottom) {
@@ -130,24 +202,62 @@ static void zui_draw_arc_gauge(struct zd_bitmap *bm, int32_t cx, int32_t cy,
     if (pct > 100U) pct = 100U;
 
     if (!open_bottom) {
-        zd_draw_ring(bm, cx, cy, r, thick, 0x1E2F38U);
+        /* Glowing full ring for Perf Score */
+        zd_draw_ring(bm, cx, cy, r, thick, ZUI_TRACK);
         zd_draw_ring(bm, cx, cy, r, thick - 1, zd_color_lerp(c0, c1, (uint8_t)(pct * 2U)));
         return;
     }
 
-    /* Full 270 deg track first, then glowing filled percentage sweep */
-    for (int i = 0; i < 73; ++i) {
+    /* Soft ambient mint halo hugging the open speedometer arc */
+    int32_t max_sub = (int32_t)((pct * 144U) / 100U);
+    if (max_sub > 144) max_sub = 144;
+    for (int s = 0; s <= max_sub; s += 4) {
+        int i = s >> 1;
         int32_t px = cx + (arc_cos[i] * r) / 256;
         int32_t py = cy + (arc_sin[i] * r) / 256;
-        zd_draw_fill_circle(bm, px, py, dot_r, 0x1E2F38U);
+        zd_draw_blend_circle(bm, px, py, dot_r + 6, zd_color_lerp(c0, c1, (uint8_t)((s * 255) / 144)), 14);
     }
-    int32_t max_i = (int32_t)((pct * 72U) / 100U);
-    if (max_i > 72) max_i = 72;
-    for (int i = 0; i <= max_i; ++i) {
-        int32_t px = cx + (arc_cos[i] * r) / 256;
-        int32_t py = cy + (arc_sin[i] * r) / 256;
-        uint32_t col = zd_color_lerp(c0, c1, (uint8_t)((i * 255) / 72));
-        zd_draw_fill_circle(bm, px, py, dot_r, col);
+
+    /* Full smooth 270 deg track */
+    for (int s = 0; s < 145; ++s) {
+        int i = s >> 1;
+        int32_t c = arc_cos[i];
+        int32_t sn = arc_sin[i];
+        if ((s & 1) && i < 72) {
+            c = (c + arc_cos[i + 1]) / 2;
+            sn = (sn + arc_sin[i + 1]) / 2;
+        }
+        zd_draw_fill_circle(bm, cx + (c * r) / 256, cy + (sn * r) / 256, dot_r, ZUI_TRACK);
+    }
+
+    /* Glowing smooth gradient progress arc */
+    for (int s = 0; s <= max_sub; ++s) {
+        int i = s >> 1;
+        int32_t c = arc_cos[i];
+        int32_t sn = arc_sin[i];
+        if ((s & 1) && i < 72) {
+            c = (c + arc_cos[i + 1]) / 2;
+            sn = (sn + arc_sin[i + 1]) / 2;
+        }
+        uint32_t col = zd_color_lerp(c0, c1, (uint8_t)((s * 255) / 144));
+        zd_draw_fill_circle(bm, cx + (c * r) / 256, cy + (sn * r) / 256, dot_r, col);
+    }
+}
+
+static void zui_draw_progress_bar(struct zd_bitmap *bm, int32_t x, int32_t y,
+                                  int32_t w, uint32_t pct, uint32_t c0,
+                                  uint32_t c1, int with_knob) {
+    if (pct > 100U) pct = 100U;
+    zd_draw_fill_pill(bm, (struct zd_rect){ x, y, w, 6 }, ZUI_TRACK);
+    int32_t fw = (int32_t)((pct * (uint32_t)w) / 100U);
+    if (fw >= 4)
+        zd_draw_gradient_pill(bm, (struct zd_rect){ x, y, fw, 6 }, c0, c1, 0);
+    if (with_knob) {
+        int32_t kx = x + fw;
+        if (kx < x + 4) kx = x + 4;
+        if (kx > x + w - 2) kx = x + w - 2;
+        zd_draw_blend_circle(bm, kx, y + 3, 7, c1, 45);
+        zd_draw_fill_circle(bm, kx, y + 3, 4, ZUI_TEXT);
     }
 }
 
@@ -155,20 +265,21 @@ static void zui_draw_slider_row(struct zd_bitmap *bm, int32_t x, int32_t y,
                                 int32_t w, const char *label, uint32_t val,
                                 uint32_t max_val) {
     char vbuf[16];
-    zd_draw_text(bm, x, y, label, ZUI_MUTED, 1);
-    int32_t bx = x + 132;
-    int32_t bw = w - 180;
+    zd_font_draw(bm, x, y, label, ZUI_TEXT_DIM, &zd_font_reg11);
+    int32_t bx = x + 114;
+    int32_t bw = w - 156;
     if (bw < 32) bw = 32;
-    zd_draw_fill_pill(bm, (struct zd_rect){ bx, y + 2, bw, 6 }, 0x141F27U);
+    zd_draw_fill_pill(bm, (struct zd_rect){ bx, y + 4, bw, 5 }, ZUI_TRACK);
     uint32_t fill = (max_val > 0U) ? (uint32_t)((val * (uint32_t)bw) / max_val) : 0U;
     if (fill > (uint32_t)bw) fill = (uint32_t)bw;
     if (fill >= 4U)
-        zd_draw_gradient_pill(bm, (struct zd_rect){ bx, y + 2, (int32_t)fill, 6 },
-                              ZUI_CYAN, ZUI_ACCENT, 0);
-    zd_draw_fill_circle(bm, bx + (int32_t)fill, y + 5, 6, ZUI_BG_TOP);
-    zd_draw_fill_circle(bm, bx + (int32_t)fill, y + 5, 4, ZUI_TEXT);
+        zd_draw_gradient_pill(bm, (struct zd_rect){ bx, y + 4, (int32_t)fill, 5 },
+                              ZUI_CYAN, ZUI_MINT, 0);
+    zd_draw_blend_circle(bm, bx + (int32_t)fill, y + 6, 8, ZUI_GLASS_DEEP, 110);
+    zd_draw_fill_circle(bm, bx + (int32_t)fill, y + 6, 5, ZUI_TEXT);
     zui_fmt_u32(val, vbuf, sizeof(vbuf));
-    zd_draw_text(bm, x + w - 36, y, vbuf, ZUI_TEXT, 1);
+    int32_t vw = zd_font_width(&zd_font_reg11, vbuf);
+    zd_font_draw(bm, x + w - vw - 4, y, vbuf, ZUI_TEXT, &zd_font_reg11);
 }
 
 void zd_drv_ui_init(struct zd_drv_ui_state *ui) {
@@ -196,18 +307,29 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
     int32_t H = bm->height;
     struct zd_rect full = { 0, 0, W, H };
 
-    /* 1. Glassmorphic backdrop with multi-point emerald/cyan ambient light */
+    /* 1. Rich frosted slate-teal atmospheric backdrop with multi-point light bloom */
     zd_draw_gradient_round_rect(bm, full, 0, ZUI_BG_TOP, ZUI_BG_BOT, 1, 255);
-    zd_draw_radial_glow(bm, W / 3, 68, 250, ZUI_ACCENT, 28);
-    zd_draw_radial_glow(bm, W - 160, 290, 210, ZUI_CYAN, 18);
+    zd_draw_radial_glow(bm, W / 2 - 40, 88, 360, 0x3D6A7CU, 52);
+    zd_draw_radial_glow(bm, 380, 70, 180, ZUI_MINT, 24);
+    zd_draw_radial_glow(bm, W - 155, 290, 220, ZUI_CYAN, 20);
+    zd_draw_radial_glow(bm, 120, H - 140, 260, 0x244352U, 34);
 
-    /* 2. Top bar (Profile pills + glowing Perf Score ring + Save/Reset) */
-    struct zd_rect top_r = { 12, 10, W - 24, 92 };
-    zd_draw_soft_shadow(bm, top_r, 12, 6, 40);
-    zd_draw_blend_round_rect(bm, top_r, 12, ZUI_GLASS, 228);
-    zd_draw_stroke_round_rect(bm, top_r, 12, 1, ZUI_BORDER);
-    zd_icon_draw(bm, 34, 30, 16, ZD_ICON_CHIP, ZUI_ACCENT);
-    zd_draw_text(bm, 52, 22, "ZeroOS Driver Manager Pro", ZUI_TEXT, 2);
+    /* 2. Sleek Title Strip + Profile Bar (Option 1 exact layout & hitboxes) */
+    zd_draw_blend_rect(bm, (struct zd_rect){ 0, 0, W, 38 }, ZUI_TITLE_BG, 218);
+    zd_draw_blend_rect(bm, (struct zd_rect){ 0, 38, W, 1 }, ZUI_BORDER, 150);
+    zd_icon_draw(bm, 26, 19, 16, ZD_ICON_CHIP, ZUI_MINT);
+    zd_font_draw(bm, 44, 11, "ZeroOS Driver Manager Pro", ZUI_TEXT, &zd_font_bold16);
+
+    /* Minimalist window controls (- [] x) at top-right */
+    zd_draw_fill_rect(bm, (struct zd_rect){ W - 98, 19, 12, 2 }, ZUI_TEXT_DIM);
+    zd_draw_stroke_round_rect(bm, (struct zd_rect){ W - 66, 13, 12, 12 }, 1, 1, ZUI_TEXT_DIM);
+    zd_draw_stroke_line(bm, W - 34, 13, W - 22, 25, 3, ZUI_TEXT_DIM);
+    zd_draw_stroke_line(bm, W - 22, 13, W - 34, 25, 3, ZUI_TEXT_DIM);
+
+    /* Profile bar glass strip */
+    struct zd_rect prof_bar = { 12, 42, W - 24, 62 };
+    zui_draw_glass_panel(bm, prof_bar, 10, ZUI_BORDER_SOFT);
+    zd_font_draw(bm, 30, 65, "Profile", ZUI_MUTED, &zd_font_reg14);
 
     static const char *prof_names[5] = { "ECO", "BALANCED", "TURBO", "MEDIA", "GAMING" };
     int32_t px = 96;
@@ -215,42 +337,40 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
         struct zd_rect pill = { px, 56, 104, 30 };
         int sel = (mgr->table.active_profile == (uint8_t)i);
         if (sel) {
-            zd_draw_radial_glow(bm, pill.x + pill.w / 2, pill.y + pill.h / 2, 54, ZUI_ACCENT, 58);
-            zd_draw_gradient_pill(bm, pill, ZUI_ACCENT, ZUI_CYAN, 0);
-            zd_draw_text(bm, pill.x + 22, pill.y + 11, prof_names[i], ZUI_BG_TOP, 1);
+            zd_draw_radial_glow(bm, pill.x + pill.w / 2, pill.y + pill.h / 2, 58, ZUI_MINT, 64);
+            zd_draw_gradient_round_rect(bm, pill, 8, ZUI_MINT, ZUI_CYAN, 0, 255);
+            zd_font_draw_c(bm, pill.x + pill.w / 2, pill.y + 8, prof_names[i], ZUI_INK_DARK, &zd_font_reg11);
         } else {
-            zd_draw_fill_pill(bm, pill, ZUI_CARD);
-            zd_draw_stroke_round_rect(bm, pill, 15, 1, ZUI_BORDER_SOFT);
-            zd_draw_text(bm, pill.x + 22, pill.y + 11, prof_names[i], ZUI_MUTED, 1);
+            zd_draw_blend_round_rect(bm, pill, 8, ZUI_CARD, 210);
+            zd_draw_stroke_round_rect(bm, pill, 8, 1, ZUI_BORDER);
+            zd_font_draw_c(bm, pill.x + pill.w / 2, pill.y + 8, prof_names[i], ZUI_TEXT_DIM, &zd_font_reg11);
         }
         px += 116;
     }
 
-    /* Perf Score glowing ring */
+    /* Glowing Perf Score ring with % */
     int32_t gx = W - 294;
-    zd_draw_radial_glow(bm, gx, 64, 42, ZUI_ACCENT, 40);
-    zui_draw_arc_gauge(bm, gx, 64, 28, 5, mgr->perf_score_pct, ZUI_CYAN, ZUI_ACCENT, 0);
+    zd_draw_radial_glow(bm, gx, 73, 44, ZUI_MINT, 48);
+    zui_draw_arc_gauge(bm, gx, 73, 24, 5, mgr->perf_score_pct, ZUI_CYAN, ZUI_MINT, 0);
     char sbuf[16];
-    zui_fmt_u32(mgr->perf_score_pct, sbuf, sizeof(sbuf));
-    zd_draw_text(bm, gx - 10, 60, sbuf, ZUI_TEXT, 1);
-    zd_draw_text(bm, gx + 40, 60, "Perf Score", ZUI_MUTED, 1);
+    zui_fmt_pct(mgr->perf_score_pct, sbuf, sizeof(sbuf));
+    zd_font_draw_c(bm, gx, 67, sbuf, ZUI_TEXT, &zd_font_reg11);
+    zd_font_draw(bm, gx + 36, 65, "Perf Score", ZUI_TEXT_DIM, &zd_font_reg14);
 
-    /* Save / Reset icon buttons */
-    struct zd_rect btn_save = { W - 122, 48, 40, 36 };
-    struct zd_rect btn_rst  = { W - 74,  48, 40, 36 };
-    zd_draw_fill_round_rect(bm, btn_save, 8, ZUI_CARD);
+    /* Save / Reset frosted icon buttons */
+    struct zd_rect btn_save = { W - 122, 55, 40, 36 };
+    struct zd_rect btn_rst  = { W - 74,  55, 40, 36 };
+    zd_draw_blend_round_rect(bm, btn_save, 8, ZUI_CARD, 220);
     zd_draw_stroke_round_rect(bm, btn_save, 8, 1, ZUI_BORDER);
-    zd_icon_draw(bm, btn_save.x + 20, btn_save.y + 18, 16, ZD_ICON_DOWNLOAD, ZUI_TEXT);
-    zd_draw_fill_round_rect(bm, btn_rst, 8, ZUI_CARD);
+    zd_icon_draw(bm, btn_save.x + 20, btn_save.y + 18, 16, ZD_ICON_DOWNLOAD, ZUI_TEXT_DIM);
+    zd_draw_blend_round_rect(bm, btn_rst, 8, ZUI_CARD, 220);
     zd_draw_stroke_round_rect(bm, btn_rst, 8, 1, ZUI_BORDER);
-    zd_icon_draw(bm, btn_rst.x + 20, btn_rst.y + 18, 16, ZD_ICON_GEAR, ZUI_TEXT);
+    zd_icon_draw(bm, btn_rst.x + 20, btn_rst.y + 18, 16, ZD_ICON_GEAR, ZUI_TEXT_DIM);
 
-    /* 3. Left sidebar (All + 10 driver categories with crisp vector icons) */
+    /* 3. Left Sidebar (frosted panel + glowing active strip + crisp FA icons) */
     int32_t sb_w = 180;
     struct zd_rect sb = { 12, 116, sb_w, H - 128 };
-    zd_draw_soft_shadow(bm, sb, 12, 5, 36);
-    zd_draw_blend_round_rect(bm, sb, 12, ZUI_GLASS, 228);
-    zd_draw_stroke_round_rect(bm, sb, 12, 1, ZUI_BORDER);
+    zui_draw_glass_panel(bm, sb, 12, ZUI_BORDER);
     static const char *cat_names[11] = {
         "All", "Display", "Audio", "Network", "Bluetooth", "USB",
         "Input", "Storage", "Thermal", "Media", "DRM"
@@ -261,154 +381,199 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
                      (mgr->filter_active && (c - 1) == (int)mgr->filter_class);
         enum zd_draw_icon ic = (c == 0) ? ZD_ICON_HOME : zui_class_icon((uint8_t)(c - 1));
         if (active) {
-            zd_draw_fill_round_rect(bm, item, 8, ZUI_CARD_SEL);
-            zd_draw_stroke_round_rect(bm, item, 8, 1, ZUI_BORDER_SOFT);
-            zd_draw_fill_round_rect(bm, (struct zd_rect){ item.x + 2, item.y + 6, 4, 22 }, 2, ZUI_ACCENT);
-            zd_icon_draw(bm, item.x + 22, item.y + 17, 16, ic, ZUI_ACCENT);
-            zd_draw_text(bm, item.x + 40, item.y + 13, cat_names[c], ZUI_TEXT, 1);
+            zd_draw_gradient_round_rect(bm, item, 8, 0x354B55U, 0x263A43U, 0, 220);
+            zd_draw_stroke_round_rect(bm, item, 8, 1, ZUI_BORDER);
+            zd_draw_fill_round_rect(bm, (struct zd_rect){ item.x, item.y + 5, 4, 24 }, 2, ZUI_MINT);
+            zd_icon_draw(bm, item.x + 22, item.y + 17, 16, ic, ZUI_MINT);
+            zd_font_draw(bm, item.x + 42, item.y + 10, cat_names[c], ZUI_TEXT, &zd_font_reg14);
         } else {
-            zd_icon_draw(bm, item.x + 22, item.y + 17, 16, ic, ZUI_MUTED);
-            zd_draw_text(bm, item.x + 40, item.y + 13, cat_names[c], ZUI_MUTED, 1);
+            zd_icon_draw(bm, item.x + 22, item.y + 17, 16, ic, ZUI_TEXT_DIM);
+            zd_font_draw(bm, item.x + 42, item.y + 10, cat_names[c], ZUI_TEXT_DIM, &zd_font_reg14);
         }
     }
 
     /* 4. Right Inspector (Wi-Fi 802.11n + Display/Spatial Pro controls) */
     int32_t ins_w = 278;
     struct zd_rect ins = { W - ins_w - 12, 116, ins_w, H - 128 };
-    zd_draw_soft_shadow(bm, ins, 12, 5, 36);
-    zd_draw_blend_round_rect(bm, ins, 12, ZUI_GLASS, 228);
-    zd_draw_stroke_round_rect(bm, ins, 12, 1, ZUI_BORDER);
-    zd_draw_text(bm, ins.x + 18, ins.y + 16, "Inspector", ZUI_MUTED, 1);
-    zd_draw_text(bm, ins.x + 18, ins.y + 38, "Broadcom BCM4313", ZUI_TEXT, 2);
-    const struct zdrv_entry *wifi = zdrv_find_by_id_const(&mgr->table, ZDRV_WIFI_BCM4313);
-    if (wifi) {
-        uint32_t wc = zui_state_color(wifi->state);
-        zd_draw_fill_pill(bm, (struct zd_rect){ ins.x + 18, ins.y + 64, 118, 22 }, 0x152127U);
-        zd_draw_fill_circle(bm, ins.x + 30, ins.y + 75, 4, wc);
-        zd_draw_text(bm, ins.x + 40, ins.y + 71, zdrv_state_label(wifi->state), wc, 1);
+    zui_draw_glass_panel(bm, ins, 12, ZUI_BORDER);
+    zd_font_draw(bm, ins.x + 20, ins.y + 18, "Inspector", ZUI_MUTED, &zd_font_reg14);
+    zd_font_draw(bm, ins.x + 20, ins.y + 42, "Broadcom BCM4313", ZUI_TEXT, &zd_font_bold16);
+    zd_font_draw(bm, ins.x + 20, ins.y + 66, "Wi-Fi 802.11n", ZUI_MUTED, &zd_font_reg11);
+    const struct zdrv_entry *wifi_e = zdrv_find_by_id_const(&mgr->table, ZDRV_WIFI_BCM4313);
+    uint8_t wst = wifi_e ? wifi_e->state : ZDRV_STATE_MISSING_BLOB;
+    zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, zui_state_short(wst), zui_state_color(wst));
+
+    /* Smooth open-bottom glowing speedometer arc (Option 1 hero centerpiece) */
+    int32_t scx = ins.x + ins.w / 2;
+    int32_t scy = ins.y + 178;
+    uint32_t gpct = ui->wifi_ht40 ? 86U : 48U;
+    zui_draw_arc_gauge(bm, scx, scy, 70, 9, gpct, ZUI_CYAN, ZUI_MINT, 1);
+
+    /* Inner MCS7 pill + crisp dual-scale speed readout */
+    struct zd_rect mcs_pill = { scx - 28, scy - 26, 56, 20 };
+    zd_draw_fill_pill(bm, mcs_pill, ZUI_ACCENT_SOFT);
+    zd_draw_stroke_round_rect(bm, mcs_pill, 10, 1, ZUI_MINT);
+    zd_font_draw_c(bm, scx, mcs_pill.y + 4, "MCS7", ZUI_MINT, &zd_font_reg11);
+    if (ui->wifi_ht40) {
+        zd_font_draw_c(bm, scx, scy + 2, "150 Mbps", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw_c(bm, scx, scy + 22, "HT40-SGI max PHY", ZUI_MUTED, &zd_font_reg11);
+    } else {
+        zd_font_draw_c(bm, scx, scy + 2, "72.2 Mbps", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw_c(bm, scx, scy + 22, "HT20-SGI max PHY", ZUI_MUTED, &zd_font_reg11);
     }
 
-    /* Open-arc glowing Wi-Fi PHY Speed Gauge */
-    int32_t wcx = ins.x + ins.w / 2;
-    int32_t wcy = ins.y + 174;
-    zd_draw_radial_glow(bm, wcx, wcy, 92, ZUI_ACCENT, 34);
-    zui_draw_arc_gauge(bm, wcx, wcy, 68, 9, ui->wifi_ht40 ? 95U : 65U,
-                       ZUI_CYAN, ZUI_ACCENT, 1);
-    zd_draw_fill_pill(bm, (struct zd_rect){ wcx - 26, wcy - 28, 52, 20 }, ZUI_ACCENT_DARK);
-    zd_draw_stroke_round_rect(bm, (struct zd_rect){ wcx - 26, wcy - 28, 52, 20 }, 10, 1, ZUI_ACCENT);
-    zd_draw_text(bm, wcx - 16, wcy - 22, "MCS7", ZUI_ACCENT, 1);
-    zd_draw_text(bm, wcx - 32, wcy + 2, ui->wifi_ht40 ? "150 Mbps" : "72.2 Mbps", ZUI_TEXT, 1);
-
-    /* Channel Width HT20 / HT40 */
-    zd_draw_text(bm, ins.x + 18, ins.y + 276, "Channel Width", ZUI_MUTED, 1);
+    /* Channel Width joined segmented control (exact hitboxes preserved!) */
+    zd_font_draw(bm, ins.x + 20, ins.y + 276, "Channel Width", ZUI_TEXT_DIM, &zd_font_reg11);
+    struct zd_rect seg_cw = { ins.x + 18, ins.y + 296, 242, 32 };
+    zd_draw_blend_round_rect(bm, seg_cw, 8, ZUI_GLASS_DEEP, 210);
+    zd_draw_stroke_round_rect(bm, seg_cw, 8, 1, ZUI_BORDER);
     struct zd_rect ht20_r = { ins.x + 18,  ins.y + 296, 116, 32 };
     struct zd_rect ht40_r = { ins.x + 144, ins.y + 296, 116, 32 };
-    zd_draw_fill_round_rect(bm, ht20_r, 8, ui->wifi_ht40 ? ZUI_CARD : ZUI_ACCENT);
-    zd_draw_text(bm, ht20_r.x + 38, ht20_r.y + 12, "HT20", ui->wifi_ht40 ? ZUI_MUTED : ZUI_BG_TOP, 1);
-    zd_draw_fill_round_rect(bm, ht40_r, 8, ui->wifi_ht40 ? ZUI_ACCENT : ZUI_CARD);
-    zd_draw_text(bm, ht40_r.x + 38, ht40_r.y + 12, "HT40", ui->wifi_ht40 ? ZUI_BG_TOP : ZUI_MUTED, 1);
+    if (!ui->wifi_ht40) {
+        zd_draw_gradient_round_rect(bm, ht20_r, 8, ZUI_MINT, ZUI_CYAN, 0, 255);
+        zd_font_draw_c(bm, ht20_r.x + 58, ht20_r.y + 10, "HT20", ZUI_INK_DARK, &zd_font_reg11);
+        zd_font_draw_c(bm, ht40_r.x + 58, ht40_r.y + 10, "HT40", ZUI_TEXT_DIM, &zd_font_reg11);
+    } else {
+        zd_draw_gradient_round_rect(bm, ht40_r, 8, ZUI_MINT, ZUI_CYAN, 0, 255);
+        zd_font_draw_c(bm, ht20_r.x + 58, ht20_r.y + 10, "HT20", ZUI_TEXT_DIM, &zd_font_reg11);
+        zd_font_draw_c(bm, ht40_r.x + 58, ht40_r.y + 10, "HT40", ZUI_INK_DARK, &zd_font_reg11);
+    }
 
     /* CAM Low-Latency switch */
-    zd_draw_text(bm, ins.x + 18, ins.y + 354, "CAM Low-Latency", ZUI_MUTED, 1);
+    zd_font_draw(bm, ins.x + 20, ins.y + 352, "CAM Low-Latency", ZUI_TEXT_DIM, &zd_font_reg11);
     struct zd_rect cam_r = { ins.x + 206, ins.y + 346, 54, 26 };
-    zd_draw_fill_pill(bm, cam_r, ui->wifi_cam ? ZUI_OK : 0x2F3F48U);
-    zd_draw_fill_circle(bm, ui->wifi_cam ? (cam_r.x + cam_r.w - 13) : (cam_r.x + 13), cam_r.y + 13, 10, ZUI_TEXT);
+    zd_draw_fill_pill(bm, cam_r, ui->wifi_cam ? ZUI_OK : ZUI_TRACK);
+    zd_draw_stroke_round_rect(bm, cam_r, 13, 1, ui->wifi_cam ? ZUI_MINT : ZUI_BORDER);
+    zd_draw_fill_circle(bm, ui->wifi_cam ? (cam_r.x + cam_r.w - 13) : (cam_r.x + 13),
+                        cam_r.y + 13, 10, ZUI_TEXT);
 
-    /* Channel 1 / 6 / 11 */
-    zd_draw_text(bm, ins.x + 18, ins.y + 398, "Channel", ZUI_MUTED, 1);
+    /* Channel joined segmented control 1 / 6 / 11 */
+    zd_font_draw(bm, ins.x + 20, ins.y + 398, "Channel", ZUI_TEXT_DIM, &zd_font_reg11);
+    struct zd_rect seg_ch = { ins.x + 18, ins.y + 418, 242, 32 };
+    zd_draw_blend_round_rect(bm, seg_ch, 8, ZUI_GLASS_DEEP, 210);
+    zd_draw_stroke_round_rect(bm, seg_ch, 8, 1, ZUI_BORDER);
     static const uint8_t chs[3] = { 1U, 6U, 11U };
     static const char *ch_lbl[3] = { "1", "6", "11" };
     for (int i = 0; i < 3; ++i) {
         struct zd_rect cr = { ins.x + 18 + i * 84, ins.y + 418, 74, 32 };
         int on = (ui->wifi_channel == chs[i]);
-        zd_draw_fill_round_rect(bm, cr, 8, on ? ZUI_ACCENT : ZUI_CARD);
-        zd_draw_text(bm, cr.x + 30, cr.y + 12, ch_lbl[i], on ? ZUI_BG_TOP : ZUI_MUTED, 1);
+        if (on) {
+            zd_draw_gradient_round_rect(bm, cr, 8, ZUI_MINT, ZUI_CYAN, 0, 255);
+            zd_font_draw_c(bm, cr.x + 37, cr.y + 10, ch_lbl[i], ZUI_INK_DARK, &zd_font_reg11);
+        } else {
+            zd_font_draw_c(bm, cr.x + 37, cr.y + 10, ch_lbl[i], ZUI_TEXT_DIM, &zd_font_reg11);
+        }
     }
 
-    /* Bottom mini cards: Band + Signal */
+    /* Bottom mini frosted cards: Band + Signal */
     struct zd_rect bcard = { ins.x + 18,  ins.y + 464, 116, 48 };
     struct zd_rect scard = { ins.x + 144, ins.y + 464, 116, 48 };
-    zd_draw_fill_round_rect(bm, bcard, 8, ZUI_CARD);
-    zd_draw_stroke_round_rect(bm, bcard, 8, 1, ZUI_BORDER_SOFT);
-    zd_draw_text(bm, bcard.x + 10, bcard.y + 8,  "Band", ZUI_MUTED, 1);
-    zd_draw_text(bm, bcard.x + 10, bcard.y + 26, "2.4 GHz", ZUI_TEXT, 1);
-    zd_draw_fill_round_rect(bm, scard, 8, ZUI_CARD);
-    zd_draw_stroke_round_rect(bm, scard, 8, 1, ZUI_BORDER_SOFT);
-    zd_draw_text(bm, scard.x + 10, scard.y + 8,  "Signal", ZUI_MUTED, 1);
-    zd_draw_text(bm, scard.x + 10, scard.y + 26, "-48 dBm", ZUI_TEXT, 1);
+    zd_draw_blend_round_rect(bm, bcard, 8, ZUI_CARD, 200);
+    zd_draw_stroke_round_rect(bm, bcard, 8, 1, ZUI_BORDER);
+    zd_font_draw(bm, bcard.x + 12, bcard.y + 8,  "Band", ZUI_MUTED, &zd_font_reg11);
+    zd_font_draw(bm, bcard.x + 12, bcard.y + 24, "2.4 GHz", ZUI_TEXT, &zd_font_reg14);
+    zd_draw_blend_round_rect(bm, scard, 8, ZUI_CARD, 200);
+    zd_draw_stroke_round_rect(bm, scard, 8, 1, ZUI_BORDER);
+    zd_font_draw(bm, scard.x + 12, scard.y + 8,  "Signal", ZUI_MUTED, &zd_font_reg11);
+    zd_font_draw(bm, scard.x + 12, scard.y + 24, "-48 dBm", ZUI_TEXT, &zd_font_reg14);
 
-    /* Display (IPS-LUT / Sharp / Nits+ / 60-90Hz) & ZeroSpatial 3D Atmos-Style */
+    /* Display (IPS-LUT / Sharp / Nits+ / 60-90Hz*) & ZeroSpatial 3D Atmos-Style */
     static const char *disp_lbl[5] = { "STD", "IPS-LUT", "sRGB", "NIGHT", "BRIGHT" };
     static const char *sp_lbl[5]   = { "OFF", "WIDE", "3D-ATM*", "HRTF", "VOICE" };
     struct zd_rect d_btn = { ins.x + 18,  ins.y + 524, 116, 30 };
     struct zd_rect s_btn = { ins.x + 144, ins.y + 524, 116, 30 };
-    zd_draw_fill_round_rect(bm, d_btn, 7, ZUI_ACCENT_DARK);
-    zd_draw_stroke_round_rect(bm, d_btn, 7, 1, ZUI_ACCENT);
-    zd_draw_text(bm, d_btn.x + 14, d_btn.y + 11, disp_lbl[ui->disp_preset % 5U], ZUI_ACCENT, 1);
+    zd_draw_fill_round_rect(bm, d_btn, 7, ZUI_ACCENT_SOFT);
+    zd_draw_stroke_round_rect(bm, d_btn, 7, 1, ZUI_MINT);
+    zd_font_draw_c(bm, d_btn.x + 58, d_btn.y + 9, disp_lbl[ui->disp_preset % 5U], ZUI_MINT, &zd_font_reg11);
     zd_draw_fill_round_rect(bm, s_btn, 7, ZUI_CARD_SEL);
     zd_draw_stroke_round_rect(bm, s_btn, 7, 1, ZUI_CYAN);
-    zd_draw_text(bm, s_btn.x + 12, s_btn.y + 11, sp_lbl[ui->spatial_mode % 5U], ZUI_CYAN, 1);
+    zd_font_draw_c(bm, s_btn.x + 58, s_btn.y + 9, sp_lbl[ui->spatial_mode % 5U], ZUI_CYAN, &zd_font_reg11);
 
     struct zd_rect p_btn = { ins.x + 18,  ins.y + 564, 74, 28 };
     struct zd_rect n_btn = { ins.x + 102, ins.y + 564, 74, 28 };
     struct zd_rect h_btn = { ins.x + 186, ins.y + 564, 74, 28 };
-    zd_draw_fill_round_rect(bm, p_btn, 6, ui->subpx_sharp_on ? ZUI_ACCENT : ZUI_CARD);
-    zd_draw_text(bm, p_btn.x + 10, p_btn.y + 10, "SHARP", ui->subpx_sharp_on ? ZUI_BG_TOP : ZUI_MUTED, 1);
-    zd_draw_fill_round_rect(bm, n_btn, 6, ui->nits_boost_on ? ZUI_ACCENT : ZUI_CARD);
-    zd_draw_text(bm, n_btn.x + 12, n_btn.y + 10, "NITS+", ui->nits_boost_on ? ZUI_BG_TOP : ZUI_MUTED, 1);
+    if (ui->subpx_sharp_on) {
+        zd_draw_gradient_round_rect(bm, p_btn, 7, ZUI_MINT, ZUI_CYAN, 0, 255);
+        zd_font_draw_c(bm, p_btn.x + 37, p_btn.y + 8, "SHARP", ZUI_INK_DARK, &zd_font_reg11);
+    } else {
+        zd_draw_blend_round_rect(bm, p_btn, 7, ZUI_CARD, 210);
+        zd_draw_stroke_round_rect(bm, p_btn, 7, 1, ZUI_BORDER);
+        zd_font_draw_c(bm, p_btn.x + 37, p_btn.y + 8, "SHARP", ZUI_TEXT_DIM, &zd_font_reg11);
+    }
+    if (ui->nits_boost_on) {
+        zd_draw_gradient_round_rect(bm, n_btn, 7, ZUI_MINT, ZUI_CYAN, 0, 255);
+        zd_font_draw_c(bm, n_btn.x + 37, n_btn.y + 8, "NITS+", ZUI_INK_DARK, &zd_font_reg11);
+    } else {
+        zd_draw_blend_round_rect(bm, n_btn, 7, ZUI_CARD, 210);
+        zd_draw_stroke_round_rect(bm, n_btn, 7, 1, ZUI_BORDER);
+        zd_font_draw_c(bm, n_btn.x + 37, n_btn.y + 8, "NITS+", ZUI_TEXT_DIM, &zd_font_reg11);
+    }
     const char *hz_lbl = (ui->target_hz >= 90U) ? "90Hz*" : ((ui->target_hz >= 75U) ? "75Hz*" : "60Hz");
-    zd_draw_fill_round_rect(bm, h_btn, 6, ui->target_hz > 60U ? ZUI_WARN : ZUI_CARD);
-    zd_draw_text(bm, h_btn.x + 12, h_btn.y + 10, hz_lbl, ui->target_hz > 60U ? ZUI_BG_TOP : ZUI_TEXT, 1);
-    zd_draw_text(bm, ins.x + 18, ins.y + 604,
-                 ui->subpx_sharp_on ? "118 PPI* / 200 nits TN" : "100.4 PPI / 200 nits TN",
-                 ZUI_MUTED, 1);
+    if (ui->target_hz > 60U) {
+        zd_draw_fill_round_rect(bm, h_btn, 7, ZUI_WARN);
+        zd_font_draw_c(bm, h_btn.x + 37, h_btn.y + 8, hz_lbl, ZUI_INK_DARK, &zd_font_reg11);
+    } else {
+        zd_draw_blend_round_rect(bm, h_btn, 7, ZUI_CARD, 210);
+        zd_draw_stroke_round_rect(bm, h_btn, 7, 1, ZUI_BORDER);
+        zd_font_draw_c(bm, h_btn.x + 37, h_btn.y + 8, hz_lbl, ZUI_TEXT, &zd_font_reg11);
+    }
+    zd_font_draw_c(bm, scx, ins.y + 606,
+                   ui->subpx_sharp_on ? "118 PPI* / 200 nits TN" : "100.4 PPI / 200 nits TN",
+                   ZUI_MUTED, &zd_font_reg11);
 
-    /* 5. Main Driver Panel (expanded selected card + verified G560 grid) */
+    /* 5. Main Driver Panel (Option 1 header + expanded card + tinted badge grid) */
     struct zd_rect main_r = { sb.x + sb.w + 14, 116, ins.x - (sb.x + sb.w + 28), H - 128 };
-    zd_draw_soft_shadow(bm, main_r, 12, 5, 36);
-    zd_draw_blend_round_rect(bm, main_r, 12, ZUI_GLASS, 228);
-    zd_draw_stroke_round_rect(bm, main_r, 12, 1, ZUI_BORDER);
-    zd_draw_text(bm, main_r.x + 18, main_r.y + 16, "Verified Lenovo G560 (20042) Drivers", ZUI_TEXT, 1);
+    zui_draw_glass_panel(bm, main_r, 12, ZUI_BORDER);
+    zd_font_draw(bm, main_r.x + 20, main_r.y + 14, "All Drivers", ZUI_TEXT, &zd_font_bold16);
+    zd_font_draw(bm, main_r.x + 124, main_r.y + 18, "Lenovo G560 (20042) verified", ZUI_MUTED, &zd_font_reg11);
 
     /* Expanded selected driver tuning card */
     const struct zdrv_entry *sel = zdrv_find_by_id_const(&mgr->table, mgr->selected_id);
     if (!sel) sel = &mgr->table.entries[0];
     struct zd_rect exp_r = { main_r.x + 16, main_r.y + 42, main_r.w - 32, 206 };
-    zd_draw_fill_round_rect(bm, exp_r, 10, ZUI_CARD_SEL);
-    zd_draw_stroke_round_rect(bm, exp_r, 10, 1, ZUI_ACCENT);
+    zd_draw_blend_round_rect(bm, exp_r, 10, ZUI_CARD_SEL, 224);
+    zd_draw_stroke_round_rect(bm, exp_r, 10, 1, ZUI_MINT);
+    zd_draw_blend_rect(bm, (struct zd_rect){ exp_r.x + 12, exp_r.y + 1, exp_r.w - 24, 1 },
+                       ZUI_MINT, 90);
     zui_draw_fa_tile(bm, (struct zd_rect){ exp_r.x + 16, exp_r.y + 14, 36, 36 },
-                     ZUI_CARD, zui_class_icon(sel->cls), ZUI_ACCENT);
-    zd_draw_text(bm, exp_r.x + 60, exp_r.y + 14, sel->name, ZUI_TEXT, 2);
-    char hwbuf[24];
+                     ZUI_CARD, zui_class_icon(sel->cls), ZUI_MINT);
+    zd_font_draw(bm, exp_r.x + 62, exp_r.y + 13, sel->name, ZUI_TEXT, &zd_font_bold16);
+    char hwbuf[28];
     zui_fmt_hw_id(sel, hwbuf, sizeof(hwbuf));
-    zd_draw_text(bm, exp_r.x + 60, exp_r.y + 38, hwbuf, ZUI_MUTED, 1);
+    zd_font_draw(bm, exp_r.x + 62, exp_r.y + 34, hwbuf, ZUI_MUTED, &zd_font_reg11);
 
     uint32_t sc = zui_state_color(sel->state);
-    zd_draw_fill_pill(bm, (struct zd_rect){ exp_r.x + exp_r.w - 134, exp_r.y + 14, 114, 22 }, 0x152127U);
-    zd_draw_fill_circle(bm, exp_r.x + exp_r.w - 122, exp_r.y + 25, 4, sc);
-    zd_draw_text(bm, exp_r.x + exp_r.w - 110, exp_r.y + 21, zdrv_state_label(sel->state), sc, 1);
+    zui_draw_badge(bm, exp_r.x + exp_r.w - 46, exp_r.y + 16, zui_state_short(sel->state), sc);
+    zui_draw_chevron_up(bm, exp_r.x + exp_r.w - 24, exp_r.y + 26, ZUI_TEXT_DIM);
 
-    /* Sliders (2 columns, clamped real driver tuning values) */
+    /* Health progress bar right underneath header (exact Option 1 detail!) */
+    char hpbuf[12];
+    zui_fmt_pct(sel->health_pct, hpbuf, sizeof(hpbuf));
+    zui_draw_progress_bar(bm, exp_r.x + 62, exp_r.y + 53, exp_r.w - 128,
+                          sel->health_pct, ZUI_CYAN, ZUI_MINT, 0);
+    zd_font_draw(bm, exp_r.x + exp_r.w - 54, exp_r.y + 49, hpbuf, ZUI_TEXT_DIM, &zd_font_reg11);
+
+    /* Sliders (2 columns, crisp reg11 labels & real clamped driver values) */
     int32_t col_w = (exp_r.w - 56) / 2;
-    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 68,  col_w, "Priority",        sel->tuning.priority,        3U);
-    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 98,  col_w, "CPU Core Pin",    sel->tuning.pinned_core,     2U);
-    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 128, col_w, "IRQ Coalesce",    sel->tuning.irq_coalesce_us, 2000U);
-    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 158, col_w, "DMA Ring Depth",  sel->tuning.dma_ring_depth,  256U);
+    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 76,  col_w, "Priority",        sel->tuning.priority,        3U);
+    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 104, col_w, "CPU Core Pin",    sel->tuning.pinned_core,     2U);
+    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 132, col_w, "IRQ Coalesce",    sel->tuning.irq_coalesce_us, 2000U);
+    zui_draw_slider_row(bm, exp_r.x + 18, exp_r.y + 160, col_w, "DMA Ring Depth",  sel->tuning.dma_ring_depth,  256U);
 
     int32_t rx = exp_r.x + 36 + col_w;
-    zui_draw_slider_row(bm, rx, exp_r.y + 68,  col_w, "Fan Curve %",     sel->tuning.fan_curve_pct,   100U);
-    zui_draw_slider_row(bm, rx, exp_r.y + 98,  col_w, "Thermal Limit C", sel->tuning.thermal_limit_c, 95U);
-    zui_draw_slider_row(bm, rx, exp_r.y + 128, col_w, "TX Power %",      sel->tuning.tx_power_pct,    100U);
+    zui_draw_slider_row(bm, rx, exp_r.y + 76,  col_w, "Fan Curve %",     sel->tuning.fan_curve_pct,   100U);
+    zui_draw_slider_row(bm, rx, exp_r.y + 104, col_w, "Thermal Limit C", sel->tuning.thermal_limit_c, 95U);
+    zui_draw_slider_row(bm, rx, exp_r.y + 132, col_w, "TX Power %",      sel->tuning.tx_power_pct,    100U);
 
-    struct zd_rect app_b = { exp_r.x + exp_r.w - 178, exp_r.y + 162, 74, 28 };
-    struct zd_rect def_b = { exp_r.x + exp_r.w - 94,  exp_r.y + 162, 74, 28 };
-    zd_draw_fill_round_rect(bm, app_b, 6, ZUI_ACCENT);
-    zd_draw_text(bm, app_b.x + 18, app_b.y + 10, "Apply", ZUI_BG_TOP, 1);
-    zd_draw_fill_round_rect(bm, def_b, 6, ZUI_CARD);
-    zd_draw_stroke_round_rect(bm, def_b, 6, 1, ZUI_BORDER);
-    zd_draw_text(bm, def_b.x + 8, def_b.y + 10, "Defaults", ZUI_TEXT, 1);
+    struct zd_rect app_b = { exp_r.x + exp_r.w - 176, exp_r.y + 162, 74, 28 };
+    struct zd_rect def_b = { exp_r.x + exp_r.w - 92,  exp_r.y + 162, 74, 28 };
+    zd_draw_gradient_round_rect(bm, app_b, 7, ZUI_MINT, ZUI_CYAN, 0, 255);
+    zd_font_draw_c(bm, app_b.x + 37, app_b.y + 8, "Apply", ZUI_INK_DARK, &zd_font_reg11);
+    zd_draw_blend_round_rect(bm, def_b, 7, ZUI_CARD, 220);
+    zd_draw_stroke_round_rect(bm, def_b, 7, 1, ZUI_BORDER);
+    zd_font_draw_c(bm, def_b.x + 37, def_b.y + 8, "Defaults", ZUI_TEXT, &zd_font_reg11);
 
-    /* 2-column grid of verified driver cards with icons + real PCI IDs */
+    /* 2-column grid of frosted driver cards with tinted badges, knobs & chevrons */
     int32_t gy = exp_r.y + exp_r.h + 14;
     int32_t cw = (main_r.w - 46) / 2;
     int32_t ch = 72;
@@ -426,27 +591,27 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
         };
         if (card.y + card.h > main_r.y + main_r.h - 8)
             break;
-        zd_draw_fill_round_rect(bm, card, 10, (e->id == sel->id) ? ZUI_CARD_SEL : ZUI_CARD);
-        zd_draw_stroke_round_rect(bm, card, 10, 1, (e->id == sel->id) ? ZUI_ACCENT : ZUI_BORDER_SOFT);
-        zui_draw_fa_tile(bm, (struct zd_rect){ card.x + 10, card.y + 10, 30, 30 },
-                         0x162229U, zui_class_icon(e->cls), zui_state_color(e->state));
-        zd_draw_text(bm, card.x + 46, card.y + 10, e->name, ZUI_TEXT, 1);
-        zui_fmt_hw_id(e, hwbuf, sizeof(hwbuf));
-        zd_draw_text(bm, card.x + 46, card.y + 26, hwbuf, ZUI_MUTED, 1);
+        int is_sel = (e->id == sel->id);
+        zd_draw_blend_round_rect(bm, card, 10, is_sel ? ZUI_CARD_SEL : ZUI_CARD, 212);
+        zd_draw_stroke_round_rect(bm, card, 10, 1, is_sel ? ZUI_MINT : ZUI_BORDER);
+        zd_draw_blend_rect(bm, (struct zd_rect){ card.x + 10, card.y + 1, card.w - 20, 1 },
+                           ZUI_SPECULAR, is_sel ? 100 : 58);
 
         uint32_t ec = zui_state_color(e->state);
-        zd_draw_fill_circle(bm, card.x + card.w - 92, card.y + 15, 4, ec);
-        zd_draw_text(bm, card.x + card.w - 82, card.y + 11, zdrv_state_label(e->state), ec, 1);
+        zui_draw_fa_tile(bm, (struct zd_rect){ card.x + 12, card.y + 11, 30, 30 },
+                         ZUI_GLASS_DEEP, zui_class_icon(e->cls), ec);
+        zd_font_draw(bm, card.x + 50, card.y + 10, e->name, ZUI_TEXT, &zd_font_reg14);
+        zui_fmt_hw_id(e, hwbuf, sizeof(hwbuf));
+        zd_font_draw(bm, card.x + 50, card.y + 28, hwbuf, ZUI_MUTED, &zd_font_reg11);
 
-        /* Health bar */
-        int32_t hb_w = card.w - 64;
-        zd_draw_fill_pill(bm, (struct zd_rect){ card.x + 12, card.y + 50, hb_w, 6 }, 0x152028U);
-        int32_t hfill = (int32_t)((e->health_pct * (uint32_t)hb_w) / 100U);
-        if (hfill >= 4)
-            zd_draw_fill_pill(bm, (struct zd_rect){ card.x + 12, card.y + 50, hfill, 6 }, ec);
-        char hp[12];
-        zui_fmt_u32(e->health_pct, hp, sizeof(hp));
-        zd_draw_text(bm, card.x + card.w - 40, card.y + 49, hp, ZUI_MUTED, 1);
+        zui_draw_badge(bm, card.x + card.w - 12, card.y + 11, zui_state_short(e->state), ec);
+
+        /* Health bar with glowing endpoint knob + % + right chevron */
+        zui_draw_progress_bar(bm, card.x + 14, card.y + 52, card.w - 90,
+                              e->health_pct, ec, zd_color_lerp(ec, ZUI_MINT, 85), 1);
+        zui_fmt_pct(e->health_pct, hpbuf, sizeof(hpbuf));
+        zd_font_draw(bm, card.x + card.w - 64, card.y + 48, hpbuf, ZUI_TEXT_DIM, &zd_font_reg11);
+        zui_draw_chevron_right(bm, card.x + card.w - 18, card.y + 55, ZUI_MUTED);
         shown++;
     }
 
@@ -471,9 +636,9 @@ enum zd_drv_ui_action zd_drv_ui_click(struct zd_driver_mgr *mgr,
         px += 116;
     }
 
-    if (zui_in_rect(x, y, (struct zd_rect){ view_w - 122, 48, 40, 36 }))
+    if (zui_in_rect(x, y, (struct zd_rect){ view_w - 122, 55, 40, 36 }))
         return ZD_DRV_UI_ACT_SAVE_BLOB;
-    if (zui_in_rect(x, y, (struct zd_rect){ view_w - 74, 48, 40, 36 })) {
+    if (zui_in_rect(x, y, (struct zd_rect){ view_w - 74, 55, 40, 36 })) {
         (void)zd_drv_mgr_reset_driver(mgr, mgr->selected_id);
         return ZD_DRV_UI_ACT_RESET_DEFAULTS;
     }
@@ -543,9 +708,11 @@ enum zd_drv_ui_action zd_drv_ui_click(struct zd_driver_mgr *mgr,
         const struct zdrv_entry *e = &mgr->table.entries[i];
         if (mgr->filter_active && e->cls != mgr->filter_class)
             continue;
+        int col = shown & 1;
+        int row = shown >> 1;
         struct zd_rect card = {
-            main_r.x + 16 + (shown & 1) * (cw + 14),
-            gy + (shown >> 1) * (ch + 10),
+            main_r.x + 16 + col * (cw + 14),
+            gy + row * (ch + 10),
             cw, ch
         };
         if (zui_in_rect(x, y, card)) {
