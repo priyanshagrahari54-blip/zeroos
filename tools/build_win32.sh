@@ -69,6 +69,7 @@ strcmp
 strncmp
 strcspn
 strlen
+wcslen
 atoi
 time
 _time64
@@ -167,5 +168,23 @@ PYEOF
     tools/zwbrowser_setup.c tools/zwbrowser_crtcompat.c -o "$out" \
     -Wl,--subsystem=windows -Lbuild/crtlibs $crt \
     -lkernel32 -luser32 -lgdi32 -ladvapi32 -lole32 -lshell32
+  echo "built $out"
+done
+
+# ---- 5. ZeroBrowser X (Real Engine Edition: Supermium/Firefox import) --
+for tgt in x86 x86_64; do
+  if [ "$tgt" = x86 ]; then
+    out="build/ZeroBrowserX32.exe"; crt="-lmsvcrt32"
+  else
+    out="build/ZeroBrowserX64.exe"; crt="-lmsvcrt64"
+  fi
+  "$ZIG" cc -target ${tgt}-windows-gnu -O2 -std=c11 \
+    -nostdlib -nodefaultlibs --rtlib=compiler-rt \
+    -isystem "$INC/any-windows-any" \
+    -Iuserspace/include -Iuserspace/desktop/include -Itools \
+    tools/zbx.c tools/zwbrowser_crtcompat.c userspace/desktop/src/zsha.c \
+    userspace/desktop/src/common.c \
+    -o "$out" -Wl,--subsystem=windows -Lbuild/crtlibs $crt \
+    -lkernel32 -luser32 -lgdi32 -ladvapi32 -lole32 -lshell32 -lwinhttp -lcomctl32
   echo "built $out"
 done

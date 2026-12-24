@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #define ZWB_TEST_SIM 1
 #include "zwbrowser_win.c"
+#define ZBX_TEST_SIM
+#include "zbx.c"
 #include "zeroos/desktop/zcss.h"
 #include "zeroos/desktop/zcanvas.h"
 #include "zeroos/desktop/zimgstore.h"
@@ -1289,6 +1291,107 @@ int main(void) {
             CK(g_dl[0].done == 1);
             CK(!strcmp(g_dl[0].note, "saved 123 bytes"));
             remove("./ZeroBrowser_downloads.txt");
+        }
+    }
+
+    /* E32: ZeroBrowser X (real engine edition) — pure logic tests */
+    {
+        /* GitHub release JSON parsing (shape matches the live API) */
+        {
+            const char *json =
+                "{\"tag_name\":\"v150-r350\",\"assets\":["
+                "{\"name\":\"supermium_150_32_setup.exe\","
+                "\"digest\":\"sha256:16b16956326ea3f6d7494f2b2a3bb5b50ae686cd39d4029151b9d7208b4b70a7\","
+                "\"browser_download_url\":\"https://github.com/x/supermium_150_32_setup.exe\"},"
+                "{\"name\":\"supermium_150_64_setup.exe\","
+                "\"digest\":\"sha256:6cc1dbda23c7e6fcff4639a742ad41a002f000a8ed6bc1a3ce058f123e1bd2c7\","
+                "\"browser_download_url\":\"https://github.com/x/supermium_150_64_setup.exe\"}]}";
+            char tag[64], asset[128], url[512], hex[65];
+            CK(zbx_gh_tag(json, tag, sizeof(tag)) == 0);
+            CK(!strcmp(tag, "v150-r350"));
+            CK(zbx_supermium_asset_name(tag, 0, asset, sizeof(asset)) == 0);
+            CK(!strcmp(asset, "supermium_150_32_setup.exe"));
+            CK(zbx_supermium_asset_name(tag, 1, asset, sizeof(asset)) == 0);
+            CK(!strcmp(asset, "supermium_150_64_setup.exe"));
+            CK(zbx_gh_find_asset(json, "supermium_150_32_setup.exe", url,
+                                 sizeof(url), hex) == 0);
+            CK(!strcmp(url, "https://github.com/x/supermium_150_32_setup.exe"));
+            CK(!strcmp(hex,
+                "16b16956326ea3f6d7494f2b2a3bb5b50ae686cd39d4029151b9d7208b4b70a7"));
+            /* unknown asset must fail */
+            CK(zbx_gh_find_asset(json, "supermium_999_32_setup.exe", url,
+                                 sizeof(url), hex) != 0);
+        }
+        /* Mozilla SHA256SUMS parsing must match the FULL path (locale bug!) */
+        {
+            const char *sums =
+                "c305d3e86  win64/ru/Firefox Setup 115.32.0esr.exe\n"
+                "9f260868ac612b67daa9d4c4eb93a7ecb0c9141ef8cfee6bb90efca95a167e2c  win32/en-US/Firefox Setup 115.32.0esr.exe\n"
+                "a150a2f1785de25ece9372b86e58d237b6ac1ab5d95f00bc92575bcc34b4388a  win64/en-US/Firefox Setup 115.32.0esr.exe\n";
+            char hex[65];
+            CK(zbx_sha256sums_find(sums, "win32/en-US/Firefox Setup 115.32.0esr.exe",
+                                   hex) == 0);
+            CK(!strcmp(hex,
+                "9f260868ac612b67daa9d4c4eb93a7ecb0c9141ef8cfee6bb90efca95a167e2c"));
+            CK(zbx_sha256sums_find(sums, "win64/en-US/Firefox Setup 115.32.0esr.exe",
+                                   hex) == 0);
+            CK(!strcmp(hex,
+                "a150a2f1785de25ece9372b86e58d237b6ac1ab5d95f00bc92575bcc34b4388a"));
+            CK(zbx_sha256sums_find(sums, "win32/en-US/Firefox Setup 999.exe", hex) != 0);
+        }
+        /* URL building */
+        {
+            char u[512];
+            CK(zbx_firefox_url("115.32.0esr", 0, u, sizeof(u)) == 0);
+            CK(!strcmp(u, "https://ftp.mozilla.org/pub/firefox/releases/115.32.0esr/win32/en-US/Firefox%20Setup%20115.32.0esr.exe"));
+            CK(zbx_firefox_url("115.32.0esr", 1, u, sizeof(u)) == 0);
+            CK(strstr(u, "win64") != 0);
+            CK(zbx_firefox_sums_url("115.32.0esr", u, sizeof(u)) == 0);
+            CK(!strcmp(u, "https://ftp.mozilla.org/pub/firefox/releases/115.32.0esr/SHA256SUMS"));
+        }
+        /* digest comparison (fail closed) */
+        {
+            uint8_t d[32];
+            int i;
+            for (i = 0; i < 32; ++i)
+                d[i] = (uint8_t)i;
+            CK(zbx_digest_matches(
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", d));
+            CK(!zbx_digest_matches(
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e00", d));
+            CK(!zbx_digest_matches("short", d));
+        }
+        /* generated customization content is well-formed */
+        CK(strstr(zbx_start_page(), "YouTube") != 0);
+        CK(strstr(zbx_start_page(), "DuckDuckGo") != 0);
+        CK(strstr(zbx_chrome_prefs("file:///x/start.html"),
+                  "file:///x/start.html") != 0);
+        CK(strstr(zbx_chrome_prefs("file:///x/start.html"),
+                  "show_home_button") != 0);
+        CK(strstr(zbx_chrome_bookmarks(), "bookmark_bar") != 0);
+        CK(strstr(zbx_chrome_managed_bookmarks(), "WhatsApp Web") != 0);
+        CK(strstr(zbx_firefox_userjs("file:///x"), "strict") != 0);
+        CK(strstr(zbx_firefox_userjs("file:///x"), "https_only_mode") != 0);
+        CK(strstr(zbx_firefox_userchrome(), "#10131f") != 0);
+        CK(strstr(zbx_firefox_policies("file:///x"),
+                  "uBlock0@raymondhill.net") != 0);
+        CK(strstr(zbx_firefox_policies("file:///x"), "DuckDuckGo") != 0);
+        CK(strstr(zbx_status_text("x", "y"), "Widevine") != 0);
+        /* file URL conversion */
+        {
+            char u[256];
+            CK(zbx_path_to_file_url("C:\\Program Files\\x\\start.html",
+                                    u, sizeof(u)) == 0);
+            CK(!strcmp(u, "file:///C:/Program%20Files/x/start.html"));
+        }
+        /* asset name from tag */
+        {
+            char a[64];
+            CK(zbx_supermium_asset_name("v150-r350", 0, a, sizeof(a)) == 0);
+            CK(!strcmp(a, "supermium_150_32_setup.exe"));
+            CK(zbx_supermium_asset_name("v150-r350", 1, a, sizeof(a)) == 0);
+            CK(!strcmp(a, "supermium_150_64_setup.exe"));
+            CK(zbx_supermium_asset_name("garbage", 0, a, sizeof(a)) != 0);
         }
     }
 
