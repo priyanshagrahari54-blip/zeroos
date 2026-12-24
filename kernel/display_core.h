@@ -12,9 +12,12 @@ int display_caps_add(struct display_caps *c,const struct display_mode *m,uint64_
  * Single overflow-safe implementation of the DISPLAY_PRESENT bounds rules,
  * shared by the syscall handler and the host test so the arithmetic under
  * the scanout write can never drift between kernel and test. format must be
- * the ZEROOS_DISPLAY_FORMAT_* matching bpp; stride is the caller's source
- * buffer row pitch in bytes. Returns 1 when the request is safe to execute,
- * 0 otherwise (caller maps 0 to -ZEROOS_EINVAL). */
+ * the ZEROOS_DISPLAY_FORMAT_* matching the scanout bpp; stride is the
+ * caller's source buffer row pitch in bytes. The source is always XRGB8888
+ * (4 bytes per pixel, audit D-65): the kernel converts to the native
+ * scanout layout, so the stride floor is width*4 at every depth. Returns 1
+ * when the request is safe to execute, 0 otherwise (caller maps 0 to
+ * -ZEROOS_EINVAL). */
 /* Presentation gate shared by the scanout path and the host test: a present
  * is admissible only while the scanout is live (PRESENT flag + mapped
  * framebuffer) and the shutdown STOP_DISPLAY phase has not stopped it

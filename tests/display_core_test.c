@@ -13,8 +13,10 @@ int main(void) {
     /* Pixel-mapping present validation: happy paths per depth. */
     assert(display_present_request_valid(1024,768,32,3,0,0,4,4,16));
     assert(display_present_request_valid(1024,768,32,3,1020,764,4,4,16));
-    assert(display_present_request_valid(1024,768,16,1,0,0,4,4,8));
-    assert(display_present_request_valid(1024,768,24,2,0,0,4,4,12));
+    /* Source is always XRGB8888 words (audit D-65): even on 16/24bpp
+     * scanouts the stride floor is width*4, never the native packing. */
+    assert(display_present_request_valid(1024,768,16,1,0,0,4,4,16));
+    assert(display_present_request_valid(1024,768,24,2,0,0,4,4,16));
     assert(display_present_request_valid(1024,768,32,3,0,0,1024,768,4096));
     /* Padded source stride above the minimum row is legal. */
     assert(display_present_request_valid(1024,768,32,3,0,0,4,4,4096));
@@ -31,6 +33,10 @@ int main(void) {
     assert(!display_present_request_valid(1024,768,32,1,0,0,4,4,16));
     assert(!display_present_request_valid(1024,768,16,3,0,0,4,4,8));
     assert(!display_present_request_valid(1024,768,32,3,0,0,4,4,12));
+    /* Native-packed strides are rejected at every depth (D-65). */
+    assert(!display_present_request_valid(1024,768,16,1,0,0,4,4,8));
+    assert(!display_present_request_valid(1024,768,16,1,0,0,4,4,12));
+    assert(!display_present_request_valid(1024,768,24,2,0,0,4,4,12));
     assert(!display_present_request_valid(1024,768,32,3,0,0,4,4,0));
     assert(!display_present_request_valid(1024,768,8,0,0,0,4,4,4));
     /* Stride cap keeps height*stride arithmetic bounded. */

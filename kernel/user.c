@@ -388,8 +388,9 @@ static uint64_t build_init_code(uint8_t *code) {
         int display_live=(display->flags & ZEROOS_DISPLAY_FLAG_PRESENT) &&
                          display->width>=FB_PRESENT_PROBE_W &&
                          display->height>=FB_PRESENT_PROBE_H;
-        uint32_t bytes_pp=display_live ? (display->bpp+7U)/8U : 4U;
-        uint32_t present_stride=FB_PRESENT_PROBE_W*bytes_pp;
+        /* Source contract (audit D-65): presents carry XRGB8888 words at
+         * every depth, so the probe stride is width*4 unconditionally. */
+        uint32_t present_stride=FB_PRESENT_PROBE_W*4U;
         uint64_t present_pixels=ZEROOS_USER_DATA_BASE+
             (INIT_ELF_PRESENT_OFFSET-INIT_ELF_DATA_OFFSET);
         uint64_t display_info_ptr=ZEROOS_USER_DATA_BASE+
@@ -465,7 +466,7 @@ static uint64_t build_init_code(uint8_t *code) {
             code[offset++]=0x41; code[offset++]=0xba;
             put_u32(&code[offset],FB_PRESENT_PROBE_H); offset+=4;
             code[offset++]=0x41; code[offset++]=0xb8;
-            put_u32(&code[offset],present_stride-bytes_pp); offset+=4;
+            put_u32(&code[offset],present_stride-4U); offset+=4;
             code[offset++]=0x49; code[offset++]=0xb9;
             put_u64(&code[offset],present_pixels); offset+=8;
             code[offset++]=0xcd; code[offset++]=0x80;
@@ -1168,12 +1169,22 @@ static uint64_t build_init_elf(void) {
     for (uint64_t i=0; i<sizeof(init_pipe_syscall_message)-1U; ++i)
         init_elf_image[INIT_ELF_PIPE_SYSCALL_MESSAGE_OFFSET+i]=
             (uint8_t)init_pipe_syscall_message[i];
-    /* Preload the present-probe payload in the scanout's native format so
-     * the Ring-3 positive probe pushes real bytes through the syscall. */
-    if (fb_present_active())
-        (void)fb_fill_probe_native(
-            &init_elf_image[INIT_ELF_PRESENT_OFFSET],
-            INIT_ELF_DISPLAY_INFO_OFFSET-INIT_ELF_PRESENT_OFFSET);
+    /* Preload the present-probe payload as XRGB8888 words (the
+     * DISPLAY_PRESENT source contract, audit D-65) so the Ring-3 positive
+     * probe pushes real pixels through the syscall conversion path and
+     * fb_probe_verify() can read them back. The reserved slot between
+     * PRESENT_OFFSET and DISPLAY_INFO_OFFSET is exactly the probe size. */
+    if (fb_present_active()) {
+        for (uint32_t i=0; i<FB_PRESENT_PROBE_W*FB_PRESENT_PROBE_H; ++i) {
+            uint32_t pixel=fb_probe_pixel(i%FB_PRESENT_PROBE_W,
+                                          i/FB_PRESENT_PROBE_W);
+            uint8_t *dst=&init_elf_image[INIT_ELF_PRESENT_OFFSET+i*4ULL];
+            dst[0]=(uint8_t)(pixel&0xFFU);
+            dst[1]=(uint8_t)((pixel>>8)&0xFFU);
+            dst[2]=(uint8_t)((pixel>>16)&0xFFU);
+            dst[3]=(uint8_t)((pixel>>24)&0xFFU);
+        }
+    }
     for (uint64_t i=0; i<child_image_size; ++i)
         init_elf_image[INIT_ELF_CHILD_FILE_OFFSET+i]=init_child_elf_image[i];
     put_u64(&init_elf_image[INIT_ELF_ARGV_OFFSET],

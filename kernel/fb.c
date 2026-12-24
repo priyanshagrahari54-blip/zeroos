@@ -67,6 +67,19 @@ static const char *boot_framebuffer_error;
 static struct spinlock present_lock;
 static volatile uint32_t present_stopped;
 static volatile uint32_t presents_in_flight;
+/* Native channel layout from the Multiboot2 tag (audit D-65): kernel-private
+ * conversion state. The ABI format enum stays depth-derived; these positions
+ * drive XRGB<->native conversion so an RGB-order scanout is never mistaken
+ * for BGR (previously every colour inverted on such panels). */
+static uint8_t fb_red_position, fb_green_position, fb_blue_position;
+static uint8_t fb_red_field, fb_green_field, fb_blue_field;
+/* Set once userspace presents a full-width top band: the desktop owns the
+ * panel and the serial console mirror stops scribbling over it (D-66). */
+static volatile uint32_t fb_desktop_owned;
+
+/* Converter defined with the pixel primitives below; the boot splash paints
+ * before them and routes through it. */
+void fb_convert_xrgb_to_native(uint32_t xrgb, uint8_t *destination);
 
 static void fb_write_u64(uint64_t value) {
     char buffer[21];
@@ -138,6 +151,46 @@ static int fb_validate_geometry(const struct mb2_info_tag_framebuffer *tag,
     if ((tag->address & ~FB_PHYS_MASK)!=0)
         return -1;
 
+    /* Channel layout (audit D-65): the tag's red/green/blue positions and
+     * fields are the only truthful description of the scanout byte order.
+     * They were previously ignored with BGR assumed, inverting every colour
+     * on RGB-order panels. Require a sane permutation (byte-aligned,
+     * disjoint channels) and honour exactly these positions below. */
+    if (tag->bpp==32U || tag->bpp==24U) {
+        const uint8_t positions[3]={tag->red_position,tag->green_position,
+                                    tag->blue_position};
+        uint32_t used=0;
+        uint32_t limit=(tag->bpp==32U)?24U:16U;
+        for (uint32_t i=0; i<3U; ++i) {
+            uint32_t pos=positions[i];
+            if (pos>limit || (pos&7U)!=0 || ((used>>(pos/8U))&1U)!=0)
+                return -1;
+            used|=1U<<(pos/8U);
+        }
+    } else {
+        const uint8_t positions[3]={tag->red_position,tag->green_position,
+                                    tag->blue_position};
+        const uint8_t fields[3]={tag->red_field,tag->green_field,
+                                 tag->blue_field};
+        for (uint32_t i=0; i<3U; ++i) {
+            if (fields[i]<1U || fields[i]>8U ||
+                (uint32_t)positions[i]+fields[i]>16U)
+                return -1;
+            for (uint32_t j=i+1U; j<3U; ++j) {
+                uint32_t a0=positions[i], a1=a0+fields[i];
+                uint32_t b0=positions[j], b1=b0+fields[j];
+                if (a0<b1 && b0<a1)
+                    return -1; /* overlapping channel fields */
+            }
+        }
+    }
+    fb_red_position=tag->red_position;
+    fb_green_position=tag->green_position;
+    fb_blue_position=tag->blue_position;
+    fb_red_field=tag->red_field;
+    fb_green_field=tag->green_field;
+    fb_blue_field=tag->blue_field;
+
     out->physical_address=tag->address;
     out->byte_size=bytes;
     out->width=tag->width;
@@ -205,22 +258,14 @@ static void fb_splash_pixel(uint32_t x, uint32_t y, uint32_t c) {
     volatile uint8_t *p = (volatile uint8_t *)(fb_kernel_virtual +
                           (uint64_t)y * display_state.pitch +
                           (uint64_t)x * bytes_pp);
-    if (display_state.bpp == 32U) {
-        p[0] = (uint8_t)(c & 0xFFU);
-        p[1] = (uint8_t)((c >> 8) & 0xFFU);
-        p[2] = (uint8_t)((c >> 16) & 0xFFU);
-        p[3] = 0xFFU;
-    } else if (display_state.bpp == 24U) {
-        p[0] = (uint8_t)(c & 0xFFU);
-        p[1] = (uint8_t)((c >> 8) & 0xFFU);
-        p[2] = (uint8_t)((c >> 16) & 0xFFU);
-    } else {
-        uint16_t v = (uint16_t)(((((c >> 16) & 0xFFU) >> 3) << 11) |
-                                ((((c >> 8) & 0xFFU) >> 2) << 5) |
-                                ((c & 0xFFU) >> 3));
-        p[0] = (uint8_t)(v & 0xFFU);
-        p[1] = (uint8_t)(v >> 8);
-    }
+    uint8_t native[4];
+
+    /* c is an XRGB8888 word; the converter honours the tag's channel
+     * positions, so the splash and console are correct on RGB- and
+     * BGR-order panels alike (audit D-65). */
+    fb_convert_xrgb_to_native(c, native);
+    for (uint32_t i = 0; i < bytes_pp; ++i)
+        p[i] = native[i];
 }
 
 /* ---- On-screen kernel console ----
@@ -295,7 +340,7 @@ static void console_char(char c) {
 void fb_console_write(const char *text) {
     uint64_t flags;
 
-    if (!text || !console_ready)
+    if (!text || !console_ready || fb_desktop_owned)
         return;
     flags = spin_lock_irqsave(&console_lock);
     for (; *text; ++text)
@@ -495,6 +540,10 @@ int fb_presentation_stopped(void) {
     return __atomic_load_n(&present_stopped,__ATOMIC_ACQUIRE) != 0;
 }
 
+void fb_mark_desktop_owned(void) {
+    __atomic_store_n(&fb_desktop_owned,1U,__ATOMIC_RELEASE);
+}
+
 static uint32_t fb_bytes_per_pixel(void) {
     return (display_state.bpp+7U)/8U;
 }
@@ -526,53 +575,72 @@ int fb_write_pixels(uint32_t x, uint32_t y, uint32_t count,
     return 0;
 }
 
-/* Native scanout byte order -> XRGB8888 for verification and feedback. */
-static uint32_t fb_native_to_xrgb(const uint8_t *source) {
-    uint32_t pixel;
-    if (display_state.bpp==32U) {
-        pixel=(uint32_t)source[0] | ((uint32_t)source[1]<<8) |
-              ((uint32_t)source[2]<<16) | ((uint32_t)source[3]<<24);
-        return 0xFF000000U | (pixel & 0x00FFFFFFU);
+/* Sub-8-bit channel widening: replicate the high bits into the vacated low
+ * positions (5->8: v<<3|v>>2; 6->8: v<<2|v>>4; 4->8: v<<4|v). */
+static uint32_t fb_field_expand(uint32_t value, uint8_t field) {
+    uint32_t wide=value;
+    uint32_t bits=field;
+
+    if (field==0U)
+        return 0;
+    if (field>=8U)
+        return value&0xFFU;
+    while (bits<8U) {
+        wide=(wide<<field)|value;
+        bits+=field;
     }
-    if (display_state.bpp==24U) {
-        return 0xFF000000U | ((uint32_t)source[2]<<16) |
-               ((uint32_t)source[1]<<8) | (uint32_t)source[0];
-    }
-    /* RGB565, little-endian. */
-    pixel=(uint32_t)source[0] | ((uint32_t)source[1]<<8);
-    {
-        uint32_t r5=(pixel>>11)&0x1FU;
-        uint32_t g6=(pixel>>5)&0x3FU;
-        uint32_t b5=pixel&0x1FU;
-        uint32_t r=(r5<<3)|(r5>>2);
-        uint32_t g=(g6<<2)|(g6>>4);
-        uint32_t b=(b5<<3)|(b5>>2);
-        return 0xFF000000U | (r<<16) | (g<<8) | b;
-    }
+    return (wide>>(bits-8U))&0xFFU;
 }
 
-/* XRGB8888 -> native scanout byte order. */
-static void fb_xrgb_to_native(uint32_t xrgb, uint8_t *destination) {
+/* Native scanout bytes -> XRGB8888, honouring the boot tag's channel
+ * positions/fields (audit D-65), for verification and feedback. */
+static uint32_t fb_native_to_xrgb(const uint8_t *source) {
+    uint32_t word=0;
+    uint32_t bytes_pp=fb_bytes_per_pixel();
+    uint32_t r,g,b;
+
+    for (uint32_t i=0; i<bytes_pp; ++i)
+        word|=(uint32_t)source[i]<<(8U*i);
+    if (display_state.bpp==16U) {
+        r=fb_field_expand((word>>fb_red_position)&
+                          ((1U<<fb_red_field)-1U),fb_red_field);
+        g=fb_field_expand((word>>fb_green_position)&
+                          ((1U<<fb_green_field)-1U),fb_green_field);
+        b=fb_field_expand((word>>fb_blue_position)&
+                          ((1U<<fb_blue_field)-1U),fb_blue_field);
+    } else {
+        r=(word>>fb_red_position)&0xFFU;
+        g=(word>>fb_green_position)&0xFFU;
+        b=(word>>fb_blue_position)&0xFFU;
+    }
+    return 0xFF000000U|(r<<16)|(g<<8)|b;
+}
+
+/* XRGB8888 -> native scanout bytes, honouring the boot tag's channel
+ * positions/fields. Exported for the DISPLAY_PRESENT syscall conversion. */
+void fb_convert_xrgb_to_native(uint32_t xrgb, uint8_t *destination) {
     uint32_t r=(xrgb>>16)&0xFFU;
     uint32_t g=(xrgb>>8)&0xFFU;
     uint32_t b=xrgb&0xFFU;
-    if (display_state.bpp==32U) {
-        destination[0]=(uint8_t)b;
-        destination[1]=(uint8_t)g;
-        destination[2]=(uint8_t)r;
-        destination[3]=0xFFU;
-        return;
-    }
-    if (display_state.bpp==24U) {
-        destination[0]=(uint8_t)b;
-        destination[1]=(uint8_t)g;
-        destination[2]=(uint8_t)r;
-        return;
-    }
-    {
-        uint16_t packed=(uint16_t)(((r>>3)<<11) | ((g>>2)<<5) | (b>>3));
-        destination[0]=(uint8_t)(packed & 0xFFU);
+
+    if (display_state.bpp==16U) {
+        uint16_t packed=(uint16_t)(((r>>(8U-fb_red_field))<<fb_red_position) |
+                                    ((g>>(8U-fb_green_field))<<fb_green_position) |
+                                    ((b>>(8U-fb_blue_field))<<fb_blue_position));
+        destination[0]=(uint8_t)(packed&0xFFU);
         destination[1]=(uint8_t)(packed>>8);
+        return;
+    }
+    destination[fb_red_position/8U]=(uint8_t)r;
+    destination[fb_green_position/8U]=(uint8_t)g;
+    destination[fb_blue_position/8U]=(uint8_t)b;
+    if (display_state.bpp==32U) {
+        uint32_t used=(1U<<(fb_red_position/8U))|
+                      (1U<<(fb_green_position/8U))|
+                      (1U<<(fb_blue_position/8U));
+        for (uint32_t i=0; i<4U; ++i)
+            if (((used>>i)&1U)==0)
+                destination[i]=0xFFU;
     }
 }
 
@@ -623,7 +691,7 @@ int fb_fill_probe_native(uint8_t *destination, uint64_t capacity) {
         return -1;
     for (uint32_t row=0; row<FB_PRESENT_PROBE_H; ++row) {
         for (uint32_t column=0; column<FB_PRESENT_PROBE_W; ++column) {
-            fb_xrgb_to_native(fb_probe_pixel(column,row),
+            fb_convert_xrgb_to_native(fb_probe_pixel(column,row),
                               destination+row*stride+column*bytes_pp);
         }
     }

@@ -10,8 +10,14 @@ D-29 (audio_ring SPSC contract), D-33 (ramdisk_create leak),
 D-36 (desktop input-wait death), D-38 (url reject_reason),
 D-39 (cert binary freshness), D-54 (net_tcp_input -2 contract),
 D-56 (shmem revoke count), D-57 (shmem_grant subset-or-refuse).
-Post-ledger finding fixed here: D-62 (wait-queue wake unlink deferred
-under task_lock; the timed-wait ownership checkpoint flake).
+Post-ledger findings fixed here: D-62 (wait-queue wake unlink deferred
+under task_lock; the timed-wait ownership checkpoint flake), D-63
+(session panel cap 1366 -> 4096 with 16-row strips), D-64 (certification
+battery made certification-only; production boots paint -> interactive),
+D-65 (Multiboot2 channel positions honoured; DISPLAY_PRESENT source is
+always XRGB8888, kernel converts to native), D-66 (desktop owns the
+panel after the first full-width present; shell I/O renders in the
+desktop Terminal window).
 Verified already fixed in tree: D-07, D-10 (documented contract),
 D-11, D-14, D-37, D-40, D-44, D-47 (subsumed by the D-03 SYS_WAIT
 rewrite), D-48, D-49 (two-pass preflight revoke), D-50, D-61.
@@ -197,6 +203,64 @@ class InfoAuditRegressionTest(unittest.TestCase):
         task_wake = region(read("kernel/task.c"), "int task_wake(",
                            "\nint task_sleep_until")
         self.assertIn("task->wait_queue=0;", task_wake)
+
+    def test_d63_session_panel_cap_covers_wide_displays(self):
+        # D-63 (user-reported: ISO booted to a tiny corner window, no
+        # desktop): the strip buffer capped panels at 1366 px, so wider
+        # displays got no paint at all. 16-row strips over a 4096 cap cost
+        # less memory than the old geometry and cover every common panel.
+        session = read("userspace/session/session.c")
+        self.assertIn("#define SESSION_PANEL_MAX_W 4096", session)
+        self.assertIn("#define SESSION_STRIP_H 16", session)
+        self.assertNotIn("#define SESSION_PANEL_MAX_W 1366", session)
+
+    def test_d64_production_session_skips_fatal_battery(self):
+        # D-64 (user-reported: desktop painted but nothing worked): the
+        # certification contract battery ran fatally in production too, so
+        # one hardware-disagreeing contract exited the only session and
+        # froze the painted desktop. The battery is certification-only now;
+        # production goes paint -> interactive terminal.
+        session = read("userspace/session/session.c")
+        battery = region(session, "#ifdef ZEROOS_BOOT_CERTIFICATION\n    /* Certification battery")
+        self.assertIn("session shell process complete", battery)
+        main_region = region(session, "int session_main(void) {")
+        self.assertIn("interactive desktop session ready", main_region)
+        self.assertIn("term_window_geometry(term_panel_w, term_panel_h)",
+                      main_region)
+
+    def test_d65_framebuffer_channel_positions_honoured(self):
+        # D-65 (user-reported: inverted lines/colours): the Multiboot2
+        # tag's red/green/blue positions were ignored and BGR byte order
+        # hardcoded, inverting colours on RGB-order panels; DISPLAY_PRESENT
+        # also assumed native-packed source rows, garbling 16/24bpp boots.
+        fb = read("kernel/fb.c")
+        self.assertIn("fb_red_position=tag->red_position", fb)
+        self.assertIn("destination[fb_red_position/8U]", fb)
+        self.assertIn("void fb_convert_xrgb_to_native", fb)
+        syscall = read("kernel/syscall.c")
+        self.assertIn("fb_convert_xrgb_to_native(xrgb,native+px*bytes_pp)",
+                      syscall)
+        core = read("kernel/display_core.c")
+        self.assertIn("stride_bytes<(uint64_t)width*4U", core)
+        user = read("kernel/user.c")
+        self.assertIn("present_stride=FB_PRESENT_PROBE_W*4U", user)
+        self.assertNotIn("fb_fill_probe_native(\n            &init_elf_image",
+                         user)
+
+    def test_d66_desktop_owns_panel_and_terminal_renders(self):
+        # D-66 (user-reported: boot log lines scribbled over the desktop,
+        # shell I/O invisible): after the first full-width present the
+        # kernel console mirror stops, and the session renders shell I/O
+        # into the desktop's Terminal window for real.
+        fb = read("kernel/fb.c")
+        self.assertIn("fb_desktop_owned", fb)
+        self.assertIn("void fb_mark_desktop_owned(void)", fb)
+        syscall = read("kernel/syscall.c")
+        self.assertIn("fb_mark_desktop_owned();", syscall)
+        session = read("userspace/session/session.c")
+        self.assertIn("session_terminal_overlay", session)
+        self.assertIn("term_redraw();", session)
+        self.assertIn("static void term_feed(const char *s)", session)
 
     def test_d61_stage_certs_link_and_freshness_proof(self):
         for stage in ("stage6_security_update_recovery_cert.sh",

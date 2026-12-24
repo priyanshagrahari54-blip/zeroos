@@ -874,12 +874,14 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             frame->rax=syscall_error(ZEROOS_EPERM);
             break;
         }
-        /* Pixel-mapping contract (Stage 5A): the display service submits
-         * damage rectangles in the scanout's native format. The kernel
-         * validates device presence, geometry, and the complete source
-         * range before any byte is copied, then streams row chunks through
-         * the bounds-checked fb primitive. Bounds/format rules live in
-         * display_core so host tests exercise the exact arithmetic. */
+        /* Pixel-mapping contract (Stage 5A, audit D-65): the display
+         * service submits damage rectangles as XRGB8888 words at every
+         * scanout depth; the kernel converts each pixel to the native
+         * layout (tag channel positions) while streaming row chunks
+         * through the bounds-checked fb primitive. The kernel validates
+         * device presence, geometry, and the complete source range before
+         * any byte is copied. Bounds/format rules live in display_core so
+         * host tests exercise the exact arithmetic. */
         const struct zeroos_display_info *info=fb_display_info();
         uint32_t x=(uint32_t)frame->rdi;
         uint32_t y=(uint32_t)frame->rsi;
@@ -890,6 +892,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         uint32_t bytes_pp;
         uint64_t total;
         uint8_t chunk[256];
+        uint8_t native[256];
         uint32_t chunk_pixels;
         int failed=0;
 
@@ -906,13 +909,15 @@ void syscall_dispatch(struct interrupt_frame *frame) {
             break;
         }
         bytes_pp=(info->bpp+7U)/8U;
-        total=(uint64_t)(height-1U)*stride+(uint64_t)width*bytes_pp;
+        /* Source contract (audit D-65): always XRGB8888 words (4 bytes per
+         * pixel); converted to native per pixel below. */
+        total=(uint64_t)(height-1U)*stride+(uint64_t)width*4U;
         if (pixels==0 ||
             !process_address_space_is_user_range(process,pixels,total,0)) {
             frame->rax=syscall_error(ZEROOS_EFAULT);
             break;
         }
-        chunk_pixels=(uint32_t)sizeof(chunk)/bytes_pp;
+        chunk_pixels=(uint32_t)sizeof(chunk)/4U;
         if (chunk_pixels==0) {
             frame->rax=syscall_error(ZEROOS_EINVAL);
             break;
@@ -937,13 +942,20 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 uint32_t count=width-done<chunk_pixels ?
                                width-done : chunk_pixels;
                 uint64_t source=pixels+(uint64_t)row*stride+
-                                (uint64_t)done*bytes_pp;
-                if (copy_from_user(chunk,source,(uint64_t)count*bytes_pp)!=0) {
+                                (uint64_t)done*4U;
+                if (copy_from_user(chunk,source,(uint64_t)count*4U)!=0) {
                     frame->rax=syscall_error(ZEROOS_EFAULT);
                     failed=1;
                     break;
                 }
-                if (fb_write_pixels(x+done,y+row,count,chunk)!=0) {
+                for (uint32_t px=0; px<count; ++px) {
+                    uint32_t xrgb=(uint32_t)chunk[px*4U] |
+                        ((uint32_t)chunk[px*4U+1U]<<8) |
+                        ((uint32_t)chunk[px*4U+2U]<<16) |
+                        ((uint32_t)chunk[px*4U+3U]<<24);
+                    fb_convert_xrgb_to_native(xrgb,native+px*bytes_pp);
+                }
+                if (fb_write_pixels(x+done,y+row,count,native)!=0) {
                     frame->rax=syscall_error(ZEROOS_EINVAL);
                     failed=1;
                     break;
@@ -953,8 +965,14 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         }
         fb_present_leave();
         fb_present_command_end(!failed);
-        if (!failed)
+        if (!failed) {
             frame->rax=0;
+            /* First full-width band at the top row: userspace owns the
+             * panel now, so the serial console mirror must stop drawing
+             * boot text over the desktop (audit D-66). */
+            if (x==0 && y==0 && width==info->width)
+                fb_mark_desktop_owned();
+        }
         break;
     }
     case ZEROOS_SYS_INPUT_POLL: {

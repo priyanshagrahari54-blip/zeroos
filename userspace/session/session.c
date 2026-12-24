@@ -21,7 +21,7 @@
 #define ZD_MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif
 
-static void zero_bytes(void *dst, uint64_t len) {
+static __attribute__((unused)) void zero_bytes(void *dst, uint64_t len) {
     unsigned char *p = (unsigned char *)dst;
     for (uint64_t i = 0; i < len; ++i)
         p[i] = 0;
@@ -36,9 +36,14 @@ static void zero_bytes(void *dst, uint64_t len) {
  * the panel actually shows is painted separately, a bounded strip at a time:
  * session.ld caps this image at 2 MB, so a framebuffer-sized buffer (3 MB at
  * 1024x768x32) cannot live here. Painting strips is what lets the desktop
- * cover the whole panel instead of a patch in its corner. */
-#define SESSION_PANEL_MAX_W 1366
-#define SESSION_STRIP_H 64
+ * cover the whole panel instead of a patch in its corner.
+ * Audit D-63: the strip used to cap panels at 1366 px wide, so every
+ * 1920-wide display silently got NO desktop at all (only the contract-test
+ * window in the corner). Narrower 16-row strips cost less memory
+ * (4096*16*4 = 256 KB < the old 1366*64*4 = 349 KB) while covering panels
+ * up to 4096 px wide; wider panels are refused honestly, never clipped. */
+#define SESSION_PANEL_MAX_W 4096
+#define SESSION_STRIP_H 16
 #define SESSION_BAR_H 28
 
 /* Flat, legible desktop colours. Deliberately not a gradient: a ramp is what
@@ -58,8 +63,10 @@ static void zero_bytes(void *dst, uint64_t len) {
 #endif
 
 static char line_buf[256];
+#ifdef ZEROOS_BOOT_CERTIFICATION
 static uint32_t staging[SESSION_TARGET_W * SESSION_TARGET_H];
 static uint32_t window_pixels[SESSION_WINDOW_W * SESSION_WINDOW_H];
+#endif
 static uint32_t strip_pixels[SESSION_PANEL_MAX_W * SESSION_STRIP_H];
 
 static uint64_t slen(const char *s) {
@@ -72,7 +79,7 @@ static uint64_t slen(const char *s) {
 static uint32_t shutdown_exec_count;
 static uint32_t shutdown_rollback_count;
 
-static int session_ai_shutdown_execute(void *context,
+static __attribute__((unused)) int session_ai_shutdown_execute(void *context,
                                        const struct zd_ai_action *action) {
     (void)context;
     (void)action;
@@ -80,7 +87,7 @@ static int session_ai_shutdown_execute(void *context,
     return 0;
 }
 
-static int session_ai_shutdown_rollback(void *context,
+static __attribute__((unused)) int session_ai_shutdown_rollback(void *context,
                                         const struct zd_ai_action *action) {
     (void)context;
     (void)action;
@@ -97,13 +104,13 @@ struct sess_auto_ctx {
     uint32_t cancel_at;    /* cancel own run when calls reaches this (0=off) */
 };
 
-static int sess_auto_notify(void *context, const char *target) {
+static __attribute__((unused)) int sess_auto_notify(void *context, const char *target) {
     (void)target;
     ((struct sess_auto_ctx *)context)->calls++;
     return 0;
 }
 
-static int sess_auto_setting(void *context, const char *target,
+static __attribute__((unused)) int sess_auto_setting(void *context, const char *target,
                              int32_t value) {
     (void)target;
     (void)value;
@@ -111,7 +118,7 @@ static int sess_auto_setting(void *context, const char *target,
     return 0;
 }
 
-static int sess_auto_callback(void *context, const char *target,
+static __attribute__((unused)) int sess_auto_callback(void *context, const char *target,
                               uint32_t event) {
     struct sess_auto_ctx *ctx = context;
     (void)target;
@@ -125,14 +132,14 @@ static int sess_auto_callback(void *context, const char *target,
     return 0;
 }
 
-static void sess_auto_log(void *context, const char *target,
+static __attribute__((unused)) void sess_auto_log(void *context, const char *target,
                           uint32_t event) {
     (void)target;
     (void)event;
     ((struct sess_auto_ctx *)context)->calls++;
 }
 
-static int sess_ai_select(void *context, const struct zd_ai_request *req,
+static __attribute__((unused)) int sess_ai_select(void *context, const struct zd_ai_request *req,
                           uint32_t grants, enum zd_ai_backend *out) {
     (void)context;
     (void)req;
@@ -143,7 +150,7 @@ static int sess_ai_select(void *context, const struct zd_ai_request *req,
 
 static uint32_t sess_ai_work;
 
-static int sess_ai_run(void *context, enum zd_ai_backend backend,
+static __attribute__((unused)) int sess_ai_run(void *context, enum zd_ai_backend backend,
                        const struct zd_ai_request *req, char *out,
                        uint32_t out_cap, uint32_t *out_len) {
     uint32_t h = 5381;
@@ -164,14 +171,24 @@ static int sess_ai_run(void *context, enum zd_ai_backend backend,
 
 /* Broker ticks at 100 Hz from the real monotonic clock (10 ms units);
  * on a clockless platform this stays 0 and busy time reads zero. */
-static uint64_t sess_ai_now(void *context) {
+static __attribute__((unused)) uint64_t sess_ai_now(void *context) {
     int64_t ns = zeroos_clock_monotonic_ns();
     (void)context;
     return ns > 0 ? (uint64_t)(ns / 10000000) : 0;
 }
 
+/* Interactive terminal mirror (audit D-66): term_feed is defined with the
+ * desktop painting code below; term_active is set only when the production
+ * session enters its input loop, so say() output also becomes visible in
+ * the desktop's Terminal window instead of only reaching an unseen serial
+ * log. */
+static int term_active;
+static void term_feed(const char *s);
+
 static void say(const char *s) {
     (void)zeroos_write(1, s, slen(s));
+    if (term_active)
+        term_feed(s);
 }
 
 static void say_pair(const char *prefix, const char *suffix) {
@@ -483,6 +500,7 @@ static uint64_t session_ticks(void *context) {
     return ns > 0 ? (uint64_t)ns : 0;
 }
 
+#ifdef ZEROOS_BOOT_CERTIFICATION
 static const uint32_t *session_pixel_source(void *context,
                                             zd_window_id id, int32_t *width,
                                             int32_t *height,
@@ -494,6 +512,7 @@ static const uint32_t *session_pixel_source(void *context,
     *stride_px = SESSION_WINDOW_W;
     return window_pixels;
 }
+#endif
 
 /* Paint the real desktop over the whole panel. Called as soon as the
  * display service is adopted, BEFORE the compositor/input contracts, so a
@@ -573,6 +592,7 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
 /* Section AA helper: predicate for the minimized fuzzer crash retention
  * exercise; the crashing input is any buffer containing "bug". */
 /* Section AB helper: predicate that holds for every enumerated invariant. */
+#ifdef ZEROOS_BOOT_CERTIFICATION
 static int inv_true_pred(void *context) {
     (void)context;
     return 1;
@@ -584,6 +604,67 @@ static int tm_bug_pred(void *context, const char *data, uint32_t len) {
     for (i = 0; i + 3U <= len; ++i)
         if (data[i] == 'b' && data[i + 1U] == 'u' && data[i + 2U] == 'g')
             return 1;
+    return 0;
+}
+#endif
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
+/* Composition identity strings, captured by session_paint_desktop so
+ * interactive terminal band repaints reproduce the original paint. */
+static char term_label[96];
+static char term_geometry[32];
+#endif
+
+static void session_terminal_overlay(struct zd_bitmap *panel,
+                                     int32_t y0, int32_t rows);
+
+/* Paint one horizontal band of the desktop composition into the strip
+ * buffer and present it. With term_overlay set, the interactive terminal's
+ * live text is drawn over the composition in the same band (audit D-66):
+ * the composition is a deterministic function of the band, so repainting
+ * bands under the Terminal window is exact. */
+static int session_paint_band(struct zd_display_service *display,
+                              int32_t panel_w, int32_t panel_h,
+                              const char *label, const char *geometry,
+                              int32_t y0, int32_t rows, int term_overlay) {
+    struct zd_rect band;
+    int64_t sys_result;
+
+    {
+        struct zd_bitmap panel;
+        panel.pixels = (uint32_t *)(void *)
+            ((uintptr_t)strip_pixels -
+             (size_t)y0 * (size_t)panel_w * sizeof(uint32_t));
+        panel.width = panel_w;
+        panel.height = y0 + rows;
+        panel.stride_px = panel_w;
+        zd_draw_clip(&panel,
+            (struct zd_rect){ 0, y0, panel_w, rows });
+        session_paint_desktop_composition(&panel, panel_w, panel_h,
+            label, geometry);
+        if (term_overlay)
+            session_terminal_overlay(&panel, y0, rows);
+        zd_draw_clip_off();
+    }
+    band.x = 0;
+    band.y = y0;
+    band.w = panel_w;
+    band.h = rows;
+    if (zd_display_service_mark_dirty(display, band) != 0)
+        return fail("desktop strip damage", 0);
+    {
+        /* The present clips to the dirty band, so point the frame base
+         * "above" the single-strip buffer such that the band's top row
+         * lands on strip_pixels. */
+        const uint8_t *frame_base =
+            (const uint8_t *)strip_pixels -
+            (size_t)y0 * (size_t)panel_w * sizeof(uint32_t);
+        sys_result = zd_display_service_present(
+            display, frame_base, (uint32_t)panel_w * 4U,
+            session_ticks(0));
+    }
+    if (sys_result != 0)
+        return fail("desktop strip present", sys_result);
     return 0;
 }
 
@@ -601,7 +682,6 @@ static int session_paint_desktop(struct zd_display_service *display,
         uint64_t label_len;
         uint64_t geo_len;
         uint64_t report_len;
-        int64_t sys_result;
 
         if (panel_w <= 0 || panel_h <= SESSION_BAR_H + 1)
             return fail("panel geometry cannot host a desktop", 0);
@@ -629,48 +709,25 @@ static int session_paint_desktop(struct zd_display_service *display,
         geo_len = append_uint(geometry, sizeof(geometry), geo_len,
                               info->height);
         geometry[geo_len] = 0;
+#ifndef ZEROOS_BOOT_CERTIFICATION
+        /* Remember the exact composition strings so interactive terminal
+         * band repaints reproduce this paint byte-for-byte (audit D-66). */
+        for (label_len = 0; label[label_len]; ++label_len)
+            term_label[label_len] = label[label_len];
+        term_label[label_len] = 0;
+        for (geo_len = 0; geometry[geo_len]; ++geo_len)
+            term_geometry[geo_len] = geometry[geo_len];
+        term_geometry[geo_len] = 0;
+#endif
 
         for (int32_t y0 = 0; y0 < panel_h; y0 += SESSION_STRIP_H) {
-            struct zd_rect band;
             int32_t rows = panel_h - y0;
 
             if (rows > SESSION_STRIP_H)
                 rows = SESSION_STRIP_H;
-            {
-                /* Real desktop: compose through a clip window onto this
-                 * strip - absolute coordinates in, only strip rows written. */
-                struct zd_bitmap panel;
-                panel.pixels = (uint32_t *)(void *)
-                    ((uintptr_t)strip_pixels -
-                     (size_t)y0 * (size_t)panel_w * sizeof(uint32_t));
-                panel.width = panel_w;
-                panel.height = y0 + rows;
-                panel.stride_px = panel_w;
-                zd_draw_clip(&panel,
-                    (struct zd_rect){ 0, y0, panel_w, rows });
-                session_paint_desktop_composition(&panel, panel_w, panel_h,
-                    label, geometry);
-                zd_draw_clip_off();
-            }
-            band.x = 0;
-            band.y = y0;
-            band.w = panel_w;
-            band.h = rows;
-            if (zd_display_service_mark_dirty(display, band) != 0)
-                return fail("desktop strip damage", 0);
-            {
-                /* The new present() clips to the dirty band, so point the
-                 * frame base "above" the single-strip buffer such that the
-                 * band's top row lands on strip_pixels. */
-                const uint8_t *frame_base =
-                    (const uint8_t *)strip_pixels -
-                    (size_t)y0 * (size_t)panel_w * sizeof(uint32_t);
-                sys_result = zd_display_service_present(
-                    display, frame_base, (uint32_t)panel_w * 4U,
-                    session_ticks(0));
-            }
-            if (sys_result != 0)
-                return fail("desktop strip present", sys_result);
+            if (session_paint_band(display, panel_w, panel_h, label,
+                                   geometry, y0, rows, 0) != 0)
+                return 1;
         }
 
         /* Geometry and revision on one line. The boot gate asserts this exact
@@ -694,10 +751,205 @@ static int session_paint_desktop(struct zd_display_service *display,
     return 0;
 }
 
+/* ---- Interactive terminal window (production desktop, audit D-66) ----
+ * The painted Terminal.app window shows mock command lines; the live shell
+ * needs real I/O there. say() output is mirrored into term_lines (completed
+ * lines) plus a partial current line (prompt + typed input). term_redraw()
+ * repaints only the bands the terminal window overlaps: the deterministic
+ * composition first, then live text clipped to the window body. */
+#define TERM_MAX_LINES 64U
+#define TERM_LINE_MAX 128U
+#define TERM_LINE_H 20
+
+static struct zd_rect term_rect;
+static struct zd_rect term_body;
+static char term_lines[TERM_MAX_LINES][TERM_LINE_MAX];
+static uint32_t term_line_count;
+static char term_partial[TERM_LINE_MAX];
+static uint32_t term_partial_len;
+static int term_dirty;
+#ifndef ZEROOS_BOOT_CERTIFICATION
+static struct zd_display_service *term_display;
+static int32_t term_panel_w, term_panel_h;
+#endif
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
+/* Mirror session_paint_desktop_composition's Terminal.app rect and
+ * zd_paint_window_terminal's body rect exactly. */
+static void term_window_geometry(int32_t w, int32_t h) {
+    int32_t dock_top = h - 74;
+
+    term_rect.x = w >= 1000 ? 276 : w / 20;
+    term_rect.y = 62;
+    term_rect.w = ZD_MIN(480, w * 2 / 5);
+    term_rect.h = ZD_MIN(330, h * 3 / 5);
+    if (term_rect.y + term_rect.h > dock_top - 12)
+        term_rect.h = dock_top - 12 - term_rect.y;
+    if (term_rect.h < 0)
+        term_rect.h = 0;
+    term_body.x = term_rect.x + 1;
+    term_body.y = term_rect.y + 37;
+    term_body.w = term_rect.w - 2;
+    term_body.h = term_rect.h - 38;
+    if (term_body.w < 0)
+        term_body.w = 0;
+    if (term_body.h < 0)
+        term_body.h = 0;
+}
+#endif
+
+static void term_feed(const char *s) {
+    uint32_t i;
+
+    if (!term_active || !s)
+        return;
+    for (i = 0; s[i]; ++i) {
+        char c = s[i];
+
+        if (c == '\r')
+            continue;
+        if (c == '\n') {
+            uint32_t j;
+
+            if (term_line_count == TERM_MAX_LINES) {
+                for (uint32_t k = 1; k < TERM_MAX_LINES; ++k)
+                    for (j = 0; j < TERM_LINE_MAX; ++j)
+                        term_lines[k - 1][j] = term_lines[k][j];
+                term_line_count = TERM_MAX_LINES - 1;
+            }
+            term_partial[term_partial_len] = 0;
+            for (j = 0; j <= term_partial_len; ++j)
+                term_lines[term_line_count][j] = term_partial[j];
+            ++term_line_count;
+            term_partial_len = 0;
+            term_partial[0] = 0;
+        } else if (c >= 32 && c < 127) {
+            if (term_partial_len + 1 < TERM_LINE_MAX) {
+                term_partial[term_partial_len++] = c;
+                term_partial[term_partial_len] = 0;
+            }
+        }
+        term_dirty = 1;
+    }
+}
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
+static void term_backspace(void) {
+    if (!term_active || term_partial_len == 0)
+        return;
+    term_partial[--term_partial_len] = 0;
+    term_dirty = 1;
+}
+#endif
+
+/* Draw live terminal text over the composed band (clip is the band rect on
+ * entry and is restored before return). Text geometry matches
+ * zd_paint_window_terminal: origin (rect.x+20, rect.y+54), 20 px lines. */
+static void session_terminal_overlay(struct zd_bitmap *panel,
+                                     int32_t y0, int32_t rows) {
+    struct zd_rect band_rect;
+    struct zd_rect body;
+    int32_t advance, cols, visible, start_line, line_idx;
+    int32_t tx, ty;
+
+    if (!term_active || !panel)
+        return;
+    band_rect.x = 0;
+    band_rect.y = y0;
+    band_rect.w = panel->width;
+    band_rect.h = rows;
+    body.x = term_body.x;
+    body.w = term_body.w;
+    body.y = term_body.y > y0 ? term_body.y : y0;
+    {
+        int32_t body_bottom = term_body.y + term_body.h;
+        int32_t band_bottom = y0 + rows;
+        int32_t bottom = body_bottom < band_bottom ? body_bottom : band_bottom;
+
+        body.h = bottom - body.y;
+    }
+    if (body.h <= 0 || body.w <= 0)
+        return;
+    /* Opaque body over the painted mock terminal text. */
+    zd_draw_fill_rect(panel, body, ZD_XRGB(0x0B, 0x11, 0x20));
+    zd_draw_clip(panel, body);
+    advance = zd_font_width(&zd_font_reg14, "MMMMMMMMMM") / 10;
+    if (advance <= 0)
+        advance = 8;
+    cols = (body.w - 27) / advance;
+    if (cols < 1)
+        cols = 1;
+    if (cols > (int32_t)TERM_LINE_MAX - 1)
+        cols = (int32_t)TERM_LINE_MAX - 1;
+    visible = term_body.h / TERM_LINE_H;
+    if (visible < 1)
+        visible = 1;
+    tx = term_rect.x + 20;
+    ty = term_rect.y + 54;
+    start_line = 0;
+    if ((int32_t)term_line_count > visible - 1)
+        start_line = (int32_t)term_line_count - (visible - 1);
+    line_idx = 0;
+    for (uint32_t li = (uint32_t)start_line; li < term_line_count; ++li) {
+        if (line_idx >= visible - 1)
+            break;
+        zd_font_draw(panel, tx, ty + line_idx * TERM_LINE_H,
+                     term_lines[li], ZD_XRGB(0xCB, 0xD5, 0xE1),
+                     &zd_font_reg14);
+        ++line_idx;
+    }
+    {
+        uint32_t off = 0;
+
+        while (off < term_partial_len && line_idx < visible) {
+            char chunk[TERM_LINE_MAX];
+            uint32_t n = term_partial_len - off;
+            uint32_t j = 0;
+
+            if (n > (uint32_t)cols)
+                n = (uint32_t)cols;
+            for (; j < n; ++j)
+                chunk[j] = term_partial[off + j];
+            chunk[j] = 0;
+            zd_font_draw(panel, tx, ty + line_idx * TERM_LINE_H,
+                         chunk, ZD_COLOR_MINT, &zd_font_reg14);
+            off += n;
+            ++line_idx;
+        }
+    }
+    zd_draw_clip(panel, band_rect);
+}
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
+/* Repaint every band the terminal window overlaps, composition + live text.
+ * Best-effort cosmetic path: failures are ignored (serial stays truth). */
+static void term_redraw(void) {
+    int32_t y0;
+
+    if (!term_active || !term_dirty || !term_display)
+        return;
+    term_dirty = 0;
+    for (y0 = 0; y0 < term_panel_h; y0 += SESSION_STRIP_H) {
+        int32_t rows = term_panel_h - y0;
+        int32_t band_bottom;
+
+        if (rows > SESSION_STRIP_H)
+            rows = SESSION_STRIP_H;
+        band_bottom = y0 + rows;
+        if (band_bottom <= term_rect.y ||
+            y0 >= term_rect.y + term_rect.h)
+            continue;
+        (void)session_paint_band(term_display, term_panel_w, term_panel_h,
+                                 term_label, term_geometry, y0, rows, 1);
+    }
+}
+#endif
+
 int session_main(void) {
     struct zeroos_display_info raw_info;
     struct zd_display_ops display_ops;
     struct zd_display_service display;
+#ifdef ZEROOS_BOOT_CERTIFICATION
     struct zd_wm wm;
     struct zd_monitor monitor;
     struct zd_window_create_info window_info;
@@ -705,14 +957,15 @@ int session_main(void) {
     struct zd_frame_policy policy;
     struct zd_input_router router;
     struct zd_input_delivery delivery;
-    struct zeroos_input_event event;
     zd_client_id client;
     zd_window_id window = ZD_INVALID_WINDOW;
     struct zd_bitmap target;
+    int64_t written;
+#endif
+    struct zeroos_input_event event;
     int64_t sys_result;
     int attach_result;
     int live = 0;
-    int64_t written;
 
     /* 1. Display geometry from the kernel. */
     sys_result = zeroos_display_info(&raw_info);
@@ -742,6 +995,13 @@ int session_main(void) {
      * Contracts below still run and certify in certification builds. */
     session_paint_desktop(&display, &raw_info, live);
 
+#ifdef ZEROOS_BOOT_CERTIFICATION
+    /* Certification battery (steps 3-5 + policy contracts): strict and
+     * fatal here so CI proves every contract. Production skips it entirely
+     * (audit D-64): a contract that disagrees with odd hardware must never
+     * take the desktop down before the user touches it — the paint above
+     * already proved the scanout, and the interactive loop retries input
+     * errors live (audit D-36). */
     /* 3. Window + compositor over the staging framebuffer. */
     zd_wm_init(&wm);
     monitor.id = 1;
@@ -3101,18 +3361,23 @@ int session_main(void) {
         say("ZEROOS: session identity and capability gating passed.\n");
     }
 
-#ifdef ZEROOS_BOOT_CERTIFICATION
     say("ZEROOS: session shell process complete.");
     return 0;
 #else
     /* Production boot: keep the desktop as a real long-lived Ring-3
      * process. The kernel input wait is the lifetime boundary, so idle CPU
      * usage stays event-driven instead of polling. */
+    term_display = &display;
+    term_panel_w = (int32_t)raw_info.width;
+    term_panel_h = (int32_t)raw_info.height;
+    term_window_geometry(term_panel_w, term_panel_h);
+    term_active = live ? 1 : 0;
     say("ZEROOS: interactive desktop session ready.");
     shell_puts("ZEROOS shell ready - type 'help' for commands.");
     shell_prompt();
     uint32_t input_errors = 0;
     for (;;) {
+        term_redraw();
         sys_result = zeroos_input_wait(&event, 0, 0);
         if (sys_result == -ZEROOS_EINTR)
             continue;
@@ -3141,6 +3406,7 @@ int session_main(void) {
             if (shell_len) {
                 shell_len--;
                 shell_line[shell_len] = 0;
+                term_backspace();
             }
         } else if (event.code >= 32 && event.code < 127) {
             if (shell_len + 1 < sizeof(shell_line)) {

@@ -73,6 +73,15 @@ int fb_present_command_hung(void);
  * machine without a serial cable can still read the boot/session log. No-op
  * until fb_init has acquired a scanout. */
 void fb_console_write(const char *text);
+/* XRGB8888 -> native scanout conversion honouring the boot tag's channel
+ * positions (audit D-65). The DISPLAY_PRESENT syscall converts every user
+ * pixel through this before fb_write_pixels; the boot splash uses it too,
+ * so RGB- and BGR-order panels both render correct colours. */
+void fb_convert_xrgb_to_native(uint32_t xrgb, uint8_t *destination);
+/* Called by the present syscall once userspace presents a full-width band
+ * at y=0: the desktop owns the panel from then on and the serial console
+ * mirror stops drawing over it (audit D-66). */
+void fb_mark_desktop_owned(void);
 int fb_write_pixels(uint32_t x, uint32_t y, uint32_t count,
                     const uint8_t *source);
 int fb_read_pixel(uint32_t x, uint32_t y, uint32_t *xrgb_out);
