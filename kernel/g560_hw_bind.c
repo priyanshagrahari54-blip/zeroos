@@ -1,5 +1,6 @@
 #include "g560_hw_bind.h"
 #include "i915_ironlake_core.h"
+#include "st9500325as_core.h"
 #include "kstring.h"
 #include "pci.h"
 #include "zblackbox.h"
@@ -265,6 +266,33 @@ static void bind_wifi_broadcom(struct pci_device *dev) {
                             w->chip.chip_id);
 }
 
+static void probe_ahci_readonly(struct pci_device *dev) {
+    g560_hw.ahci.present = 1U;
+    g560_hw.ahci.bus = dev->bus;
+    g560_hw.ahci.slot = dev->slot;
+    g560_hw.ahci.func = dev->function;
+    uint64_t bar5 = dev->bars[5].present && !dev->bars[5].is_io ?
+                    dev->bars[5].base : 0ULL;
+    uint32_t cap = 0U, ghc = 0U, ports = 0U;
+    uint8_t sncq = 0U;
+    if (bar5 && dev->bars[5].size >= 0x100ULL && pci_device_present(dev)) {
+        uint64_t va = pci_map_bar(dev, 5U, 0x100ULL);
+        if (va) {
+            cap = mmio_read32(va, 0x00U);   /* AHCI CAP */
+            ghc = mmio_read32(va, 0x04U);   /* AHCI GHC */
+            ports = mmio_read32(va, 0x0CU); /* AHCI PI (Ports Implemented) */
+            if (cap != 0xFFFFFFFFU)
+                sncq = (uint8_t)((cap & AHCI_CAP_SNCQ) ? 1U : 0U);
+        }
+    }
+    klog("ZEROOS: G560 AHCI %02x:%02x.%u BAR5=0x%llx cap=0x%x ghc=0x%x ae=%u sncq=%u ports=0x%x (read-only ST9500325AS probe).",
+         dev->bus, dev->slot, dev->function, (unsigned long long)bar5,
+         cap, ghc, (ghc & AHCI_GHC_AE) ? 1U : 0U, sncq, ports);
+    kernel_zblackbox_record(ZBB_EVT_DRIVER_STATE, 0x50U,
+                            ((uint64_t)dev->vendor << 16) | dev->device,
+                            bar5);
+}
+
 int g560_hw_bind_all(const struct g560_boot_flags *flags) {
     if (g560_hw.initialized)
         return (int)g560_hw.bound_count;
@@ -291,10 +319,7 @@ int g560_hw_bind_all(const struct g560_boot_flags *flags) {
             bind_igpu_readonly(dev);
             break;
         case G560_DEV_AHCI_HM55:
-            g560_hw.ahci.present = 1U;
-            g560_hw.ahci.bus = dev->bus;
-            g560_hw.ahci.slot = dev->slot;
-            g560_hw.ahci.func = dev->function;
+            probe_ahci_readonly(dev);
             break;
         case G560_DEV_HDA_HM55:
             bind_hda(dev, flags);
