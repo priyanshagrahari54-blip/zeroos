@@ -60,6 +60,7 @@ void zd_test_backup_suite(void);
 void zd_test_capsule_suite(void);
 void zd_test_control_center_suite(void);
 void zd_test_driver_mgr_suite(void);
+void zd_test_driver_mgr_ui_suite(void);
 void zd_test_nlp_suite(void);
 void zd_test_theme_suite(void);
 void zd_test_draw_suite(void);
@@ -120,6 +121,7 @@ int main(void) {
     zd_test_capsule_suite();
     zd_test_control_center_suite();
     zd_test_driver_mgr_suite();
+    zd_test_driver_mgr_ui_suite();
     zd_test_nlp_suite();
     zd_test_theme_suite();
     zd_test_draw_suite();
