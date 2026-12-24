@@ -148,3 +148,24 @@ require_binary() {
     fi
   done
 }
+
+# require_runtime_marker <label> <serial-log> -- <pattern>...
+#   The runtime-output half of the audit D-04 fix: each pattern must appear
+#   in captured guest serial output (a tools/*_guest_test.sh or boot_test.sh
+#   log), which is an execution property no source-text or artifact-bytes
+#   check can substitute. A missing log is a failure, never a pass.
+require_runtime_marker() {
+  local label="$1" log_file="$2"; shift 2
+  while [ "$1" = "--" ]; do shift; done
+  if [ ! -f "$log_file" ]; then
+    echo "$label: runtime serial log not found: $log_file" >&2
+    return 1
+  fi
+  local pattern
+  for pattern in "$@"; do
+    if ! grep -Fq "$pattern" "$log_file"; then
+      echo "$label: runtime marker absent from serial log $log_file: $pattern" >&2
+      return 1
+    fi
+  done
+}

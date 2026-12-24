@@ -175,10 +175,12 @@ int net_fw_check_ipv6(const struct zd_fw *fw,
     flow.conn_known = 0;
 
     /* The rule format only carries IPv4 addresses. Never truncate an IPv6
-     * address and let an IPv4-scoped rule authorize unrelated IPv6 traffic. */
+     * address and let an IPv4-scoped rule authorize unrelated IPv6 traffic.
+     * flow.dir stays ZD_FW_IN for the whole loop (audit D-51): overwriting
+     * it with rule->dir would make fw_match_common's direction guard compare
+     * the rule against itself, letting OUT-only rules authorize IN packets. */
     for (uint32_t i = 0; i < fw->rule_count; ++i) {
         const struct zd_fw_rule *rule = &fw->rules[i];
-        flow.dir = rule->dir;
         if (!fw_match_common(rule, &flow))
             continue;
         if (rule->ip_lo || rule->ip_hi ||

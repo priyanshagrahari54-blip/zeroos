@@ -280,6 +280,30 @@ int main(void) {
     assert(stack.ipv4_firewall.stats.allowed==ipv6_allowed_before+1);
     assert(stack.stats.unsupported==1);
 
+    /* Audit D-51 regression: the IPv6 checker evaluates inbound packets, so
+     * an OUT-only ALLOW rule must never authorize one (previously
+     * flow.dir was overwritten with rule->dir inside the loop, making the
+     * direction guard in fw_match_common vacuous), while an IN rule must. */
+    {
+        struct zd_fw dir_fw;
+        uint8_t src6[16]={0x20,0x01,0x0d,0xb8};
+        uint8_t dst6[16]={0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,2};
+        struct zd_fw_rule out_tcp={.dir=ZD_FW_OUT,.proto=ZD_FW_TCP,.action=ZD_FW_ALLOW,.port_lo=443,.port_hi=443};
+        struct zd_fw_rule in_udp={.dir=ZD_FW_IN,.proto=ZD_FW_UDP,.action=ZD_FW_ALLOW,.port_lo=9999,.port_hi=9999};
+        struct zd_fw_rule out_udp={.dir=ZD_FW_OUT,.proto=ZD_FW_UDP,.action=ZD_FW_ALLOW,.port_lo=9999,.port_hi=9999};
+
+        net_fw_init(&dir_fw);
+        assert(net_fw_add(&dir_fw,&out_tcp,0)==0);
+        assert(net_fw_check_ipv6(&dir_fw,src6,dst6,6,49152,443)==ZD_FW_DENY);
+        assert(net_fw_add(&dir_fw,&in_udp,0)==0);
+        assert(net_fw_check_ipv6(&dir_fw,src6,dst6,17,49152,9999)==ZD_FW_ALLOW);
+        assert(net_fw_check_ipv6(&dir_fw,src6,dst6,6,49152,443)==ZD_FW_DENY);
+
+        net_fw_init(&dir_fw);
+        assert(net_fw_add(&dir_fw,&out_udp,0)==0);
+        assert(net_fw_check_ipv6(&dir_fw,src6,dst6,17,49152,9999)==ZD_FW_DENY);
+    }
+
     /* The kernel sandbox's interface-scoped network gate sits before UDP
      * delivery, and an allow must name the actual ingress interface. */
     net_stack_init(&stack,net_udp_socket_dispatch,&sockets);

@@ -105,17 +105,28 @@ int main(void) {
            ipv6_firewall.stats.denied == 1);
     assert(net_fw_remove(&ipv6_firewall,
                          ipv6_firewall.rules[0].id) == 0);
+    /* Audit D-51: net_fw_check_ipv6 evaluates INBOUND packets, so an
+     * OUT-only ALLOW rule must not authorize them (this test previously
+     * encoded the buggy ALLOW as expected). */
     assert(net_fw_add(&ipv6_firewall, &(struct zd_fw_rule) {
                           .dir = ZD_FW_OUT, .proto = ZD_FW_UDP,
                           .action = ZD_FW_ALLOW
                       }, 0) == 0);
     assert(net_fw_check_ipv6(&ipv6_firewall, ipv6_source, ipv6_destination,
-                             17, 49152, 53) == ZD_FW_ALLOW);
+                             17, 49152, 53) == ZD_FW_DENY);
     assert(net_fw_check_ipv6(&ipv6_firewall, ipv6_source, ipv6_destination,
                              58, 0, 0) == ZD_FW_DENY);
-    assert(ipv6_firewall.stats.flows == 3 &&
+    assert(net_fw_remove(&ipv6_firewall,
+                         ipv6_firewall.rules[0].id) == 0);
+    assert(net_fw_add(&ipv6_firewall, &(struct zd_fw_rule) {
+                          .dir = ZD_FW_IN, .proto = ZD_FW_UDP,
+                          .action = ZD_FW_ALLOW
+                      }, 0) == 0);
+    assert(net_fw_check_ipv6(&ipv6_firewall, ipv6_source, ipv6_destination,
+                             17, 49152, 53) == ZD_FW_ALLOW);
+    assert(ipv6_firewall.stats.flows == 4 &&
            ipv6_firewall.stats.allowed == 1 &&
-           ipv6_firewall.stats.denied == 2);
+           ipv6_firewall.stats.denied == 3);
 
     assert(netif_init(&interface, "tx0", 1, local_mac, 1500, &capture,
                       transmit, lock_noop, unlock_noop) == 0);

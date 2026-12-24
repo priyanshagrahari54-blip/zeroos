@@ -217,6 +217,9 @@ jobs:
       - name: Verify critical-audit (D-01/D-02) regressions fail closed
         run: python3 tools/test_critical_audit_regressions.py
 
+      - name: Verify MEDIUM-audit (D-03/D-04/D-05/D-34/D-41/D-51/D-58) regressions fail closed
+        run: python3 tools/test_medium_audit_regressions.py
+
       - name: Verify reboot-during-active-work gate fails closed
         run: python3 tools/test_reboot_active_gate_fail_closed.py
 
