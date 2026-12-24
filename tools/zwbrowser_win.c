@@ -222,6 +222,8 @@ static const char g_home_html[] =
     "<li><a href=\"about:history\">about:history</a> - pages you visited</li>"
     "<li><a href=\"about:downloads\">about:downloads</a> - saved files</li>"
     "<li><a href=\"about:bookmarks\">about:bookmarks</a></li>"
+    "<li><a href=\"about:benchmark\">about:benchmark</a> - measured "
+    "engine speed test (real JS, honest numbers)</li>"
     "</ul>"
     "<h2>Open a real website:</h2><ul>"
     "<li><a href=\"https://github.com/priyanshagrahari54-blip/zeroos\">ZeroOS "
@@ -1930,6 +1932,53 @@ static void zwb_run_scripts(int idx) {
     zwb_js_apply(idx, 1);
 }
 
+/* about:benchmark - honest in-browser benchmark.  Runs real JS loops in
+ * THIS engine and shows measured numbers.  The same page can be opened
+ * in ZeroBrowser X (real Chromium/Firefox engine) for a direct A/B. */
+static const char *zwb_benchmark_html(void) {
+    return
+        "<!doctype html><html><head><meta charset=utf-8>"
+        "<title>Benchmark</title><style>"
+        "body{background:#10131f;color:#e8eaf0;font:15px 'Segoe UI',sans-serif;"
+        "max-width:720px;margin:0 auto;padding:24px}"
+        "h1{color:#4f8cff}pre{background:#1b2133;border:1px solid #2a3350;"
+        "border-radius:8px;padding:14px;font-size:14px;white-space:pre-wrap}"
+        "</style></head><body>"
+        "<h1>ZeroBrowser engine benchmark</h1>"
+        "<p>Real JS running in <b>this</b> browser engine, timed with the "
+        "engine's own clock. Numbers below are measured on your machine - "
+        "no guesses. For a direct A/B with the real Chrome/Firefox engine, "
+        "open the same bench page in ZeroBrowser X.</p>"
+        "<pre id=out>Running...</pre>"
+        "<script>"
+        "var t0 = __now();"
+        "var s = 0; var i;"
+        "for (i = 0; i < 200000; i = i + 1) { s = s + i; }"
+        "var t1 = __now();"
+        "var t = '';"
+        "for (i = 0; i < 2000; i = i + 1) { t = t + 'ab'; }"
+        "var t2 = __now();"
+        "var a = [];"
+        "for (i = 0; i < 2000; i = i + 1) { a.push(2000 - i); }"
+        "a.sort();"
+        "var t3 = __now();"
+        "var ok1 = (s == 19999900000);"
+        "var ok2 = (t.length == 4000);"
+        "var ok3 = (a[0] == 1);"
+        "var el = document.getElementById('out');"
+        "var r = 'JS numeric loop 200k iters: ' + (t1 - t0) + ' ms  (correct: ' + ok1 + ')\n';"
+        "r = r + 'JS string concat 2000x2:     ' + (t2 - t1) + ' ms  (correct: ' + ok2 + ')\n';"
+        "r = r + 'JS array push2000 + sort:   ' + (t3 - t2) + ' ms  (correct: ' + ok3 + ')\n';"
+        "r = r + 'Total:                      ' + (t3 - t0) + ' ms\n';"
+        "r = r + '\nHonest note: this is the ZeroBrowser Lite engine (own engine).\n';"
+        "r = r + 'ZeroBrowser X uses REAL Chromium 150 / Firefox ESR 115 - open\n';"
+        "r = r + 'bench.html there and compare the two numbers yourself.';"
+        "if (el) { el.textContent = r; }"
+        "</script>"
+        "<noscript>(This page needs JavaScript - which IS the benchmark.)</noscript>"
+        "</body></html>";
+}
+
 /* ---- pages ---------------------------------------------------------- */
 
 static void zwb_error_page(struct zwb_tab *t, const char *url,
@@ -2452,6 +2501,7 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
         !strcmp(resolved, "about:downloads") ||
         !strcmp(resolved, "about:security") ||
         !strcmp(resolved, "about:help") ||
+        !strcmp(resolved, "about:benchmark") ||
         !strncmp(resolved, "about:do-", 9)) {
         int done = 0, rc;
         const char *html;
@@ -2526,6 +2576,10 @@ static void zwb_navigate(int idx, const char *url, int push_history) {
             html = zwb_help_html();
             label = "Help";
             st = "Help";
+        } else if (!strcmp(resolved, "about:benchmark")) {
+            html = zwb_benchmark_html();
+            label = "Benchmark";
+            st = "Benchmark - real measured engine numbers";
         } else {
             html = g_home_html;
             label = "Home";

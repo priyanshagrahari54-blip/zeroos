@@ -474,6 +474,7 @@ static const char *zbx_start_page(void) {
         "<a class=tl href=chrome://extensions>Extensions</a>"
         "<a class=tl href=chrome://password-manager>Passwords</a>"
         "<a class=tl href=chrome://settings/help>About</a>"
+        "<a class=tl href=bench.html>Benchmark</a>"
         "</div>"
         "<p class=note><b>What this browser is:</b> ZeroBrowser X runs a real, "
         "full web engine on Windows 7 &mdash; <b>Supermium</b> (real Chromium, "
@@ -489,6 +490,56 @@ static const char *zbx_start_page(void) {
         "<b>Also try:</b> ZeroBrowser Lite (our own engine) for light, "
         "private browsing.</p>"
         "</div></body></html>";
+}
+
+/* --- bench.html: same benchmark for the REAL engine browsers ------
+ * Written next to start.html; the start page links to it.  Runs the
+ * same three JS loops as about:benchmark so the user gets a direct
+ * A/B: ZeroBrowser Lite (own engine) vs ZeroBrowser X (real engine). */
+static const char *zbx_bench_page(void) {
+    return
+        "<!doctype html><html><head><meta charset=utf-8>"
+        "<title>ZeroBrowser Benchmark</title><style>"
+        "body{background:#10131f;color:#e8eaf0;font:15px 'Segoe UI',sans-serif;"
+        "max-width:720px;margin:0 auto;padding:24px}"
+        "h1{color:#4f8cff}pre{background:#1b2133;border:1px solid #2a3350;"
+        "border-radius:8px;padding:14px;font-size:14px;white-space:pre-wrap}"
+        "a{color:#8ab4ff}</style></head><body>"
+        "<h1>ZeroBrowser X benchmark (real engine)</h1>"
+        "<p>Same test as <code>about:benchmark</code> in ZeroBrowser Lite - "
+        "run both and compare the numbers on your own machine. This one "
+        "runs on the <b>real</b> engine (Chromium 150 / Firefox ESR 115).</p>"
+        "<pre id=out>Running...</pre>"
+        "<script>"
+        "var nowf = (typeof performance != 'undefined' && performance.now) "
+        "? function(){ return performance.now(); } "
+        ": function(){ return new Date().getTime(); };"
+        "var t0 = nowf();"
+        "var s = 0; var i;"
+        "for (i = 0; i < 200000; i++) { s += i; }"
+        "var t1 = nowf();"
+        "var t = '';"
+        "for (i = 0; i < 2000; i++) { t += 'ab'; }"
+        "var t2 = nowf();"
+        "var a = [];"
+        "for (i = 0; i < 2000; i++) { a.push(2000 - i); }"
+        "a.sort();"
+        "var t3 = nowf();"
+        "var ok1 = (s === 19999900000);"
+        "var ok2 = (t.length === 4000);"
+        "var ok3 = (a[0] === 1);"
+        "var el = document.getElementById('out');"
+        "var r = 'JS numeric loop 200k iters: ' + (t1 - t0).toFixed(1) + ' ms  (correct: ' + ok1 + ')\n';"
+        "r += 'JS string concat 2000x2:     ' + (t2 - t1).toFixed(1) + ' ms  (correct: ' + ok2 + ')\n';"
+        "r += 'JS array push2000 + sort:   ' + (t3 - t2).toFixed(1) + ' ms  (correct: ' + ok3 + ')\n';"
+        "r += 'Total:                      ' + (t3 - t0).toFixed(1) + ' ms\n\n';"
+        "r += 'Honest: these numbers are from the REAL engine of this browser.\n';"
+        "r += 'For comparison, open about:benchmark in ZeroBrowser Lite (own engine).\n';"
+        "r += 'Smaller is faster in both runs.';"
+        "if (el) { el.textContent = r; }"
+        "</script>"
+        "<p><a href=start.html>Back to start page</a></p>"
+        "</body></html>";
 }
 
 /* --- honest status text -------------------------------------------- */
@@ -1088,8 +1139,15 @@ static int zbx_write_start_page(void) {
     char root[MAX_PATH], page[MAX_PATH], url[MAX_PATH];
     zbx_dirs(root, page, url, sizeof(root));
     zbx_mkdirs(root);
-    return zbx_write_file(page, zbx_start_page(),
-                          (DWORD)strlen(zbx_start_page()));
+    {
+        int rc = zbx_write_file(page, zbx_start_page(),
+                                (DWORD)strlen(zbx_start_page()));
+        if (rc != 0)
+            return rc;
+    }
+    snprintf(page, sizeof(page), "%s\\bench.html", root);
+    return zbx_write_file(page, zbx_bench_page(),
+                          (DWORD)strlen(zbx_bench_page()));
 }
 
 /* ---- CHROME engine: customize + launch ------------------------------ */

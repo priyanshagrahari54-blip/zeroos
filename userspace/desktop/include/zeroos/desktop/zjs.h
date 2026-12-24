@@ -8,14 +8,14 @@
 #include <zeroos/desktop/common.h>
 
 #define ZJS_SRC_MAX      65536u
-#define ZJS_STRINGS      2048
-#define ZJS_STR_ARENA    32768u
+#define ZJS_STRINGS      32768
+#define ZJS_STR_ARENA    8388608u
 #define ZJS_OBJECTS      256
 #define ZJS_PROPS       24      /* per object (DOM wrappers use ~15) */
 #define ZJS_SHAPES       128    /* hidden classes (shared prop layouts) */
 #define ZJS_IC           48     /* monomorphic inline-cache slots */
 #define ZJS_GLOBALS      128
-#define ZJS_ARR_ARENA    65536
+#define ZJS_ARR_ARENA    131072
 #define ZJS_CODE_ARENA   32768u
 #define ZJS_STACK        2048
 #define ZJS_FRAMES       256
@@ -49,7 +49,7 @@ enum zjs_bm {
     ZJS_BM_STR_REPLACE, ZJS_BM_STR_TRIM, ZJS_BM_STR_CONCAT,
     ZJS_BM_ARR_PUSH, ZJS_BM_ARR_POP, ZJS_BM_ARR_JOIN, ZJS_BM_ARR_INDEXOF,
     ZJS_BM_ARR_SLICE, ZJS_BM_ARR_SHIFT, ZJS_BM_ARR_CONCAT,
-    ZJS_BM_OBJ_HASOWN
+    ZJS_BM_ARR_SORT, ZJS_BM_OBJ_HASOWN
 };
 
 struct zjs_val {
@@ -181,6 +181,7 @@ struct zjs {
     uint32_t print_len;
     struct zjs_stats stats;
     int last_error;
+    int intern_oom;   /* string/array pool exhausted during this run */
     /* baseline JIT (tier 2): host-supplied executable arena */
     uint8_t *jit_code;
     uint32_t jit_cap, jit_used;

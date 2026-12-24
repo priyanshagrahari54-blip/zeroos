@@ -1282,6 +1282,12 @@ static int vm_run(struct zjs *j, struct zjs_val *result,
 #define POPP() (j->sp ? j->stack[--j->sp] : mk_undef())
     for (;;) {
         uint8_t op;
+        if (j->intern_oom) { /* honest failure: engine pool exhausted */
+            j->intern_oom = 0;
+            j->stats.errors++;
+            j->last_error = -ZD_ENOSPC;
+            return -ZD_ENOSPC;
+        }
         if (ip >= j->code_len)
             break;
         op = j->code[ip++];
@@ -1703,7 +1709,7 @@ struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
                             struct zjs_val a, struct zjs_val b) {
     if (op == ZJS_OP_ADD &&
         (a.type == ZJS_T_STRING || b.type == ZJS_T_STRING)) {
-        char buf[64], out[160];
+        char buf[64], out[4096]; /* honest: real strings are long */
         uint32_t n = 0, i;
         const char *sa = "";
         const char *sb = "";
@@ -1728,6 +1734,11 @@ struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
             sb = b.u.boolean ? "true" : "false";
             lb = b.u.boolean ? 4u : 5u;
         }
+        if (la + lb + 1 > sizeof(out)) {
+            /* honest failure: never truncate a long string silently */
+            j->intern_oom = 1;
+            return mk_undef();
+        }
         for (i = 0; i < la && n + 1 < sizeof(out); ++i)
             out[n++] = sa[i];
         for (i = 0; i < lb && n + 1 < sizeof(out); ++i)
@@ -1735,7 +1746,11 @@ struct zjs_val zjs_vm_binop(struct zjs *j, uint8_t op,
         out[n] = 0;
         {
             int idx = zjs_intern(j, out, n);
-            return mk_str(idx < 0 ? 0 : (uint32_t)idx);
+            if (idx < 0) {
+                j->intern_oom = 1;
+                return mk_undef();
+            }
+            return mk_str((uint32_t)idx);
         }
     }
     if (op == ZJS_OP_EQ || op == ZJS_OP_NE) {
@@ -1994,8 +2009,8 @@ static const char *bm_str(struct zjs *j, struct zjs_val v, uint32_t *len) {
 
 static struct zjs_val bm_intern(struct zjs *j, const char *p, uint32_t n) {
     int idx;
-    if (n > 4000)
-        n = 4000;
+    if (n > 60000)
+        n = 60000;
     idx = zjs_intern(j, p, n);
     return idx < 0 ? mk_undef() : mk_str((uint32_t)idx);
 }
@@ -2267,7 +2282,7 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
         if (!arr->used)
             return mk_undef();
         for (k = 0; k < argc; ++k) {
-            if (arr->arr_len < 1024 && arr->arr_off + arr->arr_len < ZJS_ARR_ARENA)
+            if (arr->arr_len < 8192 && arr->arr_off + arr->arr_len < ZJS_ARR_ARENA)
                 j->arr_arena[arr->arr_off + arr->arr_len++] = args[k];
         }
         return mk_num((double)arr->arr_len);
@@ -2327,6 +2342,85 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
             }
         }
         return bm_intern(j, buf, n);
+    }
+    case ZJS_BM_ARR_SORT: {
+        /* JS default sort: lexicographic by string conversion of each
+         * element (numbers are stringified, exactly like real JS).
+         * Stable insertion sort.  sort(comparator) is honestly not yet
+         * supported - the default sort is used instead. */
+        struct zjs_obj *arr;
+        if (this_val.type != ZJS_T_ARRAY || this_val.u.obj >= ZJS_OBJECTS)
+            return mk_undef();
+        arr = &j->objects[this_val.u.obj];
+        if (!arr->used)
+            return mk_undef();
+        {
+            uint32_t alen = arr->arr_len, ii;
+            for (ii = 1; ii < alen; ++ii) {
+                struct zjs_val key = j->arr_arena[arr->arr_off + ii];
+                char kbuf[64];
+                uint32_t kn = 0;
+                const char *kp;
+                int32_t q;
+                kp = bm_str(j, key, &kn);
+                if (!kp) {
+                    if (key.type == ZJS_T_NUMBER)
+                        kn = j_num_str(key.u.number, kbuf, sizeof(kbuf));
+                    else if (key.type == ZJS_T_BOOL) {
+                        const char *t = key.u.boolean ? "true" : "false";
+                        while (t[kn]) { kbuf[kn] = t[kn]; kn++; }
+                    } else if (key.type == ZJS_T_NULL) {
+                        const char *t = "null";
+                        while (t[kn]) { kbuf[kn] = t[kn]; kn++; }
+                    } else {
+                        const char *t = "undefined";
+                        while (t[kn]) { kbuf[kn] = t[kn]; kn++; }
+                    }
+                    kp = kbuf;
+                }
+                q = (int32_t)ii - 1;
+                while (q >= 0) {
+                    struct zjs_val ev = j->arr_arena[arr->arr_off + (uint32_t)q];
+                    char ebuf[64];
+                    uint32_t en = 0;
+                    const char *ep;
+                    int less = 0;
+                    ep = bm_str(j, ev, &en);
+                    if (!ep) {
+                        if (ev.type == ZJS_T_NUMBER)
+                            en = j_num_str(ev.u.number, ebuf, sizeof(ebuf));
+                        else if (ev.type == ZJS_T_BOOL) {
+                            const char *t = ev.u.boolean ? "true" : "false";
+                            while (t[en]) { ebuf[en] = t[en]; en++; }
+                        } else if (ev.type == ZJS_T_NULL) {
+                            const char *t = "null";
+                            while (t[en]) { ebuf[en] = t[en]; en++; }
+                        } else {
+                            const char *t = "undefined";
+                            while (t[en]) { ebuf[en] = t[en]; en++; }
+                        }
+                        ep = ebuf;
+                    }
+                    {
+                        uint32_t m = kn < en ? kn : en, c2;
+                        for (c2 = 0; c2 < m; ++c2) {
+                            unsigned char a = (unsigned char)ep[c2],
+                                          b = (unsigned char)kp[c2];
+                            if (a != b) { less = a > b; break; }
+                        }
+                        if (c2 == m && en > kn)
+                            less = 1;
+                    }
+                    if (!less)
+                        break;
+                    j->arr_arena[arr->arr_off + (uint32_t)q + 1] =
+                        j->arr_arena[arr->arr_off + (uint32_t)q];
+                    q--;
+                }
+                j->arr_arena[arr->arr_off + (uint32_t)(q + 1)] = key;
+            }
+        }
+        return this_val;
     }
     case ZJS_BM_ARR_INDEXOF: {
         struct zjs_obj *arr;
@@ -2464,6 +2558,7 @@ static uint32_t bm_lookup(struct zjs *j, uint8_t rtype, uint32_t name) {
         {"slice", ZJS_T_ARRAY, ZJS_BM_ARR_SLICE},
         {"shift", ZJS_T_ARRAY, ZJS_BM_ARR_SHIFT},
         {"concat", ZJS_T_ARRAY, ZJS_BM_ARR_CONCAT},
+        {"sort", ZJS_T_ARRAY, ZJS_BM_ARR_SORT},
         {"hasOwnProperty", ZJS_T_OBJECT, ZJS_BM_OBJ_HASOWN},
     };
     uint32_t i;
@@ -2525,6 +2620,12 @@ int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
         if (j->sp < ZJS_STACK)
             j->stack[j->sp++] = res;
         *result = res;
+        if (j->intern_oom) { /* honest failure: string pool exhausted */
+            j->intern_oom = 0;
+            j->stats.errors++;
+            j->last_error = -ZD_ENOSPC;
+            return -ZD_ENOSPC;
+        }
         return 0;
     }
     if (callee.type == ZJS_T_BMETHOD) {
@@ -2536,6 +2637,12 @@ int zjs_vm_call(struct zjs *j, uint32_t argc, int is_new,
         if (j->sp < ZJS_STACK)
             j->stack[j->sp++] = res;
         *result = res;
+        if (j->intern_oom) { /* honest failure: string pool exhausted */
+            j->intern_oom = 0;
+            j->stats.errors++;
+            j->last_error = -ZD_ENOSPC;
+            return -ZD_ENOSPC;
+        }
         return 0;
     }
     if (callee.type != ZJS_T_FUNCTION)

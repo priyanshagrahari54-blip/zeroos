@@ -17,6 +17,7 @@
 #include <string.h>
 #include <stdlib.h>
 #define ZWB_TEST_SIM 1
+#include <zeroos/desktop/zjs.h>
 #include "zwbrowser_win.c"
 #define ZBX_TEST_SIM
 #include "zbx.c"
@@ -1421,6 +1422,35 @@ int main(void) {
                   "hi-IN,hi,en-US,en") != 0);
         CK(strstr(zbx_chrome_prefs("file:///x"),
                   "password_manager_enabled") != 0);
+    }
+
+    /* E34: benchmarks — about:benchmark + zbx bench.html */
+    {
+        /* own-engine benchmark page exists and is honest */
+        CK(strstr(zwb_benchmark_html(), "engine benchmark") != 0);
+        CK(strstr(zwb_benchmark_html(), "__now()") != 0);
+        CK(strstr(zwb_benchmark_html(), "correct:") != 0);
+        CK(strstr(zwb_benchmark_html(), "ZeroBrowser X") != 0);
+        CK(strstr(zwb_benchmark_html(), "measured on your machine") != 0);
+        /* zbx bench.html: same test for the real engines */
+        CK(strstr(zbx_bench_page(), "real engine") != 0);
+        CK(strstr(zbx_bench_page(), "performance.now") != 0);
+        CK(strstr(zbx_bench_page(), "19999900000") != 0);
+        CK(strstr(zbx_bench_page(), "about:benchmark") != 0);
+        CK(strstr(zbx_bench_page(), "Honest:") != 0);
+        CK(strstr(zbx_start_page(), "bench.html") != 0);
+        /* JS engine fixes found BY benchmarking: sort + long concat */
+        {
+            static struct zjs bj;
+            struct zjs_val rv;
+            const char *srt = "var a=[3,1,2]; a.sort(); a[0]";
+            const char *cat = "var t=''; for (var i=0;i<1000;i=i+1){t=t+'ab';} t.length";
+            zjs_init(&bj);
+            CK(zjs_eval(&bj, srt, (uint32_t)strlen(srt), &rv) == 0);
+            CK(rv.type == ZJS_T_NUMBER && rv.u.number == 1.0);
+            CK(zjs_eval(&bj, cat, (uint32_t)strlen(cat), &rv) == 0);
+            CK(rv.type == ZJS_T_NUMBER && rv.u.number == 2000.0);
+        }
     }
 
     /* ---- F: bookmarks ---- */
