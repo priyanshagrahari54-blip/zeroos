@@ -1918,6 +1918,10 @@ int task_wake(struct task *task) {
         }
         runqueue_append_locked((uint32_t)owner,task);
     }
+    /* Deferred wait-queue unlink (audit D-62): cleared here, under
+     * task_lock together with the disarm + RUNNABLE transition above, so
+     * a checkpoint can never observe ARMED-with-no-queue mid-wake. */
+    task->wait_queue=0;
     spin_unlock_irqrestore(&task_lock,flags);
     return 0;
 }

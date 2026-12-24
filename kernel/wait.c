@@ -20,7 +20,13 @@ static struct task *wait_queue_pop_locked(struct wait_queue *queue) {
     if (!queue->head) queue->tail=0;
 
     task->wait_next=0;
-    task->wait_queue=0;
+    /* task->wait_queue deliberately NOT cleared here (audit D-62): the
+     * task-table checkpoint validates under task_lock alone, so clearing
+     * the link under only queue->lock exposed a BLOCKED+ARMED+no-queue
+     * window that faulted the timed-wait ownership invariant.
+     * task_wake clears the link under task_lock together with the
+     * disarm/RUNNABLE transition; wake_one/wake_all clear it for
+     * deadline-stale entries. */
     return task;
 }
 
@@ -176,6 +182,10 @@ uint64_t wait_queue_wake_one(struct wait_queue *queue) {
             woke=1;
             break;
         }
+        /* Deadline-stale entry (already runnable): clear the deferred
+         * link here (audit D-62). Both field values are
+         * checkpoint-consistent for an expired, disarmed sleeper. */
+        task->wait_queue=0;
     }
     spin_unlock_irqrestore(&queue->lock,flags);
     return woke;
@@ -192,6 +202,8 @@ uint64_t wait_queue_wake_all(struct wait_queue *queue) {
         struct task *task=wait_queue_pop_locked(queue);
         if (task && task_wake(task)==0)
             ++count;
+        else if (task)
+            task->wait_queue=0;   /* deadline-stale entry (audit D-62) */
     }
     spin_unlock_irqrestore(&queue->lock,flags);
     return count;

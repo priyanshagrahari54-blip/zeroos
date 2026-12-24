@@ -10,6 +10,8 @@ D-29 (audio_ring SPSC contract), D-33 (ramdisk_create leak),
 D-36 (desktop input-wait death), D-38 (url reject_reason),
 D-39 (cert binary freshness), D-54 (net_tcp_input -2 contract),
 D-56 (shmem revoke count), D-57 (shmem_grant subset-or-refuse).
+Post-ledger finding fixed here: D-62 (wait-queue wake unlink deferred
+under task_lock; the timed-wait ownership checkpoint flake).
 Verified already fixed in tree: D-07, D-10 (documented contract),
 D-11, D-14, D-37, D-40, D-44, D-47 (subsumed by the D-03 SYS_WAIT
 rewrite), D-48, D-49 (two-pass preflight revoke), D-50, D-61.
@@ -180,6 +182,21 @@ class InfoAuditRegressionTest(unittest.TestCase):
         shmem = read("kernel/shmem.c")
         grant = region(shmem, "int shmem_grant(", "\nint shmem_map(")
         self.assertIn("(rights & ~capability->rights)!=0", grant)
+
+    def test_d62_wake_unlink_deferred_under_task_lock(self):
+        # D-62 (found post-ledger, timed-wait ownership flake): pop used
+        # to clear task->wait_queue under queue->lock only, exposing a
+        # BLOCKED+ARMED+no-queue window to the task_lock checkpoint.
+        wait = read("kernel/wait.c")
+        pop = region(wait, "static struct task *wait_queue_pop_locked",
+                     "\nvoid wait_queue_init")
+        self.assertNotIn("task->wait_queue=0;", pop)
+        wake = region(wait, "uint64_t wait_queue_wake_one",
+                      "\nuint64_t wait_queue_count")
+        self.assertIn("task->wait_queue=0;", wake)
+        task_wake = region(read("kernel/task.c"), "int task_wake(",
+                           "\nint task_sleep_until")
+        self.assertIn("task->wait_queue=0;", task_wake)
 
     def test_d61_stage_certs_link_and_freshness_proof(self):
         for stage in ("stage6_security_update_recovery_cert.sh",
