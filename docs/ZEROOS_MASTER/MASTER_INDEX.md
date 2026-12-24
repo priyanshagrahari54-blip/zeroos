@@ -814,3 +814,8 @@ Latest main documentation HEAD `1a947f8343055f2578470c3103924e66d5f20757` is bac
 - Candidate head `e7c2217d97cda2b7b6b16b53319196ca5f3241ab` passed Build #2526 [50316310589] and Stage 1 #947 [50316310771]. Build steps confirm native x86-64 build, reproducible gate, kernel verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO and production boot smoke.
 - No push-triggered workflow run was returned for merge commit `8c7592117387d9bc2d5b4972382c4b6d040570d7`; post-merge main evidence remains pending. Do not infer a release digest or promote PR evidence to main.
 - Remaining priority: fresh post-merge Build/Stage 1/QEMU/persistence/ISO; then current-main kernel lifecycle (PR #100/#103), storage and security audit findings. Branch protection, scheduler soak, physical G560/device/power-loss, ACPI, installer/recovery and physical desktop certification remain open. UI/media/AI scope unchanged; no completion percentage adjustment.
+
+
+## 2026-12-24 evidence checkpoint
+
+Latest main: `20993f6bcfcd0edabaad294e19e549bbce9ab1f5`. Build #51367566893 and Stage 1 #51367565875 passed; Build's QEMU boot, storage persistence, production ISO and smoke steps passed. GitHub-release publication was skipped; no stable ISO digest or QEMU milestone count is asserted. SYS_WAIT D-47 remains a code-level kernel risk; PR #100's candidate branch is 63 commits behind current main and is not safe to merge. See [Current Implementation Status](ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md), [Validation](VALIDATION.md), and [Roadmap](ROADMAP.md) for the dated evidence and required next steps. Open proposals PR #106 and #107 are not counted as merged or physically certified. No completion percentage changed.
