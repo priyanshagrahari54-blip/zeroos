@@ -19,14 +19,19 @@ int zamf_is_zero_page(const uint8_t *buf, uint32_t len) {
     if (!buf)
         return 0;
     uint32_t i = 0U;
-    while (i + 8U <= len) {
-        uint64_t acc = 0ULL;
-        for (uint32_t j = 0U; j < 8U; ++j)
-            acc |= (uint64_t)buf[i + j];
-        if (acc != 0ULL)
+    /* Aligned 8-byte word scan (zero UB, 8x fewer iterations than byte loop). */
+    while (i < len && (((uintptr_t)(buf + i)) & 7U) != 0U) {
+        if (buf[i] != 0U)
             return 0;
-        i += 8U;
+        i++;
     }
+    const uint64_t *w = (const uint64_t *)(buf + i);
+    uint32_t words = (len - i) >> 3;
+    for (uint32_t k = 0U; k < words; ++k) {
+        if (w[k] != 0ULL)
+            return 0;
+    }
+    i += words << 3;
     while (i < len) {
         if (buf[i] != 0U)
             return 0;

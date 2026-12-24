@@ -589,12 +589,14 @@ int zbt_sbc_quantize_pcm(const int16_t *pcm_stereo, uint32_t frames,
         out_bytes[i] = (uint8_t)((scale_factors[i * 2U] << 4) |
                                  (scale_factors[i * 2U + 1U] & 0x0FU));
     }
-    /* Pack quantized normalized samples into remaining payload bytes. */
+    /* Pack quantized normalized samples with wrap counter (zero idiv/mod!). */
+    uint32_t fi = 0U;
     for (uint32_t i = 8U; i < out_len; ++i) {
-        uint32_t fi = (i - 8U) % frames;
         uint8_t lsb = scale_factors[i & 7U];
         int32_t v = (pcm_stereo[fi * 2U] + pcm_stereo[fi * 2U + 1U]) >> (lsb > 3U ? (lsb - 2U) : 1U);
         out_bytes[i] = (uint8_t)(v & 0xFF);
+        if (++fi == frames)
+            fi = 0U;
     }
     return (int)out_len;
 }

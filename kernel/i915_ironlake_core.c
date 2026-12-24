@@ -129,52 +129,57 @@ uint16_t ilk_calc_panel_ppi_x10(uint32_t width, uint32_t height,
     return (ppi_x10 > 65535U) ? 65535U : (uint16_t)ppi_x10;
 }
 
-static uint32_t ilk_s_curve_channel(uint32_t idx, uint32_t contrast_pct,
-                                    int32_t lift, uint32_t scale_pct) {
-    /* Centered integer cubic S-curve around midtone 128 (0% CPU hardware LUT). */
-    int32_t x = (int32_t)idx;
-    int32_t d = x - 128; /* -128..127 */
-    /* Apply mild contrast slope + soft toe/shoulder rolloff to avoid TN washout. */
-    int32_t c_gain = (int32_t)contrast_pct; /* 100 = neutral, 118 = IPS-vivid */
-    int32_t y = 128 + (d * c_gain) / 100;
-    /* Subtle cubic punch (avoids harsh clipping on shadows/highlights). */
-    int32_t s = (d * d) / 128;
-    if (d > 0) y += (s * (c_gain - 100)) / 400;
-    else       y -= (s * (c_gain - 100)) / 400;
+static inline uint32_t ilk_s_curve_q8(uint32_t idx, int32_t c_q8,
+                                      int32_t k_q8, int32_t lift,
+                                      int32_t scale_q8) {
+    /* Division-free Q8 integer cubic S-curve around midtone 128. */
+    int32_t d = (int32_t)idx - 128; /* -128..127 */
+    int32_t y = 128 + ((d * c_q8) >> 8);
+    int32_t s = (d * d) >> 7;
+    int32_t bump = (s * k_q8) >> 10;
+    y += (d > 0) ? bump : -bump;
     y += lift;
     if (y < 0) y = 0;
-    if (y > 255) y = 255;
-    uint32_t out = ((uint32_t)y * clamp_pct(scale_pct)) / 100U;
+    else if (y > 255) y = 255;
+    uint32_t out = (uint32_t)((y * scale_q8) >> 8);
     return out > 255U ? 255U : out;
 }
 
-uint32_t ilk_ips_like_lut_entry(uint32_t index, enum ilk_display_preset preset) {
-    if (index >= ILK_GAMMA_LUT_ENTRIES)
-        index = ILK_GAMMA_LUT_ENTRIES - 1U;
-    uint32_t contrast = 100U, r_pct = 100U, g_pct = 100U, b_pct = 100U;
-    int32_t lift = 0;
-
+static void ilk_preset_params(enum ilk_display_preset preset,
+                              uint32_t *contrast, int32_t *lift,
+                              uint32_t *r_pct, uint32_t *g_pct, uint32_t *b_pct) {
+    *contrast = 100U; *lift = 0; *r_pct = 100U; *g_pct = 100U; *b_pct = 100U;
     switch (preset) {
     case ILK_DISP_IPS_VIVID:
         /* Deeper TN blacks, neutral D65 white balance (reduces blue cast). */
-        contrast = 118U; lift = -3; r_pct = 100U; g_pct = 98U; b_pct = 94U;
+        *contrast = 118U; *lift = -3; *r_pct = 100U; *g_pct = 98U; *b_pct = 94U;
         break;
     case ILK_DISP_STUDIO_SRGB:
-        contrast = 106U; lift = 0; r_pct = 100U; g_pct = 99U; b_pct = 97U;
+        *contrast = 106U; *lift = 0; *r_pct = 100U; *g_pct = 99U; *b_pct = 97U;
         break;
     case ILK_DISP_NIGHT_WARM:
-        contrast = 100U; lift = 0; r_pct = 100U; g_pct = 86U; b_pct = 66U;
+        *contrast = 100U; *lift = 0; *r_pct = 100U; *g_pct = 86U; *b_pct = 66U;
         break;
     case ILK_DISP_MAX_BRIGHT:
-        contrast = 108U; lift = 10; r_pct = 100U; g_pct = 100U; b_pct = 98U;
+        *contrast = 108U; *lift = 10; *r_pct = 100U; *g_pct = 100U; *b_pct = 98U;
         break;
     case ILK_DISP_DEFAULT:
     default:
         break;
     }
-    uint32_t r = ilk_s_curve_channel(index, contrast, lift, r_pct);
-    uint32_t g = ilk_s_curve_channel(index, contrast, lift, g_pct);
-    uint32_t b = ilk_s_curve_channel(index, contrast, lift, b_pct);
+}
+
+uint32_t ilk_ips_like_lut_entry(uint32_t index, enum ilk_display_preset preset) {
+    if (index >= ILK_GAMMA_LUT_ENTRIES)
+        index = ILK_GAMMA_LUT_ENTRIES - 1U;
+    uint32_t contrast, r_pct, g_pct, b_pct;
+    int32_t lift;
+    ilk_preset_params(preset, &contrast, &lift, &r_pct, &g_pct, &b_pct);
+    int32_t c_q8 = (int32_t)((contrast * 256U) / 100U);
+    int32_t k_q8 = (int32_t)(((int32_t)contrast - 100) * 256) / 100;
+    uint32_t r = ilk_s_curve_q8(index, c_q8, k_q8, lift, (int32_t)((r_pct * 256U) / 100U));
+    uint32_t g = ilk_s_curve_q8(index, c_q8, k_q8, lift, (int32_t)((g_pct * 256U) / 100U));
+    uint32_t b = ilk_s_curve_q8(index, c_q8, k_q8, lift, (int32_t)((b_pct * 256U) / 100U));
     return (r << 16) | (g << 8) | b;
 }
 
@@ -182,8 +187,37 @@ int ilk_fill_lut_preset(uint32_t out_lut[ILK_GAMMA_LUT_ENTRIES],
                         enum ilk_display_preset preset) {
     if (!out_lut)
         return -1;
-    for (uint32_t i = 0; i < ILK_GAMMA_LUT_ENTRIES; ++i)
-        out_lut[i] = ilk_ips_like_lut_entry(i, preset);
+    uint32_t contrast, r_pct, g_pct, b_pct;
+    int32_t lift;
+    ilk_preset_params(preset, &contrast, &lift, &r_pct, &g_pct, &b_pct);
+    /* Fast identity path when neutral preset is selected. */
+    if (preset == ILK_DISP_DEFAULT) {
+        for (uint32_t i = 0; i < ILK_GAMMA_LUT_ENTRIES; ++i)
+            out_lut[i] = (i << 16) | (i << 8) | i;
+        return 0;
+    }
+    /* Hoist preset Q8 gains once per 256-entry LUT (zero idiv inside loop!). */
+    int32_t c_q8 = (int32_t)((contrast * 256U) / 100U);
+    int32_t k_q8 = (int32_t)(((int32_t)contrast - 100) * 256) / 100;
+    int32_t r_q8 = (int32_t)((r_pct * 256U) / 100U);
+    int32_t g_q8 = (int32_t)((g_pct * 256U) / 100U);
+    int32_t b_q8 = (int32_t)((b_pct * 256U) / 100U);
+    for (uint32_t i = 0; i < ILK_GAMMA_LUT_ENTRIES; ++i) {
+        int32_t d = (int32_t)i - 128;
+        int32_t y = 128 + ((d * c_q8) >> 8);
+        int32_t bump = (((d * d) >> 7) * k_q8) >> 10;
+        y += (d > 0) ? bump : -bump;
+        y += lift;
+        if (y < 0) y = 0;
+        else if (y > 255) y = 255;
+        uint32_t r = (uint32_t)((y * r_q8) >> 8);
+        uint32_t g = (uint32_t)((y * g_q8) >> 8);
+        uint32_t b = (uint32_t)((y * b_q8) >> 8);
+        if (r > 255U) r = 255U;
+        if (g > 255U) g = 255U;
+        if (b > 255U) b = 255U;
+        out_lut[i] = (r << 16) | (g << 8) | b;
+    }
     return 0;
 }
 
