@@ -1168,3 +1168,27 @@ Build #2215 log explicitly confirms the stable release ISO matches the boot-test
 | Post-merge main Stage 1 | no push run returned for merge SHA | PENDING |
 
 The regression creates a backup GPT entry array that differs from the primary while retaining valid array and header CRCs. ZEROOS reports `GPT_ERR_ENTRY_ARRAY_MISMATCH` and retains the valid primary. The guest milestone and Build source guard are wired. Exact-head PR evidence is not post-merge evidence; no release digest is asserted. Physical G560 and real power-loss recovery remain unverified.
+
+
+## 2026-12-24 — exact latest-main CI/QEMU evidence
+
+| Gate | Exact main | Run | Result |
+|---|---|---:|---|
+| ZEROOS Build | `20993f6bcfcd0edabaad294e19e549bbce9ab1f5` | [#51367566893](https://github.com/actions/runs/51367566893) | PASS |
+| Source-contract regressions | same | #51367566893 | PASS |
+| Native x86-64 build + reproducible release gate | same | #51367566893 | PASS |
+| Kernel verification + QEMU Boot test | same | #51367566893 | PASS |
+| Scheduler panic-diagnostics fault certification | same | #51367566893 | PASS |
+| q35 AHCI + NVMe persistence (two boots) | same | #51367566893 | PASS |
+| Production ISO + boot smoke | same | #51367566893 | PASS |
+| Production artifact publication | same | #51367566893 | PASS |
+| GitHub release publication | same | #51367566893 | SKIPPED |
+| Stage 1 Scheduler CI | same | [#51367565875](https://github.com/actions/runs/51367565875) | PASS |
+
+The retrieved Build job exposes successful workflow steps, not the QEMU milestone total or stable ISO SHA-256. The GitHub-release publication step was skipped. These results do not certify physical G560 hardware or power-loss recovery.
+
+### Kernel fix queue / blockers
+
+Current `kernel/syscall.c` still contains the D-47 SYS_WAIT saturated absolute-deadline and signed-delta logic. PR #100 proposes a combined D-47/D-48/D-49 correction, but its source branch is 63 commits behind current main `20993f6`; no current-head candidate test evidence was available. Do not merge or claim the fix. Next action is a narrow D-47-only transplant onto current main with elapsed unsigned tick arithmetic, finite-timeout range validation and wrap/boundary regression; then require exact-head Build/QEMU/storage/production ISO/Stage 1 success.
+
+Additional blockers: 600-second four-vCPU soak; physical G560/device matrix; interrupted-write and real power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; audit D-05, D-34 and D-41; release asset digest verification and branch protection. PR #106 browser/graphics work and PR #107 G560 driver work remain open proposals, not completed product or hardware certification.
