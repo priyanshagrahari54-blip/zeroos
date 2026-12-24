@@ -30,6 +30,20 @@ int main(void){
     assert(zeq_process_stereo(&eq, spk, 8U) == 0);
     assert(eq.clips_limited > 0U); /* brickwall soft limiter caught hot peak */
 
+    /* Conexant CX20585 Microphone DSP: DC-block + noise gate + AGC + mute. */
+    struct zmic_ctx mic;
+    zmic_init(&mic, 6U);
+    int16_t hiss[16];
+    for (int i = 0; i < 16; ++i) hiss[i] = 40; /* low-level fan hiss + DC */
+    assert(zmic_process_mono(&mic, hiss, 16U) == 0);
+    assert(mic.gate_active == 1U && mic.level_pct == 0U && hiss[15] == 0);
+    int16_t voice[16];
+    for (int i = 0; i < 16; ++i) voice[i] = (i & 1) ? 4000 : -4000;
+    assert(zmic_process_mono(&mic, voice, 16U) == 0);
+    assert(mic.gate_active == 0U && mic.level_pct > 10U);
+    mic.muted = 1U;
+    assert(zmic_process_mono(&mic, voice, 16U) == 0 && voice[0] == 0 && mic.level_pct == 0U);
+
     puts("audio-core-test: PASS");
     return 0;
 }

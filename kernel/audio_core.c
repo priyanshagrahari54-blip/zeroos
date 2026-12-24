@@ -198,3 +198,73 @@ int zeq_process_stereo(struct zeq_ctx *ctx, int16_t *pcm_lr, uint32_t frames) {
     }
     return 0;
 }
+
+void zmic_init(struct zmic_ctx *ctx, uint8_t gain_db) {
+    if (!ctx) return;
+    ctx->muted = 0U;
+    ctx->noise_gate_on = 1U;
+    ctx->agc_on = 1U;
+    ctx->gain_db = (gain_db > 18U) ? 18U : gain_db;
+    ctx->gate_thresh = 240U;
+    ctx->target_peak = 16000U;
+    ctx->level_pct = 0U;
+    ctx->gate_active = 0U;
+    ctx->dc_prev_in = 0;
+    ctx->dc_prev_out = 0;
+    ctx->peak_abs = 0U;
+    ctx->clips_limited = 0U;
+    ctx->samples_processed = 0ULL;
+}
+
+int zmic_process_mono(struct zmic_ctx *ctx, int16_t *pcm_mono, uint32_t samples) {
+    if (!ctx || (!pcm_mono && samples))
+        return -1;
+    if (ctx->muted) {
+        for (uint32_t i = 0; i < samples; ++i)
+            pcm_mono[i] = 0;
+        ctx->level_pct = 0U;
+        ctx->gate_active = 1U;
+        ctx->peak_abs = 0U;
+        ctx->samples_processed += samples;
+        return 0;
+    }
+
+    int32_t g_q8 = zeq_db_to_q8((int8_t)(ctx->gain_db > 9U ? 9U : ctx->gain_db));
+    if (ctx->gain_db > 9U)
+        g_q8 = (g_q8 * zeq_db_to_q8((int8_t)(ctx->gain_db - 9U))) >> 8;
+
+    uint32_t peak = 0U;
+    uint32_t gated = 0U;
+    for (uint32_t i = 0; i < samples; ++i) {
+        int32_t x = pcm_mono[i];
+        /* 1. 1-pole DC-offset blocker (~20 Hz HPF): y = x - x_prev + 0.996*y_prev */
+        int32_t hp = x - ctx->dc_prev_in + ((ctx->dc_prev_out * 255) >> 8);
+        ctx->dc_prev_in = x;
+        ctx->dc_prev_out = hp;
+
+        uint32_t a = (uint32_t)(hp >= 0 ? hp : -hp);
+        /* 2. Noise gate kills low-level laptop fan/preamp hiss */
+        if (ctx->noise_gate_on && a < ctx->gate_thresh) {
+            pcm_mono[i] = 0;
+            gated++;
+            continue;
+        }
+
+        /* 3. Safe digital preamp gain (+ optional gentle AGC boost) */
+        int32_t y = (hp * g_q8) >> 8;
+        if (ctx->agc_on && a > ctx->gate_thresh && a < (uint32_t)(ctx->target_peak >> 2))
+            y += y >> 2; /* +25% quiet-voice lift */
+
+        int16_t out = zsp_soft_limit(y, &ctx->clips_limited);
+        pcm_mono[i] = out;
+        uint32_t oa = (uint32_t)(out >= 0 ? out : -out);
+        if (oa > peak) peak = oa;
+    }
+
+    ctx->peak_abs = peak;
+    ctx->level_pct = (uint8_t)((peak * 100U) / 32767U);
+    if (ctx->level_pct > 100U) ctx->level_pct = 100U;
+    ctx->gate_active = (samples > 0U && gated == samples) ? 1U : 0U;
+    ctx->samples_processed += samples;
+    return 0;
+}

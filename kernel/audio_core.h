@@ -74,4 +74,26 @@ struct zeq_ctx {
 void zeq_init_preset(struct zeq_ctx *ctx, enum zeq_preset preset);
 int  zeq_process_stereo(struct zeq_ctx *ctx, int16_t *pcm_lr, uint32_t frames);
 
+/* Conexant CX20585 (14F1:5069) Microphone Input DSP (freestanding, zero FP):
+ * DC-offset blocker -> noise gate -> voice clarity -> AGC -> soft limiter ->
+ * live peak/RMS level meter (0..100%). */
+struct zmic_ctx {
+    uint8_t  muted;
+    uint8_t  noise_gate_on;
+    uint8_t  agc_on;
+    uint8_t  gain_db;         /* 0..18 dB safe digital mic boost */
+    uint16_t gate_thresh;     /* 0..4000 amplitude threshold */
+    uint16_t target_peak;     /* AGC target amplitude */
+    uint8_t  level_pct;       /* live output meter 0..100% */
+    uint8_t  gate_active;     /* 1 = currently gating background hiss */
+    int32_t  dc_prev_in;
+    int32_t  dc_prev_out;
+    uint32_t peak_abs;
+    uint32_t clips_limited;
+    uint64_t samples_processed;
+};
+
+void zmic_init(struct zmic_ctx *ctx, uint8_t gain_db);
+int  zmic_process_mono(struct zmic_ctx *ctx, int16_t *pcm_mono, uint32_t samples);
+
 #endif

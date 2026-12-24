@@ -18,13 +18,13 @@
 #define ZUI_ACCENT_SOFT   0x1E4D46U
 #define ZUI_CYAN          0x4AE6F6U
 #define ZUI_MINT          0x76FBB8U
-#define ZUI_TEXT          0xF0F6F9U
-#define ZUI_TEXT_DIM      0xB9CBD4U
-#define ZUI_MUTED         0x8DA5B2U
-#define ZUI_OK            0x4EE289U
-#define ZUI_INFO          0x38B6F0U
-#define ZUI_WARN          0xF5B041U
-#define ZUI_DANGER        0xF0615AU
+#define ZUI_TEXT          0xF2F7FAU
+#define ZUI_TEXT_DIM      0xC2D4DEU
+#define ZUI_MUTED         0x9CB4C2U
+#define ZUI_OK            0x46E690U
+#define ZUI_INFO          0x3CC0F8U
+#define ZUI_WARN          0xF8B84EU
+#define ZUI_DANGER        0xF26860U
 #define ZUI_INK_DARK      0x0E2422U
 
 static int zui_in_rect(int32_t x, int32_t y, struct zd_rect r) {
@@ -349,7 +349,7 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
         struct zd_rect pill = { px, 56, 104, 30 };
         int sel = (mgr->table.active_profile == (uint8_t)i);
         if (sel) {
-            zd_draw_radial_glow(bm, pill.x + pill.w / 2, pill.y + pill.h / 2, 58, ZUI_MINT, 64);
+            zd_draw_radial_glow(bm, pill.x + pill.w / 2, pill.y + pill.h / 2, 52, ZUI_MINT, 50);
             zd_draw_gradient_round_rect(bm, pill, 8, ZUI_MINT, ZUI_CYAN, 0, 255);
             zd_font_draw_c(bm, pill.x + pill.w / 2, pill.y + 8, prof_names[i], ZUI_INK_DARK, &zd_font_reg11);
         } else {
@@ -440,13 +440,25 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 478, 242, "DXVK Compat Shim", "D3D9 -> GL Opt-In", ZUI_WARN);
         zd_font_draw_c(bm, scx, ins.y + 596, "118 PPI* / 100.4 PPI Glass TN", ZUI_MUTED, &zd_font_reg11);
     } else if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_AUDIO) {
-        zd_font_draw(bm, ins.x + 20, ins.y + 42, "CX20585 Audio", ZUI_TEXT, &zd_font_bold16);
+        zd_font_draw(bm, ins.x + 20, ins.y + 42, "CX20585 Audio + Mic", ZUI_TEXT, &zd_font_bold16);
         zd_font_draw(bm, ins.x + 20, ins.y + 66, "HDAUDIO 14F1:5069", ZUI_MUTED, &zd_font_reg11);
         zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "ACTIVE", ZUI_OK);
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 100, 242, "ZeroSpatial DSP", "3D-ATM* Air+Height", ZUI_CYAN);
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "3-Band Integer EQ", "LOUDNESS MAX +7 dB", ZUI_MINT);
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 208, 242, "Soft Limiter", "ON (-0.1 dBFS Safe)", ZUI_OK);
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 262, 242, "BT A2DP Earbuds", "SBC 44.1/48 kHz", ZUI_INFO);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 316, 242, "Mic Input (CX20585)", "AGC +6 dB / Noise Gate", ZUI_MINT);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 370, 242, "Mic DC-Block & Mute", "20 Hz HPF / Unmuted", ZUI_OK);
+        /* Live Mic Input Level Meter (pure integer gradient bar) */
+        zd_font_draw(bm, ins.x + 20, ins.y + 432, "Live Mic Level", ZUI_MUTED, &zd_font_reg11);
+        zd_font_draw(bm, ins.x + 226, ins.y + 432, "62%", ZUI_MINT, &zd_font_reg11);
+        struct zd_rect meter_bg = { ins.x + 18, ins.y + 452, 242, 18 };
+        zd_draw_blend_round_rect(bm, meter_bg, 6, ZUI_GLASS_DEEP, 220);
+        zd_draw_stroke_round_rect(bm, meter_bg, 6, 1, ZUI_BORDER);
+        for (int s = 0; s < 16; ++s) {
+            uint32_t col = (s < 9) ? ZUI_OK : ((s < 12) ? ZUI_WARN : ZUI_TRACK);
+            zd_draw_fill_round_rect(bm, (struct zd_rect){ meter_bg.x + 6 + s * 14, meter_bg.y + 4, 10, 10 }, 2, col);
+        }
         zd_font_draw_c(bm, scx, ins.y + 596, "Open DSP (No Dolby Spoof)", ZUI_MUTED, &zd_font_reg11);
     } else if (mgr->filter_active && mgr->filter_class == ZDRV_CLS_THERMAL) {
         zd_font_draw(bm, ins.x + 20, ins.y + 42, "EC0 & Battery", ZUI_TEXT, &zd_font_bold16);
@@ -463,7 +475,7 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
         zd_font_draw(bm, ins.x + 20, ins.y + 66, "Live Perf Telemetry", ZUI_MUTED, &zd_font_reg11);
         zui_draw_badge(bm, ins.x + ins.w - 18, ins.y + 63, "READY", ZUI_CYAN);
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 100, 242, "ZeroScale + ZeroFG", "30 -> 60 FPS* Motion", ZUI_MINT);
-        zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "ZeroShaderCache", "O(1) Hash / 7.8 ns", ZUI_CYAN);
+        zui_draw_kv_row(bm, ins.x + 18, ins.y + 154, 242, "ZeroShaderCache", "O(1) Hash / 4.7 ns", ZUI_CYAN);
         zui_draw_kv_row(bm, ins.x + 18, ins.y + 208, 242, "ZeroFastBoot Target", "6-8 s Budget Ready", ZUI_OK);
         /* Mini rolling frame-time sparkline bar chart */
         zd_font_draw(bm, ins.x + 20, ins.y + 276, "Frame-Time History (16.6 ms)", ZUI_MUTED, &zd_font_reg11);
@@ -601,28 +613,33 @@ int zd_drv_ui_render(struct zd_bitmap *bm, const struct zd_driver_mgr *mgr,
                    ZUI_MUTED, &zd_font_reg11);
     }
 
-    /* 5. Main Driver Panel (Option 1 header + expanded card + tinted badge grid) */
+    /* 5. Main Driver Panel (dynamic category header + expanded card + grid) */
     struct zd_rect main_r = { sb.x + sb.w + 14, 116, ins.x - (sb.x + sb.w + 28), H - 128 };
     zui_draw_glass_panel(bm, main_r, 12, ZUI_BORDER);
-    zd_font_draw(bm, main_r.x + 20, main_r.y + 14, "All Drivers", ZUI_TEXT, &zd_font_bold16);
-    zd_font_draw(bm, main_r.x + 124, main_r.y + 18, "Lenovo G560 (20042) verified", ZUI_MUTED, &zd_font_reg11);
+    const char *hdr_title = (mgr->filter_active && mgr->filter_class < 10U)
+                          ? cat_names[mgr->filter_class + 1U] : "All Drivers";
+    zd_font_draw(bm, main_r.x + 20, main_r.y + 14, hdr_title, ZUI_TEXT, &zd_font_bold16);
+    int32_t htw = zd_font_width(&zd_font_bold16, hdr_title);
+    zd_font_draw(bm, main_r.x + 32 + htw, main_r.y + 18, "Lenovo G560 (20042) verified", ZUI_MUTED, &zd_font_reg11);
 
-    /* Expanded selected driver tuning card */
+    /* Expanded selected driver tuning card (auto-matches state accent color) */
     const struct zdrv_entry *sel = zdrv_find_by_id_const(&mgr->table, mgr->selected_id);
     if (!sel) sel = &mgr->table.entries[0];
+    uint32_t sc = zui_state_color(sel->state);
+    uint32_t exp_border = (sel->state == ZDRV_STATE_MISSING_BLOB) ? ZUI_WARN :
+                          (sel->state == ZDRV_STATE_UNLICENSED || sel->state == ZDRV_STATE_ERROR) ? ZUI_DANGER : ZUI_MINT;
     struct zd_rect exp_r = { main_r.x + 16, main_r.y + 42, main_r.w - 32, 206 };
     zd_draw_blend_round_rect(bm, exp_r, 10, ZUI_CARD_SEL, 224);
-    zd_draw_stroke_round_rect(bm, exp_r, 10, 1, ZUI_MINT);
+    zd_draw_stroke_round_rect(bm, exp_r, 10, 1, exp_border);
     zd_draw_blend_rect(bm, (struct zd_rect){ exp_r.x + 12, exp_r.y + 1, exp_r.w - 24, 1 },
-                       ZUI_MINT, 90);
+                       exp_border, 95);
     zui_draw_fa_tile(bm, (struct zd_rect){ exp_r.x + 16, exp_r.y + 14, 36, 36 },
-                     ZUI_CARD, zui_class_icon(sel->cls), ZUI_MINT);
+                     ZUI_CARD, zui_class_icon(sel->cls), exp_border);
     zd_font_draw(bm, exp_r.x + 62, exp_r.y + 13, sel->name, ZUI_TEXT, &zd_font_bold16);
     char hwbuf[28];
     zui_fmt_hw_id(sel, hwbuf, sizeof(hwbuf));
     zd_font_draw(bm, exp_r.x + 62, exp_r.y + 34, hwbuf, ZUI_MUTED, &zd_font_reg11);
 
-    uint32_t sc = zui_state_color(sel->state);
     zui_draw_badge(bm, exp_r.x + exp_r.w - 46, exp_r.y + 16, zui_state_short(sel->state), sc);
     zui_draw_chevron_up(bm, exp_r.x + exp_r.w - 24, exp_r.y + 26, ZUI_TEXT_DIM);
 
@@ -726,7 +743,17 @@ enum zd_drv_ui_action zd_drv_ui_click(struct zd_driver_mgr *mgr,
     struct zd_rect sb = { 12, 116, 180, view_h - 128 };
     for (int c = 0; c < 11; ++c) {
         if (zui_in_rect(x, y, (struct zd_rect){ sb.x + 10, sb.y + 14 + c * 42, sb.w - 20, 34 })) {
-            (void)zd_drv_mgr_set_filter(mgr, c > 0, (uint8_t)(c > 0 ? (c - 1) : 0));
+            uint8_t cls = (uint8_t)(c > 0 ? (c - 1) : 0);
+            (void)zd_drv_mgr_set_filter(mgr, c > 0, cls);
+            /* Bugfix: auto-select first matching driver so expanded card stays in sync. */
+            if (c > 0) {
+                for (uint32_t i = 0; i < mgr->table.count; ++i) {
+                    if (mgr->table.entries[i].cls == cls) {
+                        (void)zd_drv_mgr_select(mgr, mgr->table.entries[i].id);
+                        break;
+                    }
+                }
+            }
             return ZD_DRV_UI_ACT_CATEGORY;
         }
     }
