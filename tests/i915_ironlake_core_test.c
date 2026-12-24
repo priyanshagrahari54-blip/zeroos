@@ -54,6 +54,18 @@ int main(void) {
     assert(ilk_dspsurf_encode(0x80100010ULL, 5504U, &sreg, &streg) == -1); /* unaligned */
     assert(ilk_dspsurf_encode(0x80100000ULL, 5464U, &sreg, &streg) == -1); /* bad stride */
 
+    /* 6. Honest G560 panel PPI/nits/Hz + IPS-like 0% CPU Gamma LUT engine. */
+    uint16_t ppi = ilk_calc_panel_ppi_x10(1366U, 768U, 156U); /* 15.6" panel */
+    assert(ppi >= 1000U && ppi <= 1015U); /* 100.4 PPI (100+) */
+    uint32_t lut[ILK_GAMMA_LUT_ENTRIES];
+    assert(ilk_fill_lut_preset(lut, ILK_DISP_IPS_VIVID) == 0);
+    assert(lut[0] == 0U); /* deep black floor */
+    assert(((lut[200] >> 16) & 0xFFU) > ((lut[200] >> 0) & 0xFFU)); /* D65 removes TN blue tint */
+    struct ilk_panel_spec pspec;
+    ilk_g560_panel_spec(ILK_DISP_IPS_VIVID, &pspec);
+    assert(pspec.ppi_x10 >= 1000U && pspec.est_nits_max == 200U && pspec.refresh_hz == 60U);
+    assert(pspec.is_physical_ips == 0U && pspec.lut_ips_like_active == 1U);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

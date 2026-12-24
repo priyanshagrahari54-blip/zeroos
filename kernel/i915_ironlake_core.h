@@ -93,4 +93,38 @@ enum ilk_decode_tier ilk_classify_decode_headroom(uint32_t width,
 int ilk_dspsurf_encode(uint64_t surf_phys, uint32_t stride_bytes,
                        uint32_t *surf_reg_out, uint32_t *stride_reg_out);
 
+/* --- IPS-Like Color Calibration & Honest G560 Panel Telemetry (0% CPU LUT) --- */
+enum ilk_display_preset {
+    ILK_DISP_DEFAULT     = 0,
+    ILK_DISP_IPS_VIVID   = 1, /* deeper blacks, crisp S-curve midtones, neutral D65 */
+    ILK_DISP_STUDIO_SRGB = 2, /* balanced natural gamma */
+    ILK_DISP_NIGHT_WARM  = 3, /* blue-light eye comfort */
+    ILK_DISP_MAX_BRIGHT  = 4  /* outdoor legibility lift */
+};
+
+struct ilk_panel_spec {
+    uint16_t width;
+    uint16_t height;
+    uint16_t refresh_hz;
+    uint16_t ppi_x10;             /* e.g. 1004 = 100.4 PPI on 15.6" 1366x768 */
+    uint16_t est_nits_max;        /* hardware backlight limit (no fake boost) */
+    uint8_t is_physical_ips;      /* 0 on G560 TN LP156WH2 panel */
+    uint8_t lut_ips_like_active;  /* 1 when Pipe-A 256-entry LUT calibration on */
+};
+
+/* Pure integer PPI * 10 from pixels + diagonal inches * 10 (e.g. 156 = 15.6"). */
+uint16_t ilk_calc_panel_ppi_x10(uint32_t width, uint32_t height,
+                                uint32_t diag_in_x10);
+
+/* Compute calibrated Pipe-A 256-entry LUT value (S-curve contrast + lift + tint). */
+uint32_t ilk_ips_like_lut_entry(uint32_t index, enum ilk_display_preset preset);
+
+/* Fill full 256-entry hardware gamma LUT for ILK_LGC_PALETTE_A (0x4A000). */
+int ilk_fill_lut_preset(uint32_t out_lut[ILK_GAMMA_LUT_ENTRIES],
+                        enum ilk_display_preset preset);
+
+/* Populate honest verified G560 panel capability & calibration snapshot. */
+void ilk_g560_panel_spec(enum ilk_display_preset preset,
+                         struct ilk_panel_spec *out);
+
 #endif

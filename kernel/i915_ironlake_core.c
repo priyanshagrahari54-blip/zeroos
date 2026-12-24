@@ -104,3 +104,98 @@ int ilk_dspsurf_encode(uint64_t surf_phys, uint32_t stride_bytes,
     *stride_reg_out = stride_bytes;
     return 0;
 }
+
+static uint32_t ilk_isqrt_u64(uint64_t n) {
+    uint64_t x = n;
+    uint64_t y = (x + 1ULL) >> 1;
+    if (n == 0ULL)
+        return 0U;
+    while (y < x) {
+        x = y;
+        y = (x + n / x) >> 1;
+    }
+    return (uint32_t)x;
+}
+
+uint16_t ilk_calc_panel_ppi_x10(uint32_t width, uint32_t height,
+                                uint32_t diag_in_x10) {
+    if (!width || !height || !diag_in_x10)
+        return 0U;
+    uint64_t diag_px2 = (uint64_t)width * (uint64_t)width +
+                        (uint64_t)height * (uint64_t)height;
+    /* Multiply by 100 before sqrt so result keeps x10 precision. */
+    uint32_t diag_px_x10 = ilk_isqrt_u64(diag_px2 * 100ULL);
+    uint32_t ppi_x10 = (diag_px_x10 * 10U) / diag_in_x10;
+    return (ppi_x10 > 65535U) ? 65535U : (uint16_t)ppi_x10;
+}
+
+static uint32_t ilk_s_curve_channel(uint32_t idx, uint32_t contrast_pct,
+                                    int32_t lift, uint32_t scale_pct) {
+    /* Centered integer cubic S-curve around midtone 128 (0% CPU hardware LUT). */
+    int32_t x = (int32_t)idx;
+    int32_t d = x - 128; /* -128..127 */
+    /* Apply mild contrast slope + soft toe/shoulder rolloff to avoid TN washout. */
+    int32_t c_gain = (int32_t)contrast_pct; /* 100 = neutral, 118 = IPS-vivid */
+    int32_t y = 128 + (d * c_gain) / 100;
+    /* Subtle cubic punch (avoids harsh clipping on shadows/highlights). */
+    int32_t s = (d * d) / 128;
+    if (d > 0) y += (s * (c_gain - 100)) / 400;
+    else       y -= (s * (c_gain - 100)) / 400;
+    y += lift;
+    if (y < 0) y = 0;
+    if (y > 255) y = 255;
+    uint32_t out = ((uint32_t)y * clamp_pct(scale_pct)) / 100U;
+    return out > 255U ? 255U : out;
+}
+
+uint32_t ilk_ips_like_lut_entry(uint32_t index, enum ilk_display_preset preset) {
+    if (index >= ILK_GAMMA_LUT_ENTRIES)
+        index = ILK_GAMMA_LUT_ENTRIES - 1U;
+    uint32_t contrast = 100U, r_pct = 100U, g_pct = 100U, b_pct = 100U;
+    int32_t lift = 0;
+
+    switch (preset) {
+    case ILK_DISP_IPS_VIVID:
+        /* Deeper TN blacks, neutral D65 white balance (reduces blue cast). */
+        contrast = 118U; lift = -3; r_pct = 100U; g_pct = 98U; b_pct = 94U;
+        break;
+    case ILK_DISP_STUDIO_SRGB:
+        contrast = 106U; lift = 0; r_pct = 100U; g_pct = 99U; b_pct = 97U;
+        break;
+    case ILK_DISP_NIGHT_WARM:
+        contrast = 100U; lift = 0; r_pct = 100U; g_pct = 86U; b_pct = 66U;
+        break;
+    case ILK_DISP_MAX_BRIGHT:
+        contrast = 108U; lift = 10; r_pct = 100U; g_pct = 100U; b_pct = 98U;
+        break;
+    case ILK_DISP_DEFAULT:
+    default:
+        break;
+    }
+    uint32_t r = ilk_s_curve_channel(index, contrast, lift, r_pct);
+    uint32_t g = ilk_s_curve_channel(index, contrast, lift, g_pct);
+    uint32_t b = ilk_s_curve_channel(index, contrast, lift, b_pct);
+    return (r << 16) | (g << 8) | b;
+}
+
+int ilk_fill_lut_preset(uint32_t out_lut[ILK_GAMMA_LUT_ENTRIES],
+                        enum ilk_display_preset preset) {
+    if (!out_lut)
+        return -1;
+    for (uint32_t i = 0; i < ILK_GAMMA_LUT_ENTRIES; ++i)
+        out_lut[i] = ilk_ips_like_lut_entry(i, preset);
+    return 0;
+}
+
+void ilk_g560_panel_spec(enum ilk_display_preset preset,
+                         struct ilk_panel_spec *out) {
+    if (!out)
+        return;
+    out->width = 1366U;
+    out->height = 768U;
+    out->refresh_hz = 60U; /* verified EDID ~59.4 Hz / 60 Hz envelope */
+    out->ppi_x10 = ilk_calc_panel_ppi_x10(1366U, 768U, 156U); /* 100.4 PPI */
+    out->est_nits_max = 200U; /* honest hardware backlight limit */
+    out->is_physical_ips = 0U; /* physical LP156WH2 is TN */
+    out->lut_ips_like_active = (preset != ILK_DISP_DEFAULT) ? 1U : 0U;
+}

@@ -2,3 +2,104 @@
 int audio_ring_init(struct audio_ring *r,int16_t *s,uint32_t n){if(!r||!s||!n||n>AUDIO_RING_MAX_FRAMES)return -1;r->samples=s;r->capacity=n;r->read_at=r->write_at=r->used=r->underruns=r->overruns=0;return 0;}
 uint32_t audio_ring_write(struct audio_ring *r,const int16_t *s,uint32_t n){if(!r||!r->samples||(!s&&n))return 0;uint32_t done=0;while(done<n&&r->used<r->capacity){r->samples[r->write_at]=s[done++];r->write_at=(r->write_at+1U)%r->capacity;r->used++;}if(done<n)r->overruns++;return done;}
 uint32_t audio_ring_read(struct audio_ring *r,int16_t *s,uint32_t n){if(!r||!r->samples||(!s&&n))return 0;uint32_t done=0;while(done<n&&r->used){s[done++]=r->samples[r->read_at];r->read_at=(r->read_at+1U)%r->capacity;r->used--;}if(done<n)r->underruns++;return done;}
+
+static int16_t zsp_soft_limit(int32_t s, uint32_t *clips_out) {
+    if (s > 32767) {
+        if (clips_out) (*clips_out)++;
+        return 32767;
+    }
+    if (s < -32768) {
+        if (clips_out) (*clips_out)++;
+        return -32768;
+    }
+    /* Gentle knee above +/-28000 prevents harsh digital clipping on bass hits. */
+    if (s > 28000) {
+        s = 28000 + ((s - 28000) >> 1);
+        if (s > 32767) s = 32767;
+    } else if (s < -28000) {
+        s = -28000 + ((s + 28000) >> 1);
+        if (s < -32768) s = -32768;
+    }
+    return (int16_t)s;
+}
+
+void zspatial_init(struct zspatial_ctx *ctx, enum zspatial_mode mode) {
+    if (!ctx) return;
+    for (uint32_t i = 0; i < sizeof(*ctx); ++i)
+        ((uint8_t *)ctx)[i] = 0U;
+    ctx->mode = (uint8_t)mode;
+    switch (mode) {
+    case ZSPATIAL_STEREO_WIDE:
+        ctx->width_pct = 145U; ctx->bass_boost_pct = 20U;
+        ctx->voice_lift_pct = 10U; ctx->crossfeed_pct = 0U;
+        break;
+    case ZSPATIAL_CINEMA_3D:
+        ctx->width_pct = 175U; ctx->bass_boost_pct = 45U;
+        ctx->voice_lift_pct = 20U; ctx->crossfeed_pct = 18U;
+        break;
+    case ZSPATIAL_HEADPHONE_HRTF:
+        ctx->width_pct = 160U; ctx->bass_boost_pct = 30U;
+        ctx->voice_lift_pct = 15U; ctx->crossfeed_pct = 28U;
+        break;
+    case ZSPATIAL_NIGHT_VOICE:
+        ctx->width_pct = 110U; ctx->bass_boost_pct = 0U;
+        ctx->voice_lift_pct = 35U; ctx->crossfeed_pct = 10U;
+        break;
+    case ZSPATIAL_OFF:
+    default:
+        ctx->width_pct = 100U; ctx->bass_boost_pct = 0U;
+        ctx->voice_lift_pct = 0U; ctx->crossfeed_pct = 0U;
+        break;
+    }
+}
+
+int zspatial_process_stereo(struct zspatial_ctx *ctx, int16_t *pcm_lr,
+                            uint32_t frames) {
+    if (!ctx || (!pcm_lr && frames))
+        return -1;
+    if (ctx->mode == ZSPATIAL_OFF) {
+        ctx->frames_processed += frames;
+        return 0;
+    }
+    for (uint32_t i = 0; i < frames; ++i) {
+        int32_t l = pcm_lr[i * 2U];
+        int32_t r = pcm_lr[i * 2U + 1U];
+
+        /* 1. Mid/Side decomposition for true stereo soundstage expansion. */
+        int32_t mid = (l + r) >> 1;
+        int32_t side = (l - r) >> 1;
+        side = (side * (int32_t)ctx->width_pct) / 100;
+
+        /* 2. Voice clarity presence lift on center (Mid) channel. */
+        if (ctx->voice_lift_pct)
+            mid += (mid * (int32_t)ctx->voice_lift_pct) / 200;
+
+        int32_t ol = mid + side;
+        int32_t or_ = mid - side;
+
+        /* 3. 1-pole low-pass bass shelf (~140 Hz @ 48 kHz, Q3 shift). */
+        ctx->lp_l += (ol - ctx->lp_l) >> 4;
+        ctx->lp_r += (or_ - ctx->lp_r) >> 4;
+        if (ctx->bass_boost_pct) {
+            ol += (ctx->lp_l * (int32_t)ctx->bass_boost_pct) / 100;
+            or_ += (ctx->lp_r * (int32_t)ctx->bass_boost_pct) / 100;
+        }
+
+        /* 4. Haas ITD delayed crossfeed for 3D headphone/earbud spatialization. */
+        uint8_t tap = (uint8_t)((ctx->delay_idx + 1U) & (ZSPATIAL_DELAY_LEN - 1U));
+        int32_t dl = ctx->delay_l[tap];
+        int32_t dr = ctx->delay_r[tap];
+        ctx->delay_l[ctx->delay_idx] = (int16_t)zsp_soft_limit(ol, 0);
+        ctx->delay_r[ctx->delay_idx] = (int16_t)zsp_soft_limit(or_, 0);
+        ctx->delay_idx = tap;
+        if (ctx->crossfeed_pct) {
+            ol += (dr * (int32_t)ctx->crossfeed_pct) / 100;
+            or_ += (dl * (int32_t)ctx->crossfeed_pct) / 100;
+        }
+
+        pcm_lr[i * 2U]      = zsp_soft_limit(ol, &ctx->clips_prevented);
+        pcm_lr[i * 2U + 1U] = zsp_soft_limit(or_, &ctx->clips_prevented);
+    }
+    ctx->frames_processed += frames;
+    return 0;
+}
