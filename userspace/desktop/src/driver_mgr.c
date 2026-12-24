@@ -18,6 +18,7 @@ void zd_drv_mgr_init(struct zd_driver_mgr *mgr) {
         ((uint8_t *)mgr)[i] = 0U;
     zdrv_init_g560_catalog(&mgr->table);
     mgr->selected_id = ZDRV_IGPU_ILK;
+    mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
     mgr->wifi_link_mbps_x10 = 0U;
     mgr->wifi_mcs_index = 0U;
     mgr->wifi_ampdu_frames = 1U;
@@ -43,7 +44,68 @@ int zd_drv_mgr_set_filter(struct zd_driver_mgr *mgr, int enable, uint8_t cls) {
 int zd_drv_mgr_exec(struct zd_driver_mgr *mgr, const struct zdrv_control_op *op) {
     if (!mgr || !op)
         return -22;
-    return zdrv_apply_cmd(&mgr->table, op);
+    int rc = zdrv_apply_cmd(&mgr->table, op);
+    mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
+    return rc;
+}
+
+int zd_drv_mgr_apply_profile(struct zd_driver_mgr *mgr, enum zdrv_profile prof) {
+    if (!mgr)
+        return -22;
+    if (zdrv_apply_profile(&mgr->table, prof) != 0)
+        return -22;
+    mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
+    if (prof == ZDRV_PROF_ECO_BATTERY)
+        zdm_copy(mgr->thermal_mode_label, "QUIET", sizeof(mgr->thermal_mode_label));
+    else if (prof == ZDRV_PROF_TURBO_PERF || prof == ZDRV_PROF_GAMING_LOWLAT)
+        zdm_copy(mgr->thermal_mode_label, "PERF", sizeof(mgr->thermal_mode_label));
+    else
+        zdm_copy(mgr->thermal_mode_label, "BALANCED", sizeof(mgr->thermal_mode_label));
+    return 0;
+}
+
+int zd_drv_mgr_customize(struct zd_driver_mgr *mgr, uint8_t id,
+                         const struct zdrv_tuning *tuning) {
+    if (!mgr || !tuning)
+        return -22;
+    int rc = zdrv_set_tuning(&mgr->table, id, tuning);
+    if (rc == 0)
+        mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
+    return rc;
+}
+
+int zd_drv_mgr_reset_driver(struct zd_driver_mgr *mgr, uint8_t id) {
+    if (!mgr)
+        return -22;
+    int rc = zdrv_reset_driver_defaults(&mgr->table, id);
+    if (rc == 0)
+        mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
+    return rc;
+}
+
+int zd_drv_mgr_report_error(struct zd_driver_mgr *mgr, uint8_t id, int transient) {
+    if (!mgr)
+        return -22;
+    int rc = zdrv_record_error(&mgr->table, id, transient);
+    mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
+    return rc;
+}
+
+int zd_drv_mgr_save_blob(const struct zd_driver_mgr *mgr,
+                         struct zdrv_profile_blob *out) {
+    if (!mgr || !out)
+        return -22;
+    return zdrv_export_blob(&mgr->table, out);
+}
+
+int zd_drv_mgr_load_blob(struct zd_driver_mgr *mgr,
+                         const struct zdrv_profile_blob *in) {
+    if (!mgr || !in)
+        return -22;
+    int rc = zdrv_import_blob(&mgr->table, in);
+    if (rc == 0)
+        mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
+    return rc;
 }
 
 int zd_drv_mgr_set_wifi_boost(struct zd_driver_mgr *mgr, uint8_t channel,
@@ -64,6 +126,7 @@ int zd_drv_mgr_set_wifi_boost(struct zd_driver_mgr *mgr, uint8_t channel,
     mgr->wifi_link_mbps_x10 = link_mbps_x10;
     mgr->wifi_mcs_index = mcs_index;
     mgr->wifi_ampdu_frames = ampdu_frames ? ampdu_frames : 1U;
+    mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
     return 0;
 }
 
@@ -90,6 +153,7 @@ int zd_drv_mgr_set_thermal(struct zd_driver_mgr *mgr, enum zdrv_power_mode mode,
         return -22;
     if (label && label[0])
         zdm_copy(mgr->thermal_mode_label, label, sizeof(mgr->thermal_mode_label));
+    mgr->perf_score_pct = zdrv_calc_perf_score(&mgr->table);
     return 0;
 }
 
@@ -126,6 +190,7 @@ int zd_drv_mgr_sync_control_center(const struct zd_driver_mgr *mgr,
 
     cc->g560.drivers_ok = (sum.errors == 0U) ? 1U : 0U;
     zdm_copy(cc->g560.thermal_mode, mgr->thermal_mode_label, sizeof(cc->g560.thermal_mode));
+    zdm_copy(cc->g560.perf_mode, zdrv_profile_label(sum.active_profile), sizeof(cc->g560.perf_mode));
 
     const struct zdrv_entry *aud = zdrv_find_by_id_const(&mgr->table, ZDRV_AUDIO_CX20585);
     if (aud) {
