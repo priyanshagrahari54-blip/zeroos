@@ -40,10 +40,15 @@ Status: **KIT READY — PENDING USER HARDWARE** (runbook: `docs/ZEROOS_MASTER/G5
 - Verify thermal curve under sustained load before unlocking `EC0` `60/80%` charge cap or fan writes (`ec_g560_write_allowed() == 0` stays enforced until proven safe).
 - Verify real `S3` sleep/resume and `Fn` hotkeys.
 
-## Stage D5 — Honest External / Proprietary Boundaries (Never Spoofed)
-Status: **OUT OF SCOPE / LEGAL WALL**
+## Stage D5 — Honest External / Proprietary Boundaries (56th Core `zdrv_d5_core`)
+Status: **RUNTIME GATE SHIPPED — NEVER SPOOFED**
 
-- Broadcom `brcmsmac` proprietary Wi-Fi microcode blob (user-supplied validation only).
-- Win32 `.exe` / `.msi` / DirectX 10–12 ecosystem & WHQL signatures.
-- Licensed Widevine L1 / PlayReady CDM, HDCP hardware keys, TPM 2.0 attestation.
-- Licensed Dolby Atmos, Qualcomm aptX, Sony LDAC codecs.
+Enforced fail-closed at runtime by `kernel/zdrv_d5_core.{h,c}` (`spoof_allowed == 0`, `zd5_request_cap()` always returns `-1` with exact open fallback, `zd5_validate_user_blob()` rejects blank/erased/oversized blobs and hashes with FNV-1a 64-bit without claiming Broadcom signing):
+
+- Broadcom `brcmsmac` proprietary Wi-Fi microcode blob → fallback: `RTL810xE` / USB `RNDIS/CDC-ECM`.
+- Win32 `.exe` / `.msi` / DirectX 10–12 ecosystem & WHQL signatures → fallback: native ELF + `z3d_core`.
+- Licensed Widevine L1 / PlayReady CDM, HDCP hardware keys → fallback: open unencrypted H.264/media.
+- Hardware TPM 2.0 (absent on G560 `20042`) → fallback: software `ChaCha20-Poly1305`.
+- Licensed Qualcomm aptX, Sony LDAC codecs → fallback: open Bluetooth `SBC` A2DP + `HFP/SCO`.
+- Licensed Dolby Atmos → fallback: native stereo DSP (`audio_core`).
+- `EC0` fan/charge hardware writes → safety-locked (`ec_g560_write_allowed() == 0`) until Stage D4 load thermal proof.
