@@ -617,3 +617,52 @@ int zbt_auto_bind_usb_bt(const uint8_t dev_desc[18], uint32_t dev_len,
     zbt_init_fsm_start(fsm_out);
     return 0;
 }
+
+uint8_t zbt_adapt_bitpool(uint8_t cur_bitpool, int8_t rssi_dbm, uint8_t loss_pct)
+{
+    uint8_t bp = cur_bitpool;
+    if (bp < 24U) {
+        bp = 24U;
+    } else if (bp > 53U) {
+        bp = 53U;
+    }
+    if (loss_pct >= 12U || rssi_dbm <= -82) {
+        bp = (bp > 30U) ? (uint8_t)(bp - 6U) : 24U;
+    } else if (loss_pct >= 5U || rssi_dbm <= -74) {
+        bp = (bp > 27U) ? (uint8_t)(bp - 3U) : 24U;
+    } else if (loss_pct <= 1U && rssi_dbm >= -68 && bp < 53U) {
+        bp = (bp + 2U > 53U) ? 53U : (uint8_t)(bp + 2U);
+    }
+    return bp;
+}
+
+uint16_t zbt_a2dp_jitter_target_ms(uint8_t loss_pct, int8_t rssi_dbm)
+{
+    if (loss_pct >= 10U || rssi_dbm <= -80) {
+        return 140U; /* Anti-crackle safety cushion on noisy RF */
+    }
+    if (loss_pct >= 3U || rssi_dbm <= -72) {
+        return 80U;
+    }
+    return 40U;      /* Low-latency earbuds sync on clean link */
+}
+
+uint32_t zbt_reconnect_delay_ms(uint8_t attempt)
+{
+    uint32_t d;
+    if (attempt >= 6U) {
+        return 16000U;
+    }
+    d = 250U << attempt; /* 250, 500, 1000, 2000, 4000, 8000, cap 16000 ms */
+    return (d > 16000U) ? 16000U : d;
+}
+
+void zbt_le_scan_params(int aggressive, uint16_t *interval_out, uint16_t *window_out)
+{
+    if (interval_out) {
+        *interval_out = aggressive ? 0x0012U : 0x0800U; /* 11.25 ms vs 1.28 s */
+    }
+    if (window_out) {
+        *window_out = aggressive ? 0x0012U : 0x0024U;   /* 100% duty vs 1.7% duty */
+    }
+}

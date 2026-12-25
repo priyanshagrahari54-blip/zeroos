@@ -172,6 +172,23 @@ int main(void) {
                                 &eps, &xt, &fsm) == 0);
     assert(eps.valid == 1U && fsm.state == ZBT_FSM_RESET);
 
+    /* 13. Adaptive SBC bitpool, jitter buffer, reconnect backoff & LE scan. */
+    assert(zbt_adapt_bitpool(53U, -85, 15U) == 47U);
+    assert(zbt_adapt_bitpool(24U, -85, 20U) == 24U);
+    assert(zbt_adapt_bitpool(40U, -60, 0U) == 42U);
+    assert(zbt_adapt_bitpool(52U, -60, 0U) == 53U);
+    assert(zbt_a2dp_jitter_target_ms(0U, -60) == 40U);
+    assert(zbt_a2dp_jitter_target_ms(5U, -65) == 80U);
+    assert(zbt_a2dp_jitter_target_ms(12U, -82) == 140U);
+    assert(zbt_reconnect_delay_ms(0U) == 250U);
+    assert(zbt_reconnect_delay_ms(3U) == 2000U);
+    assert(zbt_reconnect_delay_ms(10U) == 16000U);
+    uint16_t iv = 0U, wn = 0U;
+    zbt_le_scan_params(1, &iv, &wn);
+    assert(iv == 0x0012U && wn == 0x0012U);
+    zbt_le_scan_params(0, &iv, &wn);
+    assert(iv == 0x0800U && wn == 0x0024U);
+
     puts("zbt-core-test: PASS");
     return 0;
 }

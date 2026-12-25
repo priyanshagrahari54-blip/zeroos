@@ -271,4 +271,10 @@ int zbt_auto_bind_usb_bt(const uint8_t dev_desc[18], uint32_t dev_len,
                          struct zbt_hci_transport *xt_out,
                          struct zbt_init_fsm *fsm_out);
 
+/* 12. Win10/11 Parity+: adaptive A2DP bitpool, jitter buffer, reconnect & LE scan. */
+uint8_t  zbt_adapt_bitpool(uint8_t cur_bitpool, int8_t rssi_dbm, uint8_t loss_pct);
+uint16_t zbt_a2dp_jitter_target_ms(uint8_t loss_pct, int8_t rssi_dbm);
+uint32_t zbt_reconnect_delay_ms(uint8_t attempt);
+void     zbt_le_scan_params(int aggressive, uint16_t *interval_out, uint16_t *window_out);
+
 #endif
