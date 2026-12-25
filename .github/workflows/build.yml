@@ -122,6 +122,9 @@ jobs:
       - name: Verify kernel formatter integer and width bounds
         run: make kstring-test
 
+      - name: Verify removed browser header has no desktop dependency
+        run: python3 tools/test_browser_stage_removal.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update
