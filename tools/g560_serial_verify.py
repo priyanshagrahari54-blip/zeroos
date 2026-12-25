@@ -46,6 +46,7 @@ OPTIONAL_CHECKS = [
     ("ps2_kbd",        r"ZEROOS:\s*PS/2 keyboard input stack ready\."),
     ("ps2_mouse",      r"ZEROOS:\s*PS/2 mouse pointer ready\."),
     ("session_desk",   r"ZEROOS:\s*session desktop painted across the full panel"),
+    ("drv_selftest10", r"ZEROOS:\s*G560 drv selftest PASS 10/10 mask=1023"),
 ]
 
 FATAL_PATTERNS = [

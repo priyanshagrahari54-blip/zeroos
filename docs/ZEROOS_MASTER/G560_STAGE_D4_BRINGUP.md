@@ -1,6 +1,6 @@
 # Lenovo G560 (`20042` / BIOS `29CN38WW V2.15`) — Stage D4 Bring-Up Runbook
 
-Current software baseline: **55/55 hardware cores PASS** (`build/zeroos.elf` = `816,504 B`, `kernel-simd-check: PASS`, `verify_multiboot2: PASS`).
+Current software baseline: **63/63 hardware cores PASS** + **10/10 unified boot selftest (`mask=0x3ff` / `1023`)** (`build/zeroos.elf` ≈ `838 KB`, `kernel-simd-check: PASS`, `verify_multiboot2: PASS`).
 
 > **Honest Gate:** Physical Stage D4 verification **cannot** run in a cloud sandbox because no real `P6100` laptop or ISO tools (`grub-mkrescue`/`xorriso`/`mtools`/`qemu-system-x86_64`) exist here. Run the steps below on a real Linux or WSL2 PC + your Lenovo G560 (`20042`).
 
@@ -35,7 +35,7 @@ The flasher is **fail-closed**: it refuses partitions, internal disks (`RM=0` & 
 python3 tools/g560_serial_verify.py /path/to/g560_boot.log
 python3 tools/g560_serial_verify.py /path/to/g560_boot.log --json
 ```
-Checks **11 required** milestones (`foundation`, `cpu_caps`, `pmm`, `acpi`, `smp`, `igpu_bind`, `ahci_bind`, `hda_bind`, `ehci_bind`, `lan_bind`, `hw_complete`), **15 optional** live DMA/engine checks (incl. `CX20585` `14f1:5069`, HDMI `8086:2804`, `r8169-lite`, `HM55 EHCI`, `ST9500325AS` `sata_disks>=1`, desktop paint), and **4 fatal guards** (panic, fault, HW timeout, DMA failure).
+Checks **11 required** milestones (`foundation`, `cpu_caps`, `pmm`, `acpi`, `smp`, `igpu_bind`, `ahci_bind`, `hda_bind`, `ehci_bind`, `lan_bind`, `hw_complete`), **16 optional** live DMA/engine checks (incl. `CX20585` `14f1:5069`, HDMI `8086:2804`, `r8169-lite`, `HM55 EHCI`, `ST9500325AS` `sata_disks>=1`, desktop paint, and **`drv_selftest10`: `G560 drv selftest PASS 10/10 mask=1023`**), and **4 fatal guards** (panic, fault, HW timeout, DMA failure).
 
 ## 6. Post-Boot Silicon Proofs (Required Before Unlocking EC Writes)
 - [ ] `i915` `8086:0046`: verify native `1366x768` + HDMI `8086:2804` EDID hotplug & dual-pipe.

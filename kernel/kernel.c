@@ -22,6 +22,7 @@
 #include "fb.h"
 #include "input.h"
 #include "g560_profile.h"
+#include "zdrv_unified_selftest.h"
 #include "pat_wc.h"
 #include "zblackbox.h"
 #include "zboottrace.h"
@@ -1681,6 +1682,22 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     }
 
     serial_write_public("ZEROOS: foundation milestone reached.\n");
+
+    {
+        struct zust_report zst;
+        int zrc = zdrv_unified_run_all(&zst);
+        if (zrc == 0 && zst.all_ok == 1U) {
+            serial_write_public("ZEROOS: G560 drv selftest PASS ");
+        } else {
+            serial_write_public("ZEROOS: G560 drv selftest FAIL ");
+        }
+        serial_write_u64((uint64_t)zst.passed);
+        serial_write_public("/");
+        serial_write_u64((uint64_t)zst.total);
+        serial_write_public(" mask=");
+        serial_write_u64((uint64_t)zst.pass_mask);
+        serial_write_public("\n");
+    }
 
     scheduler_self_test();
 
