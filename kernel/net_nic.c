@@ -577,7 +577,7 @@ static int rtl8139_attach(struct pci_device *pci) {
         klog("ZEROOS: net0: rtl8139 BAR1 mapping failed.");
         return -1;
     }
-    rtl_device.regs = (volatile uint8_t *)base;
+    rtl_device.regs = (volatile uint8_t *)(uintptr_t)base;
     rtl_device.pci = pci;
 
     rtl_write8(&rtl_device, RTL_CHIPCMD, RTL_CMD_RST);

@@ -301,6 +301,43 @@ int zaudio_mix_streams(const struct zaudio_stream_in *streams, uint32_t num_stre
     if (!streams || !out_lr || num_streams == 0U || frames == 0U) {
         return -1;
     }
+    /* Fast-path for common 2-stream active stereo mix (eliminates inner loop + checks/sample). */
+    if (num_streams == 2U &&
+        !streams[0].muted && streams[0].pcm_lr && streams[0].vol_q8 != 0U &&
+        !streams[1].muted && streams[1].pcm_lr && streams[1].vol_q8 != 0U) {
+        const int16_t *p0 = streams[0].pcm_lr;
+        const int16_t *p1 = streams[1].pcm_lr;
+        const int32_t g0 = (int32_t)streams[0].vol_q8;
+        const int32_t g1 = (int32_t)streams[1].vol_q8;
+        const uint32_t n2 = frames * 2U;
+        for (f = 0U; f < n2; ++f) {
+            int32_t acc = (((int32_t)p0[f] * g0) >> 8) + (((int32_t)p1[f] * g1) >> 8);
+            if (acc > 32767) acc = 32767;
+            else if (acc < -32768) acc = -32768;
+            out_lr[f] = (int16_t)acc;
+        }
+        return 0;
+    }
+    if (num_streams == 1U) {
+        if (streams[0].muted || !streams[0].pcm_lr || streams[0].vol_q8 == 0U) {
+            for (f = 0U; f < frames * 2U; ++f) out_lr[f] = 0;
+            return 0;
+        }
+        const int16_t *p0 = streams[0].pcm_lr;
+        const int32_t g0 = (int32_t)streams[0].vol_q8;
+        const uint32_t n2 = frames * 2U;
+        if (g0 == 256) {
+            for (f = 0U; f < n2; ++f) out_lr[f] = p0[f];
+            return 0;
+        }
+        for (f = 0U; f < n2; ++f) {
+            int32_t acc = ((int32_t)p0[f] * g0) >> 8;
+            if (acc > 32767) acc = 32767;
+            else if (acc < -32768) acc = -32768;
+            out_lr[f] = (int16_t)acc;
+        }
+        return 0;
+    }
     for (f = 0U; f < frames; ++f) {
         int32_t acc_l = 0;
         int32_t acc_r = 0;
@@ -335,26 +372,34 @@ int zaudio_resample_stereo_q16(const int16_t *in_lr, uint32_t in_frames,
         src_rate_hz == 0U || dst_rate_hz == 0U) {
         return -1;
     }
+    /* Fast unity-rate bypass (zero interpolation math when rates match). */
+    if (src_rate_hz == dst_rate_hz) {
+        uint32_t copy_frames = (in_frames < out_cap_frames) ? in_frames : out_cap_frames;
+        uint32_t n2 = copy_frames * 2U;
+        for (uint32_t i = 0U; i < n2; ++i) out_lr[i] = in_lr[i];
+        return (int)copy_frames;
+    }
     step_q16 = ((uint64_t)src_rate_hz << 16) / (uint64_t)dst_rate_hz;
     if (step_q16 == 0ULL) {
         return -1;
     }
 
+    const uint32_t last_idx = in_frames - 1U;
     while (written < out_cap_frames) {
         uint32_t idx = (uint32_t)(pos_q16 >> 16);
-        uint32_t frac = (uint32_t)(pos_q16 & 0xFFFFULL);
-        uint32_t idx1;
-        int32_t l0, r0, l1, r1;
-        if (idx >= in_frames) {
+        if (idx >= last_idx) {
+            if (idx == last_idx) {
+                out_lr[written * 2U]      = in_lr[idx * 2U];
+                out_lr[written * 2U + 1U] = in_lr[idx * 2U + 1U];
+                written++;
+            }
             break;
         }
-        idx1 = (idx + 1U < in_frames) ? (idx + 1U) : idx;
-        l0 = in_lr[idx * 2U];
-        r0 = in_lr[idx * 2U + 1U];
-        l1 = in_lr[idx1 * 2U];
-        r1 = in_lr[idx1 * 2U + 1U];
-        out_lr[written * 2U] = (int16_t)(l0 + (((l1 - l0) * (int32_t)frac) >> 16));
-        out_lr[written * 2U + 1U] = (int16_t)(r0 + (((r1 - r0) * (int32_t)frac) >> 16));
+        int32_t frac = (int32_t)(pos_q16 & 0xFFFFULL);
+        const int16_t *p = in_lr + idx * 2U;
+        int32_t l0 = p[0], r0 = p[1], l1 = p[2], r1 = p[3];
+        out_lr[written * 2U]      = (int16_t)(l0 + (((l1 - l0) * frac) >> 16));
+        out_lr[written * 2U + 1U] = (int16_t)(r0 + (((r1 - r0) * frac) >> 16));
         written++;
         pos_q16 += step_q16;
     }

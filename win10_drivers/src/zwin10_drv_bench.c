@@ -63,6 +63,7 @@ static uint32_t g_tex_px[32 * 32];
 static uint8_t  g_y_720[1280 * 720];
 static uint8_t  g_u_720[640 * 360];
 static uint8_t  g_v_720[640 * 360];
+static uint8_t  g_uv_720[1280 * 360];
 
 int main(void)
 {
@@ -71,7 +72,8 @@ int main(void)
     double t0;
 
     printf("===================================================================================\n");
-    printf(" ZeroOS Windows 10 Driver-Only Pack v%s — Full -O2 Benchmark\n", ZWIN10_DRV_PACK_VERSION);
+    printf(" ZeroOS Windows 10 Driver-Only Pack v%s [%s] — Full -O2 Benchmark\n",
+           ZWIN10_DRV_PACK_VERSION, ZWIN10_DRV_ARCH_TAG);
     printf(" Environment: Host Linux x86-64 GCC -O2 (NOT physical P6100 or Windows WDF DPC)\n");
     printf("===================================================================================\n\n");
 
@@ -160,6 +162,16 @@ int main(void)
     }
     double yuv_ms = (now_ns() - t0) / 40.0 / 1e6;
     printf("    YUV420 720p->1366x768 bilinear    : %7.3f ms/frame (%.1f FPS)\n", yuv_ms, 1000.0 / yuv_ms);
+
+    memset(g_uv_720, 128, sizeof(g_uv_720));
+    struct zdec_nv12_frame nv12_720 = { g_y_720, g_uv_720, 1280U, 1280U, 1280U, 720U };
+    t0 = now_ns();
+    for (int i = 0; i < 40; ++i) {
+        sink += (uint64_t)zdec_nv12_to_xrgb_pro(&nv12_720, g_fb_dst, 1366U, 768U,
+                                                 0U, 0U, 1366U, 768U, &vopts);
+    }
+    double nv12_ms = (now_ns() - t0) / 40.0 / 1e6;
+    printf("    NV12   720p->1366x768 bilinear    : %7.3f ms/frame (%.1f FPS)\n", nv12_ms, 1000.0 / nv12_ms);
 
     /* 3. Audio */
     printf("\n[3] AUDIO DRIVERS (hdaudbus / Conexant CX20585 / WASAPI equivalents)\n");

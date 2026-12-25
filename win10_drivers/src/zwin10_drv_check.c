@@ -486,7 +486,8 @@ int main(void)
     rep.total = ZWIN10_DRV_TOTAL_CORES;
 
     printf("====================================================================================================\n");
-    printf(" ZeroOS Windows 10 Driver-Only Pack v%s — ALL 63/63 Drivers Live Verification\n", ZWIN10_DRV_PACK_VERSION);
+    printf(" ZeroOS Windows 10 Driver-Only Pack v%s [%s] — ALL 63/63 Drivers Live Verification\n",
+           ZWIN10_DRV_PACK_VERSION, ZWIN10_DRV_ARCH_TAG);
     printf(" Scope: DRIVERS ONLY (zero OS kernel, zero desktop, zero GUI, zero fake WHQL/.sys spoofing)\n");
     printf("====================================================================================================\n");
     printf(" #  | ST   | Driver Core            | HAL | Windows 10 Role                | Hardware ID\n");

@@ -23,8 +23,22 @@ extern "C" {
  *     + EV code-signing certificate / Microsoft HLK submission.
  */
 
-#define ZWIN10_DRV_PACK_VERSION  "1.0.0-g560-drvonly"
+#define ZWIN10_DRV_PACK_VERSION  "1.1.0-g560-drvonly-x86-x64"
 #define ZWIN10_DRV_TOTAL_CORES   63U
+
+#if defined(_M_IX86) || defined(__i386__)
+#define ZWIN10_DRV_ARCH_TAG      "x86-32 (NTx86.10.0)"
+#define ZWIN10_DRV_IS_32BIT      1
+#elif defined(_M_X64) || defined(__x86_64__)
+#define ZWIN10_DRV_ARCH_TAG      "x64-64 (NTamd64.10.0)"
+#define ZWIN10_DRV_IS_32BIT      0
+#else
+#define ZWIN10_DRV_ARCH_TAG      "portable-c11"
+#define ZWIN10_DRV_IS_32BIT      0
+#endif
+
+_Static_assert(sizeof(uint32_t) == 4U, "uint32_t must be 4 bytes on x86/x64");
+_Static_assert(sizeof(uint64_t) == 8U, "uint64_t must be 8 bytes on x86/x64");
 
 enum zwin10_drv_domain {
     ZWIN10_DOM_GRAPHICS = 0,
