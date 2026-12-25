@@ -94,6 +94,16 @@ int main(void) {
         d = zvideo_fps_gov_step(&gov, 0, 0, 50U, 8000U, 16666U, 59U);
     assert(d.render_scale_pct == 100U);
 
+    /* Scale modes: FIT (letterbox), FILL (center-crop, no bars), STRETCH (full panel). */
+    struct zvideo_scale_plan spm;
+    uint16_t cx = 0U, cy = 0U, cw = 0U, ch = 0U;
+    assert(zvideo_plan_scale_mode(640U, 480U, 1366U, 768U, ZVIDEO_SCALE_FIT, &spm, &cx, &cy, &cw, &ch) == 0);
+    assert(spm.dst_x > 0U && spm.dst_h == 768U);
+    assert(zvideo_plan_scale_mode(640U, 480U, 1366U, 768U, ZVIDEO_SCALE_FILL, &spm, &cx, &cy, &cw, &ch) == 0);
+    assert(spm.dst_x == 0U && spm.dst_w == 1366U && spm.dst_h == 768U && cy > 0U && ch < 480U);
+    assert(zvideo_plan_scale_mode(640U, 480U, 1366U, 768U, ZVIDEO_SCALE_STRETCH, &spm, &cx, &cy, &cw, &ch) == 0);
+    assert(spm.dst_x == 0U && spm.dst_w == 1366U && spm.dst_h == 768U && cw == 640U && ch == 480U);
+
     puts("zvideo-fps-core-test: PASS");
     return 0;
 }

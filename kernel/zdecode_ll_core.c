@@ -300,64 +300,276 @@ void zdec_h264_idct4x4_add(uint8_t *dst, uint32_t stride,
     }
 }
 
-/* --- 5. Fused YUV420 -> XRGB8888 + 16.16 scaler + CAS-lite sharpen --- */
+/* --- 5. Fused Bilinear YUV420 / NV12 -> XRGB8888 / BGRX8888 movie blitter --- */
 
-int zdec_yuv420_to_xrgb_scaled(const struct zdec_yuv420_frame *src,
-                               uint32_t *dst_fb, uint32_t dst_stride_px,
-                               uint16_t dst_x, uint16_t dst_y,
-                               uint16_t dst_w, uint16_t dst_h,
-                               uint8_t color_matrix, uint8_t sharpen_q8) {
+static inline uint32_t zdec_pack_px(uint32_t r, uint32_t g, uint32_t b, uint8_t out_fmt) {
+    if (out_fmt == ZDEC_FMT_BGRX8888)
+        return 0xFF000000U | (b << 16) | (g << 8) | r;
+    if (out_fmt == ZDEC_FMT_XRGB8888)
+        return 0xFF000000U | (r << 16) | (g << 8) | b;
+    return (r << 16) | (g << 8) | b;
+}
+
+static inline uint8_t zdec_bilerp_plane(const uint8_t *plane, uint32_t stride,
+                                        uint32_t w, uint32_t h,
+                                        int32_t x_q8, int32_t y_q8) {
+    if (x_q8 < 0) x_q8 = 0;
+    if (y_q8 < 0) y_q8 = 0;
+    int32_t max_x = ((int32_t)w - 1) << 8;
+    int32_t max_y = ((int32_t)h - 1) << 8;
+    if (x_q8 > max_x) x_q8 = max_x;
+    if (y_q8 > max_y) y_q8 = max_y;
+
+    uint32_t x0 = (uint32_t)(x_q8 >> 8);
+    uint32_t y0 = (uint32_t)(y_q8 >> 8);
+    uint32_t x1 = (x0 + 1U < w) ? (x0 + 1U) : x0;
+    uint32_t y1 = (y0 + 1U < h) ? (y0 + 1U) : y0;
+    uint32_t fx = (uint32_t)(x_q8 & 0xFF);
+    uint32_t fy = (uint32_t)(y_q8 & 0xFF);
+    uint32_t ix = 256U - fx;
+    uint32_t iy = 256U - fy;
+
+    const uint8_t *r0 = plane + y0 * stride;
+    const uint8_t *r1 = plane + y1 * stride;
+    uint32_t top = (uint32_t)r0[x0] * ix + (uint32_t)r0[x1] * fx;
+    uint32_t bot = (uint32_t)r1[x0] * ix + (uint32_t)r1[x1] * fx;
+    return (uint8_t)((top * iy + bot * fy + 32768U) >> 16);
+}
+
+static inline uint8_t zdec_bilerp_nv12_ch(const uint8_t *uv, uint32_t stride,
+                                          uint32_t uv_w, uint32_t uv_h,
+                                          int32_t x_q8, int32_t y_q8,
+                                          uint32_t ch_off) {
+    if (x_q8 < 0) x_q8 = 0;
+    if (y_q8 < 0) y_q8 = 0;
+    int32_t max_x = ((int32_t)uv_w - 1) << 8;
+    int32_t max_y = ((int32_t)uv_h - 1) << 8;
+    if (x_q8 > max_x) x_q8 = max_x;
+    if (y_q8 > max_y) y_q8 = max_y;
+
+    uint32_t x0 = (uint32_t)(x_q8 >> 8);
+    uint32_t y0 = (uint32_t)(y_q8 >> 8);
+    uint32_t x1 = (x0 + 1U < uv_w) ? (x0 + 1U) : x0;
+    uint32_t y1 = (y0 + 1U < uv_h) ? (y0 + 1U) : y0;
+    uint32_t fx = (uint32_t)(x_q8 & 0xFF);
+    uint32_t fy = (uint32_t)(y_q8 & 0xFF);
+    uint32_t ix = 256U - fx;
+    uint32_t iy = 256U - fy;
+
+    const uint8_t *r0 = uv + y0 * stride;
+    const uint8_t *r1 = uv + y1 * stride;
+    uint32_t top = (uint32_t)r0[x0 * 2U + ch_off] * ix + (uint32_t)r0[x1 * 2U + ch_off] * fx;
+    uint32_t bot = (uint32_t)r1[x0 * 2U + ch_off] * ix + (uint32_t)r1[x1 * 2U + ch_off] * fx;
+    return (uint8_t)((top * iy + bot * fy + 32768U) >> 16);
+}
+
+static void zdec_clear_letterbox(uint32_t *dst_fb, uint32_t dst_stride_px,
+                                 uint16_t panel_h,
+                                 uint16_t dst_x, uint16_t dst_y,
+                                 uint16_t dst_w, uint16_t dst_h,
+                                 uint32_t black_px) {
+    for (uint16_t py = 0U; py < panel_h; ++py) {
+        uint32_t *row = dst_fb + (uint32_t)py * dst_stride_px;
+        if (py < dst_y || py >= (uint32_t)dst_y + dst_h) {
+            for (uint32_t px = 0U; px < dst_stride_px; ++px) row[px] = black_px;
+        } else {
+            for (uint32_t px = 0U; px < dst_x; ++px) row[px] = black_px;
+            for (uint32_t px = (uint32_t)dst_x + dst_w; px < dst_stride_px; ++px) row[px] = black_px;
+        }
+    }
+}
+
+static void zdec_get_matrix(uint8_t matrix, uint8_t full_range,
+                            int32_t *c_y, int32_t *c_rv, int32_t *c_gu,
+                            int32_t *c_gv, int32_t *c_bu) {
+    if (full_range == ZDEC_RANGE_FULL) {
+        *c_y  = 1024;
+        *c_rv = (matrix == ZDEC_COLOR_BT709) ? 1613 : 1436;
+        *c_gu = (matrix == ZDEC_COLOR_BT709) ?  192 :  352;
+        *c_gv = (matrix == ZDEC_COLOR_BT709) ?  479 :  731;
+        *c_bu = (matrix == ZDEC_COLOR_BT709) ? 1902 : 1815;
+    } else {
+        *c_y  = 1192; /* 1.164 * 1024 */
+        *c_rv = (matrix == ZDEC_COLOR_BT709) ? 1836 : 1634;
+        *c_gu = (matrix == ZDEC_COLOR_BT709) ?  218 :  400;
+        *c_gv = (matrix == ZDEC_COLOR_BT709) ?  546 :  833;
+        *c_bu = (matrix == ZDEC_COLOR_BT709) ? 2166 : 2066;
+    }
+}
+
+static inline uint32_t zdec_yuv_px_convert(int32_t y_val, int32_t u_val, int32_t v_val,
+                                           int32_t y_off, int32_t c_y, int32_t c_rv,
+                                           int32_t c_gu, int32_t c_gv, int32_t c_bu,
+                                           uint16_t sat_q8, uint8_t out_fmt) {
+    /* Signed subtract + clamp guarantees black (Y=0 or Y=16) NEVER wraps to white. */
+    int32_t y_adj = y_val - y_off;
+    if (y_adj <= 0)
+        return zdec_pack_px(0U, 0U, 0U, out_fmt); /* Deep-black chroma noise gate */
+
+    int32_t u_adj = ((u_val - 128) * (int32_t)sat_q8) >> 8;
+    int32_t v_adj = ((v_val - 128) * (int32_t)sat_q8) >> 8;
+    int32_t y_term = c_y * y_adj;
+    uint32_t r = clamp_u8((y_term + c_rv * v_adj + 512) >> 10);
+    uint32_t g = clamp_u8((y_term - c_gu * u_adj - c_gv * v_adj + 512) >> 10);
+    uint32_t b = clamp_u8((y_term + c_bu * u_adj + 512) >> 10);
+    return zdec_pack_px(r, g, b, out_fmt);
+}
+
+int zdec_yuv420_to_xrgb_pro(const struct zdec_yuv420_frame *src,
+                            uint32_t *dst_fb, uint32_t dst_stride_px,
+                            uint16_t panel_h,
+                            uint16_t dst_x, uint16_t dst_y,
+                            uint16_t dst_w, uint16_t dst_h,
+                            const struct zdec_video_opts *opts) {
     if (!src || !src->y || !src->u || !src->v || !dst_fb)
         return -1;
     if (!src->width || !src->height || !dst_w || !dst_h)
         return -1;
     if (dst_stride_px < (uint32_t)dst_x + (uint32_t)dst_w)
         return -1;
+    if (panel_h > 0U && panel_h < (uint32_t)dst_y + (uint32_t)dst_h)
+        return -1;
 
-    /* Fixed-point (>> 10) BT.601 vs BT.709 (YouTube HD) conversion constants. */
-    const int32_t c_y  = 1192; /* 298 * 4 (1.164 * 1024) */
-    const int32_t c_rv = (color_matrix == ZDEC_COLOR_BT709) ? 1836 : 1634;
-    const int32_t c_gu = (color_matrix == ZDEC_COLOR_BT709) ?  218 :  400;
-    const int32_t c_gv = (color_matrix == ZDEC_COLOR_BT709) ?  546 :  833;
-    const int32_t c_bu = (color_matrix == ZDEC_COLOR_BT709) ? 2166 : 2066;
+    struct zdec_video_opts o;
+    if (opts) {
+        o = *opts;
+    } else {
+        o.color_matrix = ZDEC_COLOR_BT709;
+        o.color_range = ZDEC_RANGE_LIMITED;
+        o.chroma_order = ZDEC_CHROMA_I420;
+        o.out_fmt = ZDEC_FMT_XRGB8888;
+        o.sat_q8 = 256U;
+        o.sharpen_q8 = 32U;
+        o.clear_bars = 1U;
+    }
 
-    uint32_t step_x_q16 = (uint32_t)(((uint64_t)src->width << 16) / (uint64_t)dst_w);
-    uint32_t step_y_q16 = (uint32_t)(((uint64_t)src->height << 16) / (uint64_t)dst_h);
-    uint32_t src_y_q16 = 0U;
+    const uint8_t *u_plane = (o.chroma_order == ZDEC_CHROMA_YV12) ? src->v : src->u;
+    const uint8_t *v_plane = (o.chroma_order == ZDEC_CHROMA_YV12) ? src->u : src->v;
+    int32_t c_y, c_rv, c_gu, c_gv, c_bu;
+    zdec_get_matrix(o.color_matrix, o.color_range, &c_y, &c_rv, &c_gu, &c_gv, &c_bu);
+    int32_t y_off = (o.color_range == ZDEC_RANGE_FULL) ? 0 : 16;
+
+    if (o.clear_bars && panel_h > 0U)
+        zdec_clear_letterbox(dst_fb, dst_stride_px, panel_h, dst_x, dst_y, dst_w, dst_h,
+                             zdec_pack_px(0U, 0U, 0U, o.out_fmt));
+
+    uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
+    uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
 
     for (uint16_t dy = 0U; dy < dst_h; ++dy) {
-        uint32_t sy = src_y_q16 >> 16;
-        if (sy >= src->height) sy = src->height - 1U;
-        const uint8_t *y_row = src->y + sy * src->y_stride;
-        const uint8_t *u_row = src->u + (sy >> 1) * src->uv_stride;
-        const uint8_t *v_row = src->v + (sy >> 1) * src->uv_stride;
+        /* Pixel-center Q8 mapping prevents half-pixel shift & blocky stretch tearing. */
+        int32_t sy_q8 = (int32_t)((((int64_t)dy * 2 + 1) * ((int64_t)src->height << 8)) /
+                                  ((int64_t)dst_h * 2)) - 128;
+        int32_t cy_q8 = ((sy_q8 + 128) >> 1) - 128;
         uint32_t *out_row = dst_fb + ((uint32_t)dst_y + dy) * dst_stride_px + dst_x;
-        uint32_t src_x_q16 = 0U;
+        int32_t prev_y = -1;
 
         for (uint16_t dx = 0U; dx < dst_w; ++dx) {
-            uint32_t sx = src_x_q16 >> 16;
-            if (sx >= src->width) sx = src->width - 1U;
-            int32_t y_val = (int32_t)y_row[sx];
-            if (sharpen_q8 > 0U && sx > 0U && sx + 1U < src->width) {
-                int32_t edge = (y_val * 2) - (int32_t)y_row[sx - 1U] -
-                               (int32_t)y_row[sx + 1U];
-                y_val = clamp_i32(y_val + ((edge * (int32_t)sharpen_q8) >> 9), 0, 255);
-            }
-            int32_t y_adj = y_val - 16;
-            if (y_adj < 0) y_adj = 0;
-            int32_t u_adj = (int32_t)u_row[sx >> 1] - 128;
-            int32_t v_adj = (int32_t)v_row[sx >> 1] - 128;
+            int32_t sx_q8 = (int32_t)((((int64_t)dx * 2 + 1) * ((int64_t)src->width << 8)) /
+                                      ((int64_t)dst_w * 2)) - 128;
+            int32_t cx_q8 = ((sx_q8 + 128) >> 1) - 128;
 
-            int32_t y_term = c_y * y_adj;
-            uint32_t r = clamp_u8((y_term + c_rv * v_adj) >> 10);
-            uint32_t g = clamp_u8((y_term - c_gu * u_adj - c_gv * v_adj) >> 10);
-            uint32_t b = clamp_u8((y_term + c_bu * u_adj) >> 10);
-            out_row[dx] = (r << 16) | (g << 8) | b;
-            src_x_q16 += step_x_q16;
+            int32_t y_val = (int32_t)zdec_bilerp_plane(src->y, src->y_stride, src->width, src->height, sx_q8, sy_q8);
+            if (o.sharpen_q8 > 0U && prev_y >= 0 && y_val > y_off + 4) {
+                /* Safe black-preserving horizontal micro-contrast boost (no ringing). */
+                int32_t edge = clamp_i32(y_val - prev_y, -24, 24);
+                y_val = clamp_i32(y_val + ((edge * (int32_t)o.sharpen_q8) >> 9), y_off, 255);
+            }
+            prev_y = y_val;
+
+            int32_t u_val = (int32_t)zdec_bilerp_plane(u_plane, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8);
+            int32_t v_val = (int32_t)zdec_bilerp_plane(v_plane, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8);
+            out_row[dx] = zdec_yuv_px_convert(y_val, u_val, v_val, y_off, c_y, c_rv, c_gu, c_gv, c_bu,
+                                              o.sat_q8, o.out_fmt);
         }
-        src_y_q16 += step_y_q16;
     }
     return 0;
+}
+
+int zdec_nv12_to_xrgb_pro(const struct zdec_nv12_frame *src,
+                          uint32_t *dst_fb, uint32_t dst_stride_px,
+                          uint16_t panel_h,
+                          uint16_t dst_x, uint16_t dst_y,
+                          uint16_t dst_w, uint16_t dst_h,
+                          const struct zdec_video_opts *opts) {
+    if (!src || !src->y || !src->uv || !dst_fb)
+        return -1;
+    if (!src->width || !src->height || !dst_w || !dst_h)
+        return -1;
+    if (dst_stride_px < (uint32_t)dst_x + (uint32_t)dst_w)
+        return -1;
+    if (panel_h > 0U && panel_h < (uint32_t)dst_y + (uint32_t)dst_h)
+        return -1;
+
+    struct zdec_video_opts o;
+    if (opts) {
+        o = *opts;
+    } else {
+        o.color_matrix = ZDEC_COLOR_BT709;
+        o.color_range = ZDEC_RANGE_LIMITED;
+        o.chroma_order = ZDEC_CHROMA_I420;
+        o.out_fmt = ZDEC_FMT_XRGB8888;
+        o.sat_q8 = 256U;
+        o.sharpen_q8 = 32U;
+        o.clear_bars = 1U;
+    }
+
+    uint32_t u_off = (o.chroma_order == ZDEC_CHROMA_YV12) ? 1U : 0U; /* NV21 vs NV12 */
+    uint32_t v_off = 1U - u_off;
+    int32_t c_y, c_rv, c_gu, c_gv, c_bu;
+    zdec_get_matrix(o.color_matrix, o.color_range, &c_y, &c_rv, &c_gu, &c_gv, &c_bu);
+    int32_t y_off = (o.color_range == ZDEC_RANGE_FULL) ? 0 : 16;
+
+    if (o.clear_bars && panel_h > 0U)
+        zdec_clear_letterbox(dst_fb, dst_stride_px, panel_h, dst_x, dst_y, dst_w, dst_h,
+                             zdec_pack_px(0U, 0U, 0U, o.out_fmt));
+
+    uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
+    uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
+
+    for (uint16_t dy = 0U; dy < dst_h; ++dy) {
+        int32_t sy_q8 = (int32_t)((((int64_t)dy * 2 + 1) * ((int64_t)src->height << 8)) /
+                                  ((int64_t)dst_h * 2)) - 128;
+        int32_t cy_q8 = ((sy_q8 + 128) >> 1) - 128;
+        uint32_t *out_row = dst_fb + ((uint32_t)dst_y + dy) * dst_stride_px + dst_x;
+        int32_t prev_y = -1;
+
+        for (uint16_t dx = 0U; dx < dst_w; ++dx) {
+            int32_t sx_q8 = (int32_t)((((int64_t)dx * 2 + 1) * ((int64_t)src->width << 8)) /
+                                      ((int64_t)dst_w * 2)) - 128;
+            int32_t cx_q8 = ((sx_q8 + 128) >> 1) - 128;
+
+            int32_t y_val = (int32_t)zdec_bilerp_plane(src->y, src->y_stride, src->width, src->height, sx_q8, sy_q8);
+            if (o.sharpen_q8 > 0U && prev_y >= 0 && y_val > y_off + 4) {
+                int32_t edge = clamp_i32(y_val - prev_y, -24, 24);
+                y_val = clamp_i32(y_val + ((edge * (int32_t)o.sharpen_q8) >> 9), y_off, 255);
+            }
+            prev_y = y_val;
+
+            int32_t u_val = (int32_t)zdec_bilerp_nv12_ch(src->uv, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8, u_off);
+            int32_t v_val = (int32_t)zdec_bilerp_nv12_ch(src->uv, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8, v_off);
+            out_row[dx] = zdec_yuv_px_convert(y_val, u_val, v_val, y_off, c_y, c_rv, c_gu, c_gv, c_bu,
+                                              o.sat_q8, o.out_fmt);
+        }
+    }
+    return 0;
+}
+
+int zdec_yuv420_to_xrgb_scaled(const struct zdec_yuv420_frame *src,
+                               uint32_t *dst_fb, uint32_t dst_stride_px,
+                               uint16_t dst_x, uint16_t dst_y,
+                               uint16_t dst_w, uint16_t dst_h,
+                               uint8_t color_matrix, uint8_t sharpen_q8) {
+    struct zdec_video_opts o;
+    o.color_matrix = color_matrix;
+    o.color_range = ZDEC_RANGE_LIMITED;
+    o.chroma_order = ZDEC_CHROMA_I420;
+    o.out_fmt = ZDEC_FMT_XRGB_ZERO; /* preserves legacy 0x00RRGGBB contract */
+    o.sat_q8 = 256U;
+    o.sharpen_q8 = sharpen_q8;
+    o.clear_bars = 0U;
+    return zdec_yuv420_to_xrgb_pro(src, dst_fb, dst_stride_px, 0U,
+                                   dst_x, dst_y, dst_w, dst_h, &o);
 }
 
 /* --- 6. Fast SAD, static-frame skip, stride copy --- */

@@ -126,6 +126,19 @@ int zvideo_plan_scale(uint16_t src_w, uint16_t src_h,
                       uint16_t panel_w, uint16_t panel_h,
                       struct zvideo_scale_plan *out);
 
+/* Scale mode selector: FIT (letterbox, zero distortion), FILL (center-crop,
+ * no bars), or STRETCH (full-panel smooth bilinear). */
+#define ZVIDEO_SCALE_FIT     0U
+#define ZVIDEO_SCALE_FILL    1U
+#define ZVIDEO_SCALE_STRETCH 2U
+
+int zvideo_plan_scale_mode(uint16_t src_w, uint16_t src_h,
+                           uint16_t panel_w, uint16_t panel_h,
+                           uint8_t mode,
+                           struct zvideo_scale_plan *out,
+                           uint16_t *src_crop_x, uint16_t *src_crop_y,
+                           uint16_t *src_crop_w, uint16_t *src_crop_h);
+
 /* Zero-tearing triple-buffer flip ring. */
 void zvideo_tbuf_init(struct zvideo_triple_buf *tb);
 void zvideo_tbuf_publish(struct zvideo_triple_buf *tb);

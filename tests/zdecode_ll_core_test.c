@@ -205,6 +205,69 @@ int main(void) {
     assert(zdec_mc_6tap_v(mc_col, 4U) == 50U);
     assert(zdec_mc_qpel_avg(100U, 101U) == 101U);
 
+    /* 13. Movie fix regressions: black never white, vivid colors (I420/YV12/NV12/full),
+     * smooth bilinear stretch (no blocky steps), and pure-black letterbox bars. */
+    {
+        uint8_t by[16], bu[4], bv[4];
+        memset(by, 8U, sizeof(by));   /* sub-black with strong chroma noise */
+        memset(bu, 210U, sizeof(bu));
+        memset(bv, 40U, sizeof(bv));
+        struct zdec_yuv420_frame blk_f = { by, bu, bv, 4U, 2U, 4U, 4U };
+        uint32_t outp[16 * 16];
+        memset(outp, 0xFF, sizeof(outp)); /* dirty white background */
+        struct zdec_video_opts vo = {
+            ZDEC_COLOR_BT709, ZDEC_RANGE_LIMITED, ZDEC_CHROMA_I420,
+            ZDEC_FMT_XRGB8888, 288U, 32U, 1U
+        };
+        assert(zdec_yuv420_to_xrgb_pro(&blk_f, outp, 16U, 16U, 2U, 2U, 12U, 12U, &vo) == 0);
+        assert(outp[0] == 0xFF000000U);            /* letterbox bar pure black */
+        assert(outp[6 * 16 + 6] == 0xFF000000U);   /* dark movie pixel pure black, NOT white/tinted */
+
+        /* Vivid red test in I420 vs YV12 auto-swap */
+        memset(by, 82U, sizeof(by));
+        memset(bu, 90U, sizeof(bu));
+        memset(bv, 240U, sizeof(bv));
+        vo.clear_bars = 0U;
+        assert(zdec_yuv420_to_xrgb_pro(&blk_f, outp, 16U, 16U, 0U, 0U, 8U, 8U, &vo) == 0);
+        uint32_t r0 = (outp[0] >> 16) & 0xFFU, b0 = outp[0] & 0xFFU;
+        assert(r0 > 200U && b0 < 40U); /* vivid red! */
+        vo.chroma_order = ZDEC_CHROMA_YV12; /* swap U<->V -> now blue dominates */
+        assert(zdec_yuv420_to_xrgb_pro(&blk_f, outp, 16U, 16U, 0U, 0U, 8U, 8U, &vo) == 0);
+        assert((outp[0] & 0xFFU) > 200U);
+
+        /* NV12 interleaved UV test -> vivid red */
+        uint8_t nuv[8] = { 90U, 240U, 90U, 240U, 90U, 240U, 90U, 240U };
+        struct zdec_nv12_frame nf = { by, nuv, 4U, 4U, 4U, 4U };
+        vo.chroma_order = ZDEC_CHROMA_I420;
+        vo.color_range = ZDEC_RANGE_FULL;
+        vo.out_fmt = ZDEC_FMT_XRGB8888;
+        assert(zdec_nv12_to_xrgb_pro(&nf, outp, 16U, 16U, 0U, 0U, 8U, 8U, &vo) == 0);
+        assert(((outp[0] >> 16) & 0xFFU) > 200U);
+
+        /* Bilinear stretch test (4x4 ramp -> 16x16): strictly smooth gradient, no block jumps */
+        uint8_t ry[16] = {
+            20, 80, 140, 220,
+            20, 80, 140, 220,
+            20, 80, 140, 220,
+            20, 80, 140, 220
+        };
+        memset(bu, 128U, sizeof(bu));
+        memset(bv, 128U, sizeof(bv));
+        struct zdec_yuv420_frame ramp_f = { ry, bu, bv, 4U, 2U, 4U, 4U };
+        vo.color_range = ZDEC_RANGE_LIMITED;
+        vo.sharpen_q8 = 0U;
+        assert(zdec_yuv420_to_xrgb_pro(&ramp_f, outp, 16U, 16U, 0U, 0U, 16U, 16U, &vo) == 0);
+        uint32_t prev = outp[0] & 0xFFU;
+        uint32_t smooth_steps = 0U;
+        for (uint32_t x = 1U; x < 16U; ++x) {
+            uint32_t cur = outp[x] & 0xFFU;
+            assert(cur >= prev);          /* monotonic! */
+            if (cur > prev) smooth_steps++;
+            prev = cur;
+        }
+        assert(smooth_steps >= 10U);      /* nearest-neighbor would only have 3 jumps! */
+    }
+
     puts("zdecode-ll-core-test: PASS");
     return 0;
 }

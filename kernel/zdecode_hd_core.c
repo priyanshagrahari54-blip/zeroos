@@ -58,6 +58,27 @@ int zdec_hd_dequant4x4(const int16_t coeffs_zz[16], uint8_t qp,
 
 /* --- 2. Single-pass anti-aliased box-filter YUV420 -> XRGB8888 --- */
 
+static inline uint8_t hd_bilerp(const uint8_t *plane, uint32_t stride,
+                                uint32_t w, uint32_t h,
+                                int32_t x_q8, int32_t y_q8) {
+    if (x_q8 < 0) x_q8 = 0;
+    if (y_q8 < 0) y_q8 = 0;
+    int32_t mx = ((int32_t)w - 1) << 8;
+    int32_t my = ((int32_t)h - 1) << 8;
+    if (x_q8 > mx) x_q8 = mx;
+    if (y_q8 > my) y_q8 = my;
+    uint32_t x0 = (uint32_t)(x_q8 >> 8), y0 = (uint32_t)(y_q8 >> 8);
+    uint32_t x1 = (x0 + 1U < w) ? (x0 + 1U) : x0;
+    uint32_t y1 = (y0 + 1U < h) ? (y0 + 1U) : y0;
+    uint32_t fx = (uint32_t)(x_q8 & 0xFF), fy = (uint32_t)(y_q8 & 0xFF);
+    uint32_t ix = 256U - fx, iy = 256U - fy;
+    const uint8_t *r0 = plane + y0 * stride;
+    const uint8_t *r1 = plane + y1 * stride;
+    uint32_t top = (uint32_t)r0[x0] * ix + (uint32_t)r0[x1] * fx;
+    uint32_t bot = (uint32_t)r1[x0] * ix + (uint32_t)r1[x1] * fx;
+    return (uint8_t)((top * iy + bot * fy + 32768U) >> 16);
+}
+
 int zdec_hd_yuv420_to_xrgb_box(const struct zdec_yuv420_frame *src,
                                uint32_t *dst_fb, uint32_t dst_stride_px,
                                uint16_t dst_x, uint16_t dst_y,
@@ -78,6 +99,31 @@ int zdec_hd_yuv420_to_xrgb_box(const struct zdec_yuv420_frame *src,
 
     uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
     uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
+
+    /* Upscale / stretch path: smooth 2x2 bilinear prevents blocky tearing. */
+    if (dst_w > src->width || dst_h > src->height) {
+        for (uint16_t dy = 0U; dy < dst_h; ++dy) {
+            int32_t sy_q8 = (int32_t)((((int64_t)dy * 2 + 1) * ((int64_t)src->height << 8)) /
+                                      ((int64_t)dst_h * 2)) - 128;
+            int32_t cy_q8 = ((sy_q8 + 128) >> 1) - 128;
+            uint32_t *out_row = dst_fb + ((uint32_t)dst_y + dy) * dst_stride_px + dst_x;
+            for (uint16_t dx = 0U; dx < dst_w; ++dx) {
+                int32_t sx_q8 = (int32_t)((((int64_t)dx * 2 + 1) * ((int64_t)src->width << 8)) /
+                                          ((int64_t)dst_w * 2)) - 128;
+                int32_t cx_q8 = ((sx_q8 + 128) >> 1) - 128;
+                int32_t y_adj = (int32_t)hd_bilerp(src->y, src->y_stride, src->width, src->height, sx_q8, sy_q8) - 16;
+                if (y_adj <= 0) { out_row[dx] = 0U; continue; }
+                int32_t u_adj = (int32_t)hd_bilerp(src->u, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8) - 128;
+                int32_t v_adj = (int32_t)hd_bilerp(src->v, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8) - 128;
+                int32_t y_term = c_y * y_adj;
+                uint32_t r = hd_clamp_u8((y_term + c_rv * v_adj + 512) >> 10);
+                uint32_t g = hd_clamp_u8((y_term - c_gu * u_adj - c_gv * v_adj + 512) >> 10);
+                uint32_t b = hd_clamp_u8((y_term + c_bu * u_adj + 512) >> 10);
+                out_row[dx] = (r << 16) | (g << 8) | b;
+            }
+        }
+        return 0;
+    }
 
     for (uint16_t dy = 0U; dy < dst_h; ++dy) {
         uint32_t sy0 = (uint32_t)(((uint64_t)dy * src->height) / dst_h);
@@ -133,14 +179,14 @@ int zdec_hd_yuv420_to_xrgb_box(const struct zdec_yuv420_frame *src,
             }
 
             int32_t y_adj = (int32_t)(y_sum / y_cnt) - 16;
-            if (y_adj < 0) y_adj = 0;
+            if (y_adj <= 0) { out_row[dx] = 0U; continue; }
             int32_t u_adj = (int32_t)(u_sum / c_cnt) - 128;
             int32_t v_adj = (int32_t)(v_sum / c_cnt) - 128;
 
             int32_t y_term = c_y * y_adj;
-            uint32_t r = hd_clamp_u8((y_term + c_rv * v_adj) >> 10);
-            uint32_t g = hd_clamp_u8((y_term - c_gu * u_adj - c_gv * v_adj) >> 10);
-            uint32_t b = hd_clamp_u8((y_term + c_bu * u_adj) >> 10);
+            uint32_t r = hd_clamp_u8((y_term + c_rv * v_adj + 512) >> 10);
+            uint32_t g = hd_clamp_u8((y_term - c_gu * u_adj - c_gv * v_adj + 512) >> 10);
+            uint32_t b = hd_clamp_u8((y_term + c_bu * u_adj + 512) >> 10);
             out_row[dx] = (r << 16) | (g << 8) | b;
         }
     }

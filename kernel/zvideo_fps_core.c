@@ -103,6 +103,62 @@ int zvideo_plan_scale(uint16_t src_w, uint16_t src_h,
     return 0;
 }
 
+int zvideo_plan_scale_mode(uint16_t src_w, uint16_t src_h,
+                           uint16_t panel_w, uint16_t panel_h,
+                           uint8_t mode,
+                           struct zvideo_scale_plan *out,
+                           uint16_t *src_crop_x, uint16_t *src_crop_y,
+                           uint16_t *src_crop_w, uint16_t *src_crop_h) {
+    if (!out || !src_w || !src_h || !panel_w || !panel_h)
+        return -1;
+    if (src_crop_x) *src_crop_x = 0U;
+    if (src_crop_y) *src_crop_y = 0U;
+    if (src_crop_w) *src_crop_w = src_w;
+    if (src_crop_h) *src_crop_h = src_h;
+
+    if (mode == ZVIDEO_SCALE_FIT)
+        return zvideo_plan_scale(src_w, src_h, panel_w, panel_h, out);
+
+    if (mode == ZVIDEO_SCALE_STRETCH) {
+        out->dst_x = 0U;
+        out->dst_y = 0U;
+        out->dst_w = panel_w;
+        out->dst_h = panel_h;
+        out->step_x_q16 = (uint32_t)(((uint64_t)src_w << 16) / (uint64_t)panel_w);
+        out->step_y_q16 = (uint32_t)(((uint64_t)src_h << 16) / (uint64_t)panel_h);
+        out->is_downscale = (uint8_t)((src_w > panel_w || src_h > panel_h) ? 1U : 0U);
+        out->sharpen_q8 = out->is_downscale ? 40U : 48U;
+        out->reserved = 0U;
+        return 0;
+    }
+
+    /* ZVIDEO_SCALE_FILL: center-crop source to match panel AR -> zero bars & zero distortion. */
+    uint64_t lhs = (uint64_t)src_w * (uint64_t)panel_h;
+    uint64_t rhs = (uint64_t)src_h * (uint64_t)panel_w;
+    uint16_t cw = src_w, ch = src_h;
+    if (lhs > rhs) {
+        cw = (uint16_t)(((uint64_t)src_h * (uint64_t)panel_w) / (uint64_t)panel_h);
+        if (!cw) cw = 1U;
+    } else if (rhs > lhs) {
+        ch = (uint16_t)(((uint64_t)src_w * (uint64_t)panel_h) / (uint64_t)panel_w);
+        if (!ch) ch = 1U;
+    }
+    if (src_crop_x) *src_crop_x = (uint16_t)((src_w - cw) / 2U);
+    if (src_crop_y) *src_crop_y = (uint16_t)((src_h - ch) / 2U);
+    if (src_crop_w) *src_crop_w = cw;
+    if (src_crop_h) *src_crop_h = ch;
+    out->dst_x = 0U;
+    out->dst_y = 0U;
+    out->dst_w = panel_w;
+    out->dst_h = panel_h;
+    out->step_x_q16 = (uint32_t)(((uint64_t)cw << 16) / (uint64_t)panel_w);
+    out->step_y_q16 = (uint32_t)(((uint64_t)ch << 16) / (uint64_t)panel_h);
+    out->is_downscale = (uint8_t)((cw > panel_w || ch > panel_h) ? 1U : 0U);
+    out->sharpen_q8 = out->is_downscale ? 40U : 48U;
+    out->reserved = 0U;
+    return 0;
+}
+
 void zvideo_tbuf_init(struct zvideo_triple_buf *tb) {
     if (!tb)
         return;

@@ -23,6 +23,36 @@
 #define ZDEC_COLOR_BT601 0U
 #define ZDEC_COLOR_BT709 1U
 
+/* Color range, chroma layout, and pixel output packing flags. */
+#define ZDEC_RANGE_LIMITED  0U /* TV/Video 16..235 (standard MP4/H.264) */
+#define ZDEC_RANGE_FULL     1U /* PC/JPEG  0..255  (phone/screen-rec/web) */
+
+#define ZDEC_CHROMA_I420    0U /* Planar Y, U, V */
+#define ZDEC_CHROMA_YV12    1U /* Planar Y, V, U (auto-swaps U<->V) */
+
+#define ZDEC_FMT_XRGB_ZERO  0U /* 0x00RRGGBB (legacy ZeroOS FB) */
+#define ZDEC_FMT_XRGB8888   1U /* 0xFFRRGGBB (alpha-opaque safe black) */
+#define ZDEC_FMT_BGRX8888   2U /* 0xFFBBGGRR (BGR panel byte order) */
+
+struct zdec_video_opts {
+    uint8_t color_matrix; /* ZDEC_COLOR_BT601 / ZDEC_COLOR_BT709 */
+    uint8_t color_range;  /* ZDEC_RANGE_LIMITED / ZDEC_RANGE_FULL */
+    uint8_t chroma_order; /* ZDEC_CHROMA_I420 / ZDEC_CHROMA_YV12 */
+    uint8_t out_fmt;      /* ZDEC_FMT_XRGB_ZERO / XRGB8888 / BGRX8888 */
+    uint16_t sat_q8;      /* 256 = neutral, 288 = vivid, 0 = mono */
+    uint8_t sharpen_q8;   /* 0..128 safe clamped CAS-lite luma edge boost */
+    uint8_t clear_bars;   /* 1 = fill dst panel margins w/ pure black */
+};
+
+struct zdec_nv12_frame {
+    const uint8_t *y;
+    const uint8_t *uv;    /* Interleaved U0,V0,U1,V1... */
+    uint32_t y_stride;
+    uint32_t uv_stride;
+    uint16_t width;
+    uint16_t height;
+};
+
 struct zdec_bitreader {
     const uint8_t *data;
     uint32_t size;
@@ -76,12 +106,28 @@ int zdec_parse_sps_rbsp(const uint8_t *rbsp, uint32_t rbsp_len,
 void zdec_h264_idct4x4_add(uint8_t *dst, uint32_t stride,
                            const int16_t coeffs[16]);
 
-/* 5. Fused single-pass YUV420 -> XRGB8888 + 16.16 scaler + CAS-lite sharpen. */
+/* 5. Fused single-pass YUV420 -> XRGB8888 + smooth bilinear scaler + safe blacks. */
 int zdec_yuv420_to_xrgb_scaled(const struct zdec_yuv420_frame *src,
                                uint32_t *dst_fb, uint32_t dst_stride_px,
                                uint16_t dst_x, uint16_t dst_y,
                                uint16_t dst_w, uint16_t dst_h,
                                uint8_t color_matrix, uint8_t sharpen_q8);
+
+/* 5b. Full movie-grade bilinear YUV420 (I420/YV12) & NV12 -> XRGB/BGRX converter.
+ * Fixes black->white wrap/alpha, washed-out colors (BT.601/709 + full/limited +
+ * chroma swap + sat boost), and blocky tearing on stretched playback. */
+int zdec_yuv420_to_xrgb_pro(const struct zdec_yuv420_frame *src,
+                            uint32_t *dst_fb, uint32_t dst_stride_px,
+                            uint16_t panel_h,
+                            uint16_t dst_x, uint16_t dst_y,
+                            uint16_t dst_w, uint16_t dst_h,
+                            const struct zdec_video_opts *opts);
+int zdec_nv12_to_xrgb_pro(const struct zdec_nv12_frame *src,
+                          uint32_t *dst_fb, uint32_t dst_stride_px,
+                          uint16_t panel_h,
+                          uint16_t dst_x, uint16_t dst_y,
+                          uint16_t dst_w, uint16_t dst_h,
+                          const struct zdec_video_opts *opts);
 
 /* 6. Fast block SAD, sparse static-frame skip & stride-aware row copy. */
 uint32_t zdec_sad_8x8(const uint8_t *a, uint32_t stride_a,
