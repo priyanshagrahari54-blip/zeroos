@@ -25,12 +25,12 @@ Status: **SHIPPING**
 - **USB Class Drivers:** `zusb_classify_net_iface()` (`CDC-ECM / CDC-NCM / RNDIS`), 44-byte `RNDIS_PACKET_MSG` encode/decode (`zusb_rndis_*`), and `XInput` 20-byte gamepad report parser with deadzone (`zgamepad_parse_xinput()`).
 - **CPU Power & Suspend:** Pentium P6100 `EIST` `IA32_PERF_CTL` (`0x199`, `7×–15×`) P-state governor (`zcpu_plan_pstate_p6100()`), `C0/C1/C3/C6` idle selector (`zcpu_pick_cstate()`), and deterministic reverse-suspend / forward-resume `S3` driver FSM (`zs3_*`).
 
-## Stage D3 — Storage FS Interop, Media Bitstream & Compression Hooks (Code Batch)
-Status: **PLANNED**
+## Stage D3 — Storage FS Interop, Media Bitstream & Compression Hooks (55th Core `zdrv_d3_core`)
+Status: **SHIPPING**
 
-- **Dual-boot USB Pen-Drive FS:** `FAT32 / exFAT` safe read/write core.
-- **Open H.264 Header Parser:** NAL / SPS / PPS parser feeding Ironlake MFX/VCS DPB queue planner.
-- **Live RAM Compression Hook:** Wire `zram2x` / `zamf_lz4` into kernel page-fault path.
+- **Dual-boot USB Pen-Drive FS (`FAT32 / exFAT`):** `zfs_probe_boot_sector()`, overflow-safe `zfs_cluster_to_lba()`, reserved-bit-preserving `zfs_fat32_read/write_entry()`, cycle-guarded `zfs_fat32_walk_chain()`, and 8.3 short-filename parser `zfs_fat32_parse_sfn()`.
+- **Open H.264 Header Parser & MFX DPB Planner:** Annex-B start-code scanner (`zh264_next_nal()`), EPB (`0x000003`) stripping + Exp-Golomb SPS parser (`zh264_parse_sps()`, Ironlake Level `<= 4.1` & DPB calculation), and sliding-window/IDR-flush DPB queue (`zh264_dpb_push()`).
+- **Live `zram2x` / `zamf_lz4` Page-Fault Swap Hook:** Zero-heap `zram_pf_store_page()` / `zram_pf_fault_in()` (0-byte zero-page fast path, LZ4 compression, raw fallback, exact `zram_pf_saved_pct()` telemetry).
 
 ## Stage D4 — Bare-Metal Lenovo G560 `20042` Bring-Up (External Hardware Gate)
 Status: **PENDING USER HARDWARE**
