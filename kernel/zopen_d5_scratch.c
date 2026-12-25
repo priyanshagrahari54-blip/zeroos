@@ -52,9 +52,9 @@ void zsha256_hash(const uint8_t *data, uint32_t len, uint8_t out_digest[32])
     uint8_t blk[64];
     uint32_t pos = 0U, rem, i;
     uint64_t bitlen = (uint64_t)len * 8ULL;
-    if (!out_digest) return;
+    if (!out_digest || (!data && len > 0U)) return;
 
-    while (pos + 64U <= len) {
+    while (len - pos >= 64U) {
         sha256_compress(h, data + pos);
         pos += 64U;
     }
@@ -106,6 +106,9 @@ void zima_init(struct zima_state *st)
 
 uint8_t zima_encode_sample(struct zima_state *st, int16_t pcm)
 {
+    if (!st) return 0U;
+    if (st->step_idx < 0)  st->step_idx = 0;
+    if (st->step_idx > 88) st->step_idx = 88;
     int32_t step = IMA_STEP_TBL[(int)st->step_idx];
     int32_t diff = (int32_t)pcm - st->pred;
     uint8_t nib = 0U;
@@ -125,6 +128,9 @@ uint8_t zima_encode_sample(struct zima_state *st, int16_t pcm)
 
 int16_t zima_decode_sample(struct zima_state *st, uint8_t nibble)
 {
+    if (!st) return 0;
+    if (st->step_idx < 0)  st->step_idx = 0;
+    if (st->step_idx > 88) st->step_idx = 88;
     uint8_t nib = (uint8_t)(nibble & 0x0FU);
     int32_t step = IMA_STEP_TBL[(int)st->step_idx];
     int32_t dq = step >> 3;
@@ -230,7 +236,7 @@ int z80211_parse_beacon_ies(const uint8_t *ies, uint32_t len,
     if (!ies || !out) return -1;
     out->ssid[0] = '\0'; out->ssid_len = 0U;
     out->channel = 0U; out->has_rsn_wpa2 = 0U; out->has_ht_80211n = 0U;
-    while (pos + 2U <= len) {
+    while (len - pos >= 2U) {
         uint8_t id = ies[pos];
         uint8_t elen = ies[pos + 1U];
         pos += 2U;
@@ -270,15 +276,15 @@ int zsvm_exec(const struct zsvm_insn *prog, uint32_t count,
             break;
         case ZSVM_ADD:
             if (sp < 2U) return -1;
-            stk[sp - 2U] += stk[sp - 1U]; sp--;
+            stk[sp - 2U] = (int32_t)((uint32_t)stk[sp - 2U] + (uint32_t)stk[sp - 1U]); sp--;
             break;
         case ZSVM_SUB:
             if (sp < 2U) return -1;
-            stk[sp - 2U] -= stk[sp - 1U]; sp--;
+            stk[sp - 2U] = (int32_t)((uint32_t)stk[sp - 2U] - (uint32_t)stk[sp - 1U]); sp--;
             break;
         case ZSVM_MUL:
             if (sp < 2U) return -1;
-            stk[sp - 2U] *= stk[sp - 1U]; sp--;
+            stk[sp - 2U] = (int32_t)((uint32_t)stk[sp - 2U] * (uint32_t)stk[sp - 1U]); sp--;
             break;
         case ZSVM_DUP:
             if (sp == 0U || sp >= 16U) return -1;

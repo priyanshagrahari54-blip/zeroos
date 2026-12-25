@@ -429,6 +429,10 @@ int zdec_yuv420_to_xrgb_pro(const struct zdec_yuv420_frame *src,
         return -1;
     if (panel_h > 0U && panel_h < (uint32_t)dst_y + (uint32_t)dst_h)
         return -1;
+    uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
+    uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
+    if (src->y_stride < src->width || src->uv_stride < uv_w)
+        return -1;
 
     struct zdec_video_opts o;
     if (opts) {
@@ -452,9 +456,6 @@ int zdec_yuv420_to_xrgb_pro(const struct zdec_yuv420_frame *src,
     if (o.clear_bars && panel_h > 0U)
         zdec_clear_letterbox(dst_fb, dst_stride_px, panel_h, dst_x, dst_y, dst_w, dst_h,
                              zdec_pack_px(0U, 0U, 0U, o.out_fmt));
-
-    uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
-    uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
 
     for (uint16_t dy = 0U; dy < dst_h; ++dy) {
         /* Pixel-center Q8 mapping prevents half-pixel shift & blocky stretch tearing. */
@@ -500,6 +501,10 @@ int zdec_nv12_to_xrgb_pro(const struct zdec_nv12_frame *src,
         return -1;
     if (panel_h > 0U && panel_h < (uint32_t)dst_y + (uint32_t)dst_h)
         return -1;
+    uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
+    uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
+    if (src->y_stride < src->width || src->uv_stride < uv_w * 2U)
+        return -1;
 
     struct zdec_video_opts o;
     if (opts) {
@@ -523,9 +528,6 @@ int zdec_nv12_to_xrgb_pro(const struct zdec_nv12_frame *src,
     if (o.clear_bars && panel_h > 0U)
         zdec_clear_letterbox(dst_fb, dst_stride_px, panel_h, dst_x, dst_y, dst_w, dst_h,
                              zdec_pack_px(0U, 0U, 0U, o.out_fmt));
-
-    uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
-    uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
 
     for (uint16_t dy = 0U; dy < dst_h; ++dy) {
         int32_t sy_q8 = (int32_t)((((int64_t)dy * 2 + 1) * ((int64_t)src->height << 8)) /

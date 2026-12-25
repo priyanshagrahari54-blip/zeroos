@@ -99,6 +99,8 @@ int zdec_hd_yuv420_to_xrgb_box(const struct zdec_yuv420_frame *src,
 
     uint32_t uv_w = (uint32_t)(src->width + 1U) >> 1;
     uint32_t uv_h = (uint32_t)(src->height + 1U) >> 1;
+    if (src->y_stride < src->width || src->uv_stride < uv_w)
+        return -1;
 
     /* Upscale / stretch path: smooth 2x2 bilinear prevents blocky tearing. */
     if (dst_w > src->width || dst_h > src->height) {
@@ -411,7 +413,7 @@ int zdec_hd_plan_stream(const struct zdec_hd_stream_req *req,
     out->mode = req->disable_downscale ? ZDEC_HD_MODE_BEST_EFFORT_TILE
                                        : ZDEC_HD_MODE_NATIVE_DOWNSCALE;
     out->target_fps = fps > 30U ? 30U : fps;
-    out->use_box_downscale = req->disable_downscale ? 0U : 1U;
+    out->use_box_downscale = (uint8_t)(req->disable_downscale ? 0U : 1U);
     out->out_w = req->disable_downscale ? req->src_w : req->panel_w;
     out->out_h = req->disable_downscale ? req->src_h : req->panel_h;
     out->full_rate_honest = 0U; /* honest: P6100 cannot guarantee native 4K60 */

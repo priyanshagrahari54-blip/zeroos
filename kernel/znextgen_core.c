@@ -38,7 +38,7 @@ int zring_init(struct zring_ctx *ctx, struct zring_sqe *sq,
 
 int zring_submit(struct zring_ctx *ctx, const struct zring_sqe *sqe)
 {
-    if (!ctx || !sqe) return -1;
+    if (!ctx || !ctx->sq || !sqe) return -1;
     if ((ctx->sq_tail - ctx->sq_head) > ctx->mask) return -1; /* Full */
     ctx->sq[ctx->sq_tail & ctx->mask] = *sqe;
     ctx->sq_tail++;
@@ -48,7 +48,7 @@ int zring_submit(struct zring_ctx *ctx, const struct zring_sqe *sqe)
 
 int zring_pop_sqe(struct zring_ctx *ctx, struct zring_sqe *out)
 {
-    if (!ctx || !out || ctx->sq_head == ctx->sq_tail) return -1;
+    if (!ctx || !ctx->sq || !out || ctx->sq_head == ctx->sq_tail) return -1;
     *out = ctx->sq[ctx->sq_head & ctx->mask];
     ctx->sq_head++;
     return 0;
@@ -57,7 +57,7 @@ int zring_pop_sqe(struct zring_ctx *ctx, struct zring_sqe *out)
 int zring_push_cqe(struct zring_ctx *ctx, uint64_t user_data, int32_t res)
 {
     uint32_t idx;
-    if (!ctx) return -1;
+    if (!ctx || !ctx->cq) return -1;
     if ((ctx->cq_tail - ctx->cq_head) > ctx->mask) return -1;
     idx = ctx->cq_tail & ctx->mask;
     ctx->cq[idx].user_data = user_data;
@@ -70,7 +70,7 @@ int zring_push_cqe(struct zring_ctx *ctx, uint64_t user_data, int32_t res)
 
 int zring_poll_cqe(struct zring_ctx *ctx, struct zring_cqe *out)
 {
-    if (!ctx || !out || ctx->cq_head == ctx->cq_tail) return -1;
+    if (!ctx || !ctx->cq || !out || ctx->cq_head == ctx->cq_tail) return -1;
     *out = ctx->cq[ctx->cq_head & ctx->mask];
     ctx->cq_head++;
     return 0;
@@ -244,8 +244,10 @@ int zarc_on_access(struct zarc_policy *arc, int in_t1, int in_t2,
     }
     if (in_t1) {
         arc->hits_t1++;
-        if (arc->t1_len > 0U) arc->t1_len--;
-        arc->t2_len++;
+        if (arc->t1_len > 0U) {
+            arc->t1_len--;
+            if (arc->t2_len < arc->cap) arc->t2_len++;
+        }
         return 0;
     }
     arc->misses++;
@@ -344,7 +346,7 @@ int zaud_ll_init(struct zaud_ll_ring *r, int16_t *buf_lr, uint32_t cap_frames_po
 uint32_t zaud_ll_write(struct zaud_ll_ring *r, const int16_t *in_lr, uint32_t frames)
 {
     uint32_t cap, avail, space, n, i;
-    if (!r || !in_lr) return 0U;
+    if (!r || !r->buf_lr || !in_lr) return 0U;
     cap = r->mask_frames + 1U;
     avail = r->wr - r->rd;
     space = (avail >= cap) ? 0U : (cap - avail);
@@ -362,7 +364,7 @@ uint32_t zaud_ll_write(struct zaud_ll_ring *r, const int16_t *in_lr, uint32_t fr
 uint32_t zaud_ll_read(struct zaud_ll_ring *r, int16_t *out_lr, uint32_t frames)
 {
     uint32_t avail, n, i;
-    if (!r || !out_lr) return 0U;
+    if (!r || !r->buf_lr || !out_lr) return 0U;
     avail = r->wr - r->rd;
     n = (frames > avail) ? avail : frames;
     if (n < frames) r->underruns++;

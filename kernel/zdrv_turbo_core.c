@@ -133,7 +133,8 @@ void zbql_init(struct zbql_napi *q, uint32_t min_bytes, uint32_t max_bytes)
 int zbql_can_queue(struct zbql_napi *q, uint32_t pkt_bytes)
 {
     if (!q || pkt_bytes == 0U) return 0;
-    if (q->inflight_bytes > 0U && q->inflight_bytes + pkt_bytes > q->limit_bytes) {
+    if (q->inflight_bytes > 0U &&
+        (pkt_bytes > q->limit_bytes || q->inflight_bytes > q->limit_bytes - pkt_bytes)) {
         q->throttled++;
         return 0;
     }
@@ -288,7 +289,8 @@ uint32_t zra_predict(struct zreadahead *ra, uint64_t lba, uint32_t sectors,
     int64_t delta;
     if (!ra || sectors == 0U) return 0U;
     delta = (int64_t)lba - (int64_t)ra->last_lba;
-    if (ra->last_lba != 0ULL && (delta == (int64_t)sectors || (delta > 0 && delta == ra->last_delta))) {
+    if ((ra->hits > 0U || ra->misses > 0U) &&
+        (delta == (int64_t)sectors || (delta > 0 && delta == ra->last_delta))) {
         ra->hits++;
         ra->window_sectors = (ra->window_sectors == 0U) ? 8U :
                              (ra->window_sectors * 2U > 64U ? 64U : ra->window_sectors * 2U);

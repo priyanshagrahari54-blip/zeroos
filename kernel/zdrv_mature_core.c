@@ -71,7 +71,7 @@ uint32_t zsg_coalesce(const uint64_t *phys_pages, uint32_t page_count,
         uint64_t pa = phys_pages[i];
         if (n > 0U &&
             out_segs[n - 1U].phys_addr + out_segs[n - 1U].byte_len == pa &&
-            out_segs[n - 1U].byte_len + page_bytes <= max_seg_bytes) {
+            page_bytes <= max_seg_bytes - out_segs[n - 1U].byte_len) {
             out_segs[n - 1U].byte_len += page_bytes;
         } else {
             if (n >= max_segs) break;
@@ -147,7 +147,12 @@ int zqos_allow(struct zqos_bucket *b, uint32_t cost, uint64_t now_ms)
     if (!b) return 0;
     if (now_ms > b->last_ms) {
         uint64_t dt = now_ms - b->last_ms;
-        uint64_t add = dt * (uint64_t)b->refill_per_ms;
+        uint64_t add;
+        if (b->refill_per_ms > 0U && dt > (uint64_t)b->burst_max / (uint64_t)b->refill_per_ms) {
+            add = (uint64_t)b->burst_max;
+        } else {
+            add = dt * (uint64_t)b->refill_per_ms;
+        }
         uint64_t total = (uint64_t)b->tokens + add;
         b->tokens = (total > (uint64_t)b->burst_max) ? b->burst_max : (uint32_t)total;
         b->last_ms = now_ms;
@@ -177,8 +182,8 @@ void zpace_init(struct zpace_ctx *p, uint32_t target_us)
 int zpace_step(struct zpace_ctx *p, uint32_t actual_us)
 {
     if (!p) return 0;
-    /* 7/8 old + 1/8 new integer EMA */
-    p->ema_frame_us = ((p->ema_frame_us * 7U) + actual_us) >> 3;
+    /* 7/8 old + 1/8 new integer EMA (64-bit intermediate avoids stall overflow) */
+    p->ema_frame_us = (uint32_t)((((uint64_t)p->ema_frame_us * 7ULL) + (uint64_t)actual_us) >> 3);
     if (actual_us > p->target_us + (p->target_us >> 3)) {
         p->late_frames++;
         p->suggest_drop = (p->ema_frame_us > p->target_us) ? 1U : 0U;
@@ -227,7 +232,7 @@ void zwdt_init(struct zwdt_drv *w)
 
 uint8_t zwdt_record_fault(struct zwdt_drv *w, uint64_t now_ms)
 {
-    if (!w) return ZWDT_QUARANTINED;
+    if (!w || w->quarantined) return ZWDT_QUARANTINED;
     w->crashes++;
     if (w->crashes >= ZWDT_MAX_CRASHES) {
         w->quarantined = 1U;
