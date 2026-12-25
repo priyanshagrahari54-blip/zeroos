@@ -135,4 +135,29 @@ void touchpad_tap_init(struct touchpad_tap_fsm *fsm);
 enum touchpad_tap_event touchpad_tap_step(struct touchpad_tap_fsm *fsm,
                                           int finger_down, uint64_t now_ms);
 
+/* --- Stage D1: Momentum / Inertia Scroll & Tap-and-Drag Hold FSM --- */
+struct touchpad_inertia_state {
+    int32_t vel_y_q8;       /* current vertical momentum (Q8) */
+    uint8_t friction_q8;    /* e.g. 220/256 (~0.86 decay per tick) */
+    uint8_t active;
+    uint16_t reserved;
+};
+
+void touchpad_inertia_init(struct touchpad_inertia_state *st, uint8_t friction_q8);
+/* Feed finger_down=1 with live scroll dy, or finger_down=0 to coast smoothly. */
+int32_t touchpad_inertia_step(struct touchpad_inertia_state *st, int finger_down,
+                              int32_t live_dy);
+
+struct touchpad_tap_drag_fsm {
+    uint8_t  state;        /* 0=idle, 1=first_down, 2=wait_second, 3=dragging */
+    uint8_t  dragging;
+    uint16_t reserved;
+    uint64_t stamp_ms;
+};
+
+void touchpad_tap_drag_init(struct touchpad_tap_drag_fsm *fsm);
+/* Returns 1 while dragging (left button logically held), 0 otherwise. */
+int  touchpad_tap_drag_step(struct touchpad_tap_drag_fsm *fsm, int finger_down,
+                            uint64_t now_ms);
+
 #endif

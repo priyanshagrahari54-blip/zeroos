@@ -483,3 +483,154 @@ enum ilk_gpu_power_state ilk_gpu_power_tick(struct ilk_gpu_power_ctx *ctx,
     }
     return (enum ilk_gpu_power_state)ctx->state;
 }
+
+int ilk_parse_edid_preferred(const uint8_t edid[128],
+                             struct ilk_edid_mode *out)
+{
+    uint32_t sum = 0U;
+    uint32_t i;
+    static const uint8_t magic[8] = {
+        0x00U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x00U
+    };
+    if (!edid || !out) {
+        return -1;
+    }
+    out->width = 0U;
+    out->height = 0U;
+    out->refresh_hz = 0U;
+    out->pixel_clock_khz = 0U;
+    out->interlaced = 0U;
+    out->valid = 0U;
+
+    for (i = 0U; i < 8U; ++i) {
+        if (edid[i] != magic[i]) {
+            return -1;
+        }
+    }
+    for (i = 0U; i < 128U; ++i) {
+        sum += edid[i];
+    }
+    if ((sum & 0xFFU) != 0U) {
+        return -1;
+    }
+
+    /* Detailed Timing Descriptor #1 starts at byte 54. */
+    {
+        uint32_t pclk_10khz = (uint32_t)edid[54] | ((uint32_t)edid[55] << 8);
+        uint32_t h_active = (uint32_t)edid[56] | (((uint32_t)edid[58] & 0xF0U) << 4);
+        uint32_t h_blank  = (uint32_t)edid[57] | (((uint32_t)edid[58] & 0x0FU) << 8);
+        uint32_t v_active = (uint32_t)edid[59] | (((uint32_t)edid[61] & 0xF0U) << 4);
+        uint32_t v_blank  = (uint32_t)edid[60] | (((uint32_t)edid[61] & 0x0FU) << 8);
+        uint32_t h_total = h_active + h_blank;
+        uint32_t v_total = v_active + v_blank;
+        uint64_t denom;
+        if (pclk_10khz == 0U || h_active == 0U || v_active == 0U ||
+            h_total == 0U || v_total == 0U) {
+            return -1;
+        }
+        denom = (uint64_t)h_total * (uint64_t)v_total;
+        out->width = (uint16_t)h_active;
+        out->height = (uint16_t)v_active;
+        out->pixel_clock_khz = pclk_10khz * 10U;
+        out->refresh_hz = (uint16_t)(((uint64_t)pclk_10khz * 10000ULL + denom / 2ULL) / denom);
+        out->interlaced = (edid[71] & 0x80U) ? 1U : 0U;
+        out->valid = 1U;
+    }
+    return 0;
+}
+
+int ilk_plan_dual_pipe(uint16_t lvds_w, uint16_t lvds_h,
+                       uint16_t ext_w, uint16_t ext_h,
+                       enum ilk_multi_mode mode,
+                       struct ilk_dual_pipe_plan *out)
+{
+    if (!out || lvds_w == 0U || lvds_h == 0U ||
+        lvds_w > ILK_MAX_WIDTH || lvds_h > ILK_MAX_HEIGHT) {
+        return -1;
+    }
+    out->pipe_a_on = 0U;
+    out->pipe_b_on = 0U;
+    out->pipe_a_w = 0U; out->pipe_a_h = 0U;
+    out->pipe_b_w = 0U; out->pipe_b_h = 0U;
+    out->total_fb_w = 0U; out->total_fb_h = 0U;
+    out->valid = 0U;
+
+    if (mode == ILK_MULTI_SINGLE_LVDS || ext_w == 0U || ext_h == 0U) {
+        out->pipe_a_on = 1U;
+        out->pipe_a_w = lvds_w; out->pipe_a_h = lvds_h;
+        out->total_fb_w = lvds_w; out->total_fb_h = lvds_h;
+        out->valid = 1U;
+        return 0;
+    }
+    if (ext_w > ILK_MAX_WIDTH || ext_h > ILK_MAX_HEIGHT) {
+        return -1;
+    }
+    switch (mode) {
+    case ILK_MULTI_MIRROR:
+        out->pipe_a_on = 1U;
+        out->pipe_b_on = 1U;
+        out->pipe_a_w = lvds_w; out->pipe_a_h = lvds_h;
+        out->pipe_b_w = ext_w;  out->pipe_b_h = ext_h;
+        out->total_fb_w = (lvds_w >= ext_w) ? lvds_w : ext_w;
+        out->total_fb_h = (lvds_h >= ext_h) ? lvds_h : ext_h;
+        out->valid = 1U;
+        return 0;
+    case ILK_MULTI_EXTEND_RIGHT:
+        if ((uint32_t)lvds_w + (uint32_t)ext_w > 4096U) {
+            return -1; /* Exceeds Ironlake 4K linear stride envelope */
+        }
+        out->pipe_a_on = 1U;
+        out->pipe_b_on = 1U;
+        out->pipe_a_w = lvds_w; out->pipe_a_h = lvds_h;
+        out->pipe_b_w = ext_w;  out->pipe_b_h = ext_h;
+        out->total_fb_w = (uint16_t)(lvds_w + ext_w);
+        out->total_fb_h = (lvds_h >= ext_h) ? lvds_h : ext_h;
+        out->valid = 1U;
+        return 0;
+    case ILK_MULTI_EXTERNAL_ONLY:
+        out->pipe_b_on = 1U;
+        out->pipe_b_w = ext_w; out->pipe_b_h = ext_h;
+        out->total_fb_w = ext_w; out->total_fb_h = ext_h;
+        out->valid = 1U;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+void ilk_tdr_init(struct ilk_tdr_ctx *ctx, uint32_t timeout_ms, uint8_t max_resets)
+{
+    if (!ctx) {
+        return;
+    }
+    ctx->last_head = 0U;
+    ctx->last_progress_ms = 0ULL;
+    ctx->timeout_ms = (timeout_ms == 0U) ? 2000U : timeout_ms;
+    ctx->resets_done = 0U;
+    ctx->max_resets = (max_resets == 0U) ? 3U : max_resets;
+    ctx->reserved = 0U;
+}
+
+enum ilk_tdr_action ilk_tdr_tick(struct ilk_tdr_ctx *ctx, uint32_t cur_head,
+                                 uint32_t cur_tail, uint64_t now_ms)
+{
+    if (!ctx) {
+        return ILK_TDR_NONE;
+    }
+    /* Ring empty or making forward progress -> healthy. */
+    if (cur_head == cur_tail || cur_head != ctx->last_head) {
+        ctx->last_head = cur_head;
+        ctx->last_progress_ms = now_ms;
+        return ILK_TDR_NONE;
+    }
+    if (now_ms >= ctx->last_progress_ms &&
+        (now_ms - ctx->last_progress_ms) >= (uint64_t)ctx->timeout_ms) {
+        if (ctx->resets_done < ctx->max_resets) {
+            ctx->resets_done++;
+            ctx->last_progress_ms = now_ms;
+            return ILK_TDR_RESET_RING;
+        }
+        return ILK_TDR_DISABLE_HW_FALLBACK;
+    }
+    return ILK_TDR_NONE;
+}

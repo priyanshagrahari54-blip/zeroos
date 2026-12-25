@@ -293,3 +293,70 @@ int zmic_process_mono(struct zmic_ctx *ctx, int16_t *pcm_mono, uint32_t samples)
     ctx->samples_processed += samples;
     return 0;
 }
+
+int zaudio_mix_streams(const struct zaudio_stream_in *streams, uint32_t num_streams,
+                       int16_t *out_lr, uint32_t frames)
+{
+    uint32_t f, s;
+    if (!streams || !out_lr || num_streams == 0U || frames == 0U) {
+        return -1;
+    }
+    for (f = 0U; f < frames; ++f) {
+        int32_t acc_l = 0;
+        int32_t acc_r = 0;
+        for (s = 0U; s < num_streams; ++s) {
+            if (streams[s].muted || !streams[s].pcm_lr || streams[s].vol_q8 == 0U) {
+                continue;
+            }
+            int32_t g = (int32_t)streams[s].vol_q8;
+            acc_l += ((int32_t)streams[s].pcm_lr[f * 2U] * g) >> 8;
+            acc_r += ((int32_t)streams[s].pcm_lr[f * 2U + 1U] * g) >> 8;
+        }
+        if (acc_l > 32767) acc_l = 32767;
+        if (acc_l < -32768) acc_l = -32768;
+        if (acc_r > 32767) acc_r = 32767;
+        if (acc_r < -32768) acc_r = -32768;
+        out_lr[f * 2U] = (int16_t)acc_l;
+        out_lr[f * 2U + 1U] = (int16_t)acc_r;
+    }
+    return 0;
+}
+
+int zaudio_resample_stereo_q16(const int16_t *in_lr, uint32_t in_frames,
+                               uint32_t src_rate_hz,
+                               int16_t *out_lr, uint32_t out_cap_frames,
+                               uint32_t dst_rate_hz)
+{
+    uint64_t step_q16;
+    uint64_t pos_q16 = 0ULL;
+    uint32_t written = 0U;
+
+    if (!in_lr || !out_lr || in_frames == 0U || out_cap_frames == 0U ||
+        src_rate_hz == 0U || dst_rate_hz == 0U) {
+        return -1;
+    }
+    step_q16 = ((uint64_t)src_rate_hz << 16) / (uint64_t)dst_rate_hz;
+    if (step_q16 == 0ULL) {
+        return -1;
+    }
+
+    while (written < out_cap_frames) {
+        uint32_t idx = (uint32_t)(pos_q16 >> 16);
+        uint32_t frac = (uint32_t)(pos_q16 & 0xFFFFULL);
+        uint32_t idx1;
+        int32_t l0, r0, l1, r1;
+        if (idx >= in_frames) {
+            break;
+        }
+        idx1 = (idx + 1U < in_frames) ? (idx + 1U) : idx;
+        l0 = in_lr[idx * 2U];
+        r0 = in_lr[idx * 2U + 1U];
+        l1 = in_lr[idx1 * 2U];
+        r1 = in_lr[idx1 * 2U + 1U];
+        out_lr[written * 2U] = (int16_t)(l0 + (((l1 - l0) * (int32_t)frac) >> 16));
+        out_lr[written * 2U + 1U] = (int16_t)(r0 + (((r1 - r0) * (int32_t)frac) >> 16));
+        written++;
+        pos_q16 += step_q16;
+    }
+    return (int)written;
+}

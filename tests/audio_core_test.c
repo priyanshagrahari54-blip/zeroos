@@ -44,6 +44,28 @@ int main(void){
     mic.muted = 1U;
     assert(zmic_process_mono(&mic, voice, 16U) == 0 && voice[0] == 0 && mic.level_pct == 0U);
 
+    /* Stage D1: per-app multi-stream stereo mixer + Q16 44.1 -> 48 kHz resampler. */
+    int16_t s_a[8] = { 10000, -10000, 30000, -30000, 0, 0, 2000, -2000 };
+    int16_t s_b[8] = { 10000, -10000, 20000, -20000, 4000, -4000, 2000, -2000 };
+    int16_t mix_out[8];
+    struct zaudio_stream_in ins[2] = {
+        { s_a, 256U, 0U, 0U },
+        { s_b, 256U, 0U, 0U }
+    };
+    assert(zaudio_mix_streams(ins, 2U, mix_out, 4U) == 0);
+    assert(mix_out[0] == 20000 && mix_out[1] == -20000);
+    assert(mix_out[2] == 32767 && mix_out[3] == -32768); /* saturating clamp */
+
+    int16_t res_in[441 * 2];
+    int16_t res_out[512 * 2];
+    for (int i = 0; i < 441; ++i) {
+        res_in[i * 2] = (int16_t)(i * 20);
+        res_in[i * 2 + 1] = (int16_t)(-i * 20);
+    }
+    int out_fr = zaudio_resample_stereo_q16(res_in, 441U, 44100U, res_out, 512U, 48000U);
+    assert(out_fr >= 478 && out_fr <= 482); /* 441 * 48000 / 44100 = 480 frames */
+    assert(res_out[0] == 0 && res_out[1] == 0);
+
     puts("audio-core-test: PASS");
     return 0;
 }

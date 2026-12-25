@@ -1,0 +1,49 @@
+# Lenovo G560 (`20042`) — Driver Parity Grouped Stages (vs Windows 7 & Windows 10)
+
+Scope: **Drivers only** (honest engineering — zero spoofing of proprietary blobs,
+certificates, or DRM keys). Target silicon: Pentium P6100 2C/2T (`0x00020655`),
+2 GB DDR3-1066, `ST9500325AS` 500 GB HDD, Ironlake `8086:0046`, `CX20585`
+`14F1:5069` + HDMI `8086:2804`, `BCM4313` `14E4:4727`, `RTL810xE` `10EC:8136`,
+Dual RMH EHCI `8086:3B3C/3B34`, Elan `ETD0600`, `EC0` `0x66/0x62` (`29CN38WW`).
+
+## Stage D1 — Core Daily-Use Driver Parity (Code + Host Tests)
+Status: **SHIPPING**
+
+| Driver | Feature Closed vs Win 7 / Win 10 | Core / API |
+| :--- | :--- | :--- |
+| `i915` (`8086:0046`) | 128-byte EDID 1.3/1.4 parser (magic + checksum + preferred timing) | `ilk_parse_edid_preferred()` |
+| `i915` + HDMI `2804` | Dual-pipe (Pipe A LVDS + Pipe B HDMI) Extend / Mirror / Primary planner | `ilk_plan_dual_pipe()` |
+| `i915` Recovery | GPU Hang / TDR watchdog ring-reset FSM (bounded retry, no reboot) | `ilk_tdr_tick()` |
+| Bluetooth (`zbt_core`) | HFP/HSP SCO/eSCO voice packet header builder + Music <-> Call auto-switch FSM | `zbt_sco_build_hdr()`, `zbt_audio_profile_step()` |
+| Audio (`audio_core`) | Multi-stream per-app stereo mixer (Q8 volume, saturating clamp) + Q16 `44.1 <-> 48 kHz` linear resampler | `zaudio_mix_streams()`, `zaudio_resample_stereo_q16()` |
+| Touchpad (`ETD0600`) | Momentum / inertia scroll Q8 friction decay + double-tap-and-drag hold FSM | `touchpad_inertia_step()`, `touchpad_tap_drag_step()` |
+
+## Stage D2 — Connectivity, USB Classes & Power Drivers (Next Code Batch)
+Status: **PLANNED**
+
+- **Wi-Fi WPA2-PSK (IEEE 802.11i):** Open 4-way handshake state machine, PTK/MIC check, replay-counter guard (ready to attach once user supplies valid `brcmsmac` blob).
+- **USB Class Drivers:** `CDC-ECM / RNDIS` Android USB tethering frame/descriptor core + `XInput / HID` gamepad parser.
+- **CPU Power & Suspend:** Intel `EIST` P-state / `C-state` idle governor + `S3` suspend/resume driver state save/restore contract.
+
+## Stage D3 — Storage FS Interop, Media Bitstream & Compression Hooks (Code Batch)
+Status: **PLANNED**
+
+- **Dual-boot USB Pen-Drive FS:** `FAT32 / exFAT` safe read/write core.
+- **Open H.264 Header Parser:** NAL / SPS / PPS parser feeding Ironlake MFX/VCS DPB queue planner.
+- **Live RAM Compression Hook:** Wire `zram2x` / `zamf_lz4` into kernel page-fault path.
+
+## Stage D4 — Bare-Metal Lenovo G560 `20042` Bring-Up (External Hardware Gate)
+Status: **PENDING USER HARDWARE**
+
+- Build/flash USB using `tools/install/g560_live_usb.sh` and verify serial log with `python3 tools/g560_serial_verify.py`.
+- Execute live `8086:0046` RCS/BLT/flip rings, `CX20585` NID routing, HDMI `8086:2804` ELD, `RTL810xE` DHCP, `ETD0600` IRQ12, and `ST9500325AS` NCQ on real P6100 silicon.
+- Verify thermal curve under sustained load before unlocking `EC0` `60/80%` charge cap or fan writes (`ec_g560_write_allowed() == 0` stays enforced until proven safe).
+- Verify real `S3` sleep/resume and `Fn` hotkeys.
+
+## Stage D5 — Honest External / Proprietary Boundaries (Never Spoofed)
+Status: **OUT OF SCOPE / LEGAL WALL**
+
+- Broadcom `brcmsmac` proprietary Wi-Fi microcode blob (user-supplied validation only).
+- Win32 `.exe` / `.msi` / DirectX 10–12 ecosystem & WHQL signatures.
+- Licensed Widevine L1 / PlayReady CDM, HDCP hardware keys, TPM 2.0 attestation.
+- Licensed Dolby Atmos, Qualcomm aptX, Sony LDAC codecs.

@@ -96,4 +96,23 @@ struct zmic_ctx {
 void zmic_init(struct zmic_ctx *ctx, uint8_t gain_db);
 int  zmic_process_mono(struct zmic_ctx *ctx, int16_t *pcm_mono, uint32_t samples);
 
+/* Stage D1: Per-App Multi-Stream Stereo Mixer (Q8 gain, saturating clamp) &
+ * Pure-Integer Q16 Linear Resampler (44.1 <-> 48 kHz, zero FP/SIMD). */
+struct zaudio_stream_in {
+    const int16_t *pcm_lr;
+    uint16_t vol_q8;  /* 0..256 (256 = 1.0x unity) */
+    uint8_t  muted;
+    uint8_t  reserved;
+};
+
+int zaudio_mix_streams(const struct zaudio_stream_in *streams, uint32_t num_streams,
+                       int16_t *out_lr, uint32_t frames);
+
+/* Resamples interleaved stereo PCM from src_rate_hz to dst_rate_hz using a
+ * 32-bit Q16 phase accumulator. Returns output frames written, or -1 on error. */
+int zaudio_resample_stereo_q16(const int16_t *in_lr, uint32_t in_frames,
+                               uint32_t src_rate_hz,
+                               int16_t *out_lr, uint32_t out_cap_frames,
+                               uint32_t dst_rate_hz);
+
 #endif

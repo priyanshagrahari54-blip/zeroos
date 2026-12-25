@@ -120,6 +120,36 @@ int main(void) {
     assert(ilk_gpu_power_tick(&pwr, 1, 5201U) == ILK_PWR_D0_ACTIVE);
     assert(pwr.rc6_entries == 1U);
 
+    /* 11. Stage D1: EDID 1.3/1.4 parser, dual-pipe planner & GPU TDR reset. */
+    uint8_t edid[128] = {0};
+    edid[0] = 0x00U; edid[1] = 0xFFU; edid[2] = 0xFFU; edid[3] = 0xFFU;
+    edid[4] = 0xFFU; edid[5] = 0xFFU; edid[6] = 0xFFU; edid[7] = 0x00U;
+    /* 1366x768 @ ~60 Hz (pclk=7230 * 10kHz = 72.3 MHz, Htot=1526, Vtot=790) */
+    edid[54] = 0x3EU; edid[55] = 0x1CU; /* 7230 = 0x1C3E */
+    edid[56] = 0x56U; edid[57] = 0xA0U; edid[58] = 0x50U; /* Hact=1366 (0x556), Hblk=160 (0x0A0) */
+    edid[59] = 0x00U; edid[60] = 0x16U; edid[61] = 0x30U; /* Vact=768 (0x300), Vblk=22 (0x016) */
+    uint32_t s = 0U;
+    for (uint32_t i = 0; i < 127U; ++i) s += edid[i];
+    edid[127] = (uint8_t)((256U - (s & 0xFFU)) & 0xFFU);
+    struct ilk_edid_mode em;
+    assert(ilk_parse_edid_preferred(edid, &em) == 0);
+    assert(em.valid == 1U && em.width == 1366U && em.height == 768U && em.refresh_hz == 60U);
+    edid[127] ^= 0x01U; /* bad checksum must fail closed */
+    assert(ilk_parse_edid_preferred(edid, &em) == -1);
+
+    struct ilk_dual_pipe_plan dp;
+    assert(ilk_plan_dual_pipe(1366U, 768U, 1920U, 1080U, ILK_MULTI_EXTEND_RIGHT, &dp) == 0);
+    assert(dp.pipe_a_on == 1U && dp.pipe_b_on == 1U && dp.total_fb_w == 3286U && dp.total_fb_h == 1080U);
+    assert(ilk_plan_dual_pipe(1366U, 768U, 1920U, 1080U, ILK_MULTI_MIRROR, &dp) == 0);
+    assert(dp.total_fb_w == 1920U && dp.total_fb_h == 1080U);
+
+    struct ilk_tdr_ctx tdr;
+    ilk_tdr_init(&tdr, 2000U, 2U);
+    assert(ilk_tdr_tick(&tdr, 0x10U, 0x40U, 1000U) == ILK_TDR_NONE);
+    assert(ilk_tdr_tick(&tdr, 0x10U, 0x40U, 3000U) == ILK_TDR_RESET_RING);
+    assert(ilk_tdr_tick(&tdr, 0x10U, 0x40U, 5000U) == ILK_TDR_RESET_RING);
+    assert(ilk_tdr_tick(&tdr, 0x10U, 0x40U, 7000U) == ILK_TDR_DISABLE_HW_FALLBACK);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

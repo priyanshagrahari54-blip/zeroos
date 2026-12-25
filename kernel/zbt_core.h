@@ -277,4 +277,24 @@ uint16_t zbt_a2dp_jitter_target_ms(uint8_t loss_pct, int8_t rssi_dbm);
 uint32_t zbt_reconnect_delay_ms(uint8_t attempt);
 void     zbt_le_scan_params(int aggressive, uint16_t *interval_out, uint16_t *window_out);
 
+/* 13. Stage D1: HFP/HSP SCO/eSCO voice header & Music <-> Call auto-switch FSM. */
+enum zbt_audio_profile {
+    ZBT_PROF_IDLE = 0,
+    ZBT_PROF_A2DP_MUSIC,
+    ZBT_PROF_HFP_CALL
+};
+
+struct zbt_profile_fsm {
+    uint8_t state;
+    uint8_t a2dp_was_playing;
+    uint16_t switches;
+};
+
+/* Build 3-byte HCI Synchronous Data (SCO/eSCO) packet header for earbuds mic. */
+int zbt_sco_build_hdr(uint16_t conn_handle, uint8_t pkt_status_flag,
+                      uint8_t payload_len, uint8_t out_hdr[3]);
+void zbt_audio_profile_init(struct zbt_profile_fsm *fsm);
+enum zbt_audio_profile zbt_audio_profile_step(struct zbt_profile_fsm *fsm,
+                                              int media_active, int call_active);
+
 #endif

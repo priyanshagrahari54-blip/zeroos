@@ -680,3 +680,52 @@ void zbt_le_scan_params(int aggressive, uint16_t *interval_out, uint16_t *window
         *window_out = aggressive ? 0x0012U : 0x0024U;   /* 100% duty vs 1.7% duty */
     }
 }
+
+int zbt_sco_build_hdr(uint16_t conn_handle, uint8_t pkt_status_flag,
+                      uint8_t payload_len, uint8_t out_hdr[3])
+{
+    uint16_t hdr;
+    if (!out_hdr || conn_handle > 0x0FFFU || pkt_status_flag > 3U) {
+        return -1;
+    }
+    hdr = (uint16_t)((conn_handle & 0x0FFFU) | ((uint16_t)pkt_status_flag << 12));
+    out_hdr[0] = (uint8_t)(hdr & 0xFFU);
+    out_hdr[1] = (uint8_t)((hdr >> 8) & 0xFFU);
+    out_hdr[2] = payload_len;
+    return 3;
+}
+
+void zbt_audio_profile_init(struct zbt_profile_fsm *fsm)
+{
+    if (!fsm) {
+        return;
+    }
+    fsm->state = (uint8_t)ZBT_PROF_IDLE;
+    fsm->a2dp_was_playing = 0U;
+    fsm->switches = 0U;
+}
+
+enum zbt_audio_profile zbt_audio_profile_step(struct zbt_profile_fsm *fsm,
+                                              int media_active, int call_active)
+{
+    uint8_t next;
+    if (!fsm) {
+        return ZBT_PROF_IDLE;
+    }
+    if (call_active) {
+        if (fsm->state == (uint8_t)ZBT_PROF_A2DP_MUSIC) {
+            fsm->a2dp_was_playing = 1U;
+        }
+        next = (uint8_t)ZBT_PROF_HFP_CALL;
+    } else if (media_active || fsm->a2dp_was_playing) {
+        fsm->a2dp_was_playing = 0U;
+        next = (uint8_t)ZBT_PROF_A2DP_MUSIC;
+    } else {
+        next = (uint8_t)ZBT_PROF_IDLE;
+    }
+    if (next != fsm->state) {
+        fsm->state = next;
+        fsm->switches++;
+    }
+    return (enum zbt_audio_profile)fsm->state;
+}

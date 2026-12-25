@@ -221,4 +221,60 @@ void ilk_gpu_power_init(struct ilk_gpu_power_ctx *ctx, uint32_t rc6_delay_ms,
 enum ilk_gpu_power_state ilk_gpu_power_tick(struct ilk_gpu_power_ctx *ctx,
                                             int busy, uint64_t now_ms);
 
+/* --- Stage D1: EDID 1.3/1.4 Parser, Dual-Pipe Planner & GPU TDR Reset --- */
+struct ilk_edid_mode {
+    uint16_t width;
+    uint16_t height;
+    uint16_t refresh_hz;
+    uint32_t pixel_clock_khz;
+    uint8_t  interlaced;
+    uint8_t  valid;
+};
+
+/* Parse 128-byte EDID block 0 (magic + mod-256 checksum + DTD #1). */
+int ilk_parse_edid_preferred(const uint8_t edid[128],
+                             struct ilk_edid_mode *out);
+
+enum ilk_multi_mode {
+    ILK_MULTI_SINGLE_LVDS = 0,
+    ILK_MULTI_MIRROR,
+    ILK_MULTI_EXTEND_RIGHT,
+    ILK_MULTI_EXTERNAL_ONLY
+};
+
+struct ilk_dual_pipe_plan {
+    uint8_t  pipe_a_on;
+    uint8_t  pipe_b_on;
+    uint16_t pipe_a_w, pipe_a_h;
+    uint16_t pipe_b_w, pipe_b_h;
+    uint16_t total_fb_w, total_fb_h;
+    uint8_t  valid;
+};
+
+/* Plan Pipe A (LVDS) + Pipe B (HDMI 8086:2804) display topology safely. */
+int ilk_plan_dual_pipe(uint16_t lvds_w, uint16_t lvds_h,
+                       uint16_t ext_w, uint16_t ext_h,
+                       enum ilk_multi_mode mode,
+                       struct ilk_dual_pipe_plan *out);
+
+enum ilk_tdr_action {
+    ILK_TDR_NONE = 0,
+    ILK_TDR_RESET_RING,
+    ILK_TDR_DISABLE_HW_FALLBACK
+};
+
+struct ilk_tdr_ctx {
+    uint32_t last_head;
+    uint64_t last_progress_ms;
+    uint32_t timeout_ms;
+    uint8_t  resets_done;
+    uint8_t  max_resets;
+    uint16_t reserved;
+};
+
+void ilk_tdr_init(struct ilk_tdr_ctx *ctx, uint32_t timeout_ms, uint8_t max_resets);
+/* Detects stalled GPU ring HEAD without rebooting the OS (Win10-style TDR). */
+enum ilk_tdr_action ilk_tdr_tick(struct ilk_tdr_ctx *ctx, uint32_t cur_head,
+                                 uint32_t cur_tail, uint64_t now_ms);
+
 #endif

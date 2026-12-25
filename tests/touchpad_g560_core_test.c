@@ -118,6 +118,23 @@ int main(void) {
     assert(touchpad_tap_step(&tf, 1, 1200U) == TP_TAP_NONE);
     assert(touchpad_tap_step(&tf, 0, 1260U) == TP_TAP_DOUBLE);
 
+    /* Stage D1: momentum/inertia scroll decay & tap-and-drag hold FSM. */
+    struct touchpad_inertia_state inh;
+    touchpad_inertia_init(&inh, 200U);
+    assert(touchpad_inertia_step(&inh, 1, 16) == 16);
+    int32_t c1 = touchpad_inertia_step(&inh, 0, 0);
+    int32_t c2 = touchpad_inertia_step(&inh, 0, 0);
+    assert(c1 > 0 && c2 > 0 && c2 < c1); /* smooth decay */
+    assert(touchpad_inertia_step(&inh, 1, 0) == 0 && inh.active == 0U);
+
+    struct touchpad_tap_drag_fsm td;
+    touchpad_tap_drag_init(&td);
+    assert(touchpad_tap_drag_step(&td, 1, 1000U) == 0);
+    assert(touchpad_tap_drag_step(&td, 0, 1090U) == 0);
+    assert(touchpad_tap_drag_step(&td, 1, 1200U) == 1); /* drag engaged! */
+    assert(touchpad_tap_drag_step(&td, 1, 1600U) == 1);
+    assert(touchpad_tap_drag_step(&td, 0, 1700U) == 0); /* release */
+
     puts("touchpad-g560-core-test: PASS");
     return 0;
 }

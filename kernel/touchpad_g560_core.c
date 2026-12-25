@@ -317,3 +317,105 @@ enum touchpad_tap_event touchpad_tap_step(struct touchpad_tap_fsm *fsm,
     }
     return TP_TAP_NONE;
 }
+
+void touchpad_inertia_init(struct touchpad_inertia_state *st, uint8_t friction_q8)
+{
+    if (!st) {
+        return;
+    }
+    st->vel_y_q8 = 0;
+    st->friction_q8 = (friction_q8 == 0U || friction_q8 >= 255U) ? 220U : friction_q8;
+    st->active = 0U;
+    st->reserved = 0U;
+}
+
+int32_t touchpad_inertia_step(struct touchpad_inertia_state *st, int finger_down,
+                              int32_t live_dy)
+{
+    int32_t out_dy;
+    if (!st) {
+        return live_dy;
+    }
+    if (finger_down) {
+        st->vel_y_q8 = live_dy * 256;
+        st->active = (live_dy != 0) ? 1U : 0U;
+        return live_dy;
+    }
+    if (!st->active) {
+        return 0;
+    }
+    out_dy = st->vel_y_q8 / 256;
+    st->vel_y_q8 = (st->vel_y_q8 * (int32_t)st->friction_q8) / 256;
+    if (st->vel_y_q8 > -128 && st->vel_y_q8 < 128) {
+        st->vel_y_q8 = 0;
+        st->active = 0U;
+    }
+    return out_dy;
+}
+
+void touchpad_tap_drag_init(struct touchpad_tap_drag_fsm *fsm)
+{
+    if (!fsm) {
+        return;
+    }
+    fsm->state = 0U;
+    fsm->dragging = 0U;
+    fsm->reserved = 0U;
+    fsm->stamp_ms = 0ULL;
+}
+
+int touchpad_tap_drag_step(struct touchpad_tap_drag_fsm *fsm, int finger_down,
+                           uint64_t now_ms)
+{
+    if (!fsm) {
+        return 0;
+    }
+    switch (fsm->state) {
+    case 0U: /* idle */
+        if (finger_down) {
+            fsm->state = 1U;
+            fsm->stamp_ms = now_ms;
+        }
+        fsm->dragging = 0U;
+        break;
+    case 1U: /* first tap down */
+        if (!finger_down) {
+            if (now_ms >= fsm->stamp_ms && (now_ms - fsm->stamp_ms) <= 180ULL) {
+                fsm->state = 2U;
+                fsm->stamp_ms = now_ms;
+            } else {
+                fsm->state = 0U;
+            }
+        }
+        fsm->dragging = 0U;
+        break;
+    case 2U: /* waiting for second touch within 280 ms */
+        if (finger_down) {
+            if (now_ms >= fsm->stamp_ms && (now_ms - fsm->stamp_ms) <= 280ULL) {
+                fsm->state = 3U;
+                fsm->dragging = 1U;
+            } else {
+                fsm->state = 1U;
+                fsm->stamp_ms = now_ms;
+                fsm->dragging = 0U;
+            }
+        } else if (now_ms >= fsm->stamp_ms && (now_ms - fsm->stamp_ms) > 280ULL) {
+            fsm->state = 0U;
+            fsm->dragging = 0U;
+        }
+        break;
+    case 3U: /* dragging */
+        if (!finger_down) {
+            fsm->state = 0U;
+            fsm->dragging = 0U;
+        } else {
+            fsm->dragging = 1U;
+        }
+        break;
+    default:
+        fsm->state = 0U;
+        fsm->dragging = 0U;
+        break;
+    }
+    return (int)fsm->dragging;
+}

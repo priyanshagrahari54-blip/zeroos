@@ -189,6 +189,18 @@ int main(void) {
     zbt_le_scan_params(0, &iv, &wn);
     assert(iv == 0x0800U && wn == 0x0024U);
 
+    /* 14. Stage D1: HFP/HSP SCO/eSCO header & Music <-> Call auto-switch FSM. */
+    uint8_t sco[3] = {0};
+    assert(zbt_sco_build_hdr(0x0012U, 0U, 48U, sco) == 3);
+    assert(sco[0] == 0x12U && sco[1] == 0x00U && sco[2] == 48U);
+    assert(zbt_sco_build_hdr(0x1000U, 0U, 48U, sco) == -1);
+    struct zbt_profile_fsm pf;
+    zbt_audio_profile_init(&pf);
+    assert(zbt_audio_profile_step(&pf, 1, 0) == ZBT_PROF_A2DP_MUSIC);
+    assert(zbt_audio_profile_step(&pf, 1, 1) == ZBT_PROF_HFP_CALL);
+    assert(zbt_audio_profile_step(&pf, 0, 0) == ZBT_PROF_A2DP_MUSIC); /* auto-resume */
+    assert(pf.switches == 3U);
+
     puts("zbt-core-test: PASS");
     return 0;
 }
