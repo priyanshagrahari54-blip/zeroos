@@ -1,3 +1,15 @@
+## 2026-12-25 — restore native build after browser-stage removal
+
+1. **Immediate blocker:** PR #109 removes the stale browser include left behind by PR #108 and adds a regression guard. Merge only after exact-head Build and Stage 1 pass; confirm QEMU boot, storage persistence, production ISO and smoke tests actually execute.
+2. **Repository hygiene:** resolve the malformed `.claude/worktrees/hardening-mem-safety` submodule metadata reported during Actions cleanup. Do not conflate this cleanup warning with the primary compiler error.
+3. **Kernel lifecycle:** after boot gates are green, rebase the SYS_WAIT finite-timeout fix and evaluate TLB shootdown and child-reap ownership issues against current main; avoid duplicate PRs.
+4. **Storage integrity and recovery:** validate GPT divergence, journal ordering, flush barriers and crash/power-loss recovery on guest tests, then hardware.
+5. **Drivers and security:** review G560-specific driver candidate and remaining audit findings with explicit hardware vs QEMU evidence.
+6. **Native desktop:** preserve existing desktop implementation; certify display/input integration after build is restored.
+7. **Browser/media/AI/compatibility:** browser Stage 7 was deliberately removed in PR #108. Do not reintroduce it as a dependency or feature. Continue other product requirements only after higher-priority stability gates.
+
+No stage completion percentage is changed by this checkpoint. Candidate PR #109 is not merged and has no passing CI evidence yet.
+
 ## 2026-12-22 — execution checkpoint from exact latest-main evidence
 
 **Current main:** `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) both passed. Build steps include native x86-64 build, reproducible release checks, kernel/ISO verification, QEMU boot, scheduler diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication. No milestone count or stable ISO digest was available in the summary.
