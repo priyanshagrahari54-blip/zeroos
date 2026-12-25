@@ -35,6 +35,11 @@
 #include "zbt_core.h"
 #include "zmem_fast_core.h"
 #include "zperf_suite_core.h"
+#include "audio_core.h"
+#include "zdrv_d2_core.h"
+#include "zdrv_d3_core.h"
+#include "zdrv_d5_core.h"
+#include "zamf_lz4.h"
 
 static double now_ns(void)
 {
@@ -55,7 +60,7 @@ int main(void)
     const int N = 2000000;
     double t0;
 
-    printf("=== ZeroOS 53-Core Full-Stack Host Benchmark (-O2, NOT P6100 silicon) ===\n");
+    printf("=== ZeroOS 56-Core Full-Stack Host Benchmark (-O2, NOT P6100 silicon) ===\n");
 
     /* 1. Scheduler (zsched) */
     struct zsched_ctx sc;
@@ -174,6 +179,100 @@ int main(void)
     for (int i = 0; i < N; ++i) sink += (uint64_t)ec_g560_thermal_throttle_step((uint8_t)(60 + (i & 31)), EC_THROTTLE_NONE);
     printf("[DRV ] EC0 thermal hysteresis (RO)  : %6.2f ns/op (hw_write_allowed=%d)\n",
            (now_ns() - t0) / N, ec_g560_write_allowed());
+
+    /* 6b. Stage D1 / D2 / D3 / D5 Driver Hot-Paths */
+    printf("\n=== Stage D1 / D2 / D3 / D5 New Driver Benchmarks (-O2 host) ===\n");
+
+    /* D1: EDID 128B parse */
+    uint8_t edid[128] = {0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x00};
+    edid[18] = 1; edid[19] = 3;
+    edid[54] = 0x9C; edid[55] = 0x1D; /* 75.8 MHz pixel clock */
+    edid[56] = 0x56; edid[58] = 0x50; /* 1366 */
+    edid[59] = 0x00; edid[61] = 0x30; /* 768 */
+    uint8_t esum = 0;
+    for (int i = 0; i < 127; ++i) esum = (uint8_t)(esum + edid[i]);
+    edid[127] = (uint8_t)(0U - esum);
+    struct ilk_edid_mode emode;
+    t0 = now_ns();
+    for (int i = 0; i < 500000; ++i) sink += (uint64_t)ilk_parse_edid_preferred(edid, &emode);
+    printf("[D1  ] i915 128B EDID parse         : %6.2f ns/op\n", (now_ns() - t0) / 500000.0);
+
+    /* D1: Multi-stream stereo mixer (2x128 frames) & Q16 44.1->48 kHz resampler */
+    int16_t a_s0[256], a_s1[256], a_mix[256], a_res[512];
+    for (int i = 0; i < 256; ++i) { a_s0[i] = (int16_t)(i * 64); a_s1[i] = (int16_t)(i * 32); }
+    struct zaudio_stream_in astreams[2] = {
+        { a_s0, 200U, 0U, 0U },
+        { a_s1, 128U, 0U, 0U }
+    };
+    t0 = now_ns();
+    for (int i = 0; i < 200000; ++i) sink += (uint64_t)zaudio_mix_streams(astreams, 2U, a_mix, 128U);
+    printf("[D1  ] audio 2-ch mix (128 fr)      : %6.2f ns/op\n", (now_ns() - t0) / 200000.0);
+    t0 = now_ns();
+    for (int i = 0; i < 200000; ++i)
+        sink += (uint64_t)zaudio_resample_stereo_q16(a_s0, 128U, 44100U, a_res, 256U, 48000U);
+    printf("[D1  ] audio Q16 44.1->48k (128 fr) : %6.2f ns/op\n", (now_ns() - t0) / 200000.0);
+
+    /* D1: Touchpad inertia scroll step */
+    struct touchpad_inertia_state tin;
+    touchpad_inertia_init(&tin, 220U);
+    t0 = now_ns();
+    for (int i = 0; i < N; ++i) {
+        if (!tin.active) (void)touchpad_inertia_step(&tin, 1, -16);
+        sink += (uint64_t)touchpad_inertia_step(&tin, 0, 0);
+    }
+    printf("[D1  ] ETD0600 inertia step         : %6.2f ns/op\n", (now_ns() - t0) / N);
+
+    /* D2: RNDIS encode+decode, XInput parse, EIST P-state governor */
+    uint8_t rpkt[44 + 64] = {0};
+    uint32_t roff = 0, rlen = 0;
+    t0 = now_ns();
+    for (int i = 0; i < N; ++i) {
+        zusb_rndis_encode_hdr(64U, rpkt);
+        sink += (uint64_t)zusb_rndis_decode_hdr(rpkt, sizeof(rpkt), &roff, &rlen);
+    }
+    printf("[D2  ] USB RNDIS hdr enc+dec        : %6.2f ns/op\n", (now_ns() - t0) / N);
+
+    uint8_t xrep[20] = {0x00, 0x14, 0x10, 0x00, 180, 0, 0x00, 0x40, 0x10, 0x00};
+    struct zgamepad_state gp;
+    t0 = now_ns();
+    for (int i = 0; i < N; ++i) sink += (uint64_t)zgamepad_parse_xinput(xrep, 4000, &gp);
+    printf("[D2  ] USB XInput 20B parse+dz      : %6.2f ns/op\n", (now_ns() - t0) / N);
+
+    struct zcpu_pstate_plan ps;
+    t0 = now_ns();
+    for (int i = 0; i < N; ++i) {
+        zcpu_plan_pstate_p6100((uint8_t)(i & 63), 62U, 1, 0, &ps);
+        sink += ps.freq_mhz;
+    }
+    printf("[D2  ] P6100 EIST P-state gov       : %6.2f ns/op\n", (now_ns() - t0) / N);
+
+    /* D3: H.264 720p SPS Exp-Golomb parse + live zram2x LZ4 store/fault-in */
+    const uint8_t sps720[] = { 0x67, 0x42, 0xE0, 0x1F, 0xDA, 0x01, 0x40, 0x16, 0xEC, 0x04, 0x40 };
+    struct zh264_sps hsps;
+    t0 = now_ns();
+    for (int i = 0; i < 500000; ++i) sink += (uint64_t)zh264_parse_sps(sps720, sizeof(sps720), &hsps);
+    printf("[D3  ] H.264 720p SPS Exp-Golomb    : %6.2f ns/op\n", (now_ns() - t0) / 500000.0);
+
+    static struct zram_pf_slot zslots[4];
+    static uint8_t zarena[8192];
+    static uint8_t zpg_in[ZAMF_PAGE_SIZE], zpg_out[ZAMF_PAGE_SIZE];
+    memset(zpg_in, 0x42, sizeof(zpg_in));
+    struct zram_pf_pool zpool;
+    zram_pf_init(&zpool, zslots, 4U, zarena, sizeof(zarena));
+    t0 = now_ns();
+    for (int i = 0; i < 20000; ++i) {
+        zpool.arena_used = 0U;
+        zram_pf_store_page(&zpool, 0x1000ULL, zpg_in);
+        sink += (uint64_t)zram_pf_fault_in(&zpool, 0x1000ULL, zpg_out);
+    }
+    printf("[D3  ] zram2x 4KB LZ4 store+fault   : %6.2f us/page\n", (now_ns() - t0) / 20000.0 / 1e3);
+
+    /* D5: Anti-spoof gate lookup */
+    zd5_init();
+    const char *fb = NULL;
+    t0 = now_ns();
+    for (int i = 0; i < N; ++i) sink += (uint64_t)(zd5_request_cap((enum zd5_cap_id)(i % ZD5_CAP_COUNT), &fb) < 0);
+    printf("[D5  ] anti-spoof gate check        : %6.2f ns/op\n", (now_ns() - t0) / N);
 
     /* 7. High-level RAM headroom vs published reference OS estimates */
     printf("\n=== Reference Idle RAM Headroom (Published Estimates, NOT spoofed) ===\n");
