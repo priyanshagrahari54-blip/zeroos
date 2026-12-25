@@ -33,9 +33,9 @@ Status: **SHIPPING**
 - **Live `zram2x` / `zamf_lz4` Page-Fault Swap Hook:** Zero-heap `zram_pf_store_page()` / `zram_pf_fault_in()` (0-byte zero-page fast path, LZ4 compression, raw fallback, exact `zram_pf_saved_pct()` telemetry).
 
 ## Stage D4 — Bare-Metal Lenovo G560 `20042` Bring-Up (External Hardware Gate)
-Status: **PENDING USER HARDWARE**
+Status: **KIT READY — PENDING USER HARDWARE** (runbook: `docs/ZEROOS_MASTER/G560_STAGE_D4_BRINGUP.md`)
 
-- Build/flash USB using `tools/install/g560_live_usb.sh` and verify serial log with `python3 tools/g560_serial_verify.py`.
+- Build/flash USB using `tools/install/g560_live_usb.sh` and verify serial log with `python3 tools/g560_serial_verify.py` (11 required + 15 live DMA/engine optional + 4 fatal guards).
 - Execute live `8086:0046` RCS/BLT/flip rings, `CX20585` NID routing, HDMI `8086:2804` ELD, `RTL810xE` DHCP, `ETD0600` IRQ12, and `ST9500325AS` NCQ on real P6100 silicon.
 - Verify thermal curve under sustained load before unlocking `EC0` `60/80%` charge cap or fan writes (`ec_g560_write_allowed() == 0` stays enforced until proven safe).
 - Verify real `S3` sleep/resume and `Fn` hotkeys.

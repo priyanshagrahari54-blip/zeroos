@@ -33,6 +33,15 @@ REQUIRED_CHECKS = [
 OPTIONAL_CHECKS = [
     ("wifi_bcm4313",   r"ZEROOS:\s*G560 Wi-Fi BCM4313 .*subsys=14e4:0510 exact=1"),
     ("sata2_gen2",     r"ZEROOS:\s*G560 AHCI .*sncq=1"),
+    ("hda_dma",        r"ZEROOS:\s*G560 HDA DMA ready"),
+    ("lan_dma",        r"ZEROOS:\s*G560 LAN DMA ready"),
+    ("ehci_dma",       r"ZEROOS:\s*G560 EHCI RMH qTD DMA ready"),
+    ("r8169_active",   r"ZEROOS:\s*r8169-lite engine ACTIVE "),
+    ("hda_active",     r"ZEROOS:\s*HDA engine ACTIVE "),
+    ("hda_codec",      r"ZEROOS:\s*HDA codec\d+ vendor_id=0x14f15069"),
+    ("hda_hdmi",       r"ZEROOS:\s*HDA codec\d+ vendor_id=0x80862804"),
+    ("ehci_active",    r"ZEROOS:\s*HM55 EHCI total active=[1-9]"),
+    ("storage_disc",   r"ZEROOS:\s*storage discovery: sata_disks=[1-9]"),
     ("display_splash", r"ZEROOS:\s*framebuffer splash painted"),
     ("ps2_kbd",        r"ZEROOS:\s*PS/2 keyboard input stack ready\."),
     ("ps2_mouse",      r"ZEROOS:\s*PS/2 mouse pointer ready\."),
@@ -42,6 +51,8 @@ OPTIONAL_CHECKS = [
 FATAL_PATTERNS = [
     ("kernel_panic",   r"ZEROOS:\s*PANIC|KERNEL PANIC|triple fault"),
     ("page_fault",     r"unhandled page fault|general protection fault"),
+    ("hw_timeout",     r"ZEROOS:\s*(r8169-lite|HDA|EHCI|UHCI).*(timeout|all-ones)"),
+    ("dma_fail",       r"ZEROOS:\s*G560 .*DMA (alloc|map/BDL build|setup|map) failed"),
 ]
 
 
@@ -113,6 +124,12 @@ def self_test():
     res_empty = verify_log("")
     assert res_empty["overall"] == "INCOMPLETE_OR_FAIL", res_empty
     assert res_empty["required_passed"] == 0, res_empty
+
+    res_to = verify_log(sample_ok + "\nZEROOS: EHCI[0] HCRESET timeout.")
+    assert res_to["overall"] == "INCOMPLETE_OR_FAIL" and len(res_to["fatal_hits"]) == 1, res_to
+
+    res_dma = verify_log(sample_ok + "\nZEROOS: G560 HDA DMA alloc failed (32-bit safe check).")
+    assert res_dma["overall"] == "INCOMPLETE_OR_FAIL" and len(res_dma["fatal_hits"]) == 1, res_dma
     print("g560-serial-verify self-test: PASS")
     return 0
 
