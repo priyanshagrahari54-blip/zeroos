@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="12.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7C4D5B8E-6F2A-4D3B-9C1E-0A5E6D7F8010}</ProjectGuid>
+    <TemplateGuid>{1bc93793-694f-48fe-9372-81e2b05556fd}</TemplateGuid>
+    <TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
+    <RootNamespace>zeroos_g560_kmdf</RootNamespace>
+    <ProjectName>zeroos_g560_kmdf</ProjectName>
+    <TargetVersion>Windows10</TargetVersion>
+    <DriverType>KMDF</DriverType>
+    <KMDF_VERSION_MAJOR>1</KMDF_VERSION_MAJOR>
+    <KMDF_VERSION_MINOR>15</KMDF_VERSION_MINOR>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <ConfigurationType>Driver</ConfigurationType>
+    <DriverTargetPlatform>Universal</DriverTargetPlatform>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\..\kernel;$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="zeroos_g560_kmdf.c" />
+    <ClCompile Include="..\..\kernel\zdrv_unified_selftest.c" />
+    <ClCompile Include="..\..\kernel\i915_ironlake_core.c" />
+    <ClCompile Include="..\..\kernel\audio_core.c" />
+    <ClCompile Include="..\..\kernel\touchpad_g560_core.c" />
+    <ClCompile Include="..\..\kernel\zbt_core.c" />
+    <ClCompile Include="..\..\kernel\zdrv_d2_core.c" />
+    <ClCompile Include="..\..\kernel\zdrv_d3_core.c" />
+    <ClCompile Include="..\..\kernel\zdrv_d5_core.c" />
+    <ClCompile Include="..\..\kernel\zwin_parity_core.c" />
+    <ClCompile Include="..\..\kernel\zd5_open_stack_core.c" />
+    <ClCompile Include="..\..\kernel\znextgen_core.c" />
+    <ClCompile Include="..\..\kernel\zopen_d5_scratch.c" />
+    <ClCompile Include="..\..\kernel\zdrv_turbo_core.c" />
+    <ClCompile Include="..\..\kernel\zdrv_mature_core.c" />
+    <ClCompile Include="..\..\kernel\zamf_lz4.c" />
+    <ClCompile Include="..\..\kernel\crypto.c" />
+    <ClCompile Include="..\..\kernel\ec_g560_core.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="zeroos_g560_kmdf.h" />
+    <Inf Include="zeroos_g560_kmdf.inf" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

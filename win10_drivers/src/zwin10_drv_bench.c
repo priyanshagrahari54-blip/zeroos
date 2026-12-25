@@ -9,11 +9,16 @@
  * Lenovo G560 P6100 silicon or WDF KMDF kernel-mode DPC latency).
  */
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "zwin10_drv_api.h"
 #include "i915_ironlake_core.h"
@@ -50,9 +55,17 @@
 
 static double now_ns(void)
 {
+#ifdef _WIN32
+    static LARGE_INTEGER freq = { { 0, 0 } };
+    LARGE_INTEGER cnt;
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&cnt);
+    return (double)cnt.QuadPart * (1e9 / (double)freq.QuadPart);
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+#endif
 }
 
 static uint32_t g_fb_src[1366 * 768];

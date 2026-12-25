@@ -1,0 +1,60 @@
+; ============================================================================
+; ZeroOS Lenovo G560 — Safe Windows 10 KMDF Test Driver INF (x86 & x64)
+; Installs on virtual root device: Root\ZeroOSG560DrvPack
+; (Does NOT replace live display/storage/audio/network drivers!)
+; ============================================================================
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/25/2026,1.1.0.0
+CatalogFile = zeroos_g560_kmdf.cat
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+zeroos_g560_kmdf.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = ZeroOS_Models,NTx86.10.0,NTamd64.10.0
+
+[ZeroOS_Models.NTx86.10.0]
+%DeviceDesc% = ZeroOS_Device, Root\ZeroOSG560DrvPack
+
+[ZeroOS_Models.NTamd64.10.0]
+%DeviceDesc% = ZeroOS_Device, Root\ZeroOSG560DrvPack
+
+[ZeroOS_Device.NT]
+CopyFiles = ZeroOS_CopyFiles
+
+[ZeroOS_CopyFiles]
+zeroos_g560_kmdf.sys
+
+[ZeroOS_Device.NT.Services]
+AddService = ZeroOSG560, 0x00000002, ZeroOS_Service_Inst
+
+[ZeroOS_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\zeroos_g560_kmdf.sys
+
+[ZeroOS_Device.NT.Wdf]
+KmdfService = ZeroOSG560, ZeroOS_WdfSect
+
+[ZeroOS_WdfSect]
+KmdfLibraryVersion = 1.15
+
+[Strings]
+ProviderName     = "ZeroOS Project (Test-Signed Lab Driver)"
+ManufacturerName = "ZeroOS Lenovo G560 Driver Pack"
+DiskName         = "ZeroOS G560 Win10 KMDF Install Disk"
+DeviceDesc       = "ZeroOS G560 63-Core Pure Driver Engine (Virtual Lab Device)"
+ServiceDesc      = "ZeroOS G560 KMDF Driver Service"
