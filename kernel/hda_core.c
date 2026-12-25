@@ -209,3 +209,54 @@ uint8_t hda_percent_to_amp_gain(uint32_t pct, uint8_t max_steps) {
         scaled = max_steps;
     return (uint8_t)(scaled & 0x7FU);
 }
+
+int hda_encode_format_rate(uint32_t sample_rate_hz, uint8_t bits_per_sample,
+                           uint8_t channels, uint16_t *fmt_out)
+{
+    uint16_t base_mul;
+    uint16_t bits_enc;
+    if (!fmt_out || channels == 0U || channels > 8U) {
+        return -1;
+    }
+    switch (sample_rate_hz) {
+    case 44100U: base_mul = (1U << 14); break;            /* 44.1 kHz base, 1x */
+    case 48000U: base_mul = 0U; break;                    /* 48 kHz base, 1x */
+    case 96000U: base_mul = (1U << 11); break;            /* 48 kHz base, 2x */
+    default:     return -1;
+    }
+    switch (bits_per_sample) {
+    case 16U: bits_enc = (1U << 4); break;
+    case 24U: bits_enc = (3U << 4); break;
+    default:  return -1;
+    }
+    *fmt_out = (uint16_t)(base_mul | bits_enc | (uint16_t)(channels - 1U));
+    return 0;
+}
+
+void hda_jack_automute_route(int hp_plugged, int ext_mic_plugged,
+                             struct hda_jack_route *out)
+{
+    if (!out) {
+        return;
+    }
+    out->spkr_mute = hp_plugged ? 1U : 0U;
+    out->hp_enable = hp_plugged ? 1U : 0U;
+    out->active_mic_ext = ext_mic_plugged ? 1U : 0U;
+    out->reserved = 0U;
+}
+
+uint8_t hda_antipop_ramp_gain(uint8_t current_gain, uint8_t target_gain,
+                              uint8_t max_step)
+{
+    if (max_step == 0U || current_gain == target_gain) {
+        return target_gain;
+    }
+    if (target_gain > current_gain) {
+        uint32_t next = (uint32_t)current_gain + (uint32_t)max_step;
+        return (next > target_gain) ? target_gain : (uint8_t)next;
+    }
+    if (current_gain - target_gain > max_step) {
+        return (uint8_t)(current_gain - max_step);
+    }
+    return target_gain;
+}

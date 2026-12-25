@@ -140,3 +140,20 @@ int st9500_build_tune_plan(uint32_t cur_pxsctl, uint32_t pxssts,
     out->flush_required = (uint8_t)(fl ? 1U : 0U);
     return 0;
 }
+
+uint16_t st9500_adaptive_readahead_kb(uint32_t seq_streak, uint8_t is_boot)
+{
+    if (is_boot) {
+        return 256U; /* Fast sequential boot blast on 5400 RPM HDD */
+    }
+    if (seq_streak >= 8U) {
+        return 256U;
+    }
+    if (seq_streak >= 4U) {
+        return 128U;
+    }
+    if (seq_streak >= 2U) {
+        return 64U;
+    }
+    return 0U;       /* Zero wasted platter read on random 4K access */
+}

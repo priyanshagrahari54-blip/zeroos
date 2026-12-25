@@ -48,6 +48,20 @@ int main(void) {
     assert(ehci_build_get_desc_setup(0x02U, 0U, 255U, setup) == 8);
     assert(setup[3] == 0x02U && setup[6] == 255U);
 
+    /* 5. Multi-qTD burst chain, HS 80% periodic BW guard & selective suspend. */
+    struct ehci_qtd chain[8];
+    int nq = ehci_plan_qtd_chain(chain, 8U, 0x00200000ULL, EHCI_QTD_PID_IN,
+                                 0x00300000ULL, 50000U);
+    assert(nq == 3);
+    assert((chain[2].next & EHCI_QTD_TERMINATE) == 1U);
+    assert((chain[2].token & EHCI_QTD_IOC) != 0U);
+    assert((chain[0].token & EHCI_QTD_IOC) == 0U);
+    assert(ehci_check_hs_bw_pct(60000U, 30000U) == 1);
+    assert(ehci_check_hs_bw_pct(80000U, 25000U) == 0);
+    assert(ehci_selective_suspend_decide(6000U, 1, 0) == 1);
+    assert(ehci_selective_suspend_decide(6000U, 0, 0) == 0);
+    assert(ehci_selective_suspend_decide(20000U, 1, 1) == 0);
+
     puts("ehci-core-test: PASS");
     return 0;
 }

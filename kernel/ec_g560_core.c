@@ -80,3 +80,23 @@ uint8_t ec_g560_plan_fan_pct(uint8_t cpu_temp_c, enum ec_fan_profile profile) {
     uint32_t ramp = (uint32_t)base + (span * (uint32_t)(100U - base)) / 40U;
     return (uint8_t)(ramp > 100U ? 100U : ramp);
 }
+
+enum ec_throttle_level ec_g560_thermal_throttle_step(uint8_t cpu_temp_c,
+                                                     enum ec_throttle_level cur)
+{
+    /* Hysteresis band prevents P-state oscillation near TMSD = 89 C. */
+    if (cpu_temp_c >= 86U) {
+        return EC_THROTTLE_HARD_PROTECT;
+    }
+    if (cur == EC_THROTTLE_HARD_PROTECT) {
+        return (cpu_temp_c <= 78U) ? EC_THROTTLE_SOFT_PSTATE
+                                   : EC_THROTTLE_HARD_PROTECT;
+    }
+    if (cpu_temp_c >= 80U) {
+        return EC_THROTTLE_SOFT_PSTATE;
+    }
+    if (cur == EC_THROTTLE_SOFT_PSTATE && cpu_temp_c <= 72U) {
+        return EC_THROTTLE_NONE;
+    }
+    return cur;
+}

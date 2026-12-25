@@ -137,4 +137,15 @@ enum ec_fan_profile {
 
 uint8_t ec_g560_plan_fan_pct(uint8_t cpu_temp_c, enum ec_fan_profile profile);
 
+/* Advisory thermal throttle hysteresis guard (below DSDT TMSD=89 C; never
+ * bypasses ec_g560_write_allowed() == 0 hardware lock). */
+enum ec_throttle_level {
+    EC_THROTTLE_NONE = 0,
+    EC_THROTTLE_SOFT_PSTATE,
+    EC_THROTTLE_HARD_PROTECT
+};
+
+enum ec_throttle_level ec_g560_thermal_throttle_step(uint8_t cpu_temp_c,
+                                                     enum ec_throttle_level cur);
+
 #endif

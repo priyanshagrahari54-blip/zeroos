@@ -78,3 +78,56 @@ int ehci_build_get_desc_setup(uint8_t desc_type, uint8_t desc_idx,
     out_setup[7] = (uint8_t)((max_len >> 8) & 0xFFU);
     return 8;
 }
+
+int ehci_plan_qtd_chain(struct ehci_qtd *qtds, uint32_t qtd_cap,
+                        uint64_t qtd_ring_phys, uint8_t pid,
+                        uint64_t buf_phys, uint32_t total_len)
+{
+    uint32_t rem = total_len;
+    uint32_t count = 0U;
+    uint8_t toggle = 0U;
+    if (!qtds || qtd_cap == 0U || total_len == 0U ||
+        (qtd_ring_phys & 0x1FU) != 0U || (buf_phys >> 32) != 0U) {
+        return -1;
+    }
+    while (rem > 0U) {
+        uint32_t chunk = (rem > EHCI_QTD_MAX_BYTES) ? EHCI_QTD_MAX_BYTES : rem;
+        uint32_t next_phys = (rem > chunk)
+                                 ? (uint32_t)(qtd_ring_phys + (uint64_t)(count + 1U) * 32ULL)
+                                 : 0U;
+        int ioc = (rem <= chunk) ? 1 : 0;
+        if (count >= qtd_cap) {
+            return -1;
+        }
+        if (ehci_qtd_build(&qtds[count], next_phys, pid, toggle, ioc,
+                           buf_phys, chunk) != 0) {
+            return -1;
+        }
+        buf_phys += chunk;
+        rem -= chunk;
+        toggle ^= 1U;
+        count++;
+    }
+    return (int)count;
+}
+
+int ehci_check_hs_bw_pct(uint32_t used_ns_in_uframe, uint32_t req_ns)
+{
+    /* USB 2.0 HS microframe = 125,000 ns; 80% max periodic budget = 100,000 ns. */
+    if (req_ns > 100000U || used_ns_in_uframe > 100000U) {
+        return 0;
+    }
+    return (used_ns_in_uframe + req_ns <= 100000U) ? 1 : 0;
+}
+
+int ehci_selective_suspend_decide(uint32_t idle_ms, int is_hid_wakeup_armed,
+                                  int transfer_active)
+{
+    if (transfer_active) {
+        return 0;
+    }
+    if (is_hid_wakeup_armed && idle_ms >= 5000U) {
+        return 1;
+    }
+    return (idle_ms >= 10000U) ? 1 : 0;
+}

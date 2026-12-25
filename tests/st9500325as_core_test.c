@@ -56,6 +56,12 @@ int main(void) {
            tp.ncq_depth == 32U && tp.apm_disabled == 1U &&
            tp.alpm_disabled == 1U && tp.write_cache_on == 1U);
 
+    assert(st9500_adaptive_readahead_kb(0U, 0U) == 0U);
+    assert(st9500_adaptive_readahead_kb(2U, 0U) == 64U);
+    assert(st9500_adaptive_readahead_kb(5U, 0U) == 128U);
+    assert(st9500_adaptive_readahead_kb(10U, 0U) == 256U);
+    assert(st9500_adaptive_readahead_kb(0U, 1U) == 256U);
+
     printf("st9500325as-core-test: PASS\n");
     return 0;
 }

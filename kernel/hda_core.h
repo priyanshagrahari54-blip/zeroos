@@ -149,4 +149,24 @@ uint8_t hda_decode_conn_list_entry(uint32_t entry_word, uint8_t entry_idx,
                                    int long_form);
 uint8_t hda_percent_to_amp_gain(uint32_t pct, uint8_t max_steps);
 
+/* --- Win7/10 Parity+: Multi-Rate Format, Jack Auto-Mute & Anti-Pop Ramp --- */
+/* Encode HD Audio stream format for 44100, 48000, or 96000 Hz (16/24-bit, 1..8 ch). */
+int hda_encode_format_rate(uint32_t sample_rate_hz, uint8_t bits_per_sample,
+                           uint8_t channels, uint16_t *fmt_out);
+
+struct hda_jack_route {
+    uint8_t spkr_mute;
+    uint8_t hp_enable;
+    uint8_t active_mic_ext;
+    uint8_t reserved;
+};
+
+/* Instant 3.5 mm jack auto-mute policy (speaker muted on HP plug, preserves mic). */
+void hda_jack_automute_route(int hp_plugged, int ext_mic_plugged,
+                             struct hda_jack_route *out);
+
+/* Smooth anti-pop gain step (clamps delta per period to eliminate click/pop). */
+uint8_t hda_antipop_ramp_gain(uint8_t current_gain, uint8_t target_gain,
+                              uint8_t max_step);
+
 #endif

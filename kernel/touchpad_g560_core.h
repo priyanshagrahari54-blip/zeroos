@@ -110,4 +110,29 @@ enum touchpad_gesture touchpad_gesture_step(struct touchpad_gesture_state *st,
                                             uint8_t fingers, int32_t x,
                                             int32_t y, int32_t finger_span);
 
+/* --- Win7/10 Parity+: Ballistic Accel, Tap/Double-Tap & DWT Guard --- */
+/* Pure-integer ballistic pointer acceleration (slow = exact, fast = flick). */
+int32_t touchpad_accel_q8(int32_t delta, uint8_t sensitivity_pct);
+
+/* Disable-While-Typing guard: returns 1 if touchpad click/tap should be ignored. */
+int touchpad_dwt_should_suppress(uint64_t now_ms, uint64_t last_key_ms,
+                                 uint32_t guard_ms);
+
+enum touchpad_tap_event {
+    TP_TAP_NONE = 0,
+    TP_TAP_SINGLE,
+    TP_TAP_DOUBLE
+};
+
+struct touchpad_tap_fsm {
+    uint8_t  touching;
+    uint8_t  reserved[3];
+    uint64_t down_ms;
+    uint64_t last_tap_ms;
+};
+
+void touchpad_tap_init(struct touchpad_tap_fsm *fsm);
+enum touchpad_tap_event touchpad_tap_step(struct touchpad_tap_fsm *fsm,
+                                          int finger_down, uint64_t now_ms);
+
 #endif

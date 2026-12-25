@@ -64,6 +64,22 @@ int main(void) {
     assert(znet_tune_tcp_for_link(1000U, 100U, 1500U, 0, &tn) == 0);
     assert(tn.rcv_win_bytes == ZNET_MAX_WIN_G560_BYTES); /* capped for 2 GB RAM */
 
+    /* 6. RX IRQ coalescing, 802.3x pause hysteresis & SW GRO coalescer. */
+    struct r8169_irq_coalesce ic;
+    r8169_irq_coalesce_tune(5000U, 1, &ic);
+    assert(ic.rx_timer_us == 15U && ic.rx_max_pkts == 4U);
+    r8169_irq_coalesce_tune(20000U, 0, &ic);
+    assert(ic.rx_timer_us == 150U && ic.rx_max_pkts == 48U);
+    assert(r8169_flow_control_decide(90U, 100U, 0) == 1);
+    assert(r8169_flow_control_decide(60U, 100U, 1) == 0);
+    assert(r8169_flow_control_decide(35U, 100U, 1) == -1);
+
+    struct znet_gro_seg s0 = {1, 2, 443, 50000, 1000, 200, 1460, 0x10, 0};
+    struct znet_gro_seg s1 = {1, 2, 443, 50000, 2460, 200, 1460, 0x10, 0};
+    struct znet_gro_seg s2 = {1, 2, 443, 50000, 3920, 200, 1460, 0x11, 0}; /* FIN */
+    assert(znet_gro_can_coalesce(&s0, &s1, 65535U) == 1);
+    assert(znet_gro_can_coalesce(&s1, &s2, 65535U) == 0);
+
     puts("net-g560-core-test: PASS");
     return 0;
 }

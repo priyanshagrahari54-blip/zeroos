@@ -179,4 +179,46 @@ struct ilk_cru_preset {
 
 int ilk_get_cru_preset(uint32_t idx, struct ilk_cru_preset *out);
 
+/* --- Win7/10 Parity+: 2D BLT Fast-Engine, VSYNC Flip & RC6/DPMS Power --- */
+#define ILK_CMD_XY_COLOR_BLT     0x50F00004U /* 6-dword 32-bit solid fill BLT */
+#define ILK_CMD_XY_SRC_COPY_BLT  0x54F00006U /* 8-dword 32-bit copy BLT */
+#define ILK_CMD_MI_DISPLAY_FLIP  0x14000002U /* 4-dword tear-free Pipe-A flip */
+
+enum ilk_gpu_power_state {
+    ILK_PWR_D0_ACTIVE = 0,
+    ILK_PWR_RC6_IDLE,
+    ILK_PWR_DPMS_OFF
+};
+
+struct ilk_gpu_power_ctx {
+    uint8_t  state;
+    uint8_t  vsync_locked;
+    uint16_t reserved;
+    uint32_t rc6_delay_ms;
+    uint32_t dpms_delay_ms;
+    uint64_t last_activity_ms;
+    uint32_t flips_queued;
+    uint32_t rc6_entries;
+};
+
+/* Encode 6-dword Gen5 XY_COLOR_BLT (32-bpp XRGB solid fill). */
+int ilk_encode_xy_color_blt(uint32_t dst_gtt, uint16_t pitch_bytes,
+                            uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2,
+                            uint32_t xrgb, uint32_t out[6]);
+/* Encode 8-dword Gen5 XY_SRC_COPY_BLT (32-bpp XRGB blit). */
+int ilk_encode_xy_src_copy_blt(uint32_t src_gtt, uint16_t src_pitch,
+                               uint16_t src_x, uint16_t src_y,
+                               uint32_t dst_gtt, uint16_t dst_pitch,
+                               uint16_t dst_x, uint16_t dst_y,
+                               uint16_t width, uint16_t height,
+                               uint32_t out[8]);
+/* Encode 4-dword MI_DISPLAY_FLIP (4 KB-aligned surface, async=0 waits VSYNC). */
+int ilk_encode_mi_display_flip(uint32_t surf_gtt, uint32_t stride_bytes,
+                               int async_flip, uint32_t out[4]);
+/* Adaptive RC6 / DPMS power-save FSM (cuts idle iGPU draw with instant wake). */
+void ilk_gpu_power_init(struct ilk_gpu_power_ctx *ctx, uint32_t rc6_delay_ms,
+                        uint32_t dpms_delay_ms);
+enum ilk_gpu_power_state ilk_gpu_power_tick(struct ilk_gpu_power_ctx *ctx,
+                                            int busy, uint64_t now_ms);
+
 #endif

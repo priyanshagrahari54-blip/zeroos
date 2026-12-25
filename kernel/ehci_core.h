@@ -61,4 +61,18 @@ enum ehci_port_route ehci_port_classify(uint32_t portsc);
 int ehci_build_get_desc_setup(uint8_t desc_type, uint8_t desc_idx,
                               uint16_t max_len, uint8_t out_setup[8]);
 
+/* --- Win7/10 Parity+: qTD Burst Chain, Periodic BW Guard & Suspend --- */
+/* Build a chained qTD sequence splitting up to 256 KiB across 20 KiB qTDs.
+ * Returns number of qTDs built, or -1 on error / insufficient capacity. */
+int ehci_plan_qtd_chain(struct ehci_qtd *qtds, uint32_t qtd_cap,
+                        uint64_t qtd_ring_phys, uint8_t pid,
+                        uint64_t buf_phys, uint32_t total_len);
+
+/* Enforce USB 2.0 80% periodic microframe bandwidth ceiling (125 us frame). */
+int ehci_check_hs_bw_pct(uint32_t used_ns_in_uframe, uint32_t req_ns);
+
+/* Selective suspend: 1 if idle port may enter low-power suspend safely. */
+int ehci_selective_suspend_decide(uint32_t idle_ms, int is_hid_wakeup_armed,
+                                  int transfer_active);
+
 #endif

@@ -104,6 +104,20 @@ int main(void) {
     assert(touchpad_gesture_step(&gs, 2U, 400, 300, 320) == TP_GEST_NONE);
     assert(touchpad_gesture_step(&gs, 2U, 400, 300, 200) == TP_GEST_PINCH_IN);
 
+    /* Ballistic pointer accel, DWT guard & single/double-tap FSM. */
+    assert(touchpad_accel_q8(1, 100U) == 1);
+    assert(touchpad_accel_q8(12, 100U) > 20);
+    assert(touchpad_accel_q8(-12, 100U) == -touchpad_accel_q8(12, 100U));
+    assert(touchpad_dwt_should_suppress(1100U, 1000U, 250U) == 1);
+    assert(touchpad_dwt_should_suppress(1300U, 1000U, 250U) == 0);
+
+    struct touchpad_tap_fsm tf;
+    touchpad_tap_init(&tf);
+    assert(touchpad_tap_step(&tf, 1, 1000U) == TP_TAP_NONE);
+    assert(touchpad_tap_step(&tf, 0, 1080U) == TP_TAP_SINGLE);
+    assert(touchpad_tap_step(&tf, 1, 1200U) == TP_TAP_NONE);
+    assert(touchpad_tap_step(&tf, 0, 1260U) == TP_TAP_DOUBLE);
+
     puts("touchpad-g560-core-test: PASS");
     return 0;
 }

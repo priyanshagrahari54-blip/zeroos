@@ -184,3 +184,61 @@ int znet_tune_tcp_for_link(uint16_t link_mbps_x10, uint16_t rtt_ms,
     out->pacing_kb_s = (kb_s > 65535U) ? 65535U : (uint16_t)kb_s;
     return 0;
 }
+
+void r8169_irq_coalesce_tune(uint32_t pps_estimate, int interactive,
+                             struct r8169_irq_coalesce *out)
+{
+    if (!out) {
+        return;
+    }
+    if (interactive || pps_estimate < 1000U) {
+        out->rx_timer_us = 15U;
+        out->rx_max_pkts = 4U;
+    } else if (pps_estimate < 10000U) {
+        out->rx_timer_us = 60U;
+        out->rx_max_pkts = 16U;
+    } else {
+        out->rx_timer_us = 150U;
+        out->rx_max_pkts = 48U;
+    }
+}
+
+int r8169_flow_control_decide(uint32_t rx_ring_used, uint32_t rx_ring_cap,
+                              int paused_now)
+{
+    if (rx_ring_cap == 0U) {
+        return 0;
+    }
+    if (!paused_now && rx_ring_used * 100U >= rx_ring_cap * 85U) {
+        return 1;  /* Send 802.3x PAUSE (XOFF) */
+    }
+    if (paused_now && rx_ring_used * 100U <= rx_ring_cap * 40U) {
+        return -1; /* Resume (XON) */
+    }
+    return 0;
+}
+
+int znet_gro_can_coalesce(const struct znet_gro_seg *head,
+                          const struct znet_gro_seg *next,
+                          uint32_t max_merged_bytes)
+{
+    if (!head || !next || head->payload_len == 0U || next->payload_len == 0U) {
+        return 0;
+    }
+    /* Match 5-tuple, ACK, exact sequence continuity, and no FIN/SYN/RST/PSH break. */
+    if (head->src_ip != next->src_ip || head->dst_ip != next->dst_ip ||
+        head->src_port != next->src_port || head->dst_port != next->dst_port ||
+        head->ack != next->ack || head->ecn_ce != next->ecn_ce) {
+        return 0;
+    }
+    if ((head->tcp_flags & 0x2FU) != 0x00U || (next->tcp_flags & 0x27U) != 0x00U) {
+        return 0; /* Do not merge SYN/FIN/RST/URG */
+    }
+    if (head->seq + (uint32_t)head->payload_len != next->seq) {
+        return 0;
+    }
+    if ((uint32_t)head->payload_len + (uint32_t)next->payload_len > max_merged_bytes) {
+        return 0;
+    }
+    return 1;
+}

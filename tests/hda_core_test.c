@@ -81,6 +81,21 @@ int main(void) {
     assert(hda_percent_to_amp_gain(150U, 63U) == 63U);
     assert(hda_percent_to_amp_gain(50U, 64U) == 32U);
 
+    /* Multi-rate format (44.1 / 48 / 96 kHz), jack auto-mute & anti-pop ramp. */
+    uint16_t fmt2 = 0U;
+    assert(hda_encode_format_rate(44100U, 16U, 2U, &fmt2) == 0 && (fmt2 & (1U << 14)) != 0U);
+    assert(hda_encode_format_rate(48000U, 24U, 2U, &fmt2) == 0 && (fmt2 & (3U << 4)) != 0U);
+    assert(hda_encode_format_rate(96000U, 24U, 2U, &fmt2) == 0 && (fmt2 & (1U << 11)) != 0U);
+    assert(hda_encode_format_rate(32000U, 16U, 2U, &fmt2) == -1);
+    struct hda_jack_route jr;
+    hda_jack_automute_route(1, 1, &jr);
+    assert(jr.spkr_mute == 1U && jr.hp_enable == 1U && jr.active_mic_ext == 1U);
+    hda_jack_automute_route(0, 0, &jr);
+    assert(jr.spkr_mute == 0U && jr.hp_enable == 0U && jr.active_mic_ext == 0U);
+    assert(hda_antipop_ramp_gain(10U, 50U, 8U) == 18U);
+    assert(hda_antipop_ramp_gain(50U, 10U, 12U) == 38U);
+    assert(hda_antipop_ramp_gain(10U, 14U, 8U) == 14U);
+
     puts("hda-core-test: PASS");
     return 0;
 }

@@ -100,6 +100,26 @@ int main(void) {
     assert(ilk_get_cru_preset(2U, &cru) == 0 && cru.width == 1024U && cru.stretched_4_3 == 1U);
     assert(ilk_get_cru_preset(ILK_CRU_PRESET_COUNT, &cru) == -1);
 
+    /* 10. 2D BLT packets, tear-free MI_DISPLAY_FLIP & RC6/DPMS power FSM. */
+    uint32_t blt6[6], blt8[8], flip4[4];
+    assert(ilk_encode_xy_color_blt(0x00100000U, 5504U, 0U, 0U, 100U, 50U, 0x00112233U, blt6) == 6);
+    assert(blt6[0] == ILK_CMD_XY_COLOR_BLT && blt6[5] == 0x00112233U);
+    assert(ilk_encode_xy_color_blt(0x00100004U, 5504U, 0U, 0U, 10U, 10U, 0U, blt6) == -1);
+    assert(ilk_encode_xy_src_copy_blt(0x00200000U, 5504U, 10U, 10U, 0x00100000U, 5504U, 0U, 0U, 64U, 64U, blt8) == 8);
+    assert(blt8[0] == ILK_CMD_XY_SRC_COPY_BLT && blt8[7] == 0x00200000U);
+    assert(ilk_encode_mi_display_flip(0x00300000U, 5504U, 0, flip4) == 4);
+    assert(flip4[0] == ILK_CMD_MI_DISPLAY_FLIP && flip4[2] == 0x00300000U);
+    assert(ilk_encode_mi_display_flip(0x00300040U, 5504U, 0, flip4) == -1);
+
+    struct ilk_gpu_power_ctx pwr;
+    ilk_gpu_power_init(&pwr, 50U, 5000U);
+    assert(ilk_gpu_power_tick(&pwr, 1, 100U) == ILK_PWR_D0_ACTIVE);
+    assert(ilk_gpu_power_tick(&pwr, 0, 149U) == ILK_PWR_D0_ACTIVE);
+    assert(ilk_gpu_power_tick(&pwr, 0, 150U) == ILK_PWR_RC6_IDLE);
+    assert(ilk_gpu_power_tick(&pwr, 0, 5200U) == ILK_PWR_DPMS_OFF);
+    assert(ilk_gpu_power_tick(&pwr, 1, 5201U) == ILK_PWR_D0_ACTIVE);
+    assert(pwr.rc6_entries == 1U);
+
     puts("i915-ironlake-core-test: PASS");
     return 0;
 }

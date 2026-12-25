@@ -112,4 +112,21 @@ uint8_t bcm4313_power_mode(int streaming_active, int gaming_active,
 /* WMM QoS Access Category classifier from IPv4 DSCP (0..63). */
 uint8_t bcm4313_wmm_ac_for_dscp(uint8_t dscp);
 
+/* --- Win7/10 Parity+: Roaming Hysteresis, RTS/CTS & Beacon Watchdog --- */
+enum bcm4313_link_action {
+    BCM4313_LINK_OK = 0,
+    BCM4313_LINK_PROBE_REQ,
+    BCM4313_LINK_ROAM_REASSOC
+};
+
+/* Roam only when candidate AP is significantly stronger (+8 dB) and dwell passed. */
+int bcm4313_roam_decision(int8_t cur_rssi_dbm, int8_t cand_rssi_dbm,
+                          uint32_t ms_since_last_roam, uint32_t min_dwell_ms);
+
+/* Adaptive RTS/CTS threshold (bytes) protecting busy 2.4 GHz airwaves. */
+uint16_t bcm4313_rts_cts_threshold(uint8_t retry_pct, uint8_t air_busy_pct);
+
+/* Beacon-loss watchdog preventing silent Wi-Fi stalls on weak signal. */
+enum bcm4313_link_action bcm4313_beacon_watchdog(uint16_t missed_beacons);
+
 #endif

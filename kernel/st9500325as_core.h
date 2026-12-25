@@ -121,4 +121,7 @@ int st9500_build_tune_plan(uint32_t cur_pxsctl, uint32_t pxssts,
                            int ac_online, uint8_t battery_pct,
                            struct st9500_tune_plan *out);
 
+/* Adaptive read-ahead sizer (0 KiB random, 64..256 KiB sequential stream). */
+uint16_t st9500_adaptive_readahead_kb(uint32_t seq_streak, uint8_t is_boot);
+
 #endif /* ZEROOS_ST9500325AS_CORE_H */

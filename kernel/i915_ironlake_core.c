@@ -385,3 +385,101 @@ int ilk_get_cru_preset(uint32_t idx, struct ilk_cru_preset *out) {
     out->dotclock_khz = plan.dotclock_khz;
     return 0;
 }
+
+int ilk_encode_xy_color_blt(uint32_t dst_gtt, uint16_t pitch_bytes,
+                            uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2,
+                            uint32_t xrgb, uint32_t out[6])
+{
+    if (!out || (dst_gtt & 0x3FU) != 0U || pitch_bytes == 0U ||
+        (pitch_bytes & 3U) != 0U || x2 <= x1 || y2 <= y1) {
+        return -1;
+    }
+    out[0] = ILK_CMD_XY_COLOR_BLT;
+    out[1] = (3U << 24) | (0xF0U << 16) | (uint32_t)pitch_bytes; /* 32-bpp, PATCOPY */
+    out[2] = ((uint32_t)y1 << 16) | (uint32_t)x1;
+    out[3] = ((uint32_t)y2 << 16) | (uint32_t)x2;
+    out[4] = dst_gtt;
+    out[5] = xrgb;
+    return 6;
+}
+
+int ilk_encode_xy_src_copy_blt(uint32_t src_gtt, uint16_t src_pitch,
+                               uint16_t src_x, uint16_t src_y,
+                               uint32_t dst_gtt, uint16_t dst_pitch,
+                               uint16_t dst_x, uint16_t dst_y,
+                               uint16_t width, uint16_t height,
+                               uint32_t out[8])
+{
+    if (!out || (src_gtt & 0x3FU) != 0U || (dst_gtt & 0x3FU) != 0U ||
+        src_pitch == 0U || dst_pitch == 0U || (src_pitch & 3U) != 0U ||
+        (dst_pitch & 3U) != 0U || width == 0U || height == 0U) {
+        return -1;
+    }
+    out[0] = ILK_CMD_XY_SRC_COPY_BLT;
+    out[1] = (3U << 24) | (0xCCU << 16) | (uint32_t)dst_pitch; /* 32-bpp, SRCCOPY */
+    out[2] = ((uint32_t)dst_y << 16) | (uint32_t)dst_x;
+    out[3] = ((uint32_t)(dst_y + height) << 16) | (uint32_t)(dst_x + width);
+    out[4] = dst_gtt;
+    out[5] = ((uint32_t)src_y << 16) | (uint32_t)src_x;
+    out[6] = (uint32_t)src_pitch;
+    out[7] = src_gtt;
+    return 8;
+}
+
+int ilk_encode_mi_display_flip(uint32_t surf_gtt, uint32_t stride_bytes,
+                               int async_flip, uint32_t out[4])
+{
+    if (!out || (surf_gtt & 0xFFFU) != 0U || stride_bytes == 0U ||
+        (stride_bytes & 0x3FU) != 0U) {
+        return -1;
+    }
+    out[0] = ILK_CMD_MI_DISPLAY_FLIP | (async_flip ? 1U : 0U);
+    out[1] = stride_bytes;
+    out[2] = surf_gtt;
+    out[3] = 0U; /* Pipe A, linear surface, reserved=0 */
+    return 4;
+}
+
+void ilk_gpu_power_init(struct ilk_gpu_power_ctx *ctx, uint32_t rc6_delay_ms,
+                        uint32_t dpms_delay_ms)
+{
+    if (!ctx) {
+        return;
+    }
+    ctx->state = (uint8_t)ILK_PWR_D0_ACTIVE;
+    ctx->vsync_locked = 1U;
+    ctx->reserved = 0U;
+    ctx->rc6_delay_ms = (rc6_delay_ms == 0U) ? 50U : rc6_delay_ms;
+    ctx->dpms_delay_ms = (dpms_delay_ms < ctx->rc6_delay_ms)
+                             ? (ctx->rc6_delay_ms * 100U)
+                             : dpms_delay_ms;
+    ctx->last_activity_ms = 0ULL;
+    ctx->flips_queued = 0U;
+    ctx->rc6_entries = 0U;
+}
+
+enum ilk_gpu_power_state ilk_gpu_power_tick(struct ilk_gpu_power_ctx *ctx,
+                                            int busy, uint64_t now_ms)
+{
+    uint64_t idle_ms;
+    if (!ctx) {
+        return ILK_PWR_D0_ACTIVE;
+    }
+    if (busy) {
+        ctx->state = (uint8_t)ILK_PWR_D0_ACTIVE;
+        ctx->last_activity_ms = now_ms;
+        return ILK_PWR_D0_ACTIVE;
+    }
+    idle_ms = (now_ms >= ctx->last_activity_ms)
+                  ? (now_ms - ctx->last_activity_ms)
+                  : 0ULL;
+    if (idle_ms >= (uint64_t)ctx->dpms_delay_ms) {
+        ctx->state = (uint8_t)ILK_PWR_DPMS_OFF;
+    } else if (idle_ms >= (uint64_t)ctx->rc6_delay_ms) {
+        if (ctx->state == (uint8_t)ILK_PWR_D0_ACTIVE) {
+            ctx->rc6_entries++;
+        }
+        ctx->state = (uint8_t)ILK_PWR_RC6_IDLE;
+    }
+    return (enum ilk_gpu_power_state)ctx->state;
+}

@@ -109,4 +109,35 @@ int znet_tune_tcp_for_link(uint16_t link_mbps_x10, uint16_t rtt_ms,
                            uint16_t mtu, int interactive,
                            struct znet_tcp_tune *out);
 
+/* --- Win7/10 Parity+: RX IRQ Coalescing, 802.3x Pause & SW GRO Coalescer --- */
+struct r8169_irq_coalesce {
+    uint16_t rx_timer_us;  /* Interrupt moderation delay */
+    uint16_t rx_max_pkts;  /* Flush IRQ after N packets */
+};
+
+/* Tunes RX interrupt moderation (instant 15 us interactive vs bulk coalesced). */
+void r8169_irq_coalesce_tune(uint32_t pps_estimate, int interactive,
+                             struct r8169_irq_coalesce *out);
+
+/* 802.3x PAUSE flow-control hysteresis: 1=XOFF, -1=XON, 0=unchanged. */
+int r8169_flow_control_decide(uint32_t rx_ring_used, uint32_t rx_ring_cap,
+                              int paused_now);
+
+/* Returns 1 if two consecutive TCP segments can be merged via software GRO. */
+struct znet_gro_seg {
+    uint32_t src_ip;
+    uint32_t dst_ip;
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint32_t seq;
+    uint32_t ack;
+    uint16_t payload_len;
+    uint8_t  tcp_flags;
+    uint8_t  ecn_ce;
+};
+
+int znet_gro_can_coalesce(const struct znet_gro_seg *head,
+                          const struct znet_gro_seg *next,
+                          uint32_t max_merged_bytes);
+
 #endif

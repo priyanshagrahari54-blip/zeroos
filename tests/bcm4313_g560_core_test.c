@@ -59,6 +59,16 @@ int main(void) {
     assert(bcm4313_wmm_ac_for_dscp(8U) == BCM4313_WMM_AC_BK);
     assert(bcm4313_wmm_ac_for_dscp(0U) == BCM4313_WMM_AC_BE);
 
+    /* Roaming hysteresis, adaptive RTS/CTS & beacon watchdog. */
+    assert(bcm4313_roam_decision(-70, -60, 1000U, 5000U) == 0); /* dwell block */
+    assert(bcm4313_roam_decision(-70, -60, 6000U, 5000U) == 1); /* +10 dB roam */
+    assert(bcm4313_roam_decision(-85, -78, 100U, 5000U) == 1);  /* dying AP rescue */
+    assert(bcm4313_rts_cts_threshold(30U, 20U) == 256U);
+    assert(bcm4313_rts_cts_threshold(1U, 10U) == 2347U);
+    assert(bcm4313_beacon_watchdog(2U) == BCM4313_LINK_OK);
+    assert(bcm4313_beacon_watchdog(6U) == BCM4313_LINK_PROBE_REQ);
+    assert(bcm4313_beacon_watchdog(15U) == BCM4313_LINK_ROAM_REASSOC);
+
     puts("bcm4313-g560-core-test: PASS");
     return 0;
 }

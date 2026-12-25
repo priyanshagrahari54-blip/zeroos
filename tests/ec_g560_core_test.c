@@ -58,6 +58,15 @@ int main(void) {
     assert(ec_g560_plan_fan_pct(65U, EC_FAN_BALANCED) == 70U);
     assert(ec_g560_plan_fan_pct(85U, EC_FAN_QUIET) == 100U); /* emergency override */
 
+    assert(ec_g560_thermal_throttle_step(70U, EC_THROTTLE_NONE) == EC_THROTTLE_NONE);
+    assert(ec_g560_thermal_throttle_step(81U, EC_THROTTLE_NONE) == EC_THROTTLE_SOFT_PSTATE);
+    assert(ec_g560_thermal_throttle_step(75U, EC_THROTTLE_SOFT_PSTATE) == EC_THROTTLE_SOFT_PSTATE);
+    assert(ec_g560_thermal_throttle_step(72U, EC_THROTTLE_SOFT_PSTATE) == EC_THROTTLE_NONE);
+    assert(ec_g560_thermal_throttle_step(87U, EC_THROTTLE_SOFT_PSTATE) == EC_THROTTLE_HARD_PROTECT);
+    assert(ec_g560_thermal_throttle_step(80U, EC_THROTTLE_HARD_PROTECT) == EC_THROTTLE_HARD_PROTECT);
+    assert(ec_g560_thermal_throttle_step(78U, EC_THROTTLE_HARD_PROTECT) == EC_THROTTLE_SOFT_PSTATE);
+    assert(ec_g560_write_allowed() == 0); /* Safety lock preserved! */
+
     puts("ec-g560-core-test: PASS");
     return 0;
 }

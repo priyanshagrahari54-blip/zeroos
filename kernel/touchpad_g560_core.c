@@ -241,3 +241,79 @@ enum touchpad_gesture touchpad_gesture_step(struct touchpad_gesture_state *st,
     }
     return TP_GEST_NONE;
 }
+
+int32_t touchpad_accel_q8(int32_t delta, uint8_t sensitivity_pct)
+{
+    int32_t mag = (delta < 0) ? -delta : delta;
+    int32_t gain_q8;
+    int32_t out;
+    if (delta == 0) {
+        return 0;
+    }
+    if (sensitivity_pct == 0U) {
+        sensitivity_pct = 100U;
+    }
+    /* Precision at small delta (<3), smooth quadratic ramp on fast flicks. */
+    if (mag <= 2) {
+        gain_q8 = 256;
+    } else if (mag <= 8) {
+        gain_q8 = 256 + (mag - 2) * 32;
+    } else {
+        gain_q8 = 448 + (mag - 8) * 16;
+        if (gain_q8 > 768) {
+            gain_q8 = 768; /* 3.0x max safe cap */
+        }
+    }
+    out = (delta * gain_q8) / 256;
+    out = (out * (int32_t)sensitivity_pct) / 100;
+    return out;
+}
+
+int touchpad_dwt_should_suppress(uint64_t now_ms, uint64_t last_key_ms,
+                                 uint32_t guard_ms)
+{
+    if (last_key_ms == 0ULL || now_ms < last_key_ms) {
+        return 0;
+    }
+    return ((now_ms - last_key_ms) < (uint64_t)guard_ms) ? 1 : 0;
+}
+
+void touchpad_tap_init(struct touchpad_tap_fsm *fsm)
+{
+    if (!fsm) {
+        return;
+    }
+    fsm->touching = 0U;
+    fsm->reserved[0] = 0U;
+    fsm->reserved[1] = 0U;
+    fsm->reserved[2] = 0U;
+    fsm->down_ms = 0ULL;
+    fsm->last_tap_ms = 0ULL;
+}
+
+enum touchpad_tap_event touchpad_tap_step(struct touchpad_tap_fsm *fsm,
+                                          int finger_down, uint64_t now_ms)
+{
+    if (!fsm) {
+        return TP_TAP_NONE;
+    }
+    if (finger_down && !fsm->touching) {
+        fsm->touching = 1U;
+        fsm->down_ms = now_ms;
+        return TP_TAP_NONE;
+    }
+    if (!finger_down && fsm->touching) {
+        uint64_t dur = (now_ms >= fsm->down_ms) ? (now_ms - fsm->down_ms) : 0ULL;
+        fsm->touching = 0U;
+        if (dur > 0ULL && dur <= 180ULL) {
+            if (fsm->last_tap_ms != 0ULL && now_ms >= fsm->last_tap_ms &&
+                (now_ms - fsm->last_tap_ms) <= 320ULL) {
+                fsm->last_tap_ms = 0ULL;
+                return TP_TAP_DOUBLE;
+            }
+            fsm->last_tap_ms = now_ms;
+            return TP_TAP_SINGLE;
+        }
+    }
+    return TP_TAP_NONE;
+}

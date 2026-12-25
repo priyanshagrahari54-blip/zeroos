@@ -140,3 +140,41 @@ uint8_t bcm4313_wmm_ac_for_dscp(uint8_t dscp) {
         return BCM4313_WMM_AC_BK;
     return BCM4313_WMM_AC_BE;
 }
+
+int bcm4313_roam_decision(int8_t cur_rssi_dbm, int8_t cand_rssi_dbm,
+                          uint32_t ms_since_last_roam, uint32_t min_dwell_ms)
+{
+    int32_t delta = (int32_t)cand_rssi_dbm - (int32_t)cur_rssi_dbm;
+    if (cur_rssi_dbm <= -82 && delta >= 4) {
+        return 1; /* Emergency roam off dying AP */
+    }
+    if (ms_since_last_roam < min_dwell_ms) {
+        return 0; /* Anti-ping-pong dwell hysteresis */
+    }
+    return (delta >= 8 && cand_rssi_dbm >= -75) ? 1 : 0;
+}
+
+uint16_t bcm4313_rts_cts_threshold(uint8_t retry_pct, uint8_t air_busy_pct)
+{
+    if (retry_pct >= 25U || air_busy_pct >= 75U) {
+        return 256U;  /* Aggressive hidden-node protection */
+    }
+    if (retry_pct >= 12U || air_busy_pct >= 50U) {
+        return 512U;  /* Moderate RTS/CTS protection */
+    }
+    if (retry_pct >= 5U) {
+        return 1024U;
+    }
+    return 2347U;     /* Off on clean channel (max throughput) */
+}
+
+enum bcm4313_link_action bcm4313_beacon_watchdog(uint16_t missed_beacons)
+{
+    if (missed_beacons >= 12U) {
+        return BCM4313_LINK_ROAM_REASSOC;
+    }
+    if (missed_beacons >= 5U) {
+        return BCM4313_LINK_PROBE_REQ;
+    }
+    return BCM4313_LINK_OK;
+}
