@@ -179,7 +179,7 @@ int scancode_feed(struct scancode_decoder *decoder, uint8_t byte,
         if (!release)
             decoder->caps_on = (uint8_t)!decoder->caps_on;
         return emit(out, key,
-                    release ? 0 : ZEROOS_INPUT_FLAG_DOWN,
+                    (uint8_t)(release ? 0U : ZEROOS_INPUT_FLAG_DOWN),
                     release ? 0 : 1);
     }
 

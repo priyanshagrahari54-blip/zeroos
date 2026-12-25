@@ -341,7 +341,7 @@ int zhw_shim_apply_profile(struct zhw_compat_shim *shim,
     }
 
     shim->profile             = (uint8_t)prof;
-    shim->is_emulated         = (prof == ZHW_SHIM_NONE) ? 0U : 1U;
+    shim->is_emulated         = (uint8_t)((prof == ZHW_SHIM_NONE) ? 0U : 1U);
     shim->skip_soft_ram_check = 0U;
     shim->skip_soft_tpm_gate  = 0U;
     shim->cpu_trap_emul_hint  = 0U;

@@ -223,6 +223,11 @@ static void bind_lan(struct pci_device *dev, int is_realtek) {
     if (is_realtek && map_len >= 0x44ULL) {
         l->chip_cmd = mmio_read8(va, G560_RTL_REG_CHIPCMD);
         l->hw_rev = mmio_read32(va, G560_RTL_REG_TXCONFIG);
+        if (l->chip_cmd == 0xFFU && l->hw_rev == 0xFFFFFFFFU) {
+            klog("ZEROOS: G560 LAN(realtek) %02x:%02x.%u returned all-ones (absent).",
+                 dev->bus, dev->slot, dev->function);
+            return;
+        }
     }
     znapi_init(&l->napi, ZNAPI_DEFAULT_BUDGET, ZNAPI_ENTER_POLL_THRESHOLD);
     zpulsenet_dns_init(&l->dns_cache);

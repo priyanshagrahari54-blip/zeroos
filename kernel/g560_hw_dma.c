@@ -56,6 +56,8 @@ static void g560_hda_isr(uint8_t irq, struct interrupt_frame *frame, void *ctx) 
     if (g560_hda_mmio_isr_va) {
         /* W1C clear RIRBSTS.RINTFL (0x5D bit 0) to prevent IRQ storms. */
         uint8_t sts = *(volatile uint8_t *)(g560_hda_mmio_isr_va + HDA_REG_RIRBSTS);
+        if (sts == 0xFFU)
+            return;
         if (sts & 0x05U)
             *(volatile uint8_t *)(g560_hda_mmio_isr_va + HDA_REG_RIRBSTS) = sts;
     }
@@ -71,6 +73,8 @@ static void g560_lan_isr(uint8_t irq, struct interrupt_frame *frame, void *ctx) 
     if (lan && lan->mmio_va) {
         /* W1C clear Realtek ISR (0x3E) immediately. */
         uint16_t isr = *(volatile uint16_t *)(lan->mmio_va + RTL_REG_ISR);
+        if (isr == 0xFFFFU)
+            return;
         if (isr)
             *(volatile uint16_t *)(lan->mmio_va + RTL_REG_ISR) = isr;
         int mask_irq = 0;
