@@ -53,7 +53,7 @@ int main(void) {
     z3d_draw_tri(&fb, 100, 100, 5000U, 200, 100, 5000U, 150, 200, 5000U, 0xFF0000U, &st);
     assert(fb_col[130 * W + 150] == 0x00FF00U);
 
-    /* 5. Intel Ironlake Gen5 3DPRIMITIVE hardware packet encoder */
+    /* 5. Intel Ironlake Gen5 3DPRIMITIVE + full RCS batch builder */
     uint32_t pkt[6];
     assert(z3d_ilk_encode_3dprimitive(Z3D_TOPO_TRILIST, 36U, 0U, 1U, pkt) == 0);
     assert(pkt[0] == (0x7B000004U | (Z3D_TOPO_TRILIST << 10)));
@@ -61,7 +61,38 @@ int main(void) {
     assert(z3d_ilk_mi_batch_end() == 0x05000000U);
     assert(z3d_ilk_encode_3dprimitive(Z3D_TOPO_TRILIST, 0U, 0U, 1U, pkt) == -1);
 
-    printf("z3d-core-test: PASS (tris_drawn=%u culled=%u px=%u)\n",
-           st.tris_drawn, st.tris_culled, st.pixels_shaded);
+    uint32_t bstart[2];
+    assert(z3d_ilk_encode_batch_start(0x00200000U, bstart) == 0);
+    assert(bstart[0] == 0x18800000U && bstart[1] == 0x00200000U);
+    assert(z3d_ilk_encode_batch_start(0x00200010U, bstart) == -1); /* unaligned */
+
+    uint32_t batch[32];
+    int dw = z3d_ilk_build_rcs_batch(0x00100000U, 0x00180000U, 24U, 24U * 36U,
+                                     Z3D_TOPO_TRILIST, 36U, batch, 32U);
+    assert(dw == 22);
+    assert(batch[0] == 0x69040001U);           /* PIPELINE_SELECT 3D */
+    assert(batch[1] == 0x61010006U);           /* STATE_BASE_ADDRESS */
+    assert(batch[9] == 0x78080003U);           /* 3DSTATE_VERTEX_BUFFERS */
+    assert(batch[dw - 2] == 0x02000000U);      /* MI_FLUSH */
+    assert(batch[dw - 1] == 0x05000000U);      /* MI_BATCH_BUFFER_END */
+    assert(z3d_ilk_build_rcs_batch(0x00100001U, 0x00180000U, 24U, 24U,
+                                   Z3D_TOPO_TRILIST, 3U, batch, 32U) == -1);
+
+    /* 6. Textured + Blinn-Phong specular + wireframe cube render check */
+    uint32_t tex_px[16 * 16];
+    for (uint32_t y = 0; y < 16U; ++y)
+        for (uint32_t x = 0; x < 16U; ++x)
+            tex_px[y * 16U + x] = (((x >> 2) ^ (y >> 2)) & 1U) ? 0x5EF5C4U : 0x1D3642U;
+    struct z3d_tex tex = { tex_px, 16U, 16U, 15U, 15U };
+    struct z3d_stats tst = { 0 };
+    z3d_clear(&fb, 0x0E1820U);
+    z3d_draw_mesh_textured(&fb, z3d_unit_cube_mesh(), &tex, &mvp,
+                           (struct z3d_vec3){ -Z3D_ONE / 3, Z3D_ONE, Z3D_ONE * 2 / 3 },
+                           90U, 140U, 1U, 0x4AE6F6U, &tst);
+    assert(tst.tris_drawn >= 2U && tst.pixels_shaded > 1500U);
+    assert(fb_col[(H / 2) * W + (W / 2)] != 0x0E1820U);
+
+    printf("z3d-core-test: PASS (tris_drawn=%u culled=%u px=%u rcs_dw=%d)\n",
+           st.tris_drawn, st.tris_culled, st.pixels_shaded, dw);
     return 0;
 }

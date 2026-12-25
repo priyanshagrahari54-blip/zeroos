@@ -113,8 +113,40 @@ void z3d_draw_mesh(struct z3d_fb *fb, const struct z3d_mesh *mesh,
                    uint16_t ambient_q8, uint8_t cull_back,
                    struct z3d_stats *st);
 
+/* --- Texture, UV, Specular & Wireframe support --- */
+
+struct z3d_tex {
+    const uint32_t *pixels; /* XRGB8888, power-of-2 w/h */
+    uint32_t width;
+    uint32_t height;
+    uint32_t mask_x; /* width - 1 */
+    uint32_t mask_y; /* height - 1 */
+};
+
+struct z3d_uv {
+    uint16_t u, v; /* Q8 normalized 0..255 */
+};
+
 /* --- Built-in unit cube mesh (8 verts, 12 tris, outward CCW winding) --- */
 const struct z3d_mesh *z3d_unit_cube_mesh(void);
+
+/* Textured triangle rasterizer (16-bit Z-buf, barycentric UV, diffuse+spec). */
+void z3d_draw_tri_uv(struct z3d_fb *fb, const struct z3d_tex *tex,
+                     int32_t x0, int32_t y0, uint16_t z0, struct z3d_uv uv0,
+                     int32_t x1, int32_t y1, uint16_t z1, struct z3d_uv uv1,
+                     int32_t x2, int32_t y2, uint16_t z2, struct z3d_uv uv2,
+                     uint16_t light_q8, uint8_t spec_add,
+                     struct z3d_stats *st);
+
+/* Fast integer Bresenham line & wireframe mesh overlay (clipped to fb). */
+void z3d_draw_line(struct z3d_fb *fb, int32_t x0, int32_t y0,
+                   int32_t x1, int32_t y1, uint32_t xrgb);
+void z3d_draw_mesh_textured(struct z3d_fb *fb, const struct z3d_mesh *mesh,
+                            const struct z3d_tex *tex,
+                            const struct z3d_mat4 *mvp,
+                            struct z3d_vec3 light_dir, uint16_t ambient_q8,
+                            uint8_t spec_strength, uint8_t cull_back,
+                            uint32_t wire_xrgb, struct z3d_stats *st);
 
 /* --- Stateless D3D10-style command buffer --- */
 void z3d_cmd_reset(struct z3d_cmd_buf *cb);
@@ -129,6 +161,16 @@ int  z3d_cmd_execute(const struct z3d_cmd_buf *cb, struct z3d_fb *fb, struct z3d
 int z3d_ilk_encode_3dprimitive(uint32_t topology, uint32_t vert_count,
                                uint32_t start_vert, uint32_t inst_count,
                                uint32_t out[6]);
+/* Builds a complete Gen5 RCS 3D batch buffer:
+ *   PIPELINE_SELECT(3D) + STATE_BASE_ADDRESS + 3DSTATE_VERTEX_BUFFERS +
+ *   3DPRIMITIVE + MI_FLUSH + MI_BATCH_BUFFER_END.
+ * Returns number of dwords written, or -1 on invalid args/capacity. */
+int z3d_ilk_build_rcs_batch(uint32_t state_base_gtt, uint32_t vb_gtt,
+                            uint32_t vb_pitch, uint32_t vb_bytes,
+                            uint32_t topology, uint32_t vert_count,
+                            uint32_t *out_dw, uint32_t out_cap);
+/* MI_BATCH_BUFFER_START (2 dwords: opcode 0x18800000 + 64B-aligned GTT). */
+int z3d_ilk_encode_batch_start(uint32_t batch_gtt, uint32_t out[2]);
 /* MI_BATCH_BUFFER_END (0x05000000) */
 uint32_t z3d_ilk_mi_batch_end(void);
 
