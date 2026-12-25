@@ -1,3 +1,11 @@
+## 2026-12-25 — build integration blocker after Stage 7 browser removal
+
+Latest main is `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build #51623653829 and Stage 1 #51623653869 both fail before QEMU because `desktop.h` still includes the deleted browser public header. The detailed compiler error and remediation are recorded in `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md` and `VALIDATION.md`.
+
+PR #109 proposes the minimal correction plus a regression test wired into both workflows. Its CI was not yet available at this checkpoint. Do not count QEMU, ISO or storage gates as passed for this revision.
+
+Keep browser removal as the product decision reflected in main; do not restore the removed browser. Remove stale compile-time references instead. Existing desktop/UI work remains in scope and must be preserved.
+
 ## 2026-12-22 — current main evidence and engineering queue
 
 - Reviewed main `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) are exact-head SUCCESS. Build job steps include native x86-64, reproducible release, kernel/ISO verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication.
