@@ -457,31 +457,178 @@ int zdec_yuv420_to_xrgb_pro(const struct zdec_yuv420_frame *src,
         zdec_clear_letterbox(dst_fb, dst_stride_px, panel_h, dst_x, dst_y, dst_w, dst_h,
                              zdec_pack_px(0U, 0U, 0U, o.out_fmt));
 
-    for (uint16_t dy = 0U; dy < dst_h; ++dy) {
-        /* Pixel-center Q8 mapping prevents half-pixel shift & blocky stretch tearing. */
-        int32_t sy_q8 = (int32_t)((((int64_t)dy * 2 + 1) * ((int64_t)src->height << 8)) /
-                                  ((int64_t)dst_h * 2)) - 128;
-        int32_t cy_q8 = ((sy_q8 + 128) >> 1) - 128;
+    /* Hoisted Q16 pixel-center steppers: ZERO 64-bit divisions inside inner pixel loop! */
+    const int64_t step_x_q16 = ((int64_t)src->width << 16) / (int64_t)dst_w;
+    const int64_t step_y_q16 = ((int64_t)src->height << 16) / (int64_t)dst_h;
+    const int64_t start_x_q16 = (step_x_q16 >> 1) - 32768;
+    const int64_t start_y_q16 = (step_y_q16 >> 1) - 32768;
+    const int32_t max_yx_q8 = ((int32_t)src->width - 1) << 8;
+    const int32_t max_yy_q8 = ((int32_t)src->height - 1) << 8;
+    const int32_t max_cx_q8 = ((int32_t)uv_w - 1) << 8;
+    const int32_t max_cy_q8 = ((int32_t)uv_h - 1) << 8;
+    const uint32_t black_px = zdec_pack_px(0U, 0U, 0U, o.out_fmt);
+    const uint32_t y_w = src->width;
+    const uint32_t y_h = src->height;
+    const uint32_t y_str = src->y_stride;
+    const uint32_t uv_str = src->uv_stride;
+    const int32_t sat = (int32_t)o.sat_q8;
+    const uint8_t sharp = o.sharpen_q8;
+    const uint8_t fmt = o.out_fmt;
+
+    /* Pre-bake saturation into chroma matrix coefficients (removes 2 multiplies + 2 shifts/px!). */
+    const int32_t k_rv = (c_rv * sat) >> 8;
+    const int32_t k_gu = (c_gu * sat) >> 8;
+    const int32_t k_gv = (c_gv * sat) >> 8;
+    const int32_t k_bu = (c_bu * sat) >> 8;
+
+    /* Exact interior span where both Y and chroma samples stay strictly in-bounds (zero edge clamps!). */
+    uint16_t int_start = dst_w;
+    uint16_t int_end = 0U;
+    if (y_w >= 2U && uv_w >= 2U) {
+        int64_t sx_scan = start_x_q16;
+        for (uint16_t dx = 0U; dx < dst_w; ++dx, sx_scan += step_x_q16) {
+            int32_t rsx = (int32_t)(sx_scan >> 8);
+            int32_t rcx = ((rsx + 128) >> 1) - 128;
+            if (rsx >= 0 && rsx < max_yx_q8 && rcx >= 0 && rcx < max_cx_q8) {
+                if (int_start == dst_w) int_start = dx;
+                int_end = (uint16_t)(dx + 1U);
+            }
+        }
+    }
+
+    int64_t sy_acc_q16 = start_y_q16;
+    for (uint16_t dy = 0U; dy < dst_h; ++dy, sy_acc_q16 += step_y_q16) {
+        int32_t raw_sy = (int32_t)(sy_acc_q16 >> 8);
+        int32_t sy_q8 = raw_sy;
+        if (sy_q8 < 0) sy_q8 = 0;
+        else if (sy_q8 > max_yy_q8) sy_q8 = max_yy_q8;
+        int32_t cy_q8 = ((raw_sy + 128) >> 1) - 128;
+        if (cy_q8 < 0) cy_q8 = 0;
+        else if (cy_q8 > max_cy_q8) cy_q8 = max_cy_q8;
+
+        const uint32_t yy0 = (uint32_t)(sy_q8 >> 8);
+        const uint32_t yy1 = (yy0 + 1U < y_h) ? (yy0 + 1U) : yy0;
+        const uint32_t y_fy = (uint32_t)(sy_q8 & 0xFF);
+        const uint32_t y_iy = 256U - y_fy;
+        const uint8_t *yr0 = src->y + yy0 * y_str;
+        const uint8_t *yr1 = src->y + yy1 * y_str;
+
+        const uint32_t cy0 = (uint32_t)(cy_q8 >> 8);
+        const uint32_t cy1 = (cy0 + 1U < uv_h) ? (cy0 + 1U) : cy0;
+        const uint32_t c_fy = (uint32_t)(cy_q8 & 0xFF);
+        const uint32_t c_iy = 256U - c_fy;
+        const uint8_t *ur0 = u_plane + cy0 * uv_str;
+        const uint8_t *ur1 = u_plane + cy1 * uv_str;
+        const uint8_t *vr0 = v_plane + cy0 * uv_str;
+        const uint8_t *vr1 = v_plane + cy1 * uv_str;
+
         uint32_t *out_row = dst_fb + ((uint32_t)dst_y + dy) * dst_stride_px + dst_x;
         int32_t prev_y = -1;
+        int64_t sx_acc_q16 = start_x_q16;
 
-        for (uint16_t dx = 0U; dx < dst_w; ++dx) {
-            int32_t sx_q8 = (int32_t)((((int64_t)dx * 2 + 1) * ((int64_t)src->width << 8)) /
-                                      ((int64_t)dst_w * 2)) - 128;
-            int32_t cx_q8 = ((sx_q8 + 128) >> 1) - 128;
+        /* Left border (clamped) */
+        for (uint16_t dx = 0U; dx < int_start; ++dx, sx_acc_q16 += step_x_q16) {
+            int32_t raw_sx = (int32_t)(sx_acc_q16 >> 8);
+            int32_t sx_q8 = raw_sx < 0 ? 0 : (raw_sx > max_yx_q8 ? max_yx_q8 : raw_sx);
+            uint32_t yx0 = (uint32_t)(sx_q8 >> 8);
+            uint32_t yx1 = (yx0 + 1U < y_w) ? (yx0 + 1U) : yx0;
+            uint32_t y_fx = (uint32_t)(sx_q8 & 0xFF), y_ix = 256U - y_fx;
+            int32_t y_val = (int32_t)((((uint32_t)yr0[yx0] * y_ix + (uint32_t)yr0[yx1] * y_fx) * y_iy +
+                                       ((uint32_t)yr1[yx0] * y_ix + (uint32_t)yr1[yx1] * y_fx) * y_fy + 32768U) >> 16);
+            if (sharp > 0U && prev_y >= 0 && y_val > y_off + 4) {
+                y_val = clamp_i32(y_val + ((clamp_i32(y_val - prev_y, -24, 24) * (int32_t)sharp) >> 9), y_off, 255);
+            }
+            prev_y = y_val;
+            int32_t y_adj = y_val - y_off;
+            if (y_adj <= 0) { out_row[dx] = black_px; continue; }
+            int32_t cx_q8 = ((raw_sx + 128) >> 1) - 128;
+            if (cx_q8 < 0) cx_q8 = 0; else if (cx_q8 > max_cx_q8) cx_q8 = max_cx_q8;
+            uint32_t cx0 = (uint32_t)(cx_q8 >> 8);
+            uint32_t cx1 = (cx0 + 1U < uv_w) ? (cx0 + 1U) : cx0;
+            uint32_t c_fx = (uint32_t)(cx_q8 & 0xFF), c_ix = 256U - c_fx;
+            int32_t u_adj = (int32_t)((((uint32_t)ur0[cx0] * c_ix + (uint32_t)ur0[cx1] * c_fx) * c_iy +
+                                       ((uint32_t)ur1[cx0] * c_ix + (uint32_t)ur1[cx1] * c_fx) * c_fy + 32768U) >> 16) - 128;
+            int32_t v_adj = (int32_t)((((uint32_t)vr0[cx0] * c_ix + (uint32_t)vr0[cx1] * c_fx) * c_iy +
+                                       ((uint32_t)vr1[cx0] * c_ix + (uint32_t)vr1[cx1] * c_fx) * c_fy + 32768U) >> 16) - 128;
+            int32_t yt = c_y * y_adj + 512;
+            out_row[dx] = zdec_pack_px(clamp_u8((yt + k_rv * v_adj) >> 10),
+                                       clamp_u8((yt - k_gu * u_adj - k_gv * v_adj) >> 10),
+                                       clamp_u8((yt + k_bu * u_adj) >> 10), fmt);
+        }
 
-            int32_t y_val = (int32_t)zdec_bilerp_plane(src->y, src->y_stride, src->width, src->height, sx_q8, sy_q8);
-            if (o.sharpen_q8 > 0U && prev_y >= 0 && y_val > y_off + 4) {
-                /* Safe black-preserving horizontal micro-contrast boost (no ringing). */
-                int32_t edge = clamp_i32(y_val - prev_y, -24, 24);
-                y_val = clamp_i32(y_val + ((edge * (int32_t)o.sharpen_q8) >> 9), y_off, 255);
+        /* Interior fast-path: ZERO edge clamps + cached vertical chroma columns! */
+        uint32_t last_cx0 = 0xFFFFFFFFU;
+        uint32_t u_col0 = 0U, u_col1 = 0U, v_col0 = 0U, v_col1 = 0U;
+        for (uint16_t dx = int_start; dx < int_end; ++dx, sx_acc_q16 += step_x_q16) {
+            const int32_t raw_sx = (int32_t)(sx_acc_q16 >> 8);
+            const uint32_t yx0 = (uint32_t)(raw_sx >> 8);
+            const uint32_t y_fx = (uint32_t)(raw_sx & 0xFF);
+            const uint32_t y_ix = 256U - y_fx;
+            const uint32_t y_top = (uint32_t)yr0[yx0] * y_ix + (uint32_t)yr0[yx0 + 1U] * y_fx;
+            const uint32_t y_bot = (uint32_t)yr1[yx0] * y_ix + (uint32_t)yr1[yx0 + 1U] * y_fx;
+            int32_t y_val = (int32_t)((y_top * y_iy + y_bot * y_fy + 32768U) >> 16);
+
+            if (sharp > 0U && prev_y >= 0 && y_val > y_off + 4) {
+                y_val = clamp_i32(y_val + ((clamp_i32(y_val - prev_y, -24, 24) * (int32_t)sharp) >> 9), y_off, 255);
             }
             prev_y = y_val;
 
-            int32_t u_val = (int32_t)zdec_bilerp_plane(u_plane, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8);
-            int32_t v_val = (int32_t)zdec_bilerp_plane(v_plane, src->uv_stride, uv_w, uv_h, cx_q8, cy_q8);
-            out_row[dx] = zdec_yuv_px_convert(y_val, u_val, v_val, y_off, c_y, c_rv, c_gu, c_gv, c_bu,
-                                              o.sat_q8, o.out_fmt);
+            const int32_t y_adj = y_val - y_off;
+            if (y_adj <= 0) {
+                out_row[dx] = black_px;
+                continue;
+            }
+
+            const int32_t cx_q8 = ((raw_sx + 128) >> 1) - 128;
+            const uint32_t cx0 = (uint32_t)(cx_q8 >> 8);
+            if (cx0 != last_cx0) {
+                /* Vertically interpolate U & V columns ONLY when chroma index advances (~2x fewer loads+muls!). */
+                last_cx0 = cx0;
+                u_col0 = (uint32_t)ur0[cx0] * c_iy + (uint32_t)ur1[cx0] * c_fy;
+                u_col1 = (uint32_t)ur0[cx0 + 1U] * c_iy + (uint32_t)ur1[cx0 + 1U] * c_fy;
+                v_col0 = (uint32_t)vr0[cx0] * c_iy + (uint32_t)vr1[cx0] * c_fy;
+                v_col1 = (uint32_t)vr0[cx0 + 1U] * c_iy + (uint32_t)vr1[cx0 + 1U] * c_fy;
+            }
+            const uint32_t c_fx = (uint32_t)(cx_q8 & 0xFF);
+            const uint32_t c_ix = 256U - c_fx;
+            const int32_t u_adj = (int32_t)((u_col0 * c_ix + u_col1 * c_fx + 32768U) >> 16) - 128;
+            const int32_t v_adj = (int32_t)((v_col0 * c_ix + v_col1 * c_fx + 32768U) >> 16) - 128;
+
+            const int32_t yt = c_y * y_adj + 512;
+            const uint32_t r = clamp_u8((yt + k_rv * v_adj) >> 10);
+            const uint32_t g = clamp_u8((yt - k_gu * u_adj - k_gv * v_adj) >> 10);
+            const uint32_t b = clamp_u8((yt + k_bu * u_adj) >> 10);
+            out_row[dx] = zdec_pack_px(r, g, b, fmt);
+        }
+
+        /* Right border (clamped) */
+        for (uint16_t dx = int_end; dx < dst_w; ++dx, sx_acc_q16 += step_x_q16) {
+            int32_t raw_sx = (int32_t)(sx_acc_q16 >> 8);
+            int32_t sx_q8 = raw_sx < 0 ? 0 : (raw_sx > max_yx_q8 ? max_yx_q8 : raw_sx);
+            uint32_t yx0 = (uint32_t)(sx_q8 >> 8);
+            uint32_t yx1 = (yx0 + 1U < y_w) ? (yx0 + 1U) : yx0;
+            uint32_t y_fx = (uint32_t)(sx_q8 & 0xFF), y_ix = 256U - y_fx;
+            int32_t y_val = (int32_t)((((uint32_t)yr0[yx0] * y_ix + (uint32_t)yr0[yx1] * y_fx) * y_iy +
+                                       ((uint32_t)yr1[yx0] * y_ix + (uint32_t)yr1[yx1] * y_fx) * y_fy + 32768U) >> 16);
+            if (sharp > 0U && prev_y >= 0 && y_val > y_off + 4) {
+                y_val = clamp_i32(y_val + ((clamp_i32(y_val - prev_y, -24, 24) * (int32_t)sharp) >> 9), y_off, 255);
+            }
+            prev_y = y_val;
+            int32_t y_adj = y_val - y_off;
+            if (y_adj <= 0) { out_row[dx] = black_px; continue; }
+            int32_t cx_q8 = ((raw_sx + 128) >> 1) - 128;
+            if (cx_q8 < 0) cx_q8 = 0; else if (cx_q8 > max_cx_q8) cx_q8 = max_cx_q8;
+            uint32_t cx0 = (uint32_t)(cx_q8 >> 8);
+            uint32_t cx1 = (cx0 + 1U < uv_w) ? (cx0 + 1U) : cx0;
+            uint32_t c_fx = (uint32_t)(cx_q8 & 0xFF), c_ix = 256U - c_fx;
+            int32_t u_adj = (int32_t)((((uint32_t)ur0[cx0] * c_ix + (uint32_t)ur0[cx1] * c_fx) * c_iy +
+                                       ((uint32_t)ur1[cx0] * c_ix + (uint32_t)ur1[cx1] * c_fx) * c_fy + 32768U) >> 16) - 128;
+            int32_t v_adj = (int32_t)((((uint32_t)vr0[cx0] * c_ix + (uint32_t)vr0[cx1] * c_fx) * c_iy +
+                                       ((uint32_t)vr1[cx0] * c_ix + (uint32_t)vr1[cx1] * c_fx) * c_fy + 32768U) >> 16) - 128;
+            int32_t yt = c_y * y_adj + 512;
+            out_row[dx] = zdec_pack_px(clamp_u8((yt + k_rv * v_adj) >> 10),
+                                       clamp_u8((yt - k_gu * u_adj - k_gv * v_adj) >> 10),
+                                       clamp_u8((yt + k_bu * u_adj) >> 10), fmt);
         }
     }
     return 0;

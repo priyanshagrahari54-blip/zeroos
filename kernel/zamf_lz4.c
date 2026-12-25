@@ -9,12 +9,6 @@
 #define ZAMF_MAX_MATCH 131U /* 127 + 4 */
 #define ZAMF_MAX_LIT   128U /* 127 + 1 */
 
-static uint32_t hash4(const uint8_t *p) {
-    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-    return (v * 2654435761U) >> (32U - ZAMF_HASH_BITS);
-}
-
 int zamf_is_zero_page(const uint8_t *buf, uint32_t len) {
     if (!buf)
         return 0;
@@ -57,6 +51,11 @@ static int flush_literals(const uint8_t *src, uint32_t lit_start, uint32_t lit_e
     return 0;
 }
 
+static uint32_t zamf_read32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 int zamf_compress_block(const uint8_t *src, uint32_t src_len,
                         uint8_t *dst, uint32_t dst_cap,
                         uint16_t *hash_table) {
@@ -64,25 +63,37 @@ int zamf_compress_block(const uint8_t *src, uint32_t src_len,
         src_len > 65535U || dst_cap == 0U)
         return -1;
 
-    for (uint32_t i = 0U; i < ZAMF_HASH_SIZE; ++i)
-        hash_table[i] = 0xFFFFU;
+    /* 64-bit word clear (4x fewer iterations than uint16_t loop, alignment-safe). */
+    uint32_t hclr = 0U;
+    while (hclr < ZAMF_HASH_SIZE && (((uintptr_t)(hash_table + hclr)) & 7U) != 0U)
+        hash_table[hclr++] = 0xFFFFU;
+    uint64_t *ht64 = (uint64_t *)(void *)(hash_table + hclr);
+    uint32_t ht_words = (ZAMF_HASH_SIZE - hclr) >> 2;
+    for (uint32_t i = 0U; i < ht_words; ++i)
+        ht64[i] = 0xFFFFFFFFFFFFFFFFULL;
+    hclr += ht_words << 2;
+    while (hclr < ZAMF_HASH_SIZE)
+        hash_table[hclr++] = 0xFFFFU;
 
     uint32_t pos = 0U;
     uint32_t lit_start = 0U;
     uint32_t out_pos = 0U;
 
     while (pos + ZAMF_MIN_MATCH <= src_len) {
-        uint32_t h = hash4(src + pos);
+        uint32_t v = zamf_read32(src + pos);
+        uint32_t h = (v * 2654435761U) >> (32U - ZAMF_HASH_BITS);
         uint32_t ref = (uint32_t)hash_table[h];
         hash_table[h] = (uint16_t)pos;
 
         if (ref != 0xFFFFU && pos > ref && (pos - ref) <= ZAMF_PAGE_SIZE &&
-            src[ref] == src[pos] && src[ref + 1U] == src[pos + 1U] &&
-            src[ref + 2U] == src[pos + 2U] && src[ref + 3U] == src[pos + 3U]) {
+            zamf_read32(src + ref) == v) {
             uint32_t mlen = ZAMF_MIN_MATCH;
             uint32_t max_mlen = src_len - pos;
             if (max_mlen > ZAMF_MAX_MATCH)
                 max_mlen = ZAMF_MAX_MATCH;
+            while (mlen + 4U <= max_mlen &&
+                   zamf_read32(src + ref + mlen) == zamf_read32(src + pos + mlen))
+                mlen += 4U;
             while (mlen < max_mlen && src[ref + mlen] == src[pos + mlen])
                 mlen++;
 
@@ -132,8 +143,26 @@ int zamf_decompress_block(const uint8_t *src, uint32_t src_len,
             in_pos += 2U;
             if (dist == 0U || dist > out_pos || mlen > dst_cap - out_pos)
                 return -1;
-            for (uint32_t i = 0U; i < mlen; ++i)
-                dst[out_pos + i] = dst[out_pos - dist + i];
+            if (dist == 1U) {
+                /* Fast RLE broadcast (zero-page / solid fills common in zram2x). */
+                uint8_t b = dst[out_pos - 1U];
+                for (uint32_t i = 0U; i < mlen; ++i)
+                    dst[out_pos + i] = b;
+            } else if (dist >= 4U) {
+                uint32_t i = 0U;
+                while (i + 4U <= mlen) {
+                    dst[out_pos + i]      = dst[out_pos - dist + i];
+                    dst[out_pos + i + 1U] = dst[out_pos - dist + i + 1U];
+                    dst[out_pos + i + 2U] = dst[out_pos - dist + i + 2U];
+                    dst[out_pos + i + 3U] = dst[out_pos - dist + i + 3U];
+                    i += 4U;
+                }
+                for (; i < mlen; ++i)
+                    dst[out_pos + i] = dst[out_pos - dist + i];
+            } else {
+                for (uint32_t i = 0U; i < mlen; ++i)
+                    dst[out_pos + i] = dst[out_pos - dist + i];
+            }
             out_pos += mlen;
         }
     }
