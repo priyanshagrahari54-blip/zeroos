@@ -1,3 +1,19 @@
+## 2026-12-25 — latest-main Build and Stage 1 are blocked before QEMU
+
+| Gate | Main head / run | Result |
+|---|---|---|
+| ZEROOS Build | `5665ecfd3dc222fc04c3fc120f28ea0192457e25` / [#51623653829](https://github.com/actions/runs/51623653829) | FAIL — missing deleted browser header during session probe compile |
+| Stage 1 Scheduler | same head / [#51623653869](https://github.com/actions/runs/51623653869) | FAIL — same missing header |
+| QEMU boot / storage / production ISO | not reached | NOT RUN |
+
+Exact compiler error: `userspace/desktop/include/zeroos/desktop/desktop.h:25:10: fatal error: zeroos/desktop/browser.h: No such file or directory`. The browser stage removal deleted the header but left its umbrella include. Candidate PR #109 removes that include and adds a regression guard to both workflows. Candidate head `bdb44a07ffa5a5179679a256cab3b19fc28473f5`; CI result was not available at this review cutoff.
+
+Separate post-job cleanup reports an invalid submodule entry for `.claude/worktrees/hardening-mem-safety` with no URL in `.gitmodules`; track this independently after restoring the compile path.
+
+Release gates remain blocked: no current-main QEMU, ISO, or storage-persistence evidence; physical G560 certification; 600-second four-vCPU scheduler soak; interrupted-write/power-loss recovery; ACPI S5/suspend-resume; installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; unresolved security audit findings. Do not treat previous successful CI from older main commits as evidence for this head.
+
+---
+
 ## 2026-12-22 — exact latest-main validation
 
 | Gate | Exact head / run | Result |
