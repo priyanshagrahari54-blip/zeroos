@@ -1,0 +1,70 @@
+; ============================================================================
+; ZeroOS Lenovo G560 (Model 20042) — Windows 10 x64 Hardware-ID INF TEMPLATE
+; ============================================================================
+; IMPORTANT NOTICE:
+;   - This INF is an UNSIGNED Hardware-ID mapping template strictly for the
+;     drivers-only pack (win10_drivers/). It is NOT WHQL-signed and does NOT
+;     ship fake/spoofed .sys binaries, proprietary Broadcom firmware blobs,
+;     or fake Microsoft/Intel/Conexant/Realtek digital signatures.
+;   - Hardware IDs below are locked directly to the verified physical
+;     Lenovo G560 (20042, BIOS 29CN38WW V2.15) profile in g560_profile.h.
+;   - To deploy kernel-mode WDF .sys binaries on retail Windows 10 x64,
+;     compile KMDF wrappers with MSVC + Windows Driver Kit (WDK), pass HLK
+;     tests, and sign with an EV certificate (or Test Mode for local lab use).
+; ============================================================================
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/25/2026,1.0.0.0
+; CatalogFile intentionally omitted: unsigned reference template (no fake .cat)
+
+[Manufacturer]
+%ManufacturerName% = ZeroOS_G560_Models,NTamd64.10.0
+
+[ZeroOS_G560_Models.NTamd64.10.0]
+; --- Display / Graphics (Intel Ironlake HD Graphics, Gen5) ---
+%G560.IGPU.DeviceDesc%     = ZeroOS_NullTemplate, PCI\VEN_8086&DEV_0046
+
+; --- High Definition Audio Controller + Codecs ---
+%G560.HDA.DeviceDesc%      = ZeroOS_NullTemplate, PCI\VEN_8086&DEV_3B56
+%G560.CX20585.DeviceDesc%  = ZeroOS_NullTemplate, HDAUDIO\FUNC_01&VEN_14F1&DEV_5069
+%G560.HDMI.DeviceDesc%     = ZeroOS_NullTemplate, HDAUDIO\FUNC_01&VEN_8086&DEV_2804
+
+; --- Storage (Intel 5 Series/HM55 SATA AHCI -> Seagate ST9500325AS) ---
+%G560.AHCI.DeviceDesc%     = ZeroOS_NullTemplate, PCI\VEN_8086&DEV_3B29
+
+; --- USB 2.0 EHCI Controllers ---
+%G560.EHCI1.DeviceDesc%    = ZeroOS_NullTemplate, PCI\VEN_8086&DEV_3B3C
+%G560.EHCI2.DeviceDesc%    = ZeroOS_NullTemplate, PCI\VEN_8086&DEV_3B34
+
+; --- Ethernet LAN (Realtek PCIe FE Family RTL810xE, REV_02) ---
+%G560.LAN.DeviceDesc%      = ZeroOS_NullTemplate, PCI\VEN_10EC&DEV_8136
+
+; --- Wireless LAN (Broadcom BCM4313 802.11b/g/n — fw blob NOT included) ---
+%G560.WIFI.DeviceDesc%     = ZeroOS_NullTemplate, PCI\VEN_14E4&DEV_4727
+
+; --- Touchpad (Elantech PS/2 — NOT Synaptics) ---
+%G560.TOUCH.DeviceDesc%    = ZeroOS_NullTemplate, ACPI\ETD0600
+
+[ZeroOS_NullTemplate.NTamd64]
+; Intentionally binds no .sys binary until WDK KMDF wrapper is built & signed.
+
+[ZeroOS_NullTemplate.NTamd64.Services]
+AddService = , 0x00000002 ; Null service template marker
+
+[Strings]
+ProviderName         = "ZeroOS Drivers-Only Pack (Unsigned Reference Template)"
+ManufacturerName     = "ZeroOS Project — Lenovo G560 (20042) Hardware Lock"
+G560.IGPU.DeviceDesc = "Intel HD Graphics (Ironlake Gen5) — ZeroOS i915_ironlake_core ref"
+G560.HDA.DeviceDesc  = "Intel HM55 HD Audio Controller — ZeroOS hda_core ref"
+G560.CX20585.DeviceDesc = "Conexant CX20585 HDA Codec — ZeroOS audio_core/hda_core ref"
+G560.HDMI.DeviceDesc = "Intel HDMI Display Audio Codec — ZeroOS hda_core ref"
+G560.AHCI.DeviceDesc = "Intel HM55 SATA AHCI Controller (ST9500325AS) — ZeroOS st9500325as_core ref"
+G560.EHCI1.DeviceDesc = "Intel HM55 USB2 EHCI #1 — ZeroOS ehci_core ref"
+G560.EHCI2.DeviceDesc = "Intel HM55 USB2 EHCI #2 — ZeroOS ehci_core ref"
+G560.LAN.DeviceDesc  = "Realtek RTL810xE Fast Ethernet — ZeroOS net_g560_core/r8169_netif_glue ref"
+G560.WIFI.DeviceDesc = "Broadcom BCM4313 802.11b/g/n — ZeroOS bcm4313_g560_core ref (no blob)"
+G560.TOUCH.DeviceDesc = "Elantech PS/2 Touchpad (ETD0600) — ZeroOS touchpad_g560_core ref"
