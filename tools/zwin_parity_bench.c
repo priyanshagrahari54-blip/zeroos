@@ -12,7 +12,13 @@
  *     kernel/bcm4313_g560_core.c kernel/net_g560_core.c kernel/hda_core.c \
  *     kernel/ehci_core.c kernel/touchpad_g560_core.c \
  *     kernel/st9500325as_core.c kernel/ec_g560_core.c kernel/zbt_core.c \
- *     kernel/zmem_fast_core.c kernel/zperf_suite_core.c \
+ *     kernel/zmem_fast_core.c kernel/zperf_suite_core.c kernel/audio_core.c \
+ *     kernel/zdrv_d2_core.c kernel/zdrv_d3_core.c kernel/zdrv_d5_core.c \
+ *     kernel/zamf_lz4.c kernel/zwin_parity_core.c \
+ *     kernel/zd5_open_stack_core.c kernel/crypto.c \
+ *     kernel/zdrv_unified_selftest.c kernel/znextgen_core.c \
+ *     kernel/zopen_d5_scratch.c kernel/zdrv_turbo_core.c \
+ *     kernel/zdrv_mature_core.c \
  *     -o build/zwin-parity-bench && build/zwin-parity-bench
  */
 
@@ -40,6 +46,11 @@
 #include "zdrv_d3_core.h"
 #include "zdrv_d5_core.h"
 #include "zamf_lz4.h"
+#include "znextgen_core.h"
+#include "zopen_d5_scratch.h"
+#include "zdrv_turbo_core.h"
+#include "zdrv_mature_core.h"
+#include "zdrv_unified_selftest.h"
 
 static double now_ns(void)
 {
@@ -60,7 +71,7 @@ int main(void)
     const int N = 2000000;
     double t0;
 
-    printf("=== ZeroOS 56-Core Full-Stack Host Benchmark (-O2, NOT P6100 silicon) ===\n");
+    printf("=== ZeroOS 63-Core Full-Stack Host Benchmark (-O2, NOT P6100 silicon) ===\n");
 
     /* 1. Scheduler (zsched) */
     struct zsched_ctx sc;
@@ -273,6 +284,91 @@ int main(void)
     t0 = now_ns();
     for (int i = 0; i < N; ++i) sink += (uint64_t)(zd5_request_cap((enum zd5_cap_id)(i % ZD5_CAP_COUNT), &fb) < 0);
     printf("[D5  ] anti-spoof gate check        : %6.2f ns/op\n", (now_ns() - t0) / N);
+
+    /* 6c. Next-Gen (60th), Open D5 (61st), Turbo (62nd), Mature (63rd) + 10/10 Gate */
+    printf("\n=== Cores 60-63: Next-Gen / Open D5 / Turbo / Mature Benchmarks (-O2 host) ===\n");
+
+    struct zring_sqe sq[16], sqo;
+    struct zring_cqe cq[16], cqo;
+    struct zring_ctx rctx;
+    zring_init(&rctx, sq, cq, 16U);
+    memset(&sqo, 0, sizeof(sqo)); sqo.op = ZRING_OP_READ; sqo.user_data = 1ULL;
+    t0 = now_ns();
+    for (int i = 0; i < 1000000; ++i) {
+        zring_submit(&rctx, &sqo);
+        zring_pop_sqe(&rctx, &sqo);
+        zring_push_cqe(&rctx, 1ULL, 4096);
+        sink += (uint64_t)zring_poll_cqe(&rctx, &cqo);
+    }
+    printf("[C60 ] io_uring SQ+CQ round-trip    : %6.2f ns/op\n", (now_ns() - t0) / 1000000.0);
+
+    static uint8_t blk4k[4096];
+    memset(blk4k, 0x5A, sizeof(blk4k));
+    t0 = now_ns();
+    for (int i = 0; i < 50000; ++i) sink += zcrc32c_fast(blk4k, 4096U, 0U);
+    double c32_us = (now_ns() - t0) / 50000.0 / 1e3;
+    printf("[C60 ] CRC32C 4KB LUT               : %6.2f us/4KB (%.0f MB/s)\n", c32_us, 4096.0 / c32_us);
+
+    t0 = now_ns();
+    for (int i = 0; i < 200; ++i) {
+        zfb_fill_xrgb_fast64(g_fb_dst, 1366U * 768U, 0x00112233U);
+        sink += g_fb_dst[0];
+    }
+    double f64_ms = (now_ns() - t0) / 200.0 / 1e6;
+    printf("[C60 ] 64b fill 1366x768            : %6.3f ms/frame (%.1f GB/s)\n",
+           f64_ms, (1366.0 * 768.0 * 4.0) / (f64_ms * 1e6));
+
+    uint8_t dig[32];
+    t0 = now_ns();
+    for (int i = 0; i < 5000; ++i) { zsha256_hash(blk4k, 4096U, dig); sink += dig[0]; }
+    double s256_us = (now_ns() - t0) / 5000.0 / 1e3;
+    printf("[C61 ] FIPS SHA-256 4KB             : %6.2f us/4KB (%.1f MB/s)\n", s256_us, 4096.0 / s256_us);
+
+    struct zampdu_reorder amp;
+    zampdu_init(&amp, 0U);
+    t0 = now_ns();
+    for (uint32_t i = 0; i < 2000000U; ++i) sink += zampdu_accept(&amp, (uint16_t)(i & 0x0FFFU));
+    printf("[C62 ] mac80211 A-MPDU BA accept    : %6.2f ns/pkt\n", (now_ns() - t0) / 2000000.0);
+
+    struct zbql_napi bql;
+    zbql_init(&bql, 4096U, 65536U);
+    t0 = now_ns();
+    for (int i = 0; i < 2000000; ++i) {
+        sink += (uint64_t)zbql_can_queue(&bql, 1500U);
+        zbql_on_complete(&bql, 1500U);
+    }
+    printf("[C62 ] r8169 BQL queue+complete     : %6.2f ns/pkt\n", (now_ns() - t0) / 2000000.0);
+
+    struct zgov_state gov;
+    zgov_init(&gov);
+    t0 = now_ns();
+    for (int i = 0; i < N; ++i) sink += zgov_step(&gov, (uint8_t)(50 + (i & 31)), (uint8_t)(i & 127), 1);
+    printf("[C63 ] Thermal/Power gov step       : %6.2f ns/op\n", (now_ns() - t0) / N);
+
+    struct zspsc_q spsc;
+    zspsc_init(&spsc);
+    uint64_t ev = 0ULL;
+    t0 = now_ns();
+    for (int i = 0; i < 2000000; ++i) {
+        zspsc_push(&spsc, (uint64_t)i);
+        sink += (uint64_t)(zspsc_pop(&spsc, &ev) ? ev : 0ULL);
+    }
+    printf("[C63 ] Lock-free SPSC push+pop      : %6.2f ns/op\n", (now_ns() - t0) / 2000000.0);
+
+    t0 = now_ns();
+    for (int i = 0; i < 100; ++i) {
+        zblend_xrgb50_fast64(g_fb_dst, g_fb_src, 1366U * 768U);
+        sink += g_fb_dst[0];
+    }
+    double bl_ms = (now_ns() - t0) / 100.0 / 1e6;
+    printf("[C63 ] SWAR-64 50/50 blend 1366x768 : %6.3f ms/frame (%.1f GB/s)\n",
+           bl_ms, (1366.0 * 768.0 * 4.0) / (bl_ms * 1e6));
+
+    struct zust_report ur;
+    t0 = now_ns();
+    for (int i = 0; i < 10000; ++i) { (void)zdrv_unified_run_all(&ur); sink += ur.pass_mask; }
+    printf("[GATE] Unified 10/10 selftest       : %6.2f us/run (mask=0x%03x)\n",
+           (now_ns() - t0) / 10000.0 / 1e3, ur.pass_mask);
 
     /* 7. High-level RAM headroom vs published reference OS estimates */
     printf("\n=== Reference Idle RAM Headroom (Published Estimates, NOT spoofed) ===\n");

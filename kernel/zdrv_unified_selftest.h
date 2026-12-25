@@ -17,8 +17,12 @@
 #define ZUST_BIT_D5_NO_SPOOF_GATE     (1U << 3)
 #define ZUST_BIT_WIN_PARITY_57        (1U << 4)
 #define ZUST_BIT_D5_OPEN_STACK_58     (1U << 5)
-#define ZUST_ALL_BITS                 0x3FU
-#define ZUST_TOTAL_SUITES             6U
+#define ZUST_BIT_NEXTGEN_60           (1U << 6)
+#define ZUST_BIT_OPEN_D5_SCRATCH_61   (1U << 7)
+#define ZUST_BIT_TURBO_62             (1U << 8)
+#define ZUST_BIT_MATURE_63            (1U << 9)
+#define ZUST_ALL_BITS                 0x3FFU
+#define ZUST_TOTAL_SUITES             10U
 
 struct zust_report {
     uint32_t pass_mask;

@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot zvideo_fps_core zdecode_ll_core zmem_fast_core zdecode_hd_core zbt_core zcdm_core zdrv_ctl_core zperf_suite_core st9500325as_core z3d_core zwin_edge_core zdrv_d2_core zdrv_d3_core zdrv_d5_core zwin_parity_core zd5_open_stack_core zdrv_unified_selftest znextgen_core zopen_d5_scratch zdrv_turbo_core
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic g560_profile zblackbox zbench zboottrace hda_core net_g560_core ehci_core zdoorbell zamf_lz4 zcachex i915_ironlake_core zshield_dns zramfs_core touchpad_g560_core bcm4313_g560_core ec_g560_core r8169_netif_glue uhci_usb_hid_bot zvideo_fps_core zdecode_ll_core zmem_fast_core zdecode_hd_core zbt_core zcdm_core zdrv_ctl_core zperf_suite_core st9500325as_core z3d_core zwin_edge_core zdrv_d2_core zdrv_d3_core zdrv_d5_core zwin_parity_core zd5_open_stack_core zdrv_unified_selftest znextgen_core zopen_d5_scratch zdrv_turbo_core zdrv_mature_core
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -288,7 +288,7 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/zwin-parity-core-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zd5_open_stack_core_test.c kernel/zd5_open_stack_core.c kernel/crypto.c -o $(BUILD)/zd5-open-stack-core-test
 	$(BUILD)/zd5-open-stack-core-test
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zdrv_unified_selftest_test.c kernel/zdrv_unified_selftest.c kernel/i915_ironlake_core.c kernel/audio_core.c kernel/touchpad_g560_core.c kernel/zbt_core.c kernel/zdrv_d2_core.c kernel/zdrv_d3_core.c kernel/zamf_lz4.c kernel/zdrv_d5_core.c kernel/zwin_parity_core.c kernel/zd5_open_stack_core.c kernel/crypto.c -o $(BUILD)/zdrv-unified-selftest-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zdrv_unified_selftest_test.c kernel/zdrv_unified_selftest.c kernel/i915_ironlake_core.c kernel/audio_core.c kernel/touchpad_g560_core.c kernel/zbt_core.c kernel/zdrv_d2_core.c kernel/zdrv_d3_core.c kernel/zamf_lz4.c kernel/zdrv_d5_core.c kernel/zwin_parity_core.c kernel/zd5_open_stack_core.c kernel/crypto.c kernel/znextgen_core.c kernel/zopen_d5_scratch.c kernel/zdrv_turbo_core.c kernel/zdrv_mature_core.c -o $(BUILD)/zdrv-unified-selftest-test
 	$(BUILD)/zdrv-unified-selftest-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/znextgen_core_test.c kernel/znextgen_core.c -o $(BUILD)/znextgen-core-test
 	$(BUILD)/znextgen-core-test
@@ -296,6 +296,8 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/zopen-d5-scratch-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zdrv_turbo_core_test.c kernel/zdrv_turbo_core.c kernel/zopen_d5_scratch.c -o $(BUILD)/zdrv-turbo-core-test
 	$(BUILD)/zdrv-turbo-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/zdrv_mature_core_test.c kernel/zdrv_mature_core.c -o $(BUILD)/zdrv-mature-core-test
+	$(BUILD)/zdrv-mature-core-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test

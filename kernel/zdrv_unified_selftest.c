@@ -9,6 +9,10 @@
 #include "zdrv_d5_core.h"
 #include "zwin_parity_core.h"
 #include "zd5_open_stack_core.h"
+#include "znextgen_core.h"
+#include "zopen_d5_scratch.h"
+#include "zdrv_turbo_core.h"
+#include "zdrv_mature_core.h"
 
 static void put_le16_u(uint8_t *p, uint16_t v)
 {
@@ -222,6 +226,104 @@ static int suite_open_stack_58(void)
     return (zbrcm_parse_fw_container(fw, sizeof(fw), &fws) == 0 && fws.valid) ? 0 : -1;
 }
 
+static int suite_nextgen_60(void)
+{
+    struct zring_sqe sq[8], sqo;
+    struct zring_cqe cq[8], cqo;
+    struct zring_ctx rc;
+    const uint8_t s123[9] = { '1','2','3','4','5','6','7','8','9' };
+    const struct zbpf_insn prog[2] = {
+        { ZBPF_MOV_IMM, 0U, 0U, 0U, 42U },
+        { ZBPF_RET_R0,  0U, 0U, 0U, 0U }
+    };
+    struct zapp_result ar;
+    uint32_t px[8];
+
+    if (zring_init(&rc, sq, cq, 8U) != 0) return -1;
+    zero_mem(&sqo, sizeof(sqo)); sqo.op = ZRING_OP_READ; sqo.user_data = 77ULL;
+    if (zring_submit(&rc, &sqo) != 0) return -1;
+    if (zring_pop_sqe(&rc, &sqo) != 0 || sqo.user_data != 77ULL) return -1;
+    if (zring_push_cqe(&rc, 77ULL, 4096) != 0) return -1;
+    if (zring_poll_cqe(&rc, &cqo) != 0 || cqo.res != 4096) return -1;
+    if (zbpf_verify(prog, 2U) != 0) return -1;
+    if (zapp_run_sandboxed(prog, 2U, ZAPP_CAP_DISPLAY, ZAPP_CAP_DISPLAY, 16U, &ar) != 0 || ar.exit_code != 42) return -1;
+    if (zcrc32c_fast(s123, 9U, 0U) != 0xE3069283U) return -1;
+    zfb_fill_xrgb_fast64(px, 8U, 0x00112233U);
+    return (px[7] == 0x00112233U) ? 0 : -1;
+}
+
+static int suite_open_d5_61(void)
+{
+    const uint8_t abc[3] = { 'a', 'b', 'c' };
+    const uint8_t expect[32] = {
+        0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+        0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad
+    };
+    uint8_t dig[32];
+    struct zima_state enc, dec;
+    const struct zsvm_insn prog[4] = {
+        { ZSVM_PUSH, {0}, 6 }, { ZSVM_PUSH, {0}, 7 }, { ZSVM_MUL, {0}, 0 }, { ZSVM_RET, {0}, 0 }
+    };
+    int32_t out = 0;
+
+    zsha256_hash(abc, 3U, dig);
+    if (zsha256_equal_ct(dig, expect) != 1) return -1;
+    zima_init(&enc); zima_init(&dec);
+    (void)zima_decode_sample(&dec, zima_encode_sample(&enc, 1000));
+    return (zsvm_exec(prog, 4U, 10U, &out) == 0 && out == 42) ? 0 : -1;
+}
+
+static int suite_turbo_62(void)
+{
+    struct zampdu_reorder amp;
+    struct zbql_napi bql;
+    struct zgpu_sched gs;
+    struct zreadahead ra;
+    uint8_t prio = 0U;
+    uint32_t seq = 0U;
+    uint64_t pref = 0ULL;
+
+    zampdu_init(&amp, 10U);
+    if (zampdu_accept(&amp, 11U) != 0U || zampdu_accept(&amp, 10U) != 2U) return -1;
+    zbql_init(&bql, 4096U, 65536U);
+    if (zbql_can_queue(&bql, 1500U) != 1) return -1;
+    zbql_on_complete(&bql, 1500U);
+    zgpu_sched_init(&gs);
+    if (zgpu_sched_submit(&gs, ZGPU_PRIO_UI_COMP, &seq) != 0) return -1;
+    if (zgpu_sched_pick(&gs, &prio, &seq) != 1 || prio != ZGPU_PRIO_UI_COMP) return -1;
+    zra_init(&ra);
+    (void)zra_predict(&ra, 100ULL, 8U, &pref);
+    return (zra_predict(&ra, 108ULL, 8U, &pref) == 8U) ? 0 : -1;
+}
+
+static int suite_mature_63(void)
+{
+    struct zgov_state gov;
+    const uint64_t pages[3] = { 0x10000ULL, 0x11000ULL, 0x12000ULL };
+    struct zsg_entry segs[4];
+    struct zspsc_q q;
+    uint64_t ev = 0ULL;
+    struct zqos_bucket tb;
+    struct zpace_ctx pc;
+    uint32_t d[2] = { 0x00FF0000U, 0x0000FF00U };
+    uint32_t s[2] = { 0x000000FFU, 0x00FF0000U };
+    struct zwdt_drv wd;
+
+    zgov_init(&gov);
+    if (zgov_step(&gov, 90U, 99U, 1) != ZGOV_THROTTLE) return -1;
+    if (zsg_coalesce(pages, 3U, 4096U, 65536U, segs, 4U) != 1U) return -1;
+    zspsc_init(&q);
+    if (zspsc_push(&q, 123ULL) != 0 || zspsc_pop(&q, &ev) != 1 || ev != 123ULL) return -1;
+    zqos_init(&tb, 100U, 10U, 0ULL);
+    if (zqos_allow(&tb, 50U, 0ULL) != 1) return -1;
+    zpace_init(&pc, 16666U);
+    if (zpace_step(&pc, 16000U) != 0) return -1;
+    zblend_xrgb50_fast64(d, s, 2U);
+    if (d[0] != 0x007F007FU) return -1;
+    zwdt_init(&wd);
+    return (zwdt_record_fault(&wd, 0ULL) == ZWDT_RESTART) ? 0 : -1;
+}
+
 int zdrv_unified_run_all(struct zust_report *out)
 {
     uint32_t pass = 0U, fail = 0U;
@@ -233,6 +335,10 @@ int zdrv_unified_run_all(struct zust_report *out)
     if (suite_d5_gate() == 0)       { pass |= ZUST_BIT_D5_NO_SPOOF_GATE;    cnt++; } else fail |= ZUST_BIT_D5_NO_SPOOF_GATE;
     if (suite_win_parity_57() == 0) { pass |= ZUST_BIT_WIN_PARITY_57;       cnt++; } else fail |= ZUST_BIT_WIN_PARITY_57;
     if (suite_open_stack_58() == 0) { pass |= ZUST_BIT_D5_OPEN_STACK_58;    cnt++; } else fail |= ZUST_BIT_D5_OPEN_STACK_58;
+    if (suite_nextgen_60() == 0)    { pass |= ZUST_BIT_NEXTGEN_60;          cnt++; } else fail |= ZUST_BIT_NEXTGEN_60;
+    if (suite_open_d5_61() == 0)    { pass |= ZUST_BIT_OPEN_D5_SCRATCH_61;  cnt++; } else fail |= ZUST_BIT_OPEN_D5_SCRATCH_61;
+    if (suite_turbo_62() == 0)      { pass |= ZUST_BIT_TURBO_62;            cnt++; } else fail |= ZUST_BIT_TURBO_62;
+    if (suite_mature_63() == 0)     { pass |= ZUST_BIT_MATURE_63;           cnt++; } else fail |= ZUST_BIT_MATURE_63;
 
     if (out) {
         out->pass_mask = pass;
