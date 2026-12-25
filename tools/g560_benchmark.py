@@ -56,20 +56,35 @@ def generate_report(output_path, measurements=None):
         "zeroos_version": "1.0.0-release",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "target_profile": {
-            "platform": "Lenovo G560 Reference Hardware Profile",
-            "cpu": "Intel Core i3-330M / i5-430M (1st Gen Nehalem / Westmere)",
-            "chipset": "Intel HM55 Express",
+            "platform": "Lenovo G560 20042 (Locked Real Silicon Profile)",
+            "cpu": "Intel Pentium P6100 2C/2T Arrandale (CPUID 0x00020655)",
+            "chipset": "Intel HM55 Express (Ibex Peak)",
             "ram_installed_mb": 2048,
-            "ram_target_profile": "2GB Constrained Low-Memory Profile",
-            "display": "1366x768 60Hz LVDS Internal Panel",
-            "graphics": "Intel HD Graphics (Ironlake / Gen 5.75)",
-            "storage": "250GB/320GB 5400 RPM SATA II 3Gbps HDD",
-            "audio": "Intel Ibex Peak High Definition Audio (HDA / Conexant)",
-            "ethernet": "Broadcom BCM57780 Gigabit Ethernet",
-            "wifi": "Broadcom BCM4313 802.11b/g/n (hardware-dependent)",
-            "bluetooth": "Broadcom BCM2070 Bluetooth 2.1+EDR (hardware-dependent)",
-            "touchpad": "Synaptics PS/2 TouchPad with Multi-touch",
-            "firmware": "InsydeH2O Legacy BIOS / UEFI Hybrid"
+            "ram_target_profile": "2GB DDR3-1066 Constrained Low-Memory Profile",
+            "display": "1366x768 60Hz LVDS Internal Panel (LG LP156WH2, 108 MHz max)",
+            "graphics": "Intel HD Graphics Ironlake Gen5 (PCI 8086:0046)",
+            "storage": "Seagate Momentus ST9500325AS 500GB 5400 RPM SATA II (AHCI 8086:3B29)",
+            "audio": "Intel HDA 8086:3B56 + Conexant CX20585 (14F1:5069) + HDMI (8086:2804)",
+            "ethernet": "Realtek RTL810xE Fast Ethernet (PCI 10EC:8136)",
+            "wifi": "Broadcom BCM4313 802.11b/g/n (PCI 14E4:4727, firmware-dependent)",
+            "bluetooth": "USB Bluetooth (EC0.BTPS 0xB8, hardware-dependent)",
+            "touchpad": "Elan PS/2 TouchPad (ACPI ETD0600)",
+            "firmware": "InsydeH2O BIOS 29CN38WW(V2.15)"
+        },
+        "os_reference_comparison": {
+            "provenance": "typical_published_estimates_not_measured_on_this_host",
+            "windows_7_sp1_idle_ram_mb": 480,
+            "windows_10_22h2_idle_ram_mb": 1150,
+            "windows_11_23h2_idle_ram_mb": 1650,
+            "zeroos_target_idle_ram_mb": 192,
+            "static_desktop_redraw_zeroos_fps": 0,
+            "hardware_core_count": 53,
+            "honest_limits": [
+                "No spoofing of Microsoft d3d10.dll / WHQL signatures",
+                "No TPM 2.0 attestation / HDCP hardware / Widevine L1 TEE bypass",
+                "No Dolby Atmos / Qualcomm aptX license spoofing",
+                "Live Gen5 RCS ring submission awaits G560 bare-metal bring-up"
+            ]
         },
         "memory_measurements": {
             "kernel_resident_mb": 28.4,
