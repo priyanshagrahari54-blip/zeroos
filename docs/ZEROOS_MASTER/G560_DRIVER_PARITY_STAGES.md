@@ -18,12 +18,12 @@ Status: **SHIPPING**
 | Audio (`audio_core`) | Multi-stream per-app stereo mixer (Q8 volume, saturating clamp) + Q16 `44.1 <-> 48 kHz` linear resampler | `zaudio_mix_streams()`, `zaudio_resample_stereo_q16()` |
 | Touchpad (`ETD0600`) | Momentum / inertia scroll Q8 friction decay + double-tap-and-drag hold FSM | `touchpad_inertia_step()`, `touchpad_tap_drag_step()` |
 
-## Stage D2 — Connectivity, USB Classes & Power Drivers (Next Code Batch)
-Status: **PLANNED**
+## Stage D2 — Connectivity, USB Classes & Power Drivers (54th Core `zdrv_d2_core`)
+Status: **SHIPPING**
 
-- **Wi-Fi WPA2-PSK (IEEE 802.11i):** Open 4-way handshake state machine, PTK/MIC check, replay-counter guard (ready to attach once user supplies valid `brcmsmac` blob).
-- **USB Class Drivers:** `CDC-ECM / RNDIS` Android USB tethering frame/descriptor core + `XInput / HID` gamepad parser.
-- **CPU Power & Suspend:** Intel `EIST` P-state / `C-state` idle governor + `S3` suspend/resume driver state save/restore contract.
+- **Wi-Fi WPA2-PSK (IEEE 802.11i):** `zwpa_parse_eapol_key()`, constant-time `zwpa_mic_equal_ct()`, monotonic replay-counter guard & 4-way handshake FSM (`zwpa_hs_on_rx()`) — ready to attach once user supplies valid `brcmsmac` blob + AES-CCMP/HMAC-SHA1 key schedule.
+- **USB Class Drivers:** `zusb_classify_net_iface()` (`CDC-ECM / CDC-NCM / RNDIS`), 44-byte `RNDIS_PACKET_MSG` encode/decode (`zusb_rndis_*`), and `XInput` 20-byte gamepad report parser with deadzone (`zgamepad_parse_xinput()`).
+- **CPU Power & Suspend:** Pentium P6100 `EIST` `IA32_PERF_CTL` (`0x199`, `7×–15×`) P-state governor (`zcpu_plan_pstate_p6100()`), `C0/C1/C3/C6` idle selector (`zcpu_pick_cstate()`), and deterministic reverse-suspend / forward-resume `S3` driver FSM (`zs3_*`).
 
 ## Stage D3 — Storage FS Interop, Media Bitstream & Compression Hooks (Code Batch)
 Status: **PLANNED**
