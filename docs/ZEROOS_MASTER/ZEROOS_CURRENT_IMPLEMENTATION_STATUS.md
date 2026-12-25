@@ -1,3 +1,15 @@
+## 2026-12-25 — browser-stage removal exposed a native build blocker; focused correction proposed
+
+- Latest main: `5665ecfd3dc222fc04c3fc120f28ea0192457e25` (merge PR #108, removal of ZeroBrowser / Stage 7).
+- Exact push workflows for this main commit failed: Build [#51623653829](https://github.com/actions/runs/51623653829) and Stage 1 Scheduler [#51623653869](https://github.com/actions/runs/51623653869). Both failures occur during compilation, before QEMU/ISO/persistence gates can run.
+- Build log: `userspace/session/session.c` includes the shared desktop umbrella header, which still includes the deleted `zeroos/desktop/browser.h` at `userspace/desktop/include/zeroos/desktop/desktop.h:25`; compiler exits at `Makefile:272` while building `build/session_probe.elf`. Stage 1 fails at the same missing-header dependency. No QEMU boot or production ISO result exists for this main revision.
+- Separate checkout-cleanup warning: Git reports `fatal: No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules` during post-job cleanup. This is not the primary compile failure, but repository submodule metadata also needs hygiene review.
+- Focused candidate PR #109 removes only the stale umbrella include, adds `tools/test_browser_stage_removal.py`, and runs that regression in both Build and Stage 1 workflows. PR: https://github.com/priyanshagrahari54-blip/zeroos/pull/109. Candidate head: `bdb44a07ffa5a5179679a256cab3b19fc28473f5`.
+- Candidate CI has not yet returned in this review. Do not merge or claim the build fixed until the regression, native build, QEMU, storage persistence, production ISO/smoke and Stage 1 checks pass on the candidate head. No implementation percentage increase.
+- Highest next action: resolve the stale browser include dependency through PR #109, then rerun full boot gates. Preserve the user's existing UI/desktop work; this is a compile integration correction, not a new UI feature.
+
+---
+
 ## 2026-12-22 — latest-main boot evidence refreshed; SYS_WAIT fix remains a stale-base candidate
 
 - Latest main reviewed: `99910bbb307842ca1e0107047267b23ab12d2c5d`. Exact-head Build #2658 [run 50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [run 50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) both completed SUCCESS.
