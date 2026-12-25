@@ -40,16 +40,26 @@ uint32_t ec_g560_diff_regs(const uint8_t idle_dump[256],
     if (!idle_dump || !load_dump)
         return 0U;
     uint32_t found = 0U;
-    for (uint32_t off = 0U; off < 256U; ++off) {
-        if (idle_dump[off] == load_dump[off])
+    /* 64-bit word scan skips 8 unchanged EC registers per iteration. */
+    for (uint32_t off = 0U; off < 256U; off += 8U) {
+        uint64_t a, b, x;
+        __builtin_memcpy(&a, idle_dump + off, 8U);
+        __builtin_memcpy(&b, load_dump + off, 8U);
+        x = a ^ b;
+        if (x == 0ULL)
             continue;
-        if (out && found < max_out) {
-            out[found].offset = (uint8_t)off;
-            out[found].idle_val = idle_dump[off];
-            out[found].load_val = load_dump[off];
-            out[found].delta = (int16_t)load_dump[off] - (int16_t)idle_dump[off];
+        for (uint32_t k = 0U; k < 8U; ++k) {
+            if (((x >> (k * 8U)) & 0xFFULL) == 0ULL)
+                continue;
+            uint32_t idx = off + k;
+            if (out && found < max_out) {
+                out[found].offset = (uint8_t)idx;
+                out[found].idle_val = idle_dump[idx];
+                out[found].load_val = load_dump[idx];
+                out[found].delta = (int16_t)load_dump[idx] - (int16_t)idle_dump[idx];
+            }
+            found++;
         }
-        found++;
     }
     return found;
 }

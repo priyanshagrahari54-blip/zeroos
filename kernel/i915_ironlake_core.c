@@ -344,17 +344,17 @@ static uint32_t ilk_abs_diff(uint32_t a, uint32_t b) {
 
 uint32_t ilk_motion_blend_xrgb(uint32_t prev_xrgb, uint32_t curr_xrgb,
                                uint32_t motion_thresh) {
-    uint32_t pr = (prev_xrgb >> 16) & 0xFFU, cr = (curr_xrgb >> 16) & 0xFFU;
-    uint32_t pg = (prev_xrgb >> 8)  & 0xFFU, cg = (curr_xrgb >> 8)  & 0xFFU;
-    uint32_t pb = prev_xrgb & 0xFFU,         cb = curr_xrgb & 0xFFU;
+    uint32_t p = prev_xrgb & 0x00FFFFFFU;
+    uint32_t c = curr_xrgb & 0x00FFFFFFU;
+    uint32_t pr = (p >> 16), cr = (c >> 16);
+    uint32_t pg = (p >> 8) & 0xFFU, cg = (c >> 8) & 0xFFU;
+    uint32_t pb = p & 0xFFU, cb = c & 0xFFU;
     uint32_t diff = ilk_abs_diff(pr, cr) + ilk_abs_diff(pg, cg) + ilk_abs_diff(pb, cb);
     /* Static pixels or huge scene cuts return exact current frame (zero blur!). */
     if (diff <= motion_thresh || diff >= 240U)
-        return curr_xrgb & 0x00FFFFFFU;
-    uint32_t r = (pr + cr) >> 1;
-    uint32_t g = (pg + cg) >> 1;
-    uint32_t b = (pb + cb) >> 1;
-    return (r << 16) | (g << 8) | b;
+        return c;
+    /* Bit-exact branchless SWAR per-channel average: (a&b) + (((a^b)&0xFEFEFE)>>1). */
+    return (p & c) + (((p ^ c) & 0x00FEFEFEU) >> 1);
 }
 
 int ilk_get_cru_preset(uint32_t idx, struct ilk_cru_preset *out) {
