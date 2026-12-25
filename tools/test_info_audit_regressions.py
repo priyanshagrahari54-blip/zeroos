@@ -318,5 +318,64 @@ class InfoAuditRegressionTest(unittest.TestCase):
 
 
 
+    def test_d70_files_window_drag_focus_and_key_gate(self):
+        session = read("userspace/session/session.c")
+        handler = region(session, "static void session_pointer_event",
+                         "\nstatic int band_hits_rect")
+        # Drag + resize modes exist for both windows.
+        for mode in ("POINTER_MODE_DRAG_TERMINAL",
+                     "POINTER_MODE_RESIZE_TERMINAL",
+                     "POINTER_MODE_DRAG_FILES",
+                     "POINTER_MODE_RESIZE_FILES"):
+            self.assertIn(mode, handler, mode)
+        # Files title bar drags, body press parks shell keys.
+        self.assertIn("cursor_y < fw.y + 36", handler)
+        self.assertIn("term_focused = 0;", handler)
+        # Hint shows while Files holds focus; loop gates shell keys.
+        self.assertIn("Click Terminal to type", session)
+        loop = region(session, "interactive desktop session ready.",
+                      "\n#endif\n}")
+        self.assertIn("if (!term_focused)", loop)
+
+    def test_d71_shared_rect_helpers_single_source(self):
+        session = read("userspace/session/session.c")
+        # One definition each; composition + interactive geometry share.
+        self.assertEqual(
+            session.count("static struct zd_rect session_terminal_rect("), 1)
+        self.assertEqual(
+            session.count("static struct zd_rect session_files_rect("), 1)
+        self.assertIn("tw = session_terminal_rect(w, h);", session)
+        self.assertIn("fw = session_files_rect(w, h);", session)
+        self.assertIn("term_rect = session_terminal_rect(w, h);", session)
+        handler = region(session, "static void session_pointer_event",
+                         "\nstatic int band_hits_rect")
+        self.assertIn("term_extra_w += new_w - term_rect.w;", handler)
+        self.assertIn("file_extra_w += new_w - cur.w;", handler)
+
+    def test_d72_context_menu_and_dock_pin_focus(self):
+        session = read("userspace/session/session.c")
+        handler = region(session, "static void session_pointer_event",
+                         "\nstatic int band_hits_rect")
+        # Right button opens the menu; items activate/dismiss correctly.
+        self.assertIn("ev->code == 2", handler)
+        self.assertIn("menu_open = 1;", handler)
+        self.assertIn("term_full_repaint = 1;", handler)
+        self.assertIn('"Refresh desktop"', session)
+        self.assertIn("session_menu_items[SESSION_MENU_ITEMS]", session)
+        # Dock pins mirror zd_paint_bar hit geometry.
+        self.assertIn("session_dock_pin_rect(term_panel_w, term_panel_h, 0,",
+                      handler)
+        self.assertIn("session_dock_pin_rect(term_panel_w, term_panel_h, 1,",
+                      handler)
+        # Escape closes; full repaint clears after one pass.
+        loop = region(session, "interactive desktop session ready.",
+                      "\n#endif\n}")
+        self.assertIn("ZEROOS_KEY_ESCAPE", loop)
+        redraw = region(session, "static void term_redraw(void)",
+                        "\n#endif\n\nint session_main")
+        self.assertIn("term_full_repaint = 0;", redraw)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

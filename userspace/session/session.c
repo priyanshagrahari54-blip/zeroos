@@ -187,6 +187,10 @@ static void term_feed(const char *s);
 #ifndef ZEROOS_BOOT_CERTIFICATION
 static void session_cursor_overlay(struct zd_bitmap *panel, int32_t y0,
                                    int32_t rows);
+static void session_focus_overlay(struct zd_bitmap *panel, int32_t y0,
+                                  int32_t rows);
+static void session_menu_overlay(struct zd_bitmap *panel, int32_t y0,
+                                 int32_t rows);
 #endif
 
 static void say(const char *s) {
@@ -529,6 +533,84 @@ static const uint32_t *session_pixel_source(void *context,
  * zero in the certification flavour, which ignores pointer events. */
 static int32_t term_off_x;
 static int32_t term_off_y;
+/* Window size growth from corner-drag resize (production pointer
+ * interaction). Zero until resized, and always zero in the
+ * certification flavour, which ignores pointer events. */
+static int32_t term_extra_w;
+static int32_t term_extra_h;
+static int32_t file_off_x;
+static int32_t file_off_y;
+static int32_t file_extra_w;
+static int32_t file_extra_h;
+
+/* Single source for the Terminal.app window rect: composition
+ * painting and interactive geometry both consume this, so pointer
+ * drag/resize state can never desync paint from hit-testing. With
+ * every offset zero it reproduces the historical fixed layout
+ * exactly (certification battery pixel contracts unchanged). */
+static struct zd_rect session_terminal_rect(int32_t w, int32_t h) {
+    struct zd_rect r;
+    int32_t dock_top = h - 74;
+
+    r.x = w >= 1000 ? 276 : w / 20;
+    r.y = 62;
+    r.w = ZD_MIN(480, w * 2 / 5);
+    r.h = ZD_MIN(330, h * 3 / 5);
+    if (r.y + r.h > dock_top - 12)
+        r.h = dock_top - 12 - r.y;
+    if (r.h < 0)
+        r.h = 0;
+    r.w += term_extra_w;
+    r.h += term_extra_h;
+    r.x += term_off_x;
+    r.y += term_off_y;
+    if (r.x < 0)
+        r.x = 0;
+    if (r.y < 0)
+        r.y = 0;
+    if (r.x + r.w > w)
+        r.x = w - r.w;
+    if (r.x < 0)
+        r.x = 0;
+    if (r.y + r.h > h)
+        r.y = h - r.h;
+    if (r.y < 0)
+        r.y = 0;
+    return r;
+}
+
+static struct zd_rect session_files_rect(int32_t w, int32_t h) {
+    struct zd_rect r;
+    int32_t dock_top = h - 74;
+
+    r.w = ZD_MIN(460, w / 2 - 20);
+    r.h = ZD_MIN(400, h / 2 + 80);
+    if (r.h > dock_top - 58)
+        r.h = dock_top - 58;
+    if (r.h < 60)
+        r.h = 60;
+    r.x = w - r.w - 28;
+    r.y = ZD_MIN(130, dock_top - 12 - r.h);
+    if (r.y < 46)
+        r.y = 46;
+    r.w += file_extra_w;
+    r.h += file_extra_h;
+    r.x += file_off_x;
+    r.y += file_off_y;
+    if (r.x < 0)
+        r.x = 0;
+    if (r.y < 0)
+        r.y = 0;
+    if (r.x + r.w > w)
+        r.x = w - r.w;
+    if (r.x < 0)
+        r.x = 0;
+    if (r.y + r.h > h)
+        r.y = h - r.h;
+    if (r.y < 0)
+        r.y = 0;
+    return r;
+}
 
 static void session_paint_desktop_composition(struct zd_bitmap *panel,
                                               int32_t w, int32_t h,
@@ -538,14 +620,12 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
     static int theme_ready;
     const struct zd_theme *theme;
     struct zd_rect tw, fw;
-    int32_t dock_top;
 
     if (!theme_ready) {
         theme_store = zd_theme_make(ZD_THEME_DARK);
         theme_ready = 1;
     }
     theme = &theme_store;
-    dock_top = h - 74;
 
     /* Vibrant aurora wallpaper */
     zd_paint_wallpaper(panel, theme, 0x5A0);
@@ -562,41 +642,12 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
             (struct zd_rect){ 24, 274, 220, 190 }, theme);
     }
 
-    /* Window 1: Terminal.app (dark, focused) */
-    tw.x = w >= 1000 ? 276 : w / 20;
-    tw.y = 62;
-    tw.w = ZD_MIN(480, w * 2 / 5);
-    tw.h = ZD_MIN(330, h * 3 / 5);
-    if (tw.y + tw.h > dock_top - 12)
-        tw.h = dock_top - 12 - tw.y;
-    tw.x += term_off_x;
-    tw.y += term_off_y;
-    if (tw.x < 0)
-        tw.x = 0;
-    if (tw.y < 0)
-        tw.y = 0;
-    if (tw.x + tw.w > w)
-        tw.x = w - tw.w;
-    if (tw.x < 0)
-        tw.x = 0;
-    if (tw.y + tw.h > h)
-        tw.y = h - tw.h;
-    if (tw.y < 0)
-        tw.y = 0;
+    /* Window 1: Terminal.app */
+    tw = session_terminal_rect(w, h);
     zd_paint_window_terminal(panel, tw, theme);
 
     /* Window 2: Files (light) */
-    /* Window 2: Files (light) */
-    fw.w = ZD_MIN(460, w / 2 - 20);
-    fw.h = ZD_MIN(400, h / 2 + 80);
-    if (fw.h > dock_top - 58)
-        fw.h = dock_top - 58;
-    if (fw.h < 60)
-        fw.h = 60;
-    fw.x = w - fw.w - 28;
-    fw.y = ZD_MIN(130, dock_top - 12 - fw.h);
-    if (fw.y < 46)
-        fw.y = 46;
+    fw = session_files_rect(w, h);
 
     zd_paint_window_files(panel, fw, theme);
 
@@ -669,8 +720,11 @@ static int session_paint_band(struct zd_display_service *display,
         if (term_overlay)
             session_terminal_overlay(&panel, y0, rows);
 #ifndef ZEROOS_BOOT_CERTIFICATION
-        if (term_overlay)
+        if (term_overlay) {
+            session_focus_overlay(&panel, y0, rows);
+            session_menu_overlay(&panel, y0, rows);
             session_cursor_overlay(&panel, y0, rows);
+        }
 #endif
         zd_draw_clip_off();
     }
@@ -800,7 +854,21 @@ static int term_dirty;
 static int32_t cursor_x, cursor_y;
 static int32_t cursor_prev_x, cursor_prev_y;
 static struct zd_rect term_prev_rect;
-static int cursor_dragging;
+static struct zd_rect file_prev_rect;
+static struct zd_rect menu_rect;
+static struct zd_rect menu_prev_rect;
+static int menu_open;
+static int term_focused; /* 1: shell takes keys (default); 0: Files */
+static int term_full_repaint;
+
+enum pointer_mode {
+    POINTER_MODE_NONE = 0,
+    POINTER_MODE_DRAG_TERMINAL,
+    POINTER_MODE_RESIZE_TERMINAL,
+    POINTER_MODE_DRAG_FILES,
+    POINTER_MODE_RESIZE_FILES
+};
+static enum pointer_mode pointer_mode;
 #endif
 #ifndef ZEROOS_BOOT_CERTIFICATION
 static struct zd_display_service *term_display;
@@ -811,30 +879,7 @@ static int32_t term_panel_w, term_panel_h;
 /* Mirror session_paint_desktop_composition's Terminal.app rect and
  * zd_paint_window_terminal's body rect exactly. */
 static void term_window_geometry(int32_t w, int32_t h) {
-    int32_t dock_top = h - 74;
-
-    term_rect.x = w >= 1000 ? 276 : w / 20;
-    term_rect.y = 62;
-    term_rect.w = ZD_MIN(480, w * 2 / 5);
-    term_rect.h = ZD_MIN(330, h * 3 / 5);
-    if (term_rect.y + term_rect.h > dock_top - 12)
-        term_rect.h = dock_top - 12 - term_rect.y;
-    if (term_rect.h < 0)
-        term_rect.h = 0;
-    term_rect.x += term_off_x;
-    term_rect.y += term_off_y;
-    if (term_rect.x < 0)
-        term_rect.x = 0;
-    if (term_rect.y < 0)
-        term_rect.y = 0;
-    if (term_rect.x + term_rect.w > w)
-        term_rect.x = w - term_rect.w;
-    if (term_rect.x < 0)
-        term_rect.x = 0;
-    if (term_rect.y + term_rect.h > h)
-        term_rect.y = h - term_rect.h;
-    if (term_rect.y < 0)
-        term_rect.y = 0;
+    term_rect = session_terminal_rect(w, h);
     term_body.x = term_rect.x + 1;
     term_body.y = term_rect.y + 37;
     term_body.w = term_rect.w - 2;
@@ -1030,19 +1075,181 @@ static void session_cursor_overlay(struct zd_bitmap *panel, int32_t y0,
     }
 }
 
+/* Context-menu layout (right-click). Items double as the handler's
+ * action table: Focus Terminal / Focus Files / Refresh desktop. */
+#define SESSION_MENU_W 180
+#define SESSION_MENU_ITEM_H 30
+#define SESSION_MENU_PAD 6
+#define SESSION_MENU_ITEMS 3
+#define SESSION_MENU_H \
+    (SESSION_MENU_PAD * 2 + SESSION_MENU_ITEMS * SESSION_MENU_ITEM_H)
+static const char *const session_menu_items[SESSION_MENU_ITEMS] = {
+    "Focus Terminal", "Focus Files", "Refresh desktop"
+};
+
+/* Focus accent: a sky border around the focused window, plus a hint
+ * in the Files title bar while Files holds focus (the shell is not
+ * taking keys then, and the hint says how to get them back). */
+static void session_focus_overlay(struct zd_bitmap *panel, int32_t y0,
+                                  int32_t rows) {
+    struct zd_rect focused;
+    const uint32_t accent = ZD_XRGB(0x38, 0xBD, 0xF8);
+    int32_t x, y;
+
+    if (!term_active || !panel)
+        return;
+    focused = term_focused ? term_rect
+                           : session_files_rect(term_panel_w, term_panel_h);
+    if (focused.w < 4 || focused.h < 4)
+        return;
+    for (x = focused.x; x < focused.x + focused.w; ++x) {
+        cursor_plot(panel, y0, rows, x, focused.y, accent);
+        cursor_plot(panel, y0, rows, x, focused.y + 1, accent);
+        cursor_plot(panel, y0, rows, x, focused.y + focused.h - 1, accent);
+        cursor_plot(panel, y0, rows, x, focused.y + focused.h - 2, accent);
+    }
+    for (y = focused.y; y < focused.y + focused.h; ++y) {
+        cursor_plot(panel, y0, rows, focused.x, y, accent);
+        cursor_plot(panel, y0, rows, focused.x + 1, y, accent);
+        cursor_plot(panel, y0, rows, focused.x + focused.w - 1, y, accent);
+        cursor_plot(panel, y0, rows, focused.x + focused.w - 2, y, accent);
+    }
+    if (!term_focused) {
+        struct zd_rect fw = session_files_rect(term_panel_w, term_panel_h);
+        struct zd_rect band_rect = { 0, y0, panel->width, rows };
+        const char *hint = "Click Terminal to type";
+        int32_t hw = zd_font_width(&zd_font_reg11, hint);
+        int32_t hx = fw.x + fw.w - 12 - hw;
+
+        if (hx >= fw.x + 80) {
+            zd_draw_clip(panel, band_rect);
+            zd_font_draw(panel, hx, fw.y + 12, hint,
+                         ZD_XRGB(0x47, 0x55, 0x69), &zd_font_reg11);
+            zd_draw_clip(panel, band_rect);
+        }
+    }
+}
+
+static void session_menu_overlay(struct zd_bitmap *panel, int32_t y0,
+                                 int32_t rows) {
+    struct zd_rect band_rect;
+    struct zd_rect clip_rect;
+    const uint32_t edge = ZD_XRGB(0x94, 0xA3, 0xB8);
+    int32_t i;
+
+    if (!term_active || !menu_open || !panel)
+        return;
+    band_rect.x = 0;
+    band_rect.y = y0;
+    band_rect.w = panel->width;
+    band_rect.h = rows;
+    zd_draw_clip(panel, band_rect);
+    zd_draw_fill_rect(panel, menu_rect, ZD_XRGB(0x1E, 0x29, 0x3B));
+    zd_draw_fill_rect(panel,
+        (struct zd_rect){ menu_rect.x, menu_rect.y, menu_rect.w, 1 }, edge);
+    zd_draw_fill_rect(panel,
+        (struct zd_rect){ menu_rect.x,
+                          menu_rect.y + menu_rect.h - 1, menu_rect.w, 1 },
+        edge);
+    zd_draw_fill_rect(panel,
+        (struct zd_rect){ menu_rect.x, menu_rect.y, 1, menu_rect.h }, edge);
+    zd_draw_fill_rect(panel,
+        (struct zd_rect){ menu_rect.x + menu_rect.w - 1, menu_rect.y, 1,
+                          menu_rect.h },
+        edge);
+    /* Hovered row highlight (row under the cursor, if any). */
+    if (cursor_x >= menu_rect.x && cursor_x < menu_rect.x + menu_rect.w &&
+        cursor_y >= menu_rect.y + SESSION_MENU_PAD &&
+        cursor_y < menu_rect.y + SESSION_MENU_H - SESSION_MENU_PAD) {
+        int32_t row = (cursor_y - menu_rect.y - SESSION_MENU_PAD) /
+                      SESSION_MENU_ITEM_H;
+
+        if (row >= 0 && row < SESSION_MENU_ITEMS) {
+            zd_draw_fill_rect(panel,
+                (struct zd_rect){ menu_rect.x + 2,
+                    menu_rect.y + SESSION_MENU_PAD +
+                        row * SESSION_MENU_ITEM_H,
+                    menu_rect.w - 4, SESSION_MENU_ITEM_H },
+                ZD_XRGB(0x33, 0x41, 0x55));
+        }
+    }
+    /* Item text clipped to menu-intersect-band so a menu hanging off
+     * a band edge never spills text onto the neighbouring strip. */
+    clip_rect.x = menu_rect.x > 0 ? menu_rect.x : 0;
+    clip_rect.y = menu_rect.y > y0 ? menu_rect.y : y0;
+    {
+        int32_t right = menu_rect.x + menu_rect.w;
+        int32_t bottom = menu_rect.y + menu_rect.h;
+        int32_t band_right = panel->width;
+        int32_t band_bottom = y0 + rows;
+
+        if (right > band_right)
+            right = band_right;
+        if (bottom > band_bottom)
+            bottom = band_bottom;
+        clip_rect.w = right - clip_rect.x;
+        clip_rect.h = bottom - clip_rect.y;
+    }
+    if (clip_rect.w > 0 && clip_rect.h > 0) {
+        zd_draw_clip(panel, clip_rect);
+        for (i = 0; i < SESSION_MENU_ITEMS; ++i) {
+            zd_font_draw(panel, menu_rect.x + 10,
+                         menu_rect.y + SESSION_MENU_PAD + 9 +
+                             i * SESSION_MENU_ITEM_H,
+                         session_menu_items[i], ZD_XRGB(0xFF, 0xFF, 0xFF),
+                         &zd_font_reg11);
+        }
+    }
+    zd_draw_clip(panel, band_rect);
+}
+
 /* Production pointer handling. Kernel pointer motion carries relative
  * device deltas with y growing UP (PS/2 orientation); screen y grows
- * down, so dy is negated here. The primary button drags the Terminal
- * window when pressed on its title bar; a press in the body focuses
- * the (already focused) shell and never starts a drag. Repaints are
- * dirty-flagged only — serial stays the truth channel. */
+ * down, so dy is negated here. Left-button semantics: press in a
+ * window corner handle (14 px) starts a resize drag, press on a title
+ * bar starts a move drag, press elsewhere in a window focuses it
+ * (Terminal focus takes the shell keys, Files focus parks them), and
+ * the dock's folder/terminal pins focus their windows. Right-button
+ * press opens the context menu; a left press while it is open either
+ * activates the hovered item or dismisses the menu and falls through.
+ * Repaints are dirty-flagged only — serial stays the truth channel. */
+static int session_rect_contains(const struct zd_rect *r, int32_t x,
+                                 int32_t y) {
+    return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
+}
+
+/* Dock pinned-app tiles 0 (Files) and 1 (Terminal), mirroring
+ * zd_paint_bar's layout math so hit-tests land on the painted icons. */
+static int session_dock_pin_rect(int32_t w, int32_t h, int32_t index,
+                                 struct zd_rect *out) {
+    int32_t bar_w = ZD_MIN(w * 2 / 3, 920);
+    int32_t x, y;
+
+    if (!out || (index != 0 && index != 1))
+        return 0;
+    if (bar_w < 320)
+        bar_w = ZD_MIN(w - 16, 320);
+    x = (w - bar_w) / 2 + 14 + 52;
+    if (w >= 900)
+        x += 192;
+    y = h - 60 - 14 + 10;
+    out->x = x + index * 46;
+    out->y = y + 2;
+    out->w = 36;
+    out->h = 36;
+    return 1;
+}
+
 static void session_pointer_event(const struct zeroos_input_event *ev) {
+    struct zd_rect fw;
+    struct zd_rect pin;
+    int32_t moved_x, moved_y;
+
     if (ev->kind != ZEROOS_INPUT_KIND_POINTER)
         return;
     if (ev->code == 0) {
         int32_t dx = ev->x;
         int32_t dy = -(int32_t)ev->y;
-        int32_t moved_x, moved_y;
 
         cursor_prev_x = cursor_x;
         cursor_prev_y = cursor_y;
@@ -1058,61 +1265,197 @@ static void session_pointer_event(const struct zeroos_input_event *ev) {
             cursor_y = term_panel_h - 1;
         moved_x = cursor_x - cursor_prev_x;
         moved_y = cursor_y - cursor_prev_y;
-        if (cursor_dragging && (moved_x != 0 || moved_y != 0)) {
+        switch (pointer_mode) {
+        case POINTER_MODE_DRAG_TERMINAL:
             term_prev_rect = term_rect;
             term_off_x += moved_x;
             term_off_y += moved_y;
             term_window_geometry(term_panel_w, term_panel_h);
+            break;
+        case POINTER_MODE_RESIZE_TERMINAL: {
+            int32_t new_w = term_rect.w + moved_x;
+            int32_t new_h = term_rect.h + moved_y;
+            int32_t max_w = term_panel_w - term_rect.x;
+            int32_t max_h = term_panel_h - term_rect.y;
+
+            if (new_w < 180)
+                new_w = 180;
+            if (new_h < 140)
+                new_h = 140;
+            if (max_w >= 180 && new_w > max_w)
+                new_w = max_w;
+            if (max_h >= 140 && new_h > max_h)
+                new_h = max_h;
+            term_prev_rect = term_rect;
+            term_extra_w += new_w - term_rect.w;
+            term_extra_h += new_h - term_rect.h;
+            term_window_geometry(term_panel_w, term_panel_h);
+            break;
+        }
+        case POINTER_MODE_DRAG_FILES:
+            file_prev_rect = session_files_rect(term_panel_w, term_panel_h);
+            file_off_x += moved_x;
+            file_off_y += moved_y;
+            break;
+        case POINTER_MODE_RESIZE_FILES: {
+            struct zd_rect cur =
+                session_files_rect(term_panel_w, term_panel_h);
+            int32_t new_w = cur.w + moved_x;
+            int32_t new_h = cur.h + moved_y;
+            int32_t max_w = term_panel_w - cur.x;
+            int32_t max_h = term_panel_h - cur.y;
+
+            if (new_w < 200)
+                new_w = 200;
+            if (new_h < 150)
+                new_h = 150;
+            if (max_w >= 200 && new_w > max_w)
+                new_w = max_w;
+            if (max_h >= 150 && new_h > max_h)
+                new_h = max_h;
+            file_prev_rect = cur;
+            file_extra_w += new_w - cur.w;
+            file_extra_h += new_h - cur.h;
+            break;
+        }
+        default:
+            break;
         }
         term_dirty = 1;
         return;
     }
-    if (ev->code == 1) { /* primary button */
+    if (ev->code == 2) { /* secondary button: context menu */
         if (ev->value) {
-            if (cursor_x >= term_rect.x &&
-                cursor_x < term_rect.x + term_rect.w &&
-                cursor_y >= term_rect.y &&
-                cursor_y < term_rect.y + term_rect.h)
-                cursor_dragging = cursor_y < term_body.y ? 1 : 0;
+            int32_t mw = SESSION_MENU_W < term_panel_w
+                             ? SESSION_MENU_W
+                             : term_panel_w;
+            int32_t mh = SESSION_MENU_H < term_panel_h
+                             ? SESSION_MENU_H
+                             : term_panel_h;
+
+            menu_prev_rect = menu_rect;
+            menu_rect.x = cursor_x;
+            menu_rect.y = cursor_y;
+            if (menu_rect.x + mw > term_panel_w)
+                menu_rect.x = term_panel_w - mw;
+            if (menu_rect.y + mh > term_panel_h)
+                menu_rect.y = term_panel_h - mh;
+            if (menu_rect.x < 0)
+                menu_rect.x = 0;
+            if (menu_rect.y < 0)
+                menu_rect.y = 0;
+            menu_rect.w = mw;
+            menu_rect.h = mh;
+            menu_open = 1;
+            term_dirty = 1;
+        }
+        return;
+    }
+    if (ev->code != 1)
+        return;
+    if (!ev->value) { /* primary release ends any drag/resize */
+        pointer_mode = POINTER_MODE_NONE;
+        term_dirty = 1;
+        return;
+    }
+    /* Primary press. While the menu is open, a press inside it
+     * activates the item and is consumed; a press outside dismisses
+     * the menu and falls through to normal window hit-testing. */
+    if (menu_open) {
+        int32_t row = (cursor_y - menu_rect.y - SESSION_MENU_PAD) /
+                      SESSION_MENU_ITEM_H;
+        int inside = session_rect_contains(&menu_rect, cursor_x, cursor_y) &&
+                     cursor_y >= menu_rect.y + SESSION_MENU_PAD &&
+                     row >= 0 && row < SESSION_MENU_ITEMS;
+
+        menu_prev_rect = menu_rect;
+        menu_open = 0;
+        if (inside) {
+            if (row == 0)
+                term_focused = 1;
+            else if (row == 1)
+                term_focused = 0;
             else
-                cursor_dragging = 0;
-        } else {
-            cursor_dragging = 0;
+                term_full_repaint = 1;
+            term_dirty = 1;
+            return;
         }
         term_dirty = 1;
     }
+    fw = session_files_rect(term_panel_w, term_panel_h);
+    if (session_rect_contains(&term_rect, cursor_x, cursor_y)) {
+        term_focused = 1;
+        if (term_rect.w >= 60 && term_rect.h >= 60 &&
+            cursor_x >= term_rect.x + term_rect.w - 14 &&
+            cursor_y >= term_rect.y + term_rect.h - 14)
+            pointer_mode = POINTER_MODE_RESIZE_TERMINAL;
+        else if (cursor_y < term_body.y)
+            pointer_mode = POINTER_MODE_DRAG_TERMINAL;
+        else
+            pointer_mode = POINTER_MODE_NONE;
+    } else if (session_rect_contains(&fw, cursor_x, cursor_y)) {
+        term_focused = 0;
+        if (fw.w >= 60 && fw.h >= 60 &&
+            cursor_x >= fw.x + fw.w - 14 && cursor_y >= fw.y + fw.h - 14)
+            pointer_mode = POINTER_MODE_RESIZE_FILES;
+        else if (cursor_y < fw.y + 36)
+            pointer_mode = POINTER_MODE_DRAG_FILES;
+        else
+            pointer_mode = POINTER_MODE_NONE;
+    } else if (session_dock_pin_rect(term_panel_w, term_panel_h, 0, &pin) &&
+               session_rect_contains(&pin, cursor_x, cursor_y)) {
+        term_focused = 0;
+        pointer_mode = POINTER_MODE_NONE;
+    } else if (session_dock_pin_rect(term_panel_w, term_panel_h, 1, &pin) &&
+               session_rect_contains(&pin, cursor_x, cursor_y)) {
+        term_focused = 1;
+        pointer_mode = POINTER_MODE_NONE;
+    } else {
+        pointer_mode = POINTER_MODE_NONE;
+    }
+    term_dirty = 1;
 }
 #endif
 
 #ifndef ZEROOS_BOOT_CERTIFICATION
 /* Repaint every band the terminal window overlaps, composition + live text.
  * Best-effort cosmetic path: failures are ignored (serial stays truth). */
+static int band_hits_rect(int32_t y0, int32_t bottom,
+                          const struct zd_rect *r) {
+    return r->w > 0 && r->h > 0 && bottom > r->y && y0 < r->y + r->h;
+}
+
 static void term_redraw(void) {
     int32_t y0;
+    struct zd_rect fw;
 
     if (!term_active || !term_dirty || !term_display)
         return;
     term_dirty = 0;
+    fw = session_files_rect(term_panel_w, term_panel_h);
     for (y0 = 0; y0 < term_panel_h; y0 += SESSION_STRIP_H) {
         int32_t rows = term_panel_h - y0;
         int32_t band_bottom;
+        int hit;
 
         if (rows > SESSION_STRIP_H)
             rows = SESSION_STRIP_H;
         band_bottom = y0 + rows;
-        if (band_bottom <= term_rect.y ||
-            y0 >= term_rect.y + term_rect.h) {
-            if (band_bottom <= term_prev_rect.y ||
-                y0 >= term_prev_rect.y + term_prev_rect.h) {
-                if (!((band_bottom > cursor_y && y0 < cursor_y + 17) ||
-                      (band_bottom > cursor_prev_y &&
-                       y0 < cursor_prev_y + 17)))
-                    continue;
-            }
-        }
+        hit = term_full_repaint ||
+              band_hits_rect(y0, band_bottom, &term_rect) ||
+              band_hits_rect(y0, band_bottom, &term_prev_rect) ||
+              band_hits_rect(y0, band_bottom, &fw) ||
+              band_hits_rect(y0, band_bottom, &file_prev_rect) ||
+              band_hits_rect(y0, band_bottom, &menu_rect) ||
+              band_hits_rect(y0, band_bottom, &menu_prev_rect) ||
+              (band_bottom > cursor_y && y0 < cursor_y + 17) ||
+              (band_bottom > cursor_prev_y && y0 < cursor_prev_y + 17);
+        if (!hit)
+            continue;
         (void)session_paint_band(term_display, term_panel_w, term_panel_h,
                                  term_label, term_geometry, y0, rows, 1);
     }
+    term_full_repaint = 0;
 }
 #endif
 
@@ -3548,6 +3891,10 @@ int session_main(void) {
     cursor_prev_x = cursor_x;
     cursor_prev_y = cursor_y;
     term_prev_rect = term_rect;
+    file_prev_rect = session_files_rect(term_panel_w, term_panel_h);
+    term_focused = 1;
+    pointer_mode = POINTER_MODE_NONE;
+    menu_open = 0;
     term_dirty = 1;
     say("ZEROOS: interactive desktop session ready.");
     shell_puts("ZEROOS shell ready - type 'help' for commands.");
@@ -3576,6 +3923,14 @@ int session_main(void) {
         }
         if (event.kind != ZEROOS_INPUT_KIND_KEY ||
             !(event.flags & ZEROOS_INPUT_FLAG_DOWN))
+            continue;
+        if (menu_open && event.code == ZEROOS_KEY_ESCAPE) {
+            menu_prev_rect = menu_rect;
+            menu_open = 0;
+            term_dirty = 1;
+            continue;
+        }
+        if (!term_focused)
             continue;
         if (event.code == ZEROOS_KEY_ENTER) {
             say("\n");
