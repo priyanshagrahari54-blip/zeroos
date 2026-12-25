@@ -282,7 +282,9 @@ class InfoAuditRegressionTest(unittest.TestCase):
         handler = region(session, "static void session_pointer_event",
                          "\n#ifndef ZEROOS_BOOT_CERTIFICATION\n/* Repaint")
         self.assertIn("dy = -(int32_t)ev->y", handler)
-        self.assertIn("cursor_y < term_body.y", handler)
+        term_press = region(session, "static void session_terminal_press",
+                            "\nstatic void session_files_press")
+        self.assertIn("cursor_y < term_body.y", term_press)
         self.assertIn("term_window_geometry(term_panel_w, term_panel_h)",
                       handler)
         # Cursor is painted in the band path and erased via prev-rect bands.
@@ -328,8 +330,14 @@ class InfoAuditRegressionTest(unittest.TestCase):
                      "POINTER_MODE_DRAG_FILES",
                      "POINTER_MODE_RESIZE_FILES"):
             self.assertIn(mode, handler, mode)
-        # Files title bar drags, body press parks shell keys.
-        self.assertIn("cursor_y < fw.y + 36", handler)
+        # Files title bar drags, body press parks shell keys (press
+        # routing lives in the per-window press helpers since D-73).
+        files_press = region(session, "static void session_files_press",
+                             "\n/* Dock pin click")
+        self.assertIn("cursor_y < fw->y + 36", files_press)
+        term_press = region(session, "static void session_terminal_press",
+                            "\nstatic void session_files_press")
+        self.assertIn("cursor_y < term_body.y", term_press)
         self.assertIn("term_focused = 0;", handler)
         # Hint shows while Files holds focus; loop gates shell keys.
         self.assertIn("Click Terminal to type", session)
@@ -374,6 +382,68 @@ class InfoAuditRegressionTest(unittest.TestCase):
         redraw = region(session, "static void term_redraw(void)",
                         "\n#endif\n\nint session_main")
         self.assertIn("term_full_repaint = 0;", redraw)
+
+
+
+    def test_d73_window_chrome_glyphs_inside_and_hit_test_mirrors(self):
+        paint = read("userspace/desktop/src/paint.c")
+        # Glyphs anchored to the right edge, inside the title bar:
+        # the historical close X overflowed 6 px past the window.
+        self.assertIn("int32_t wx = r.x + r.w - 14;", paint)
+        self.assertIn("wx - 58, r.y + 17, 10, 2", paint)
+        self.assertIn("wx - 10, r.y + 13, wx - 2, r.y + 21", paint)
+        self.assertNotIn("wx + 36", paint)
+        session = read("userspace/session/session.c")
+        chrome = region(session, "static int session_window_chrome",
+                        "\nstatic void session_window_apply")
+        self.assertIn("r->x + r->w - 27", chrome)  # close hit rect
+        self.assertIn("r->x + r->w - 51", chrome)  # maximize hit rect
+        self.assertIn("r->x + r->w - 75", chrome)  # minimize hit rect
+        self.assertIn("dot_dx[3] = { 15, 37, 59 }", chrome)
+
+    def test_d74_min_close_max_state_and_dock_reopen(self):
+        session = read("userspace/session/session.c")
+        self.assertIn("static int term_minimized, term_closed, term_maximized;",
+                      session)
+        self.assertIn("static int file_minimized, file_closed, file_maximized;",
+                      session)
+        # Composition + live text skip hidden windows (cert flags stay 0).
+        self.assertIn("if (!term_minimized && !term_closed)", session)
+        self.assertIn("if (!file_minimized && !file_closed)", session)
+        self.assertIn("term_minimized || term_closed", session)
+        # Maximized helpers return the dock-excluded full rect.
+        self.assertIn("if (term_maximized) {", session)
+        self.assertIn("if (file_maximized) {", session)
+        # Focus never strands on a hidden window; dock pin reopens.
+        apply_fn = region(session, "static void session_window_apply",
+                          "\n/* Title-bar double-click tracking")
+        self.assertIn("session_files_rect(term_panel_w, term_panel_h);",
+                      apply_fn)
+        dock = region(session, "static void session_dock_pin_activate",
+                      "\nstatic void session_pointer_event")
+        self.assertIn("file_closed = 0;", dock)
+        self.assertIn("term_closed = 0;", dock)
+        self.assertIn("file_minimized = 0;", dock)
+        self.assertIn("term_minimized = 0;", dock)
+
+    def test_d75_double_click_maximize_and_topmost_first(self):
+        session = read("userspace/session/session.c")
+        handler = region(session, "static void session_pointer_event",
+                         "\nstatic int band_hits_rect")
+        # Topmost (Files) hit-tested before Terminal.
+        files_at = handler.index("session_rect_contains(&fw,")
+        term_at = handler.index("session_rect_contains(&term_rect,")
+        self.assertLess(files_at, term_at)
+        # Chrome before drag/focus handling in both branches.
+        self.assertIn("session_window_chrome(&fw,", handler)
+        self.assertIn("session_window_chrome(&term_rect,", handler)
+        # Double-click toggles maximize with fresh geometry.
+        self.assertIn("session_title_double_click(0, ev)", session)
+        self.assertIn("session_title_double_click(1, ev)", session)
+        dbl = region(session, "static int session_title_double_click",
+                     "\nstatic void session_terminal_press")
+        self.assertIn("now - title_click_tick[which] <= 50U", dbl)
+        self.assertIn("dx <= 8 && dy <= 8", dbl)
 
 
 

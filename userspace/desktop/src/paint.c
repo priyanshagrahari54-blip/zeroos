@@ -198,17 +198,20 @@ void zd_paint_window(struct zd_bitmap *bm, struct zd_rect r,
         zd_font_draw(bm, cx + 28, r.y + 11, title,
                      t->text_primary, &zd_font_bold16);
 
-    /* window controls: min / max / close, thin strokes */
+    /* window controls: min / max / close, thin strokes, inside the
+     * title bar at the right edge (24 px pitch, 10 px glyphs ending
+     * 14 px from the edge — the session hit-test mirrors this). */
     {
-        int32_t wx = r.x + r.w - 30;
-        zd_draw_fill_rect(bm, (struct zd_rect){ wx - 12, r.y + 17, 10, 2 },
+        int32_t wx = r.x + r.w - 14; /* right glyph edge */
+
+        zd_draw_fill_rect(bm, (struct zd_rect){ wx - 58, r.y + 17, 10, 2 },
                           t->text_secondary);
         zd_draw_stroke_round_rect(bm,
-            (struct zd_rect){ wx + 12, r.y + 13, 10, 9 }, 2, 1,
+            (struct zd_rect){ wx - 34, r.y + 13, 10, 9 }, 2, 1,
             t->text_secondary);
-        zd_draw_stroke_line(bm, wx + 36, r.y + 14, wx + 44, r.y + 22, 2,
+        zd_draw_stroke_line(bm, wx - 10, r.y + 13, wx - 2, r.y + 21, 2,
                             t->text_secondary);
-        zd_draw_stroke_line(bm, wx + 44, r.y + 14, wx + 36, r.y + 22, 2,
+        zd_draw_stroke_line(bm, wx - 2, r.y + 13, wx - 10, r.y + 21, 2,
                             t->text_secondary);
     }
     (void)bar;

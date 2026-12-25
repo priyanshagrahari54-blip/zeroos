@@ -543,6 +543,12 @@ static int32_t file_off_y;
 static int32_t file_extra_w;
 static int32_t file_extra_h;
 
+/* Window visibility/maximize state (production interaction). Zero =
+ * visible at pointer geometry in both flavours; the certification
+ * battery never sets these, so its composition is unchanged. */
+static int term_minimized, term_closed, term_maximized;
+static int file_minimized, file_closed, file_maximized;
+
 /* Single source for the Terminal.app window rect: composition
  * painting and interactive geometry both consume this, so pointer
  * drag/resize state can never desync paint from hit-testing. With
@@ -552,6 +558,17 @@ static struct zd_rect session_terminal_rect(int32_t w, int32_t h) {
     struct zd_rect r;
     int32_t dock_top = h - 74;
 
+    if (term_maximized) {
+        struct zd_rect full;
+
+        full.x = 0;
+        full.y = 0;
+        full.w = w;
+        full.h = dock_top;
+        if (full.h < 0)
+            full.h = 0;
+        return full;
+    }
     r.x = w >= 1000 ? 276 : w / 20;
     r.y = 62;
     r.w = ZD_MIN(480, w * 2 / 5);
@@ -583,6 +600,17 @@ static struct zd_rect session_files_rect(int32_t w, int32_t h) {
     struct zd_rect r;
     int32_t dock_top = h - 74;
 
+    if (file_maximized) {
+        struct zd_rect full;
+
+        full.x = 0;
+        full.y = 0;
+        full.w = w;
+        full.h = dock_top;
+        if (full.h < 0)
+            full.h = 0;
+        return full;
+    }
     r.w = ZD_MIN(460, w / 2 - 20);
     r.h = ZD_MIN(400, h / 2 + 80);
     if (r.h > dock_top - 58)
@@ -644,12 +672,14 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
 
     /* Window 1: Terminal.app */
     tw = session_terminal_rect(w, h);
-    zd_paint_window_terminal(panel, tw, theme);
+    if (!term_minimized && !term_closed)
+        zd_paint_window_terminal(panel, tw, theme);
 
     /* Window 2: Files (light) */
     fw = session_files_rect(w, h);
 
-    zd_paint_window_files(panel, fw, theme);
+    if (!file_minimized && !file_closed)
+        zd_paint_window_files(panel, fw, theme);
 
     /* Floating ZERO Bar dock */
     zd_paint_bar(panel, w, theme, "10:42 AM");
@@ -945,7 +975,7 @@ static void session_terminal_overlay(struct zd_bitmap *panel,
     int32_t advance, cols, visible, start_line, line_idx;
     int32_t tx, ty;
 
-    if (!term_active || !panel)
+    if (!term_active || !panel || term_minimized || term_closed)
         return;
     band_rect.x = 0;
     band_rect.y = y0;
@@ -1090,32 +1120,43 @@ static const char *const session_menu_items[SESSION_MENU_ITEMS] = {
 /* Focus accent: a sky border around the focused window, plus a hint
  * in the Files title bar while Files holds focus (the shell is not
  * taking keys then, and the hint says how to get them back). */
-static void session_focus_overlay(struct zd_bitmap *panel, int32_t y0,
-                                  int32_t rows) {
-    struct zd_rect focused;
+static void session_focus_border(struct zd_bitmap *panel, int32_t y0,
+                                 int32_t rows, const struct zd_rect *r) {
     const uint32_t accent = ZD_XRGB(0x38, 0xBD, 0xF8);
     int32_t x, y;
 
+    if (r->w < 4 || r->h < 4)
+        return;
+    for (x = r->x; x < r->x + r->w; ++x) {
+        cursor_plot(panel, y0, rows, x, r->y, accent);
+        cursor_plot(panel, y0, rows, x, r->y + 1, accent);
+        cursor_plot(panel, y0, rows, x, r->y + r->h - 1, accent);
+        cursor_plot(panel, y0, rows, x, r->y + r->h - 2, accent);
+    }
+    for (y = r->y; y < r->y + r->h; ++y) {
+        cursor_plot(panel, y0, rows, r->x, y, accent);
+        cursor_plot(panel, y0, rows, r->x + 1, y, accent);
+        cursor_plot(panel, y0, rows, r->x + r->w - 1, y, accent);
+        cursor_plot(panel, y0, rows, r->x + r->w - 2, y, accent);
+    }
+}
+
+static void session_focus_overlay(struct zd_bitmap *panel, int32_t y0,
+                                  int32_t rows) {
+    struct zd_rect fw;
+
     if (!term_active || !panel)
         return;
-    focused = term_focused ? term_rect
-                           : session_files_rect(term_panel_w, term_panel_h);
-    if (focused.w < 4 || focused.h < 4)
+    if (term_focused) {
+        if (!term_minimized && !term_closed)
+            session_focus_border(panel, y0, rows, &term_rect);
         return;
-    for (x = focused.x; x < focused.x + focused.w; ++x) {
-        cursor_plot(panel, y0, rows, x, focused.y, accent);
-        cursor_plot(panel, y0, rows, x, focused.y + 1, accent);
-        cursor_plot(panel, y0, rows, x, focused.y + focused.h - 1, accent);
-        cursor_plot(panel, y0, rows, x, focused.y + focused.h - 2, accent);
     }
-    for (y = focused.y; y < focused.y + focused.h; ++y) {
-        cursor_plot(panel, y0, rows, focused.x, y, accent);
-        cursor_plot(panel, y0, rows, focused.x + 1, y, accent);
-        cursor_plot(panel, y0, rows, focused.x + focused.w - 1, y, accent);
-        cursor_plot(panel, y0, rows, focused.x + focused.w - 2, y, accent);
-    }
-    if (!term_focused) {
-        struct zd_rect fw = session_files_rect(term_panel_w, term_panel_h);
+    if (file_minimized || file_closed)
+        return;
+    fw = session_files_rect(term_panel_w, term_panel_h);
+    session_focus_border(panel, y0, rows, &fw);
+    {
         struct zd_rect band_rect = { 0, y0, panel->width, rows };
         const char *hint = "Click Terminal to type";
         int32_t hw = zd_font_width(&zd_font_reg11, hint);
@@ -1205,14 +1246,18 @@ static void session_menu_overlay(struct zd_bitmap *panel, int32_t y0,
 
 /* Production pointer handling. Kernel pointer motion carries relative
  * device deltas with y growing UP (PS/2 orientation); screen y grows
- * down, so dy is negated here. Left-button semantics: press in a
- * window corner handle (14 px) starts a resize drag, press on a title
- * bar starts a move drag, press elsewhere in a window focuses it
- * (Terminal focus takes the shell keys, Files focus parks them), and
- * the dock's folder/terminal pins focus their windows. Right-button
- * press opens the context menu; a left press while it is open either
- * activates the hovered item or dismisses the menu and falls through.
- * Repaints are dirty-flagged only — serial stays the truth channel. */
+ * down, so dy is negated here. Left-button semantics, topmost window
+ * first (Files paints over Terminal, so a point inside Files belongs
+ * to Files even over the Terminal rect beneath): window chrome
+ * (traffic dots + right-edge min/max/close glyphs) acts first, then a
+ * title-bar double-click toggles maximize, a title-bar press starts a
+ * move drag, a corner-handle press starts a resize, and a body press
+ * focuses (Terminal focus takes the shell keys, Files focus parks
+ * them). Clicking a hidden window's dock pin reopens/restores it.
+ * Right-button press opens the context menu; a left press while it is
+ * open either activates the hovered item or dismisses the menu and
+ * falls through. Repaints are dirty-flagged only — serial stays the
+ * truth channel. */
 static int session_rect_contains(const struct zd_rect *r, int32_t x,
                                  int32_t y) {
     return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
@@ -1238,6 +1283,196 @@ static int session_dock_pin_rect(int32_t w, int32_t h, int32_t index,
     out->w = 36;
     out->h = 36;
     return 1;
+}
+
+/* Window chrome hit-test. Action: 1 = close, 2 = minimize,
+ * 3 = maximize toggle. Covers both painted glyph sets from
+ * zd_paint_window: the left traffic dots (12 px circles centred at
+ * r.x+22/44/66, r.y+18) and the right-edge min/max/close glyphs. */
+static int session_window_chrome(const struct zd_rect *r, int32_t x,
+                                 int32_t y, int *action) {
+    static const int32_t dot_dx[3] = { 15, 37, 59 };
+    static const int dot_action[3] = { 1, 2, 3 };
+    struct zd_rect hit;
+    int32_t i;
+
+    if (!action)
+        return 0;
+    for (i = 0; i < 3; ++i) {
+        hit.x = r->x + dot_dx[i];
+        hit.y = r->y + 11;
+        hit.w = 14;
+        hit.h = 14;
+        if (session_rect_contains(&hit, x, y)) {
+            *action = dot_action[i];
+            return 1;
+        }
+    }
+    hit.y = r->y + 11;
+    hit.w = 14;
+    hit.h = 14;
+    hit.x = r->x + r->w - 27; /* close glyph */
+    if (session_rect_contains(&hit, x, y)) {
+        *action = 1;
+        return 1;
+    }
+    hit.x = r->x + r->w - 51; /* maximize glyph */
+    if (session_rect_contains(&hit, x, y)) {
+        *action = 3;
+        return 1;
+    }
+    hit.x = r->x + r->w - 75; /* minimize glyph */
+    if (session_rect_contains(&hit, x, y)) {
+        *action = 2;
+        return 1;
+    }
+    return 0;
+}
+
+/* Apply a chrome action. which: 0 = Terminal, 1 = Files. Focus never
+ * stays on a hidden window while the other window is visible. */
+static void session_window_apply(int which, int action) {
+    int *minimized = which == 0 ? &term_minimized : &file_minimized;
+    int *closed = which == 0 ? &term_closed : &file_closed;
+    int *maximized = which == 0 ? &term_maximized : &file_maximized;
+
+    if (action == 1) {
+        *closed = 1;
+        *minimized = 0;
+    } else if (action == 2) {
+        *minimized = 1;
+    } else if (action == 3) {
+        if (which == 0) {
+            term_prev_rect = term_rect;
+            *maximized = !*maximized;
+            term_window_geometry(term_panel_w, term_panel_h);
+        } else {
+            file_prev_rect =
+                session_files_rect(term_panel_w, term_panel_h);
+            *maximized = !*maximized;
+        }
+    }
+    if (term_focused && (term_minimized || term_closed))
+        term_focused = 0;
+    else if (!term_focused && (file_minimized || file_closed) &&
+             !term_minimized && !term_closed)
+        term_focused = 1;
+}
+
+/* Title-bar double-click tracking (100 Hz ticks: 50 = 500 ms, 8 px). */
+static uint64_t title_click_tick[2];
+static int32_t title_click_x[2];
+static int32_t title_click_y[2];
+
+static int session_title_double_click(int which,
+                                      const struct zeroos_input_event *ev) {
+    uint64_t now = ev->timestamp;
+    int32_t dx = cursor_x - title_click_x[which];
+    int32_t dy = cursor_y - title_click_y[which];
+    int dbl;
+
+    if (dx < 0)
+        dx = -dx;
+    if (dy < 0)
+        dy = -dy;
+    dbl = title_click_tick[which] != 0 && now >= title_click_tick[which] &&
+          now - title_click_tick[which] <= 50U && dx <= 8 && dy <= 8;
+    if (dbl) {
+        title_click_tick[which] = 0;
+        return 1;
+    }
+    title_click_tick[which] = now;
+    title_click_x[which] = cursor_x;
+    title_click_y[which] = cursor_y;
+    return 0;
+}
+
+static void session_terminal_press(const struct zeroos_input_event *ev) {
+    if (term_maximized) {
+        if (cursor_y < term_body.y && session_title_double_click(0, ev)) {
+            term_prev_rect = term_rect;
+            term_maximized = 0;
+            term_window_geometry(term_panel_w, term_panel_h);
+        }
+        pointer_mode = POINTER_MODE_NONE;
+        return;
+    }
+    if (term_rect.w >= 60 && term_rect.h >= 60 &&
+        cursor_x >= term_rect.x + term_rect.w - 14 &&
+        cursor_y >= term_rect.y + term_rect.h - 14) {
+        pointer_mode = POINTER_MODE_RESIZE_TERMINAL;
+    } else if (cursor_y < term_body.y) {
+        if (session_title_double_click(0, ev)) {
+            term_prev_rect = term_rect;
+            term_maximized = 1;
+            term_window_geometry(term_panel_w, term_panel_h);
+            pointer_mode = POINTER_MODE_NONE;
+        } else {
+            pointer_mode = POINTER_MODE_DRAG_TERMINAL;
+        }
+    } else {
+        pointer_mode = POINTER_MODE_NONE;
+    }
+}
+
+static void session_files_press(const struct zd_rect *fw,
+                                const struct zeroos_input_event *ev) {
+    if (file_maximized) {
+        if (cursor_y < fw->y + 36 && session_title_double_click(1, ev)) {
+            file_prev_rect = *fw;
+            file_maximized = 0;
+        }
+        pointer_mode = POINTER_MODE_NONE;
+        return;
+    }
+    if (fw->w >= 60 && fw->h >= 60 &&
+        cursor_x >= fw->x + fw->w - 14 && cursor_y >= fw->y + fw->h - 14) {
+        pointer_mode = POINTER_MODE_RESIZE_FILES;
+    } else if (cursor_y < fw->y + 36) {
+        if (session_title_double_click(1, ev)) {
+            file_prev_rect = *fw;
+            file_maximized = 1;
+            pointer_mode = POINTER_MODE_NONE;
+        } else {
+            pointer_mode = POINTER_MODE_DRAG_FILES;
+        }
+    } else {
+        pointer_mode = POINTER_MODE_NONE;
+    }
+}
+
+/* Dock pin click: reopen a closed window at its default geometry,
+ * restore a minimized one, or simply focus a visible one. */
+static void session_dock_pin_activate(int files_window) {
+    if (files_window) {
+        if (file_closed) {
+            file_prev_rect = session_files_rect(term_panel_w, term_panel_h);
+            file_closed = 0;
+            file_minimized = 0;
+            file_off_x = 0;
+            file_off_y = 0;
+            file_extra_w = 0;
+            file_extra_h = 0;
+        } else if (file_minimized) {
+            file_minimized = 0;
+        }
+        term_focused = 0;
+    } else {
+        if (term_closed) {
+            term_prev_rect = term_rect;
+            term_closed = 0;
+            term_minimized = 0;
+            term_off_x = 0;
+            term_off_y = 0;
+            term_extra_w = 0;
+            term_extra_h = 0;
+            term_window_geometry(term_panel_w, term_panel_h);
+        } else if (term_minimized) {
+            term_minimized = 0;
+        }
+        term_focused = 1;
+    }
+    pointer_mode = POINTER_MODE_NONE;
 }
 
 static void session_pointer_event(const struct zeroos_input_event *ev) {
@@ -1383,35 +1618,39 @@ static void session_pointer_event(const struct zeroos_input_event *ev) {
         term_dirty = 1;
     }
     fw = session_files_rect(term_panel_w, term_panel_h);
-    if (session_rect_contains(&term_rect, cursor_x, cursor_y)) {
-        term_focused = 1;
-        if (term_rect.w >= 60 && term_rect.h >= 60 &&
-            cursor_x >= term_rect.x + term_rect.w - 14 &&
-            cursor_y >= term_rect.y + term_rect.h - 14)
-            pointer_mode = POINTER_MODE_RESIZE_TERMINAL;
-        else if (cursor_y < term_body.y)
-            pointer_mode = POINTER_MODE_DRAG_TERMINAL;
-        else
+    {
+        int term_vis = !term_minimized && !term_closed;
+        int file_vis = !file_minimized && !file_closed;
+        int chrome = 0;
+
+        /* Topmost window first: Files paints after Terminal, so a
+         * point inside Files belongs to Files even when it also
+         * overlaps the Terminal rect beneath it. */
+        if (file_vis && session_rect_contains(&fw, cursor_x, cursor_y)) {
+            term_focused = 0;
+            if (session_window_chrome(&fw, cursor_x, cursor_y, &chrome))
+                session_window_apply(1, chrome);
+            else
+                session_files_press(&fw, ev);
+        } else if (term_vis &&
+                   session_rect_contains(&term_rect, cursor_x, cursor_y)) {
+            term_focused = 1;
+            if (session_window_chrome(&term_rect, cursor_x, cursor_y,
+                                      &chrome))
+                session_window_apply(0, chrome);
+            else
+                session_terminal_press(ev);
+        } else if (session_dock_pin_rect(term_panel_w, term_panel_h, 0,
+                                         &pin) &&
+                   session_rect_contains(&pin, cursor_x, cursor_y)) {
+            session_dock_pin_activate(1);
+        } else if (session_dock_pin_rect(term_panel_w, term_panel_h, 1,
+                                         &pin) &&
+                   session_rect_contains(&pin, cursor_x, cursor_y)) {
+            session_dock_pin_activate(0);
+        } else {
             pointer_mode = POINTER_MODE_NONE;
-    } else if (session_rect_contains(&fw, cursor_x, cursor_y)) {
-        term_focused = 0;
-        if (fw.w >= 60 && fw.h >= 60 &&
-            cursor_x >= fw.x + fw.w - 14 && cursor_y >= fw.y + fw.h - 14)
-            pointer_mode = POINTER_MODE_RESIZE_FILES;
-        else if (cursor_y < fw.y + 36)
-            pointer_mode = POINTER_MODE_DRAG_FILES;
-        else
-            pointer_mode = POINTER_MODE_NONE;
-    } else if (session_dock_pin_rect(term_panel_w, term_panel_h, 0, &pin) &&
-               session_rect_contains(&pin, cursor_x, cursor_y)) {
-        term_focused = 0;
-        pointer_mode = POINTER_MODE_NONE;
-    } else if (session_dock_pin_rect(term_panel_w, term_panel_h, 1, &pin) &&
-               session_rect_contains(&pin, cursor_x, cursor_y)) {
-        term_focused = 1;
-        pointer_mode = POINTER_MODE_NONE;
-    } else {
-        pointer_mode = POINTER_MODE_NONE;
+        }
     }
     term_dirty = 1;
 }
