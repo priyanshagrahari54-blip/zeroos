@@ -71,6 +71,8 @@ uint64_t cpu_read_tsc(void);
 uint64_t cpu_read_tscp(uint32_t *aux);
 uint64_t cpu_read_msr(uint32_t msr);
 void cpu_write_msr(uint32_t msr, uint64_t value);
+int cpu_is_intel(void);
+uint32_t cpu_cpuid6_eax(void);
 void cpu_relax(void);
 void cpu_irq_enter(void);
 void cpu_irq_exit(void);

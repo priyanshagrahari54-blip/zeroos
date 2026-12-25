@@ -271,5 +271,52 @@ class InfoAuditRegressionTest(unittest.TestCase):
         self.assertIn("desktop/include", stage9)
 
 
+    def test_d67_session_pointer_cursor_and_window_drag(self):
+        session = read("userspace/session/session.c")
+        # Interactive loop routes pointer events before the key filter.
+        loop = region(session, "interactive desktop session ready.",
+                      "\n#endif\n}")
+        self.assertIn("ZEROOS_INPUT_KIND_POINTER", loop)
+        self.assertIn("session_pointer_event(&event);", loop)
+        # Handler: device y-up negated to screen space, title-bar drag.
+        handler = region(session, "static void session_pointer_event",
+                         "\n#ifndef ZEROOS_BOOT_CERTIFICATION\n/* Repaint")
+        self.assertIn("dy = -(int32_t)ev->y", handler)
+        self.assertIn("cursor_y < term_body.y", handler)
+        self.assertIn("term_window_geometry(term_panel_w, term_panel_h)",
+                      handler)
+        # Cursor is painted in the band path and erased via prev-rect bands.
+        self.assertIn("session_cursor_overlay(&panel, y0, rows)", session)
+        self.assertIn("cursor_prev_y", session)
+
+    def test_d68_thermal_dts_feeder_never_reports_absent_sensor(self):
+        feeder = read("kernel/thermal_sensor.c")
+        self.assertIn("cpu_is_intel()", feeder)
+        self.assertIn("MSR_IA32_THERMAL_STATUS 0x19CU", feeder)
+        self.assertIn("thermal_dts_decode((uint32_t)status", feeder)
+        # Absent sensor must never feed thermal_report(0, ...): that
+        # forces CRITICAL + shutdown for a machine with simply no DTS.
+        self.assertNotIn("thermal_report(0", feeder)
+        self.assertIn("thermal_report(1, temp_mc)", feeder)
+        kernel = read("kernel/kernel.c")
+        self.assertIn("thermal_sensor_start();", kernel)
+        core = read("kernel/thermal_core.c")
+        self.assertIn("int thermal_dts_decode(", core)
+
+    def test_d69_wifi_detect_registers_candidates_never_claimed(self):
+        detect = read("kernel/wifi_detect.c")
+        self.assertIn("wifi_is_candidate(device->vendor", detect)
+        # Candidates register untested; the claim boundary stays shut.
+        self.assertIn("device->device, 0)", detect)
+        self.assertIn("wifi_claimed_count(&production_registry)", detect)
+        self.assertIn("(no driver bound)", detect)
+        core = read("kernel/wifi_core.c")
+        self.assertIn("int wifi_is_candidate(", core)
+        self.assertIn("0x24F3U", core)
+        kernel = read("kernel/kernel.c")
+        self.assertIn("wifi_detect_start();", kernel)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -32,3 +32,20 @@ int thermal_zone_update(struct zeroos_thermal_zone *zone, int sample_valid,
         zone->state = ZEROOS_THERMAL_NORMAL;
     return (int)zone->state;
 }
+
+int thermal_dts_decode(uint32_t thermal_status, uint32_t cpuid6_eax,
+                       int32_t *temp_mc) {
+    uint32_t readout;
+
+    if (!temp_mc)
+        return -1;
+    if (!(cpuid6_eax & 1U))
+        return -1;
+    if (!(thermal_status & (1U << 31)))
+        return -1;
+    readout = (thermal_status >> 16) & 0x7FU;
+    if (readout == 0U)
+        return -1;
+    *temp_mc = (int32_t)(100U - readout) * 1000;
+    return 0;
+}

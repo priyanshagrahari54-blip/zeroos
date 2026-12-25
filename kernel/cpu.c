@@ -85,6 +85,28 @@ void cpu_write_msr(uint32_t msr, uint64_t value) {
                      : "memory");
 }
 
+/* 1 when the vendor string is GenuineIntel, else 0. The thermal DTS
+ * path (MSR 0x19C) is Intel-defined; other vendors report temperature
+ * through different MSRs, so the feeder gates on this first. */
+int cpu_is_intel(void) {
+    uint32_t eax, ebx, ecx, edx;
+
+    cpuid(0, 0, &eax, &ebx, &ecx, &edx);
+    return ebx == 0x756E6547U && edx == 0x49656E69U && ecx == 0x6C65746EU;
+}
+
+/* CPUID leaf 6 EAX (bit 0 = digital temperature sensor present), or 0
+ * when the maximum basic leaf is below 6. */
+uint32_t cpu_cpuid6_eax(void) {
+    uint32_t eax, ebx, ecx, edx;
+
+    cpuid(0, 0, &eax, &ebx, &ecx, &edx);
+    if (eax < 6U)
+        return 0;
+    cpuid(6, 0, &eax, &ebx, &ecx, &edx);
+    return eax;
+}
+
 int cpu_init(void) {
     uint32_t eax, ebx, ecx, edx;
     uint32_t max_basic;

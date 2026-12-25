@@ -329,10 +329,16 @@ $(BUILD)/driver_probe.o: kernel/driver_probe.c | $(BUILD)
 $(BUILD)/thermal.o: kernel/thermal.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
 
+$(BUILD)/thermal_sensor.o: kernel/thermal_sensor.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
+
 $(BUILD)/thermal_probe.o: kernel/thermal_probe.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
 
 $(BUILD)/wifi_probe.o: kernel/wifi_probe.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
+
+$(BUILD)/wifi_detect.o: kernel/wifi_detect.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -Ikernel -c $< -o $@
 
 $(BUILD)/controller_probe.o: kernel/controller_probe.c | $(BUILD)
@@ -675,7 +681,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(BUILD)/recovery_boot_core.o $(BUILD)/recovery_boot.o $(EXTRA_OBJS) $(BUILD)/audio_ac97.o $(BUILD)/driver_probe.o $(BUILD)/thermal.o $(BUILD)/thermal_probe.o $(BUILD)/wifi_probe.o $(BUILD)/controller_probe.o $(BUILD)/g560_measure_probe.o $(BUILD)/g560_measure_core.o $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/power.o $(BUILD)/cpu.o $(BUILD)/fpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/access.o $(BUILD)/shutdown.o $(BUILD)/shutdown_core.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/elf_dynload.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/deferred_work.o $(BUILD)/deferred_reclaim.o $(BUILD)/abi_policy.o $(BUILD)/proc_accounting.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(BUILD)/scheduler_race_stress.o $(BUILD)/recovery_boot_core.o $(BUILD)/recovery_boot.o $(EXTRA_OBJS) $(BUILD)/audio_ac97.o $(BUILD)/driver_probe.o $(BUILD)/thermal.o $(BUILD)/thermal_sensor.o $(BUILD)/thermal_probe.o $(BUILD)/wifi_probe.o $(BUILD)/wifi_detect.o $(BUILD)/controller_probe.o $(BUILD)/g560_measure_probe.o $(BUILD)/g560_measure_core.o $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2

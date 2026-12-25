@@ -95,4 +95,13 @@ int wifi_assoc_next(enum wifi_assoc_state state, enum wifi_assoc_event event);
  * 100 ms doubling per attempt, capped at 30000 ms. */
 uint32_t wifi_reconnect_backoff_ms(uint32_t attempt);
 
+/* 1 when a PCI function looks like a WLAN adapter: a known
+ * vendor/device pair from the candidate table, or the generic
+ * "other network controller" class (02/80). Candidate means only
+ * "worth registering for diagnostics": registration still records
+ * tested=0 and wifi_adapter_claimed() keeps refusing the adapter
+ * until a real driver binds and is tested. Pure and host-testable. */
+int wifi_is_candidate(uint16_t vendor, uint16_t device, uint8_t class_code,
+                      uint8_t subclass);
+
 #endif

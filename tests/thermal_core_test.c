@@ -54,6 +54,26 @@ int main(void) {
     CHECK(zone.temp_mc == 40000);
     CHECK(zone.state == ZEROOS_THERMAL_CRITICAL);
 
+    /* DTS decode: sensor-present + valid status, readout 55 -> 45 C. */
+    {
+        int32_t mc = -1;
+        uint32_t status = (1U << 31) | (55U << 16);
+
+        CHECK(thermal_dts_decode(status, 1U, &mc) == 0);
+        CHECK(mc == 45000);
+        /* No sensor reported. */
+        CHECK(thermal_dts_decode(status, 0U, &mc) == -1);
+        /* Reading not valid (bit 31 clear). */
+        CHECK(thermal_dts_decode(55U << 16, 1U, &mc) == -1);
+        /* Zero readout is ambiguous (at/above TjMax): refused. */
+        CHECK(thermal_dts_decode(1U << 31, 1U, &mc) == -1);
+        /* Null output rejected. */
+        CHECK(thermal_dts_decode(status, 1U, 0) == -1);
+        /* Hot die: readout 5 -> 95 C, inside the critical band. */
+        CHECK(thermal_dts_decode((1U << 31) | (5U << 16), 1U, &mc) == 0);
+        CHECK(mc == 95000);
+    }
+
     printf("thermal-core-test: %d checks passed\n", checks);
     return 0;
 }

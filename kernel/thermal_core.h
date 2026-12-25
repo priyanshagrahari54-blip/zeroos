@@ -50,4 +50,18 @@ int thermal_zone_init(struct zeroos_thermal_zone *zone, int32_t warn_mc,
 int thermal_zone_update(struct zeroos_thermal_zone *zone, int sample_valid,
                         int32_t temp_mc);
 
+/* Decode one Intel digital thermal sensor (DTS) sample into
+ * milli-degrees C. thermal_status is IA32_THERMAL_STATUS (MSR 0x19C):
+ * bit 31 = reading valid, bits 22:16 = digital readout = degrees
+ * below TjMax. cpuid6_eax is CPUID leaf 6 EAX (bit 0 = digital
+ * temperature sensor present). TjMax is assumed to be 100 C, the
+ * common Intel desktop/mobile value; parts with a different TjMax
+ * (some HEDT/mobile SKUs) shift absolute readings by the difference,
+ * which the 70/90 C zone thresholds tolerate. Returns 0 on success
+ * and -1 when the sensor is absent, the reading is invalid, the
+ * readout is zero (die at/above TjMax — ambiguous), or temp_mc is
+ * null. Pure: host-testable. */
+int thermal_dts_decode(uint32_t thermal_status, uint32_t cpuid6_eax,
+                       int32_t *temp_mc);
+
 #endif

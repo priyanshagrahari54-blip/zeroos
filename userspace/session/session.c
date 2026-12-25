@@ -184,6 +184,10 @@ static __attribute__((unused)) uint64_t sess_ai_now(void *context) {
  * log. */
 static int term_active;
 static void term_feed(const char *s);
+#ifndef ZEROOS_BOOT_CERTIFICATION
+static void session_cursor_overlay(struct zd_bitmap *panel, int32_t y0,
+                                   int32_t rows);
+#endif
 
 static void say(const char *s) {
     (void)zeroos_write(1, s, slen(s));
@@ -520,6 +524,12 @@ static const uint32_t *session_pixel_source(void *context,
  * stalls or fails on real hardware. Contracts still run afterwards and are
  * fatal in certification builds, keeping CI strict.
  */
+/* Terminal window drag offset in physical pixels (pointer interaction,
+ * production session). Zero until the window is dragged, and always
+ * zero in the certification flavour, which ignores pointer events. */
+static int32_t term_off_x;
+static int32_t term_off_y;
+
 static void session_paint_desktop_composition(struct zd_bitmap *panel,
                                               int32_t w, int32_t h,
                                               const char *label,
@@ -559,6 +569,20 @@ static void session_paint_desktop_composition(struct zd_bitmap *panel,
     tw.h = ZD_MIN(330, h * 3 / 5);
     if (tw.y + tw.h > dock_top - 12)
         tw.h = dock_top - 12 - tw.y;
+    tw.x += term_off_x;
+    tw.y += term_off_y;
+    if (tw.x < 0)
+        tw.x = 0;
+    if (tw.y < 0)
+        tw.y = 0;
+    if (tw.x + tw.w > w)
+        tw.x = w - tw.w;
+    if (tw.x < 0)
+        tw.x = 0;
+    if (tw.y + tw.h > h)
+        tw.y = h - tw.h;
+    if (tw.y < 0)
+        tw.y = 0;
     zd_paint_window_terminal(panel, tw, theme);
 
     /* Window 2: Files (light) */
@@ -644,6 +668,10 @@ static int session_paint_band(struct zd_display_service *display,
             label, geometry);
         if (term_overlay)
             session_terminal_overlay(&panel, y0, rows);
+#ifndef ZEROOS_BOOT_CERTIFICATION
+        if (term_overlay)
+            session_cursor_overlay(&panel, y0, rows);
+#endif
         zd_draw_clip_off();
     }
     band.x = 0;
@@ -769,6 +797,12 @@ static char term_partial[TERM_LINE_MAX];
 static uint32_t term_partial_len;
 static int term_dirty;
 #ifndef ZEROOS_BOOT_CERTIFICATION
+static int32_t cursor_x, cursor_y;
+static int32_t cursor_prev_x, cursor_prev_y;
+static struct zd_rect term_prev_rect;
+static int cursor_dragging;
+#endif
+#ifndef ZEROOS_BOOT_CERTIFICATION
 static struct zd_display_service *term_display;
 static int32_t term_panel_w, term_panel_h;
 #endif
@@ -787,6 +821,20 @@ static void term_window_geometry(int32_t w, int32_t h) {
         term_rect.h = dock_top - 12 - term_rect.y;
     if (term_rect.h < 0)
         term_rect.h = 0;
+    term_rect.x += term_off_x;
+    term_rect.y += term_off_y;
+    if (term_rect.x < 0)
+        term_rect.x = 0;
+    if (term_rect.y < 0)
+        term_rect.y = 0;
+    if (term_rect.x + term_rect.w > w)
+        term_rect.x = w - term_rect.w;
+    if (term_rect.x < 0)
+        term_rect.x = 0;
+    if (term_rect.y + term_rect.h > h)
+        term_rect.y = h - term_rect.h;
+    if (term_rect.y < 0)
+        term_rect.y = 0;
     term_body.x = term_rect.x + 1;
     term_body.y = term_rect.y + 37;
     term_body.w = term_rect.w - 2;
@@ -921,6 +969,122 @@ static void session_terminal_overlay(struct zd_bitmap *panel,
 }
 
 #ifndef ZEROOS_BOOT_CERTIFICATION
+/* Arrow pointer glyph (11x17). Drawn black-outlined then white-filled
+ * so it stays legible over wallpaper and window bodies alike. Writes
+ * are band-checked: panel.pixels is the single-strip buffer, so a
+ * pixel outside [y0, y0+rows) would corrupt a neighbouring strip. */
+static const char *const cursor_rows[17] = {
+    "X..........",
+    "XX.........",
+    "X.X........",
+    "X..X.......",
+    "X...X......",
+    "X....X.....",
+    "X.....X....",
+    "X......X...",
+    "X.......X..",
+    "X........X.",
+    "X.........X",
+    "X....XX....",
+    "X.X..X.....",
+    "XX.X.X.....",
+    "X...XX.....",
+    ".X..X......",
+    "..XX......."
+};
+
+static void cursor_plot(struct zd_bitmap *panel, int32_t y0, int32_t rows,
+                        int32_t x, int32_t y, uint32_t color) {
+    if (x < 0 || y < y0 || y >= y0 + rows || x >= panel->width ||
+        y >= panel->height)
+        return;
+    panel->pixels[(size_t)y * (size_t)panel->stride_px + (size_t)x] = color;
+}
+
+static void session_cursor_overlay(struct zd_bitmap *panel, int32_t y0,
+                                   int32_t rows) {
+    int32_t r, c;
+
+    if (!term_active || !panel || !panel->pixels)
+        return;
+    for (r = 0; r < 17; ++r) {
+        for (c = 0; cursor_rows[r][c]; ++c) {
+            int32_t x, y;
+
+            if (cursor_rows[r][c] != 'X')
+                continue;
+            x = cursor_x + c;
+            y = cursor_y + r;
+            cursor_plot(panel, y0, rows, x - 1, y, ZD_XRGB(0x00, 0x00, 0x00));
+            cursor_plot(panel, y0, rows, x + 1, y, ZD_XRGB(0x00, 0x00, 0x00));
+            cursor_plot(panel, y0, rows, x, y - 1, ZD_XRGB(0x00, 0x00, 0x00));
+            cursor_plot(panel, y0, rows, x, y + 1, ZD_XRGB(0x00, 0x00, 0x00));
+        }
+    }
+    for (r = 0; r < 17; ++r) {
+        for (c = 0; cursor_rows[r][c]; ++c) {
+            if (cursor_rows[r][c] == 'X')
+                cursor_plot(panel, y0, rows, cursor_x + c, cursor_y + r,
+                            ZD_XRGB(0xFF, 0xFF, 0xFF));
+        }
+    }
+}
+
+/* Production pointer handling. Kernel pointer motion carries relative
+ * device deltas with y growing UP (PS/2 orientation); screen y grows
+ * down, so dy is negated here. The primary button drags the Terminal
+ * window when pressed on its title bar; a press in the body focuses
+ * the (already focused) shell and never starts a drag. Repaints are
+ * dirty-flagged only — serial stays the truth channel. */
+static void session_pointer_event(const struct zeroos_input_event *ev) {
+    if (ev->kind != ZEROOS_INPUT_KIND_POINTER)
+        return;
+    if (ev->code == 0) {
+        int32_t dx = ev->x;
+        int32_t dy = -(int32_t)ev->y;
+        int32_t moved_x, moved_y;
+
+        cursor_prev_x = cursor_x;
+        cursor_prev_y = cursor_y;
+        cursor_x += dx;
+        cursor_y += dy;
+        if (cursor_x < 0)
+            cursor_x = 0;
+        if (cursor_y < 0)
+            cursor_y = 0;
+        if (term_panel_w > 0 && cursor_x > term_panel_w - 1)
+            cursor_x = term_panel_w - 1;
+        if (term_panel_h > 0 && cursor_y > term_panel_h - 1)
+            cursor_y = term_panel_h - 1;
+        moved_x = cursor_x - cursor_prev_x;
+        moved_y = cursor_y - cursor_prev_y;
+        if (cursor_dragging && (moved_x != 0 || moved_y != 0)) {
+            term_prev_rect = term_rect;
+            term_off_x += moved_x;
+            term_off_y += moved_y;
+            term_window_geometry(term_panel_w, term_panel_h);
+        }
+        term_dirty = 1;
+        return;
+    }
+    if (ev->code == 1) { /* primary button */
+        if (ev->value) {
+            if (cursor_x >= term_rect.x &&
+                cursor_x < term_rect.x + term_rect.w &&
+                cursor_y >= term_rect.y &&
+                cursor_y < term_rect.y + term_rect.h)
+                cursor_dragging = cursor_y < term_body.y ? 1 : 0;
+            else
+                cursor_dragging = 0;
+        } else {
+            cursor_dragging = 0;
+        }
+        term_dirty = 1;
+    }
+}
+#endif
+
+#ifndef ZEROOS_BOOT_CERTIFICATION
 /* Repaint every band the terminal window overlaps, composition + live text.
  * Best-effort cosmetic path: failures are ignored (serial stays truth). */
 static void term_redraw(void) {
@@ -937,8 +1101,15 @@ static void term_redraw(void) {
             rows = SESSION_STRIP_H;
         band_bottom = y0 + rows;
         if (band_bottom <= term_rect.y ||
-            y0 >= term_rect.y + term_rect.h)
-            continue;
+            y0 >= term_rect.y + term_rect.h) {
+            if (band_bottom <= term_prev_rect.y ||
+                y0 >= term_prev_rect.y + term_prev_rect.h) {
+                if (!((band_bottom > cursor_y && y0 < cursor_y + 17) ||
+                      (band_bottom > cursor_prev_y &&
+                       y0 < cursor_prev_y + 17)))
+                    continue;
+            }
+        }
         (void)session_paint_band(term_display, term_panel_w, term_panel_h,
                                  term_label, term_geometry, y0, rows, 1);
     }
@@ -3372,6 +3543,12 @@ int session_main(void) {
     term_panel_h = (int32_t)raw_info.height;
     term_window_geometry(term_panel_w, term_panel_h);
     term_active = live ? 1 : 0;
+    cursor_x = term_panel_w / 2;
+    cursor_y = term_panel_h / 2;
+    cursor_prev_x = cursor_x;
+    cursor_prev_y = cursor_y;
+    term_prev_rect = term_rect;
+    term_dirty = 1;
     say("ZEROOS: interactive desktop session ready.");
     shell_puts("ZEROOS shell ready - type 'help' for commands.");
     shell_prompt();
@@ -3393,6 +3570,10 @@ int session_main(void) {
             continue;
         }
         input_errors = 0;
+        if (event.kind == ZEROOS_INPUT_KIND_POINTER) {
+            session_pointer_event(&event);
+            continue;
+        }
         if (event.kind != ZEROOS_INPUT_KIND_KEY ||
             !(event.flags & ZEROOS_INPUT_FLAG_DOWN))
             continue;

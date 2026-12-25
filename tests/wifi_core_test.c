@@ -88,6 +88,16 @@ int main(void) {
     CHECK(wifi_reconnect_backoff_ms(100U) == 30000U);
     CHECK(wifi_reconnect_backoff_ms(0xFFFFFFFFU) == 30000U);
 
+    /* Candidate matcher: known IDs and the generic 02/80 class match;
+     * known non-WLAN functions do not, and candidates never claim. */
+    CHECK(wifi_is_candidate(0x8086U, 0x24F3U, 0x02U, 0x80U) == 1);
+    CHECK(wifi_is_candidate(0x168CU, 0x003EU, 0x02U, 0x80U) == 1);
+    CHECK(wifi_is_candidate(0x10ECU, 0x8852U, 0xFFU, 0x00U) == 1);
+    CHECK(wifi_is_candidate(0x1234U, 0x5678U, 0x02U, 0x80U) == 1);
+    CHECK(wifi_is_candidate(0x8086U, 0x100EU, 0x02U, 0x00U) == 0);
+    CHECK(wifi_is_candidate(0x8086U, 0x100EU, 0x03U, 0x00U) == 0);
+    CHECK(wifi_is_candidate(0x0000U, 0x0000U, 0xFFU, 0xFFU) == 0);
+
     printf("wifi-core-test: %d checks passed\n", checks);
     return 0;
 }

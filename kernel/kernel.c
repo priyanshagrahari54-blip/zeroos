@@ -39,6 +39,8 @@
 #ifdef ZEROOS_TEST_THERMAL_PROBE
 #include "thermal_probe.h"
 #endif
+#include "thermal_sensor.h"
+#include "wifi_detect.h"
 #ifdef ZEROOS_TEST_WIFI_PROBE
 #include "wifi_probe.h"
 #endif
@@ -2463,6 +2465,8 @@ void kernel_main(uint64_t multiboot_info, uint64_t multiboot_magic) {
     net_start();
     (void)net_socket_bridge_init();
     session_start();
+    thermal_sensor_start();
+    wifi_detect_start();
     serial_write_public("ZEROOS: production bring-up launched storage, network and desktop session.\n");
 #endif
 
