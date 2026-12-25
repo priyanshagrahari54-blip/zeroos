@@ -52,3 +52,9 @@ Enforced fail-closed at runtime by `kernel/zdrv_d5_core.{h,c}` (`spoof_allowed =
 - Licensed Qualcomm aptX, Sony LDAC codecs → fallback: open Bluetooth `SBC` A2DP + `HFP/SCO`.
 - Licensed Dolby Atmos → fallback: native stereo DSP (`audio_core`).
 - `EC0` fan/charge hardware writes → safety-locked (`ec_g560_write_allowed() == 0`) until Stage D4 load thermal proof.
+
+## Open-Spec D5 Equivalents + Remaining Win 7/10/11 Parity (Cores 57 & 58)
+Status: **SHIPPING (ZERO SPOOFING)**
+
+- **57th core `zwin_parity_core` (`425b599`):** Night Light `2700K–9000K` RGB gamma LUT, per-app audio session mixer + call auto-ducking (`-80%`), USB `UVC/UAC1/Printer` + `UVC` header parser, Battery Saver / Lid-Close / `60–80%` conservation power FSM, Win 11 Snap Layouts + DPI scaling (`100%–200%`), driver fault minidump ring + bounded exponential-backoff watchdog.
+- **58th core `zd5_open_stack_core`:** Open binaural spatial stereo crossfeed + ILD pan & BT packet-loss concealment (PLC) replacing licensed Atmos/aptX/LDAC; RFC 8439 `Poly1305` driver/package manifest verifier replacing fake WHQL/TPM 2.0 certs; honest `PE32/PE32+` (`.exe`) header inspector (returns `ZPE_ERR_UNSUPPORTED_RUNTIME`, never fakes execution); standard `brcmsmac` `bcm43xx_hdr` container parser for user-supplied firmware (zero Broadcom blob bundled).
