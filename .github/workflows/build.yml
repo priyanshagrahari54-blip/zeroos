@@ -124,6 +124,8 @@ jobs:
 
       - name: Verify removed browser header has no desktop dependency
         run: python3 tools/test_browser_stage_removal.py
+      - name: Verify JavaScript String.replace length initialization
+        run: python3 tools/test_zjs_replace_lengths_init.py
 
       - name: Install build and QEMU tools
         run: |
