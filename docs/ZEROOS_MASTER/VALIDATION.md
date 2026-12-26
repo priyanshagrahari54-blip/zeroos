@@ -1,3 +1,19 @@
+## 2026-12-25 — latest-main Build and Stage 1 are blocked before QEMU
+
+| Gate | Main head / run | Result |
+|---|---|---|
+| ZEROOS Build | `5665ecfd3dc222fc04c3fc120f28ea0192457e25` / [#51623653829](https://github.com/actions/runs/51623653829) | FAIL — missing deleted browser header during session probe compile |
+| Stage 1 Scheduler | same head / [#51623653869](https://github.com/actions/runs/51623653869) | FAIL — same missing header |
+| QEMU boot / storage / production ISO | not reached | NOT RUN |
+
+Exact compiler error: `userspace/desktop/include/zeroos/desktop/desktop.h:25:10: fatal error: zeroos/desktop/browser.h: No such file or directory`. The browser stage removal deleted the header but left its umbrella include. Candidate PR #109 removes that include and adds a regression guard to both workflows. Candidate head `bdb44a07ffa5a5179679a256cab3b19fc28473f5`; CI result was not available at this review cutoff.
+
+Separate post-job cleanup reports an invalid submodule entry for `.claude/worktrees/hardening-mem-safety` with no URL in `.gitmodules`; track this independently after restoring the compile path.
+
+Release gates remain blocked: no current-main QEMU, ISO, or storage-persistence evidence; physical G560 certification; 600-second four-vCPU scheduler soak; interrupted-write/power-loss recovery; ACPI S5/suspend-resume; installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; unresolved security audit findings. Do not treat previous successful CI from older main commits as evidence for this head.
+
+---
+
 ## 2026-12-22 — exact latest-main validation
 
 | Gate | Exact head / run | Result |
@@ -1192,3 +1208,12 @@ The retrieved Build job exposes successful workflow steps, not the QEMU mileston
 Current `kernel/syscall.c` still contains the D-47 SYS_WAIT saturated absolute-deadline and signed-delta logic. PR #100 proposes a combined D-47/D-48/D-49 correction, but its source branch is 63 commits behind current main `20993f6`; no current-head candidate test evidence was available. Do not merge or claim the fix. Next action is a narrow D-47-only transplant onto current main with elapsed unsigned tick arithmetic, finite-timeout range validation and wrap/boundary regression; then require exact-head Build/QEMU/storage/production ISO/Stage 1 success.
 
 Additional blockers: 600-second four-vCPU soak; physical G560/device matrix; interrupted-write and real power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; audit D-05, D-34 and D-41; release asset digest verification and branch protection. PR #106 browser/graphics work and PR #107 G560 driver work remain open proposals, not completed product or hardware certification.
+
+
+## 2026-12-26 — current-main build blocker and candidate follow-up
+
+- Latest main remains `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build run [#2936](https://github.com/actions/runs/51715179354) fails in `Build ZEROOS` at `userspace/desktop/include/zeroos/desktop/desktop.h:25:10`: deleted `zeroos/desktop/browser.h` is still included; `build/session_probe.elf` is not produced. The matching Stage 1 run #1357 was cancelled before checkout/build. QEMU, persistence and ISO stages were not reached.
+- PR #109 removes the stale include and adds `tools/test_browser_stage_removal.py`. Candidate Build #2946 reached `make check`, proving the deleted-header blocker is cleared, but then failed at `desktop-check`: GCC `-Werror=maybe-uninitialized` reports `an` may be used uninitialized in `ZJS_BM_STR_REPLACE` (`userspace/desktop/src/zjs_vm.c:2220/2054`). Candidate Stage 1 #1367 passed on the earlier PR head; it is not evidence for the follow-up commits.
+- Follow-up candidate commits initialize both String.replace length outputs before `bm_str`, add `tools/test_zjs_replace_lengths_init.py`, and run that regression in the Build workflow. This is a narrow compile-correctness fix; it does not restore the removed browser or alter desktop UI.
+- New candidate push Build #2978 and Stage 1 #1399 were queued/in progress at documentation time. Do not claim candidate success until both finish. QEMU, storage persistence, production ISO and smoke must run on the exact passing candidate head before merge. Main remains build-blocked; no completion percentage increase.
+- Separate cleanup warning remains: checkout post-job cleanup reports `No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules`. It is not the compiler failure, but repository hygiene must be corrected and validated independently.

@@ -1,3 +1,15 @@
+## 2026-12-25 — browser-stage removal exposed a native build blocker; focused correction proposed
+
+- Latest main: `5665ecfd3dc222fc04c3fc120f28ea0192457e25` (merge PR #108, removal of ZeroBrowser / Stage 7).
+- Exact push workflows for this main commit failed: Build [#51623653829](https://github.com/actions/runs/51623653829) and Stage 1 Scheduler [#51623653869](https://github.com/actions/runs/51623653869). Both failures occur during compilation, before QEMU/ISO/persistence gates can run.
+- Build log: `userspace/session/session.c` includes the shared desktop umbrella header, which still includes the deleted `zeroos/desktop/browser.h` at `userspace/desktop/include/zeroos/desktop/desktop.h:25`; compiler exits at `Makefile:272` while building `build/session_probe.elf`. Stage 1 fails at the same missing-header dependency. No QEMU boot or production ISO result exists for this main revision.
+- Separate checkout-cleanup warning: Git reports `fatal: No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules` during post-job cleanup. This is not the primary compile failure, but repository submodule metadata also needs hygiene review.
+- Focused candidate PR #109 removes only the stale umbrella include, adds `tools/test_browser_stage_removal.py`, and runs that regression in both Build and Stage 1 workflows. PR: https://github.com/priyanshagrahari54-blip/zeroos/pull/109. Candidate head: `bdb44a07ffa5a5179679a256cab3b19fc28473f5`.
+- Candidate CI has not yet returned in this review. Do not merge or claim the build fixed until the regression, native build, QEMU, storage persistence, production ISO/smoke and Stage 1 checks pass on the candidate head. No implementation percentage increase.
+- Highest next action: resolve the stale browser include dependency through PR #109, then rerun full boot gates. Preserve the user's existing UI/desktop work; this is a compile integration correction, not a new UI feature.
+
+---
+
 ## 2026-12-22 — latest-main boot evidence refreshed; SYS_WAIT fix remains a stale-base candidate
 
 - Latest main reviewed: `99910bbb307842ca1e0107047267b23ab12d2c5d`. Exact-head Build #2658 [run 50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [run 50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) both completed SUCCESS.
@@ -983,3 +995,12 @@ The release pipeline itself is no longer a P0 blocker for code snapshot `100c8e2
 - Other active work: PR #106 continues S5B graphics/shader and browser chrome/cookie-manager work; PR #107 proposes a broad G560 silicon/driver stack and requires independent review and hardware/guest evidence. Neither is treated as merged or hardware-certified. PR #105 storage read-ahead/mmap/stack work and PR #101/#103/#100 candidate families remain subject to current-head rebase and full guest gates.
 - Release blockers remain: post-merge stable GitHub release publication/asset digest verification; required branch protection checks; 600-second four-vCPU scheduler soak; physical G560/device certification; interrupted-write and real power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle closure; unresolved audit findings D-05, D-34 and D-41. Keep host-tested, linked-only, QEMU-certified and physical-hardware-validated claims separate.
 - No stage-completion percentage changed. Existing UI/product work was left untouched.
+
+
+## 2026-12-26 — current-main build blocker and candidate follow-up
+
+- Latest main remains `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build run [#2936](https://github.com/actions/runs/51715179354) fails in `Build ZEROOS` at `userspace/desktop/include/zeroos/desktop/desktop.h:25:10`: deleted `zeroos/desktop/browser.h` is still included; `build/session_probe.elf` is not produced. The matching Stage 1 run #1357 was cancelled before checkout/build. QEMU, persistence and ISO stages were not reached.
+- PR #109 removes the stale include and adds `tools/test_browser_stage_removal.py`. Candidate Build #2946 reached `make check`, proving the deleted-header blocker is cleared, but then failed at `desktop-check`: GCC `-Werror=maybe-uninitialized` reports `an` may be used uninitialized in `ZJS_BM_STR_REPLACE` (`userspace/desktop/src/zjs_vm.c:2220/2054`). Candidate Stage 1 #1367 passed on the earlier PR head; it is not evidence for the follow-up commits.
+- Follow-up candidate commits initialize both String.replace length outputs before `bm_str`, add `tools/test_zjs_replace_lengths_init.py`, and run that regression in the Build workflow. This is a narrow compile-correctness fix; it does not restore the removed browser or alter desktop UI.
+- New candidate push Build #2978 and Stage 1 #1399 were queued/in progress at documentation time. Do not claim candidate success until both finish. QEMU, storage persistence, production ISO and smoke must run on the exact passing candidate head before merge. Main remains build-blocked; no completion percentage increase.
+- Separate cleanup warning remains: checkout post-job cleanup reports `No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules`. It is not the compiler failure, but repository hygiene must be corrected and validated independently.

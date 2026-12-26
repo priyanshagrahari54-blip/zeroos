@@ -1,3 +1,11 @@
+## 2026-12-25 — build integration blocker after Stage 7 browser removal
+
+Latest main is `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build #51623653829 and Stage 1 #51623653869 both fail before QEMU because `desktop.h` still includes the deleted browser public header. The detailed compiler error and remediation are recorded in `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md` and `VALIDATION.md`.
+
+PR #109 proposes the minimal correction plus a regression test wired into both workflows. Its CI was not yet available at this checkpoint. Do not count QEMU, ISO or storage gates as passed for this revision.
+
+Keep browser removal as the product decision reflected in main; do not restore the removed browser. Remove stale compile-time references instead. Existing desktop/UI work remains in scope and must be preserved.
+
 ## 2026-12-22 — current main evidence and engineering queue
 
 - Reviewed main `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) are exact-head SUCCESS. Build job steps include native x86-64, reproducible release, kernel/ISO verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication.
@@ -819,3 +827,12 @@ Latest main documentation HEAD `1a947f8343055f2578470c3103924e66d5f20757` is bac
 ## 2026-12-24 evidence checkpoint
 
 Latest main: `20993f6bcfcd0edabaad294e19e549bbce9ab1f5`. Build #51367566893 and Stage 1 #51367565875 passed; Build's QEMU boot, storage persistence, production ISO and smoke steps passed. GitHub-release publication was skipped; no stable ISO digest or QEMU milestone count is asserted. SYS_WAIT D-47 remains a code-level kernel risk; PR #100's candidate branch is 63 commits behind current main and is not safe to merge. See [Current Implementation Status](ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md), [Validation](VALIDATION.md), and [Roadmap](ROADMAP.md) for the dated evidence and required next steps. Open proposals PR #106 and #107 are not counted as merged or physically certified. No completion percentage changed.
+
+
+## 2026-12-26 — current-main build blocker and candidate follow-up
+
+- Latest main remains `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build run [#2936](https://github.com/actions/runs/51715179354) fails in `Build ZEROOS` at `userspace/desktop/include/zeroos/desktop/desktop.h:25:10`: deleted `zeroos/desktop/browser.h` is still included; `build/session_probe.elf` is not produced. The matching Stage 1 run #1357 was cancelled before checkout/build. QEMU, persistence and ISO stages were not reached.
+- PR #109 removes the stale include and adds `tools/test_browser_stage_removal.py`. Candidate Build #2946 reached `make check`, proving the deleted-header blocker is cleared, but then failed at `desktop-check`: GCC `-Werror=maybe-uninitialized` reports `an` may be used uninitialized in `ZJS_BM_STR_REPLACE` (`userspace/desktop/src/zjs_vm.c:2220/2054`). Candidate Stage 1 #1367 passed on the earlier PR head; it is not evidence for the follow-up commits.
+- Follow-up candidate commits initialize both String.replace length outputs before `bm_str`, add `tools/test_zjs_replace_lengths_init.py`, and run that regression in the Build workflow. This is a narrow compile-correctness fix; it does not restore the removed browser or alter desktop UI.
+- New candidate push Build #2978 and Stage 1 #1399 were queued/in progress at documentation time. Do not claim candidate success until both finish. QEMU, storage persistence, production ISO and smoke must run on the exact passing candidate head before merge. Main remains build-blocked; no completion percentage increase.
+- Separate cleanup warning remains: checkout post-job cleanup reports `No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules`. It is not the compiler failure, but repository hygiene must be corrected and validated independently.

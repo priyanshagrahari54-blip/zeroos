@@ -19,6 +19,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Verify removed browser header has no desktop dependency
+        run: python3 tools/test_browser_stage_removal.py
+
       - name: Install compiler and binutils
         run: |
           sudo apt-get update
