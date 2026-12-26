@@ -2217,7 +2217,7 @@ struct zjs_val zjs_builtin_method(struct zjs *j, uint32_t meth,
         return arr;
     }
     case ZJS_BM_STR_REPLACE: {
-        uint32_t an, bn;
+        uint32_t an = 0, bn = 0;
         const char *ap, *bp;
         int r;
         if (!(p = bm_str(j, this_val, &plen)))
