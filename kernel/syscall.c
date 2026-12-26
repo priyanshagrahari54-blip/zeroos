@@ -206,7 +206,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                       ZEROOS_ABI_FEATURE_DISPLAY |
                       ZEROOS_ABI_FEATURE_PRESENT |
                       ZEROOS_ABI_FEATURE_INPUT |
-                      ZEROOS_ABI_FEATURE_PCI,
+                      ZEROOS_ABI_FEATURE_PCI |
+                      ZEROOS_ABI_FEATURE_DISPLAY_HW,
             .max_transfer=ZEROOS_SYSCALL_MAX_TRANSFER
         };
         if (frame->rdi==0 || frame->rsi<sizeof(info) ||
@@ -658,7 +659,94 @@ void syscall_dispatch(struct interrupt_frame *frame) {
                 done+=count;
             }
         }
-        if (!failed)
+        if (!failed) {
+            fb_notify_flip();
+            frame->rax=0;
+        }
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_EDID: {
+        /* Return the connector's EDID blob (real geometry-derived on G560). */
+        uint8_t connector=(uint8_t)frame->rdi;
+        uint64_t buffer=frame->rsi;
+        uint32_t capacity=(uint32_t)frame->rdx;
+        uint64_t lenp=frame->r10;
+        uint8_t edid[FB_EDID_SIZE];
+        uint32_t len=0;
+        if (fb_edid(connector, edid, sizeof(edid), &len)!=0) {
+            frame->rax=syscall_error(ZEROOS_ENOENT);
+            break;
+        }
+        if (capacity<len || buffer==0 ||
+            !process_address_space_is_user_range(process,buffer,len,1) ||
+            !process_address_space_is_user_range(process,lenp,4,1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        if (copy_to_user(buffer,edid,len)!=0 ||
+            copy_to_user(lenp,&len,(uint64_t)sizeof(len))!=0) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        frame->rax=0;
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_DPMS: {
+        uint8_t connector=(uint8_t)frame->rdi;
+        uint8_t state=(uint8_t)frame->rsi;
+        if (fb_set_dpms(connector,state)!=0)
+            frame->rax=syscall_error(ZEROOS_EINVAL);
+        else
+            frame->rax=0;
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_GAMMA: {
+        uint64_t lut=frame->rdi;
+        uint32_t entries=(uint32_t)frame->rsi;
+        uint16_t kernel_lut[FB_GAMMA_ENTRIES];
+        uint32_t copy=(entries<FB_GAMMA_ENTRIES)?entries:FB_GAMMA_ENTRIES;
+        uint64_t need=(uint64_t)copy*(uint64_t)sizeof(uint16_t);
+        if (lut==0 || entries==0 ||
+            !process_address_space_is_user_range(process,lut,need,0)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        if (copy_from_user(kernel_lut,lut,need)!=0) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        frame->rax=syscall_result(fb_set_gamma(kernel_lut, copy));
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_FLIP: {
+        frame->rax=fb_flip_count();
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_VBLANK: {
+        frame->rax=fb_vblank_count();
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_VBLANK_WAIT: {
+        uint64_t observed=0;
+        int rc=fb_wait_vblank(frame->rdi,frame->rsi,&observed);
+        frame->rax=rc<0 ? syscall_result(rc) : observed;
+        break;
+    }
+    case ZEROOS_SYS_DISPLAY_HW_STATE: {
+        struct zeroos_display_hw_state state;
+        int rc;
+        if (!frame->rdi || frame->rsi<sizeof(state) ||
+            !process_address_space_is_user_range(process,frame->rdi,
+                                                 sizeof(state),1)) {
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+            break;
+        }
+        rc=fb_display_hw_state(&state);
+        if (rc<0)
+            frame->rax=syscall_result(rc);
+        else if (copy_to_user(frame->rdi,&state,sizeof(state))!=0)
+            frame->rax=syscall_error(ZEROOS_EFAULT);
+        else
             frame->rax=0;
         break;
     }
@@ -763,8 +851,10 @@ int syscall_copy_to_user(uint64_t destination, const void *source, uint64_t leng
 
 int syscall_debug_validate(void) {
     struct zeroos_syscall_abi_info info={0};
+    struct zeroos_display_hw_state hw_state={0};
     if (ZEROOS_SYSCALL_VECTOR<32 || ZEROOS_SYSCALL_VECTOR>=256 ||
         ZEROOS_SYSCALL_ABI_VERSION==0 || sizeof(info)!=24U ||
+        sizeof(hw_state)!=136U ||
         ZEROOS_SYSCALL_MAX_TRANSFER==0 ||
         ZEROOS_SYS_SHM_CLOSE+1U!=ZEROOS_SYS_OPEN ||
         ZEROOS_SYS_CHOWN+1U!=ZEROOS_SYS_DISPLAY_INFO ||
@@ -772,7 +862,14 @@ int syscall_debug_validate(void) {
         ZEROOS_SYS_DISPLAY_PRESENT+1U!=ZEROOS_SYS_INPUT_POLL ||
         ZEROOS_SYS_INPUT_POLL+1U!=ZEROOS_SYS_INPUT_WAIT ||
         ZEROOS_SYS_INPUT_WAIT+1U!=ZEROOS_SYS_PCI_LIST ||
-        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_MAX)
+        ZEROOS_SYS_PCI_LIST+1U!=ZEROOS_SYS_DISPLAY_EDID ||
+        ZEROOS_SYS_DISPLAY_EDID+1U!=ZEROOS_SYS_DISPLAY_DPMS ||
+        ZEROOS_SYS_DISPLAY_DPMS+1U!=ZEROOS_SYS_DISPLAY_GAMMA ||
+        ZEROOS_SYS_DISPLAY_GAMMA+1U!=ZEROOS_SYS_DISPLAY_FLIP ||
+        ZEROOS_SYS_DISPLAY_FLIP+1U!=ZEROOS_SYS_DISPLAY_VBLANK ||
+        ZEROOS_SYS_DISPLAY_VBLANK+1U!=ZEROOS_SYS_DISPLAY_VBLANK_WAIT ||
+        ZEROOS_SYS_DISPLAY_VBLANK_WAIT+1U!=ZEROOS_SYS_DISPLAY_HW_STATE ||
+        ZEROOS_SYS_DISPLAY_HW_STATE+1U!=ZEROOS_SYS_MAX)
         return -1;
     return 0;
 }

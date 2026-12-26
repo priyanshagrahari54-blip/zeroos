@@ -2,6 +2,7 @@
 #include "memory.h"
 #include "vmm.h"
 #include "sync.h"
+#include "intel_ironlake.h"
 
 #include <zeroos/font8x8.h>
 
@@ -55,6 +56,9 @@ struct mb2_info_tag_framebuffer {
 static struct zeroos_display_info display_state;
 static uint64_t fb_kernel_virtual;
 static struct spinlock present_lock;
+static uint8_t g_dpms[2];                 /* per-connector DPMS (0=ON) */
+static uint16_t g_gamma[FB_GAMMA_ENTRIES];
+static uint64_t g_flips;                  /* successful DISPLAY_PRESENT calls */
 
 static void fb_write_u64(uint64_t value) {
     char buffer[21];
@@ -395,7 +399,8 @@ const struct zeroos_display_info *fb_display_info(void) {
 
 int fb_present_active(void) {
     return (display_state.flags & ZEROOS_DISPLAY_FLAG_PRESENT) &&
-           fb_kernel_virtual!=0;
+           fb_kernel_virtual!=0 &&
+           g_dpms[FB_CONN_BUILTIN]==FB_DPMS_ON;  /* power-gated scanout */
 }
 
 static uint32_t fb_bytes_per_pixel(void) {
@@ -546,4 +551,123 @@ int fb_probe_verify(void) {
         }
     }
     return 0;
+}
+
+/* ---- EDID / colour / power (G560-LOCKED, software pipeline) ---- */
+
+/* Synthesise a 128-byte EDID from the real framebuffer geometry. The G560 has
+ * no DDC, so this is the honest description of the panel the kernel actually
+ * drives: real width/height/depth from the bootloader, laid out as a valid EDID
+ * (128-byte header, checksum, one preferred detailed timing at ~60Hz, plus the
+ * universal 640x480/800x600/1024x768 established timings). */
+int fb_edid(uint8_t connector, uint8_t *buffer, uint32_t capacity,
+            uint32_t *len_out) {
+    uint8_t b[FB_EDID_SIZE];
+    uint32_t w, h, htot, vtot, pclk, hb, vb, sum=0, i;
+
+    if (!buffer || !len_out || capacity<FB_EDID_SIZE)
+        return -1;
+    if (!fb_present_active())
+        return -1;                       /* no real framebuffer -> no real EDID */
+    if (connector!=FB_CONN_BUILTIN)
+        return -1;                       /* HDMI is external/unsupported */
+
+    w=display_state.width;
+    h=display_state.height;
+    if (w==0 || h==0)
+        return -1;
+
+    for (i=0; i<FB_EDID_SIZE; ++i)
+        b[i]=0;
+    /* header */
+    b[0]=0x00; b[1]=0xFF; b[2]=0xFF; b[3]=0xFF; b[4]=0xFF; b[5]=0xFF;
+    b[6]=0xFF; b[7]=0x00;
+    /* manufacturer "ZRO" (15-bit PNP, A=1) -> field 0x6A4F */
+    b[8]=0x6A; b[9]=0x4F;
+    b[10]=0x26; b[11]=0x40;              /* product 0x4026 */
+    b[12]=0; b[13]=0; b[14]=0; b[15]=0;  /* serial 0 */
+    b[16]=1; b[17]=20;                   /* week 1, year 2010 */
+    b[18]=1; b[19]=4;                    /* EDID 1.4 */
+    b[20]=0x80;                          /* digital input */
+    b[21]=34; b[22]=19;                  /* 34x19 cm */
+    b[23]=0x78;                          /* gamma 2.2 */
+    b[24]=0x02;                          /* RGB 4:4:4 */
+    b[25]=0; b[26]=0; b[27]=0; b[28]=0; b[29]=0;  /* chromaticity (unset) */
+    b[30]=0; b[31]=0; b[32]=0; b[33]=0; b[34]=0;
+    b[35]=0x21; b[36]=0x08; b[37]=0x00;  /* established: 640x480/800x600/1024x768@60 */
+    for (i=38; i<54; ++i) b[i]=0x01;     /* standard timings: unused */
+
+    /* preferred detailed timing: native resolution at ~60Hz */
+    hb=(w*8u+99u)/100u;                  /* ~8% horizontal blank */
+    vb=(h*5u+99u)/100u;                  /* ~5% vertical blank */
+    htot=w+hb;
+    vtot=h+vb;
+    pclk=(htot*vtot*60u+5000u)/10000u;   /* 10 kHz units */
+    b[54]=(uint8_t)(pclk & 0xFFu);
+    b[55]=(uint8_t)((pclk>>8) & 0xFFu);
+    b[56]=(uint8_t)(w & 0xFFu);
+    b[57]=(uint8_t)(hb & 0xFFu);
+    b[58]=(uint8_t)((((w>>8)&0x0Fu)<<4) | ((hb>>8)&0x0Fu));
+    b[59]=(uint8_t)(h & 0xFFu);
+    b[60]=(uint8_t)(vb & 0xFFu);
+    b[61]=(uint8_t)((((h>>8)&0x0Fu)<<4) | ((vb>>8)&0x0Fu));
+    /* descriptor bytes 62..71 left as descriptor (name) — parser skips */
+    /* detailed #2/#3/#4: zeroed descriptor blocks, not timings */
+
+    for (i=0; i<127; ++i)
+        sum+=b[i];
+    b[127]=(uint8_t)((256u-(sum & 0xFFu)) & 0xFFu);
+
+    for (i=0; i<FB_EDID_SIZE; ++i)
+        buffer[i]=b[i];
+    *len_out=FB_EDID_SIZE;
+    return 0;
+}
+
+int fb_set_dpms(uint8_t connector, uint8_t state) {
+    if (connector>=2u || state>FB_DPMS_OFF)
+        return -1;
+    if (connector==FB_CONN_HDMI)
+        return -1;                       /* external output unsupported on G560 */
+    g_dpms[connector]=state;
+    return 0;
+}
+
+int fb_set_gamma(const uint16_t *lut, uint32_t entries) {
+    uint32_t i;
+    uint32_t n=(entries<FB_GAMMA_ENTRIES)?entries:FB_GAMMA_ENTRIES;
+    uint64_t flags;
+    int hardware=0;
+    if (!lut || entries==0)
+        return -1;
+    flags=spin_lock_irqsave(&present_lock);
+    for (i=0; i<n; ++i)
+        g_gamma[i]=lut[i];
+    spin_unlock_irqrestore(&present_lock,flags);
+    if (n==FB_GAMMA_ENTRIES)
+        hardware=intel_ironlake_set_gamma(lut,n);
+    /* 0 is an explicit software fallback; >0 means the Intel display pipe
+     * now owns gamma so userspace must not apply the LUT a second time. */
+    return hardware;
+}
+
+uint64_t fb_flip_count(void) {
+    return __atomic_load_n(&g_flips,__ATOMIC_RELAXED);
+}
+
+uint64_t fb_vblank_count(void) {
+    return intel_ironlake_vblank_count();
+}
+
+int fb_wait_vblank(uint64_t after, uint64_t timeout_ticks,
+                   uint64_t *observed_count) {
+    return intel_ironlake_wait_vblank(after,timeout_ticks,observed_count);
+}
+
+int fb_display_hw_state(struct zeroos_display_hw_state *out) {
+    return intel_ironlake_copy_hw_state(out);
+}
+
+void fb_notify_flip(void) {
+    __atomic_fetch_add(&g_flips,1ULL,__ATOMIC_RELAXED);
 }

@@ -23,6 +23,7 @@
 #include "../user.h"
 #include "../vmm.h"
 #include "../pci.h"
+#include "../intel_ironlake.h"
 #include "../task.h"
 #include "../timer.h"
 
@@ -295,6 +296,10 @@ static void storage_main(void *argument) {
         storage_fail("crash-consistency self-test");
     klog("ZEROOS: storage crash-consistency (power-cut/replay/fsck) self-test passed.");
     pci_init();
+    /* First hardware-specific display bring-up step: match the reported
+     * Ironlake GPU and inspect current firmware scanout through read-only MMIO.
+     * Absence or mapping failure is non-fatal; no KMS writes occur yet. */
+    (void)intel_ironlake_probe();
     int sata=ahci_probe_all();
     int nvme=nvme_probe_all();
     klog("ZEROOS: storage discovery: sata_disks=%d nvme_namespaces=%d.",sata,nvme);

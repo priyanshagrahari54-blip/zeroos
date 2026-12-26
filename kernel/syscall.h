@@ -64,7 +64,14 @@ enum zeroos_syscall_id {
     ZEROOS_SYS_INPUT_POLL = 53,
     ZEROOS_SYS_INPUT_WAIT = 54,
     ZEROOS_SYS_PCI_LIST = 55,
-    ZEROOS_SYS_MAX
+    ZEROOS_SYS_DISPLAY_EDID = 56,
+    ZEROOS_SYS_DISPLAY_DPMS = 57,
+    ZEROOS_SYS_DISPLAY_GAMMA = 58,
+    ZEROOS_SYS_DISPLAY_FLIP = 59,
+    ZEROOS_SYS_DISPLAY_VBLANK = 60,
+    ZEROOS_SYS_DISPLAY_VBLANK_WAIT = 61,
+    ZEROOS_SYS_DISPLAY_HW_STATE = 62,
+    ZEROOS_SYS_MAX = 63
 };
 
 #define ZEROOS_WAIT_FLAG_NONBLOCK (1ULL << 0)
@@ -120,6 +127,7 @@ enum zeroos_syscall_error {
 #define ZEROOS_ABI_FEATURE_PRESENT  (1ULL << 9)
 #define ZEROOS_ABI_FEATURE_INPUT    (1ULL << 10)
 #define ZEROOS_ABI_FEATURE_PCI      (1ULL << 11)
+#define ZEROOS_ABI_FEATURE_DISPLAY_HW (1ULL << 12)
 
 /* Display geometry: ABI copy of kernel/fb.h (abi_consistency.py gates the
  * struct body against the public header). */
@@ -141,6 +149,56 @@ struct zeroos_display_info {
     uint32_t bpp;
     uint32_t format;
     uint32_t flags;
+};
+
+#define ZEROOS_DISPLAY_HW_STATE_VERSION 1U
+#define ZEROOS_DISPLAY_HW_FLAG_MATCHED       (1U << 0)
+#define ZEROOS_DISPLAY_HW_FLAG_MMIO_MAPPED   (1U << 1)
+#define ZEROOS_DISPLAY_HW_FLAG_TARGET_VARIANT (1U << 2)
+#define ZEROOS_DISPLAY_HW_FLAG_VBLANK_IRQ    (1U << 3)
+#define ZEROOS_DISPLAY_HW_FLAG_PIPE_A_ACTIVE (1U << 4)
+#define ZEROOS_DISPLAY_HW_FLAG_PIPE_B_ACTIVE (1U << 5)
+#define ZEROOS_DISPLAY_HW_FLAG_GGTT_ENABLED  (1U << 6)
+#define ZEROOS_DISPLAY_HW_FLAG_GGTT_MAPPED   (1U << 7)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_A_VALID (1U << 8)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_B_VALID (1U << 9)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_A_MAPPED (1U << 10)
+#define ZEROOS_DISPLAY_HW_FLAG_SURFACE_B_MAPPED (1U << 11)
+/* Read-only hardware snapshot. *_surface_phys is the physical base decoded
+ * from the first GGTT PTE referenced by that plane, not a contiguity promise. */
+struct zeroos_display_hw_state {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t reserved;
+    uint32_t pgetbl_ctl;
+    uint32_t ggtt_bytes;
+    uint32_t plane_a_surface_pte;
+    uint32_t plane_b_surface_pte;
+    uint32_t plane_a_gtt_pages;
+    uint32_t plane_b_gtt_pages;
+    uint32_t plane_a_gtt_valid_pages;
+    uint32_t plane_b_gtt_valid_pages;
+    uint64_t plane_a_surface_phys;
+    uint64_t plane_b_surface_phys;
+    uint32_t pipe_a_conf;
+    uint32_t pipe_a_src;
+    uint32_t pipe_a_width;
+    uint32_t pipe_a_height;
+    uint32_t pipe_a_htotal;
+    uint32_t pipe_a_vtotal;
+    uint32_t plane_a_ctrl;
+    uint32_t plane_a_stride;
+    uint32_t plane_a_surface;
+    uint32_t pipe_b_conf;
+    uint32_t pipe_b_src;
+    uint32_t pipe_b_width;
+    uint32_t pipe_b_height;
+    uint32_t pipe_b_htotal;
+    uint32_t pipe_b_vtotal;
+    uint32_t plane_b_ctrl;
+    uint32_t plane_b_stride;
+    uint32_t plane_b_surface;
 };
 
 /* File/VFS ABI (feature ZEROOS_ABI_FEATURE_FILES, additive to ABI v1).

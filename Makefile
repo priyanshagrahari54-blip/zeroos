@@ -1,7 +1,7 @@
 BUILD := build
 KERNEL := $(BUILD)/zeroos.elf
 ISO := $(BUILD)/zeroos.iso
-HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic
+HARDWARE_CORE_NAMES := net_core net_route net_transport net_conntrack net_l2 net_arp net_ipv6 netif net_stack net_socket firewall dns_core dhcp_core input_core usb_core audio_core display_core driver_core dma resource_core scancode_core mouse_core crypto net_nic intel_ironlake
 HARDWARE_CORE_OBJS := $(addprefix $(BUILD)/hardware-,$(addsuffix .o,$(HARDWARE_CORE_NAMES)))
 
 CC := gcc
@@ -20,7 +20,7 @@ CFLAGS += $(EXTRA_CFLAGS)
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie -nostdlib
 LDFLAGS := -m elf_x86_64 -T kernel/linker.ld -nostdlib -Map=$(BUILD)/zeroos.map
 
-.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check compat-check ui-render kstring-test
+.PHONY: all clean elf iso iso-test verify-iso verify-multiboot2 repro-check boot-test completion-matrix run run-test check storage-tools-check stage1-scheduler-cert stage2-userspace-cert stage3-storage-cert stage4-hardware-cert stage5-desktop-cert stage6-security-cert stage7-gpu-media-cert stage8-compat-cert stage9-ai-perf-cert stage10-certification-release kernel-simd-check userspace-abi-check userspace-runtime-check userspace-abi-consistency hardware-core-test block-op-stats-test desktop-check display-bench compat-check ui-render kstring-test g560-diagnostic-iso g560-diagnostic-qemu
 
 all: iso
 
@@ -114,6 +114,14 @@ desktop-check: | $(BUILD)
 	$(CC) $(DESKTOP_CFLAGS) -o $(BUILD)/desktop-tests $(DESKTOP_SRC) $(DESKTOP_TEST_SRC) kernel/crypto.c -lm
 	$(BUILD)/desktop-tests
 	@echo "desktop-check: PASS"
+
+# Reproducible hosted display-compositor microbench (not a hardware/OS benchmark).
+display-bench: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 \
+		-Iuserspace/include -I$(DESKTOP_DIR)/include \
+		-o $(BUILD)/display-bench tools/bench_display.c \
+		$(DESKTOP_DIR)/src/display.c $(DESKTOP_DIR)/src/metrics.c
+	$(BUILD)/display-bench
 
 # The session renders font8x8.h onto the panel, so a corrupt glyph is a defect
 # the person at the machine sees. Gate the table on the host.
@@ -214,6 +222,10 @@ hardware-core-test: | $(BUILD)
 	$(BUILD)/net-socket-test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/crypto_test.c kernel/crypto.c -o $(BUILD)/crypto-core-test
 	$(BUILD)/crypto-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/intel_ironlake_core_test.c -o $(BUILD)/intel-ironlake-core-test
+	$(BUILD)/intel-ironlake-core-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/g560_diag_core_test.c -o $(BUILD)/g560-diagnostic-core-test
+	$(BUILD)/g560-diagnostic-core-test
 
 block-op-stats-test: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel tests/block_op_stats_test.c -o $(BUILD)/block-op-stats-test
@@ -325,7 +337,7 @@ $(BUILD)/build_info.c: | $(BUILD)
 
 BUILD_INFO_OBJ := $(BUILD)/build_info.o
 
-KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
+KERNEL_OBJS := $(BUILD_INFO_OBJ) $(BUILD)/session_launch.o $(BUILD)/boot.o $(BUILD)/isr.o $(BUILD)/context.o $(BUILD)/ap_trampoline.o $(BUILD)/user_entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/apic.o $(BUILD)/smp.o $(BUILD)/acpi.o $(BUILD)/interrupts.o $(BUILD)/syscall.o $(BUILD)/ipc.o $(BUILD)/shmem.o $(BUILD)/fb.o $(BUILD)/g560_diagnostic.o $(BUILD)/input.o $(BUILD)/elf.o $(BUILD)/exec.o $(BUILD)/user.o $(BUILD)/pic.o $(BUILD)/timer.o $(BUILD)/sync.o $(BUILD)/memory.o $(BUILD)/gdt.o $(BUILD)/vmm.o $(BUILD)/tlb.o $(BUILD)/task.o $(BUILD)/wait.o $(BUILD)/scheduler.o $(BUILD)/thread.o $(BUILD)/process.o $(BUILD)/scheduler_stress.o $(EXTRA_OBJS) $(HARDWARE_CORE_OBJS)
 $(KERNEL): $(KERNEL_OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(KERNEL_OBJS)
 	@$(MAKE) --no-print-directory kernel-simd-check verify-multiboot2
@@ -461,6 +473,31 @@ iso-test:
 	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 BUILD=$(TEST_BUILD) iso
 	@echo "iso-test: testing-mode image at $(TEST_BUILD)/zeroos.iso"
 
+# Dedicated G560 inventory image. Its kernel stops after read-only PCI,
+# framebuffer, ACPI and Ironlake inspection; it never starts the storage
+# manager or writes a disk. The tiny advisor is a deterministic rules engine,
+# not a general AI or arbitrary bug finder.
+G560_DIAGNOSTIC_BUILD ?= build-g560-diagnostic
+g560-diagnostic-iso:
+	@$(MAKE) --no-print-directory ZEROOS_CERTIFICATION=1 ZEROOS_G560_DIAGNOSTIC=1 BUILD=$(G560_DIAGNOSTIC_BUILD) iso
+	@bytes=$$(size -A $(G560_DIAGNOSTIC_BUILD)/g560_diagnostic.o | awk '/^\.(text|rodata|data|bss)/ { total += $$2 } END { print total+0 }'); \
+	 test "$$bytes" -lt 1048576 || { echo "diagnostic advisor exceeds 1 MiB: $$bytes bytes" >&2; exit 1; }; \
+	 echo "diagnostic rules engine: $$bytes bytes (< 1 MiB)"; \
+	 echo "G560 diagnostic ISO: $(G560_DIAGNOSTIC_BUILD)/zeroos.iso"
+
+# QEMU smoke of the diagnostic image. This captures the serial log in the
+# selected build tree; it only validates the virtual QEMU profile, not G560.
+g560-diagnostic-qemu: g560-diagnostic-iso
+	@command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "qemu-system-x86_64 missing" >&2; exit 1; }
+	@mkdir -p $(G560_DIAGNOSTIC_BUILD)/diagnostics
+	@rm -f $(G560_DIAGNOSTIC_BUILD)/diagnostics/qemu-serial.log
+	@set +e; timeout --kill-after=5s 20s qemu-system-x86_64 -machine q35 -cpu max -smp 2 -m 2048 \
+		-cdrom $(G560_DIAGNOSTIC_BUILD)/zeroos.iso -serial file:$(G560_DIAGNOSTIC_BUILD)/diagnostics/qemu-serial.log \
+		-display none -no-reboot -no-shutdown; rc=$$?; set -e; \
+	 test "$$rc" -eq 124 -o "$$rc" -eq 137 || { echo "QEMU diagnostic exited unexpectedly: $$rc" >&2; exit 1; }; \
+	 grep -q "ZEROOS: G560 diagnostic complete" $(G560_DIAGNOSTIC_BUILD)/diagnostics/qemu-serial.log || { echo "diagnostic completion marker absent; inspect captured serial log" >&2; exit 1; }; \
+	 echo "QEMU diagnostic log: $(G560_DIAGNOSTIC_BUILD)/diagnostics/qemu-serial.log (virtual hardware only)"
+
 # Real boot test: boots the image in QEMU and asserts the guest serial log
 # against every milestone in tools/boot_milestones.txt - the same list CI uses.
 # This is the only gate that executes kernel code, so it is the only one that
@@ -489,6 +526,11 @@ clean:
 ifeq ($(ZEROOS_CERTIFICATION),1)
 CFLAGS += -DZEROOS_BOOT_CERTIFICATION
 SESSION_CFLAGS += -DZEROOS_BOOT_CERTIFICATION
+endif
+
+ifeq ($(ZEROOS_G560_DIAGNOSTIC),1)
+CFLAGS += -DZEROOS_G560_DIAGNOSTIC -DZEROOS_BOOT_CERTIFICATION
+SESSION_CFLAGS += -DZEROOS_G560_DIAGNOSTIC -DZEROOS_BOOT_CERTIFICATION
 endif
 
 # UI preview renderer: paints shell screens with the real theme/draw/paint

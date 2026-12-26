@@ -39,6 +39,8 @@ struct pci_device {
     uint8_t header_type;
     uint16_t vendor;
     uint16_t device;
+    uint16_t subsystem_vendor;
+    uint16_t subsystem_device;
     uint8_t class_code;
     uint8_t subclass;
     uint8_t prog_if;
@@ -55,6 +57,7 @@ struct pci_device {
 
 int pci_init(void);
 uint32_t pci_device_count(void);
+uint32_t pci_overflow_count(void);
 struct pci_device *pci_device_at(uint32_t index);
 
 uint32_t pci_config_read32(const struct pci_device *device, uint8_t offset);
@@ -69,6 +72,20 @@ void pci_config_write16(const struct pci_device *device, uint8_t offset,
 void pci_enable_device(struct pci_device *device, int disable_intx);
 /* Map [bar.base, +length) (length 0 = whole BAR); returns kernel VA or 0. */
 uint64_t pci_map_bar(struct pci_device *device, uint32_t bar, uint64_t length);
+/* Map a device-assigned display BAR span without destructive BAR sizing.
+ * Read-only, UC/NX mapping. Caller must match a chipset and bound length to
+ * that device's documented register aperture; it does not prove BAR size. */
+uint64_t pci_map_assigned_display_bar_readonly(struct pci_device *device,
+                                               uint32_t bar,
+                                               uint64_t length);
+/* Map a bounded offset window within an assigned display BAR read-only/UC.
+ * This does not inspect or prove the BAR's full advertised size. */
+uint64_t pci_map_assigned_display_bar_readonly_window(
+    struct pci_device *device, uint32_t bar, uint64_t offset,
+    uint64_t length);
+/* Writable, UC/NX display BAR mapping for a bound chipset driver only. */
+uint64_t pci_map_assigned_display_bar(struct pci_device *device,
+                                      uint32_t bar, uint64_t length);
 /* Single-vector MSI; returns 0 on success. */
 int pci_enable_msi(struct pci_device *device, uint8_t vector);
 void pci_disable_msi(struct pci_device *device);

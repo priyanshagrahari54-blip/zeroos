@@ -80,10 +80,11 @@ void pci_config_write16(const struct pci_device *device, uint8_t offset,
     pci_config_write32(device,offset,current);
 }
 
-/* Display controllers (class 03h) are never sized: their framebuffer BAR
- * is already live (kernel/fb.c maps and verifies it at boot) and sizing
- * requires turning memory decoding off. Their BAR bases are recorded
- * read-only with size 0; pci_map_bar() refuses size-0 BARs. */
+/* Display controllers (class 03h) are not BAR-sized or mapped yet. Disabling
+ * memory decoding/probing these active devices can blank the boot display;
+ * until a chipset-specific driver owns the device, retain assigned BAR bases
+ * read-only and make pci_map_bar() refuse them. This is deliberately a
+ * detection-only policy, not a KMS/GPU driver. */
 static void pci_record_bars_readonly(struct pci_device *device, uint32_t bar_count) {
     for (uint32_t i=0; i<bar_count; ++i) {
         uint32_t original=pci_config_read32(device,(uint8_t)(0x10U+i*4U));
@@ -104,6 +105,7 @@ static void pci_record_bars_readonly(struct pci_device *device, uint32_t bar_cou
     }
 }
 
+#ifndef ZEROOS_G560_DIAGNOSTIC
 static void pci_size_bars(struct pci_device *device) {
     uint32_t bar_count=(device->header_type&0x7fU)==0 ? 6U :
                        ((device->header_type&0x7fU)==1 ? 2U : 0U);
@@ -170,6 +172,7 @@ static void pci_size_bars(struct pci_device *device) {
     }
     pci_config_write16(device,0x04,command);
 }
+#endif
 
 static void pci_scan_capabilities(struct pci_device *device) {
     uint16_t status=pci_config_read16(device,0x06);
@@ -212,10 +215,21 @@ static void pci_probe_function(uint8_t bus, uint8_t slot, uint8_t function) {
     device->subclass=(uint8_t)(class_reg>>16);
     device->class_code=(uint8_t)(class_reg>>24);
     device->header_type=(uint8_t)(pci_raw_read(bus,slot,function,0x0c)>>16);
+    if ((device->header_type&0x7fU)==0U) {
+        uint32_t subsystem=pci_raw_read(bus,slot,function,0x2c);
+        device->subsystem_vendor=(uint16_t)subsystem;
+        device->subsystem_device=(uint16_t)(subsystem>>16);
+    }
     uint32_t irq=pci_raw_read(bus,slot,function,0x3c);
     device->irq_line=(uint8_t)irq;
     device->irq_pin=(uint8_t)(irq>>8);
+#ifdef ZEROOS_G560_DIAGNOSTIC
+    pci_record_bars_readonly(device,
+        (device->header_type&0x7fU)==0U ? 6U :
+        ((device->header_type&0x7fU)==1U ? 2U : 0U));
+#else
     pci_size_bars(device);
+#endif
     pci_scan_capabilities(device);
 }
 
@@ -244,12 +258,21 @@ int pci_init(void) {
                  d->bus,d->slot,d->function,d->vendor,d->device,d->class_code,
                  d->subclass,d->prog_if,d->msi_cap ? 1U : 0U,
                  d->msix_cap ? (unsigned)d->msix_table_size : 0U);
+        if (d->class_code==0x03U)
+            klog("ZEROOS: PCI display %02x:%02x.%u %04x:%04x subsystem=%04x:%04x rev=%02x BAR0=%016llx (BAR sizing/mapping intentionally disabled).",
+                 d->bus,d->slot,d->function,d->vendor,d->device,
+                 d->subsystem_vendor,d->subsystem_device,d->revision,
+                 (unsigned long long)d->bars[0].base);
     }
     return 0;
 }
 
 uint32_t pci_device_count(void) {
     return pci_count;
+}
+
+uint32_t pci_overflow_count(void) {
+    return pci_overflow;
 }
 
 struct pci_device *pci_device_at(uint32_t index) {
@@ -266,18 +289,12 @@ void pci_enable_device(struct pci_device *device, int disable_intx) {
     pci_config_write16(device,0x04,command);
 }
 
-uint64_t pci_map_bar(struct pci_device *device, uint32_t index, uint64_t length) {
-    if (!device || index>=6U)
-        return 0;
-    struct pci_bar *bar=&device->bars[index];
-    if (!bar->present || bar->is_io || bar->size==0)
-        return 0;
-
+static uint64_t pci_map_mmio_span(uint64_t base, uint64_t size,
+                                  uint64_t length, uint64_t page_flags) {
     uint64_t physical,offset,pages;
-    if (pci_bar_mapping_span(bar->base,bar->size,length,VMM_PAGE_SIZE,
+    if (pci_bar_mapping_span(base,size,length,VMM_PAGE_SIZE,
                              &physical,&offset,&pages)!=0)
         return 0;
-
     uint64_t flags=spin_lock_irqsave(&pci_lock);
     uint64_t va=pci_mmio_next,next;
     if (pci_bar_window_advance(va,PCI_MMIO_WINDOW_LIMIT,pages,
@@ -287,17 +304,70 @@ uint64_t pci_map_bar(struct pci_device *device, uint32_t index, uint64_t length)
     }
     pci_mmio_next=next;
     spin_unlock_irqrestore(&pci_lock,flags);
-
     for (uint64_t i=0; i<pages; ++i) {
         if (vmm_map_mmio_page(va+i*VMM_PAGE_SIZE,physical+i*VMM_PAGE_SIZE,
-                              VMM_WRITABLE|VMM_CACHE_DISABLE|
-                              VMM_WRITE_THROUGH|VMM_NO_EXECUTE)!=0) {
+                              page_flags|VMM_NO_EXECUTE)!=0) {
             for (uint64_t j=0; j<i; ++j)
                 (void)vmm_unmap_mmio_page(va+j*VMM_PAGE_SIZE);
             return 0;
         }
     }
     return va+offset;
+}
+
+uint64_t pci_map_bar(struct pci_device *device, uint32_t index, uint64_t length) {
+    if (!device || index>=6U)
+        return 0;
+    struct pci_bar *bar=&device->bars[index];
+    if (!bar->present || bar->is_io || bar->size==0)
+        return 0;
+    return pci_map_mmio_span(bar->base,bar->size,length,
+                             VMM_WRITABLE|VMM_CACHE_DISABLE|
+                             VMM_WRITE_THROUGH);
+}
+
+static int pci_display_bar_request_valid(struct pci_device *device,
+                                         uint32_t index, uint64_t length) {
+    if (!device || device->class_code!=0x03U || index>=6U || !length ||
+        length>2ULL*1024ULL*1024ULL)
+        return 0;
+    struct pci_bar *bar=&device->bars[index];
+    if (bar->is_io || !bar->base ||
+        (pci_config_read16(device,0x04)&0x0002U)==0)
+        return 0; /* require firmware-assigned MMIO with decoding already on */
+    return 1;
+}
+
+uint64_t pci_map_assigned_display_bar_readonly_window(
+    struct pci_device *device, uint32_t index, uint64_t offset,
+    uint64_t length) {
+    struct pci_bar *bar;
+    if (!pci_display_bar_request_valid(device,index,length) ||
+        offset>16ULL*1024ULL*1024ULL ||
+        offset>~0ULL-length)
+        return 0;
+    bar=&device->bars[index];
+    if (bar->base>~0ULL-offset)
+        return 0;
+    /* length bounds the map; no BAR sizing/readback is performed. */
+    return pci_map_mmio_span(bar->base+offset,length,length,
+                             VMM_CACHE_DISABLE|VMM_WRITE_THROUGH);
+}
+
+uint64_t pci_map_assigned_display_bar_readonly(struct pci_device *device,
+                                               uint32_t index,
+                                               uint64_t length) {
+    return pci_map_assigned_display_bar_readonly_window(device,index,0,length);
+}
+
+uint64_t pci_map_assigned_display_bar(struct pci_device *device,
+                                      uint32_t index, uint64_t length) {
+    if (!pci_display_bar_request_valid(device,index,length))
+        return 0;
+    struct pci_bar *bar=&device->bars[index];
+    return pci_map_mmio_span(bar->base,length,length,
+                             VMM_WRITABLE|VMM_CACHE_DISABLE|
+                             VMM_WRITE_THROUGH);
 }
 
 int pci_msi_supported(void) {
