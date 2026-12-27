@@ -126,6 +126,8 @@ jobs:
         run: python3 tools/test_browser_stage_removal.py
       - name: Verify JavaScript String.replace length initialization
         run: python3 tools/test_zjs_replace_lengths_init.py
+      - name: Verify WebP inverse predictor warning regression
+        run: python3 tools/test_zwebp_predictor_no_unused_row.py
 
       - name: Install build and QEMU tools
         run: |
