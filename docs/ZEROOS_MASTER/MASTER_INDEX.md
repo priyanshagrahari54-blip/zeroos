@@ -845,3 +845,10 @@ Latest main: `20993f6bcfcd0edabaad294e19e549bbce9ab1f5`. Build #51367566893 and 
 - Narrow follow-up removes only the unused local `row` declaration from `zw_inverse_predictor()`, adds `tools/test_zwebp_predictor_no_unused_row.py`, and wires the regression into Build CI. No warning flags are weakened; WebP behavior is unchanged.
 - This new follow-up is candidate-only until its own Build and Stage 1 runs finish. Require the Build workflow's `make check`, QEMU boot, SMP/fault gates, AHCI/NVMe persistence, production ISO and boot smoke to pass on one exact candidate SHA before merging. The main branch remains build-blocked; no completion percentage increase.
 - Other release blockers remain: malformed worktree submodule cleanup warning; SYS_WAIT finite-timeout wraparound; TLB/SMP and scheduler soak; storage journal/power-loss recovery; physical G560/device certification; ACPI S5/suspend-resume; installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; audit findings D-05, D-34 and D-41; required branch protection and stable release digest verification.
+
+
+## 2026-12-28 — current boot recovery candidate blocked by X.509 warning
+
+Main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` remains blocked by the browser-header compile regression (Build #2936); Stage 1 #1357 was cancelled. PR #109 fixes the stale include and subsequent native compiler findings, but its Build #2994 reaches `make check` and fails on an unparenthesized RSA-PSS `&&` within `||` at `zx509.c:610`. QEMU, persistence and production ISO gates did not run. Stage 1 #1415 passed on the candidate, but is not full Build evidence.
+
+A narrowly scoped follow-up explicitly groups the RSA-PSS salt-length predicate, adds `tools/test_zx509_pss_condition_grouping.py`, and wires it into Build CI. It is committed to PR #109; fresh exact-head validation is pending. Keep the browser removal intact, preserve the existing desktop implementation, and do not weaken compiler warnings. The next acceptance point is a full candidate Build through QEMU/storage/ISO plus Stage 1, then post-merge main validation.
