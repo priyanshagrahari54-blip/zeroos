@@ -217,3 +217,13 @@ Latest main Build #51367566893 and Stage 1 #51367565875 passed for `20993f6bcfcd
 - Narrow follow-up removes only the unused local `row` declaration from `zw_inverse_predictor()`, adds `tools/test_zwebp_predictor_no_unused_row.py`, and wires the regression into Build CI. No warning flags are weakened; WebP behavior is unchanged.
 - This new follow-up is candidate-only until its own Build and Stage 1 runs finish. Require the Build workflow's `make check`, QEMU boot, SMP/fault gates, AHCI/NVMe persistence, production ISO and boot smoke to pass on one exact candidate SHA before merging. The main branch remains build-blocked; no completion percentage increase.
 - Other release blockers remain: malformed worktree submodule cleanup warning; SYS_WAIT finite-timeout wraparound; TLB/SMP and scheduler soak; storage journal/power-loss recovery; physical G560/device certification; ACPI S5/suspend-resume; installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; audit findings D-05, D-34 and D-41; required branch protection and stable release digest verification.
+
+
+## 2026-12-28 — PR #109: X.509 warning follow-up before boot gates
+
+1. Main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` still fails Build #2936 on the stale browser header; Stage 1 #1357 was cancelled. Candidate PR #109 has fixed that dependency and two subsequent native compile warnings, but Build #2994 now stops in `make check` at `zx509.c:610` (`-Werror=parentheses`). QEMU, storage and production ISO gates were skipped. Candidate Stage 1 #1415 passed.
+2. Focused follow-up explicitly groups the RSA-PSS SHA-256/SHA-384 test with the PSS salt-length comparison; add/run source regression and retain strict warning policy. The fix and test are now committed to PR #109.
+3. Re-run exact-head Build through reproducible `make check`, QEMU boot, SMP/fault certification, AHCI/NVMe persistence and production ISO/boot smoke; require Stage 1 on the same candidate head. Merge only after all pass, then repeat on main.
+4. After boot recovery: address SYS_WAIT/TLB/process lifecycle, journal and power-loss recovery, security findings, drivers and physical G560 evidence. Preserve existing desktop/UI work. Browser Stage 7 remains removed by design.
+
+No completion percentage is changed. Candidate source changes are not counted as merged or boot-certified.
