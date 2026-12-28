@@ -1226,3 +1226,20 @@ Additional blockers: 600-second four-vCPU soak; physical G560/device matrix; int
 - Narrow follow-up removes only the unused local `row` declaration from `zw_inverse_predictor()`, adds `tools/test_zwebp_predictor_no_unused_row.py`, and wires the regression into Build CI. No warning flags are weakened; WebP behavior is unchanged.
 - This new follow-up is candidate-only until its own Build and Stage 1 runs finish. Require the Build workflow's `make check`, QEMU boot, SMP/fault gates, AHCI/NVMe persistence, production ISO and boot smoke to pass on one exact candidate SHA before merging. The main branch remains build-blocked; no completion percentage increase.
 - Other release blockers remain: malformed worktree submodule cleanup warning; SYS_WAIT finite-timeout wraparound; TLB/SMP and scheduler soak; storage journal/power-loss recovery; physical G560/device certification; ACPI S5/suspend-resume; installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; audit findings D-05, D-34 and D-41; required branch protection and stable release digest verification.
+
+
+## 2026-12-28 — PR #109 candidate: X.509 warning isolated; follow-up regression added
+
+| Gate | Exact revision / run | Result |
+|---|---|---|
+| Main Build | `5665ecfd3dc222fc04c3fc120f28ea0192457e25` / [#2936](https://github.com/actions/runs/51715179354) | FAIL — stale browser header; QEMU not reached |
+| Main Stage 1 | same head / [#1357](https://github.com/actions/runs/51715179408) | CANCELLED |
+| PR #109 Build | candidate / [#2994](https://github.com/actions/runs/52049233484) | FAIL at reproducible `make check`: `zx509.c:610` `-Werror=parentheses` |
+| PR #109 Stage 1 | candidate / [#1415](https://github.com/actions/runs/52049233544) | PASS |
+| QEMU, SMP/fault, persistence, production ISO | PR #109 Build #2994 | SKIPPED after `make check` failure |
+
+Exact compiler diagnostic: `userspace/desktop/src/zx509.c:610:53: error: suggest parentheses around ‘&&’ within ‘||’ [-Werror=parentheses]`. The expression combines an inner/outer algorithm mismatch with an RSA-PSS-only salt comparison. The code fix wraps the RSA-PSS alternatives and salt comparison as one explicitly grouped operand of the outer OR.
+
+Added `tools/test_zx509_pss_condition_grouping.py` and a Build workflow step. The regression requires the intended grouping and preserves the algorithm/salt rule. It has been committed to the PR #109 branch; execution on the new head is pending. No QEMU or ISO result is inferred from Stage 1.
+
+The earlier browser-header, String.replace initialization and WebP unused-local regressions remain in the same PR. Do not merge until one exact candidate head passes the full Build workflow through QEMU, storage persistence and production ISO/boot smoke, plus Stage 1.
