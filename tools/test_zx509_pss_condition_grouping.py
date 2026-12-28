@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "userspace/desktop/src/zx509.c").read_text(encoding="utf-8")
 start = source.index("if (inner_alg != out->sig_alg ||")
-end = source.index("return -ZD_EINVAL;", start)
+end = source.index("return -ZD_EINVAL;", start + len("if (inner_alg != out->sig_alg ||"))
 condition = source[start:end]
 expected = """if (inner_alg != out->sig_alg ||
             ((inner_alg == ZX509_SIG_RSA_PSS_SHA256 ||
