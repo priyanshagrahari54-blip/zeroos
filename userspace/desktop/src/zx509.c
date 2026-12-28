@@ -578,7 +578,7 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
 
     /* ---- TBSCertificate ---- */
     tbs_r = dr_sub(tv, tl);
-/* [0] EXPLICIT version: must be v3 (INTEGER 2) when present */
+    /* [0] EXPLICIT version: must be v3 (INTEGER 2) when present */
     if (!dr_is_empty(&tbs_r) && tbs_r.p[0] == 0xa0) {
         const uint8_t *vv;
         uint32_t vl;
