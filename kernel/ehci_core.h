@@ -32,12 +32,14 @@
 #define EHCI_QTD_IOC              (1U << 15)
 #define EHCI_QTD_MAX_BYTES        (5U * 4096U) /* 5 page pointers max */
 
-struct ehci_qtd {
+#pragma pack(push, 1)
+struct ZEROOS_ALIGN_STRUCT(32) ehci_qtd {
     uint32_t next;
     uint32_t alt_next;
     uint32_t token;
     uint32_t buffer[5];
-} __attribute__((packed, aligned(32)));
+};
+#pragma pack(pop)
 
 enum ehci_port_route {
     EHCI_ROUTE_EMPTY = 0,

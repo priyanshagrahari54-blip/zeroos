@@ -17,10 +17,10 @@ int kstrneq(const char *left, const char *right, uint64_t limit);
 /* Bounded formatter: %s %c %d %u %x (with l/ll modifiers ignored-width 64),
  * %p. Always NUL-terminates; returns bytes written excluding NUL. */
 uint64_t ksnprintf(char *buffer, uint64_t size, const char *format, ...)
-    __attribute__((format(printf,3,4)));
+    ZEROOS_PRINTF_FMT(3, 4);
 /* Emit one complete serial line (prefix "ZEROOS: " is the caller's). The
  * formatted line is bounded to 256 bytes; storage code never formats key
  * material or file contents through this path. */
-void klog(const char *format, ...) __attribute__((format(printf,1,2)));
+void klog(const char *format, ...) ZEROOS_PRINTF_FMT(1, 2);
 
 #endif

@@ -26,11 +26,13 @@
 #define R8169_DESC_RX_UDPF   (1U << 15)
 #define R8169_DESC_RX_TCPF   (1U << 14)
 
+#pragma pack(push, 1)
 struct r8169_desc {
     uint32_t opts1;
     uint32_t opts2;
     uint64_t addr;
-} __attribute__((packed));
+};
+#pragma pack(pop)
 
 /* Z-NAPI adaptive poll/IRQ controller. */
 #define ZNAPI_DEFAULT_BUDGET 64U

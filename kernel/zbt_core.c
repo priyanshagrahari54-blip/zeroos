@@ -1,5 +1,22 @@
 #include "zbt_core.h"
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
+
+static uint32_t zbt_msb32(uint32_t v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long idx = 0UL;
+    return _BitScanReverse(&idx, v) ? (uint32_t)idx : 0U;
+#elif defined(__GNUC__) || defined(__clang__)
+    return 31U - (uint32_t)__builtin_clz(v);
+#else
+    uint32_t r = 0U;
+    while (v >>= 1U) r++;
+    return r;
+#endif
+}
+
 /* --- 1. Hardware & USB HCI dongle detection --- */
 
 int zbt_usb_is_hci_adapter(uint8_t dev_class, uint8_t subclass, uint8_t proto) {
@@ -593,7 +610,7 @@ int zbt_sbc_quantize_pcm(const int16_t *pcm_stereo, uint32_t frames,
         }
         uint8_t sf = 0U;
         if (peak > 1U) {
-            uint32_t msb = 31U - (uint32_t)__builtin_clz(peak);
+            uint32_t msb = zbt_msb32(peak);
             sf = (msb > 15U) ? 15U : (uint8_t)msb;
         }
         scale_factors[sb] = sf;

@@ -76,16 +76,18 @@ enum hda_pin_role {
 /* Unsolicited response flag in RIRB response_ex word. */
 #define HDA_RIRB_EX_UNSOL (1U << 4)
 
+#pragma pack(push, 1)
 struct hda_bdl_entry {
     uint64_t addr;
     uint32_t length;
     uint32_t ioc; /* bit 0: interrupt on completion */
-} __attribute__((packed));
+};
 
 struct hda_rirb_entry {
     uint32_t response;
     uint32_t response_ex;
-} __attribute__((packed));
+};
+#pragma pack(pop)
 
 struct hda_corb_state {
     uint16_t entries;

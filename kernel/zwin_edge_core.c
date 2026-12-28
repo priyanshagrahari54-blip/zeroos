@@ -1,5 +1,31 @@
 #include "zwin_edge_core.h"
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
+
+static uint32_t zedge_ctz64(uint64_t v)
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long idx = 0UL;
+#if defined(_M_X64) || defined(_M_ARM64)
+    return _BitScanForward64(&idx, v) ? (uint32_t)idx : 64U;
+#else
+    if ((uint32_t)v != 0U) {
+        return _BitScanForward(&idx, (uint32_t)v) ? (uint32_t)idx : 64U;
+    }
+    return _BitScanForward(&idx, (uint32_t)(v >> 32)) ? ((uint32_t)idx + 32U) : 64U;
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+    return (uint32_t)__builtin_ctzll(v);
+#else
+    uint32_t n = 0U;
+    if (v == 0ULL) return 64U;
+    while ((v & 1ULL) == 0ULL) { v >>= 1U; n++; }
+    return n;
+#endif
+}
+
 /* ============================================================================
  * ZeroOS Win-Edge Unified Core — Implementation (freestanding, zero-FP/SIMD)
  * ============================================================================ */
@@ -134,7 +160,7 @@ void zsched_tick_age(struct zsched_ctx *sc)
     for (c = 1U; c < ZSCHED_NUM_CLASSES; ++c) {
         uint64_t mask = sc->ready_mask[c];
         while (mask != 0ULL) {
-            uint8_t tid = (uint8_t)__builtin_ctzll(mask);
+            uint8_t tid = (uint8_t)zedge_ctz64(mask);
             uint64_t bit = 1ULL << tid;
             mask &= ~bit;
             if (sc->wait_ticks[tid] < 65535U) {
@@ -166,7 +192,7 @@ int zsched_pick_next(struct zsched_ctx *sc)
             return -1;
         }
         {
-            uint8_t tid = (uint8_t)__builtin_ctzll(mask);
+            uint8_t tid = (uint8_t)zedge_ctz64(mask);
             sc->wait_ticks[tid] = 0U;
             switch (c) {
             case ZSCHED_QOS_RT_AUDIO_INPUT: sc->picks_rt++; break;
@@ -475,7 +501,7 @@ void *zslab_alloc(struct zslab_pool *pool)
     if (free_bits == 0ULL) {
         return (void *)0;
     }
-    idx = (uint32_t)__builtin_ctzll(free_bits);
+    idx = zedge_ctz64(free_bits);
     pool->used_mask |= (1ULL << idx);
     pool->live_count++;
     if (pool->live_count > pool->peak_count) {

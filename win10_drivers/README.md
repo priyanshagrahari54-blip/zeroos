@@ -6,14 +6,16 @@ Zero OS kernel, zero scheduler/VMM, zero userspace desktop/GUI, zero fake WHQL c
 ## Option A — Run RIGHT NOW inside Windows 10 (1 Minute, No WDK Needed!)
 
 1. Copy this repo (or `kernel/`, `userspace/include/`, `win10_drivers/`) to your Windows 10 PC (32-bit OR 64-bit).
-2. Install [MSYS2](https://www.msys2.org/) and run:
-   - **32-bit Windows 10:** `pacman -S mingw-w64-i686-gcc`
-   - **64-bit Windows 10:** `pacman -S mingw-w64-x86_64-gcc`
-3. Open MSYS2 MinGW32 / MinGW64 terminal (or put its `bin\` folder in Windows `PATH`) and run:
+2. Use **either**:
+   - **Visual Studio Developer Command Prompt (`cl.exe`)** — zero extra tools needed! OR
+   - **[MSYS2](https://www.msys2.org/):**
+     - **32-bit Windows 10:** `pacman -S mingw-w64-i686-gcc`
+     - **64-bit Windows 10:** `pacman -S mingw-w64-x86_64-gcc`
+3. Run:
    ```cmd
    win10_drivers\windows\build_and_run_win10.bat
    ```
-   This compiles **ALL 63/63 ZeroOS drivers**, links `zwin10-drv-check.exe` + `zwin10-drv-bench.exe` (using native Windows **`QueryPerformanceCounter`**), and runs both immediately inside Windows 10!
+   Auto-detects `gcc` / `clang` / stock MSVC `cl.exe`, compiles **ALL 63/63 ZeroOS drivers**, links `zwin10-drv-check.exe` + `zwin10-drv-bench.exe` (using native Windows **`QueryPerformanceCounter`**), and runs both immediately inside Windows 10!
 
 ## Option B — Load Real Ring-0 KMDF `.sys` Kernel Driver in Windows 10 (`wdk/`)
 
@@ -26,7 +28,7 @@ Uses a **safe virtual root device (`Root\ZeroOSG560DrvPack`)** so installing it 
    msbuild zeroos_g560_kmdf.vcxproj /p:Configuration=Release /p:Platform=Win32   :: 32-bit Win10
    msbuild zeroos_g560_kmdf.vcxproj /p:Configuration=Release /p:Platform=x64     :: 64-bit Win10
    ```
-   *(Note: if MSVC flags GCC `__attribute__((packed))` in any header, build with LLVM/ClangCL toolset or wrap with `#pragma pack`.)*
+   *(All 63 driver cores are portable C11 for stock MSVC `cl.exe`, WDK 10, Clang, and GCC — `#pragma pack`, `ZEROOS_ALIGN_STRUCT`, and MSVC `_BitScan*`/`__rdtsc` intrinsics.)*
 3. Enable Test Mode manually (Admin cmd, reboot required) and test-sign `zeroos_g560_kmdf.sys` + `.cat`:
    ```cmd
    bcdedit /set testsigning on

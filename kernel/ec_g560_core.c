@@ -33,6 +33,17 @@ int ec_g560_rf_wifi_enabled(uint8_t reg_bb) {
            (reg_bb & EC_G560_RF_WLAT_BIT) != 0U;
 }
 
+static uint64_t ec_read_le64(const uint8_t *p) {
+    return (uint64_t)p[0] |
+           ((uint64_t)p[1] << 8) |
+           ((uint64_t)p[2] << 16) |
+           ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) |
+           ((uint64_t)p[5] << 40) |
+           ((uint64_t)p[6] << 48) |
+           ((uint64_t)p[7] << 56);
+}
+
 uint32_t ec_g560_diff_regs(const uint8_t idle_dump[256],
                            const uint8_t load_dump[256],
                            struct ec_g560_diff_entry *out,
@@ -42,10 +53,9 @@ uint32_t ec_g560_diff_regs(const uint8_t idle_dump[256],
     uint32_t found = 0U;
     /* 64-bit word scan skips 8 unchanged EC registers per iteration. */
     for (uint32_t off = 0U; off < 256U; off += 8U) {
-        uint64_t a, b, x;
-        __builtin_memcpy(&a, idle_dump + off, 8U);
-        __builtin_memcpy(&b, load_dump + off, 8U);
-        x = a ^ b;
+        uint64_t a = ec_read_le64(idle_dump + off);
+        uint64_t b = ec_read_le64(load_dump + off);
+        uint64_t x = a ^ b;
         if (x == 0ULL)
             continue;
         for (uint32_t k = 0U; k < 8U; ++k) {

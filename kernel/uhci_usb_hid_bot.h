@@ -27,12 +27,14 @@
 #define UHCI_TD_PID_IN        0x69U
 #define UHCI_TD_PID_SETUP     0x2DU
 
-struct uhci_td {
+#pragma pack(push, 1)
+struct ZEROOS_ALIGN_STRUCT(16) uhci_td {
     uint32_t link_ptr;
     uint32_t ctrl_sts;
     uint32_t token;
     uint32_t buf_ptr;
-} __attribute__((packed, aligned(16)));
+};
+#pragma pack(pop)
 
 /* HID boot protocol reports. */
 #define HID_KBD_ROLLOVER_ERR  0x01U
@@ -57,6 +59,7 @@ struct hid_mouse_report {
 #define USB_BOT_FLAG_OUT      0x00U
 #define USB_BOT_STATUS_PASS   0x00U
 
+#pragma pack(push, 1)
 struct usb_bot_cbw {
     uint32_t signature;
     uint32_t tag;
@@ -65,14 +68,15 @@ struct usb_bot_cbw {
     uint8_t lun;
     uint8_t cb_len;
     uint8_t cb[16];
-} __attribute__((packed));
+};
 
 struct usb_bot_csw {
     uint32_t signature;
     uint32_t tag;
     uint32_t residue;
     uint8_t status;
-} __attribute__((packed));
+};
+#pragma pack(pop)
 
 /* UHCI helpers. */
 int uhci_port_connected(uint16_t portsc);

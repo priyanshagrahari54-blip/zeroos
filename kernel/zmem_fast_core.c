@@ -1,5 +1,9 @@
 #include "zmem_fast_core.h"
 
+#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#endif
+
 void zmem_fast_copy(void *dst, const void *src, uint64_t bytes) {
     if (!dst || !src || !bytes || dst == src)
         return;
@@ -91,7 +95,9 @@ uint32_t zmem_hash_tile32(const uint32_t *fb, uint32_t stride_px,
 }
 
 uint64_t zmem_rdtsc_read(void) {
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
+    return (uint64_t)__rdtsc();
+#elif defined(__x86_64__) || defined(_M_X64)
     uint32_t lo = 0U, hi = 0U;
     __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | (uint64_t)lo;
