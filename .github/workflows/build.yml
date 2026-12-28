@@ -128,6 +128,8 @@ jobs:
         run: python3 tools/test_zjs_replace_lengths_init.py
       - name: Verify WebP inverse predictor warning regression
         run: python3 tools/test_zwebp_predictor_no_unused_row.py
+      - name: Verify X.509 RSA-PSS condition grouping
+        run: python3 tools/test_zx509_pss_condition_grouping.py
 
       - name: Install build and QEMU tools
         run: |
