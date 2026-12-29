@@ -852,3 +852,8 @@ Latest main: `20993f6bcfcd0edabaad294e19e549bbce9ab1f5`. Build #51367566893 and 
 Main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` remains blocked by the browser-header compile regression (Build #2936); Stage 1 #1357 was cancelled. PR #109 fixes the stale include and subsequent native compiler findings, but its Build #2994 reaches `make check` and fails on an unparenthesized RSA-PSS `&&` within `||` at `zx509.c:610`. QEMU, persistence and production ISO gates did not run. Stage 1 #1415 passed on the candidate, but is not full Build evidence.
 
 A narrowly scoped follow-up explicitly groups the RSA-PSS salt-length predicate, adds `tools/test_zx509_pss_condition_grouping.py`, and wires it into Build CI. It is committed to PR #109; fresh exact-head validation is pending. Keep the browser removal intact, preserve the existing desktop implementation, and do not weaken compiler warnings. The next acceptance point is a full candidate Build through QEMU/storage/ISO plus Stage 1, then post-merge main validation.
+
+
+## 2026-12-29 — candidate boot-recovery follow-up
+
+PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) fails at desktop-check because the host stress suite retains deleted browser APIs and a TLS test references a removed X.509 struct field. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passed but does not certify full Build/QEMU. Candidate correction removes the obsolete browser-only stress fixture, preserves remaining stress coverage, and asserts the TLS EC subject key separately from its RSA issuer signature algorithm. Exact-head Build/QEMU/storage/ISO and Stage 1 must pass before merge. Main remains build-blocked; no completion percentage change.
