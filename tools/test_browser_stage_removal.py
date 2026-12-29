@@ -19,3 +19,10 @@ if stale_include in text:
 if removed_header.exists():
     raise SystemExit("FAIL: browser.h unexpectedly exists; review Stage 7 removal")
 print("PASS: desktop umbrella has no dependency on removed browser interface")
+
+# The browser subsystem was removed; host stress tests must not retain its API.
+stress_test = ROOT / "userspace/desktop/tests/test_stress.c"
+stress_text = stress_test.read_text(encoding="utf-8")
+for stale in ("zd_browser", "stress_browser_cycles", "ZD_TAB_EV_"):
+    if stale in stress_text:
+        raise SystemExit(f"FAIL: removed browser API remains in {stress_test}: {stale}")
