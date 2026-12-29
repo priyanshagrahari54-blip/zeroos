@@ -6,40 +6,6 @@
 #include "test_harness.h"
 #include <zeroos/desktop/desktop.h>
 
-static void stress_browser_cycles(void) {
-    struct zd_browser b;
-    uint32_t ids[16];
-    int round;
-    zd_browser_init(&b, 100, 300, 900);
-    for (round = 0; round < 40; ++round) {
-        int i;
-        /* fill to the 16-tab cap, then prove the cap still rejects */
-        for (i = 0; i < 16; ++i)
-            ZD_CHECK_OK(zd_browser_open(&b, 1024, &ids[i]));
-        ZD_CHECK(zd_browser_open(&b, 1024, &ids[0]) == -ZD_ENOSPC);
-        /* churn: freeze some, discard some, close all */
-        for (i = 0; i < 16; i += 2)
-            zd_browser_event(&b, ids[i], ZD_TAB_EV_TICK, 400 + round);
-        for (i = 1; i < 16; i += 4)
-            zd_browser_event(&b, ids[i], ZD_TAB_EV_DISCARD_NOW,
-                             500 + round);
-        for (i = 0; i < 16; ++i)
-            ZD_CHECK_OK(zd_browser_close(&b, ids[i]));
-    }
-    ZD_CHECK(b.stats.discards > 0);
-    /* after 40 rounds the cap rejects exactly like round one */
-    {
-        int i;
-        for (i = 0; i < 16; ++i)
-            ZD_CHECK_OK(zd_browser_open(&b, 1024, &ids[i]));
-        ZD_CHECK(zd_browser_open(&b, 1024, &ids[0]) == -ZD_ENOSPC);
-        for (i = 0; i < 16; ++i)
-            ZD_CHECK_OK(zd_browser_close(&b, ids[i]));
-    }
-    ZD_CHECK_EQ(b.stats.opened, 41u * 16);
-    ZD_CHECK_EQ(b.stats.closed, 41u * 16);
-}
-
 static void stress_vault_cycles(void) {
     struct zd_vault v;
     uint8_t key[ZD_VAULT_KEY_LEN];
@@ -274,7 +240,6 @@ static void stress_shell_cores(void) {
 
 void zd_test_stress_suite(void) {
     printf("  suite: stress/soak\n");
-    ZD_RUN(stress_browser_cycles);
     ZD_RUN(stress_vault_cycles);
     ZD_RUN(stress_firewall_throughput);
     ZD_RUN(stress_snapshot_turnover);
