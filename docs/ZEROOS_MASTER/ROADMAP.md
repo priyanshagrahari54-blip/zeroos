@@ -227,3 +227,8 @@ Latest main Build #51367566893 and Stage 1 #51367565875 passed for `20993f6bcfcd
 4. After boot recovery: address SYS_WAIT/TLB/process lifecycle, journal and power-loss recovery, security findings, drivers and physical G560 evidence. Preserve existing desktop/UI work. Browser Stage 7 remains removed by design.
 
 No completion percentage is changed. Candidate source changes are not counted as merged or boot-certified.
+
+
+## 2026-12-29 — candidate boot-recovery follow-up
+
+PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) fails at desktop-check because the host stress suite retains deleted browser APIs and a TLS test references a removed X.509 struct field. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passed but does not certify full Build/QEMU. Candidate correction removes the obsolete browser-only stress fixture, preserves remaining stress coverage, and asserts the TLS EC subject key separately from its RSA issuer signature algorithm. Exact-head Build/QEMU/storage/ISO and Stage 1 must pass before merge. Main remains build-blocked; no completion percentage change.
