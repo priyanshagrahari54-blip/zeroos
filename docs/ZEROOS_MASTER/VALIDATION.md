@@ -1243,3 +1243,11 @@ Exact compiler diagnostic: `userspace/desktop/src/zx509.c:610:53: error: suggest
 Added `tools/test_zx509_pss_condition_grouping.py` and a Build workflow step. The regression requires the intended grouping and preserves the algorithm/salt rule. It has been committed to the PR #109 branch; execution on the new head is pending. No QEMU or ISO result is inferred from Stage 1.
 
 The earlier browser-header, String.replace initialization and WebP unused-local regressions remain in the same PR. Do not merge until one exact candidate head passes the full Build workflow through QEMU, storage persistence and production ISO/boot smoke, plus Stage 1.
+
+
+## 2026-12-29 — exact candidate validation
+
+- Main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` remains blocked: Build #2936 [51715179354](https://github.com/actions/runs/51715179354) fails on the stale deleted browser header before QEMU; Stage 1 #1357 [51715179408](https://github.com/actions/runs/51715179408) was cancelled.
+- PR #109 candidate `a9956a76d3993cadad4728ddd2cee7169d3b8c67`: Build #2984 [52210451863](https://github.com/actions/runs/52210451863) passes source regressions and native `make`, then fails in desktop-check because `test_stress.c` still uses removed `zd_browser` APIs and `test_ztls13.c` references the removed `zx509_cert.sig_is_ecdsa` member. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passes, but does not certify the failed Build or QEMU.
+- Candidate correction removes only the obsolete browser stress fixture and invocation while retaining all other stress suites. It also corrects the TLS EC-leaf assertion: the fixture's EC subject key is signed by an RSA root, so it checks `key_is_ec == 1` and `sig_alg == ZX509_SIG_RSA_PKCS1_SHA256`. Source regressions are wired into Build CI.
+- Candidate only; no QEMU, persistence or production ISO success is claimed. Require full exact-head Build through desktop-check/reproducible `make check`, QEMU/SMP/fault, AHCI+NVMe persistence, production ISO/boot smoke and Stage 1 before merge. No completion percentage change.
