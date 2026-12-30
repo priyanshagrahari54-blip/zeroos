@@ -18,7 +18,13 @@ if stale_include in text:
     raise SystemExit("FAIL: desktop umbrella still includes removed browser.h")
 if removed_header.exists():
     raise SystemExit("FAIL: browser.h unexpectedly exists; review Stage 7 removal")
-print("PASS: desktop umbrella has no dependency on removed browser interface")
+runner = ROOT / "userspace/desktop/tests/test_main.c"
+runner_text = runner.read_text(encoding="utf-8")
+for stale in ("zd_test_browser_suite", "zd_test_zbrowser_suite"):
+    if stale in runner_text:
+        raise SystemExit("FAIL: removed browser suite remains in " + str(runner) + ": " + stale)
+
+print("PASS: desktop umbrella and host test runner have no removed browser dependencies")
 
 # The browser subsystem was removed; host stress tests must not retain its API.
 stress_test = ROOT / "userspace/desktop/tests/test_stress.c"
