@@ -857,3 +857,8 @@ A narrowly scoped follow-up explicitly groups the RSA-PSS salt-length predicate,
 ## 2026-12-29 — candidate boot-recovery follow-up
 
 PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) fails at desktop-check because the host stress suite retains deleted browser APIs and a TLS test references a removed X.509 struct field. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passed but does not certify full Build/QEMU. Candidate correction removes the obsolete browser-only stress fixture, preserves remaining stress coverage, and asserts the TLS EC subject key separately from its RSA issuer signature algorithm. Exact-head Build/QEMU/storage/ISO and Stage 1 must pass before merge. Main remains build-blocked; no completion percentage change.
+
+
+## 2026-12-30 — current boot-gate blocker and browser-removal cleanup
+
+Current main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` has no fresh successful QEMU evidence: Build #2936 failed on the stale removed-browser header dependency and Stage 1 #1357 was cancelled. PR #109's next candidate built the native kernel but failed desktop host-test linking because two removed browser suite symbols remained in `test_main.c`. The candidate correction removes those stale references and adds regression coverage. See `VALIDATION.md` for exact run IDs and pending gates. The browser remains intentionally removed; desktop features other than the deleted browser suites are preserved. No stage completion percentage is changed.
