@@ -1251,3 +1251,16 @@ The earlier browser-header, String.replace initialization and WebP unused-local 
 - PR #109 candidate `a9956a76d3993cadad4728ddd2cee7169d3b8c67`: Build #2984 [52210451863](https://github.com/actions/runs/52210451863) passes source regressions and native `make`, then fails in desktop-check because `test_stress.c` still uses removed `zd_browser` APIs and `test_ztls13.c` references the removed `zx509_cert.sig_is_ecdsa` member. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passes, but does not certify the failed Build or QEMU.
 - Candidate correction removes only the obsolete browser stress fixture and invocation while retaining all other stress suites. It also corrects the TLS EC-leaf assertion: the fixture's EC subject key is signed by an RSA root, so it checks `key_is_ec == 1` and `sig_alg == ZX509_SIG_RSA_PKCS1_SHA256`. Source regressions are wired into Build CI.
 - Candidate only; no QEMU, persistence or production ISO success is claimed. Require full exact-head Build through desktop-check/reproducible `make check`, QEMU/SMP/fault, AHCI+NVMe persistence, production ISO/boot smoke and Stage 1 before merge. No completion percentage change.
+
+
+## 2026-12-30 — browser-removal test-runner regression
+
+| Gate | Exact head / run | Result |
+|---|---|---|
+| Main Build | `5665ecfd3dc222fc04c3fc120f28ea0192457e25` / #2936 [51715179354](https://github.com/actions/runs/51715179354) | FAIL — deleted `browser.h` still included by `desktop.h` |
+| Main Stage 1 | #1357 [51715179408](https://github.com/actions/runs/51715179408) | CANCELLED |
+| PR #109 Build | `8422ed9e5a44af149ac76b49c97df1ef138689ee` / #3007 [52436923395](https://github.com/actions/runs/52436923395) | FAIL — desktop test runner linked deleted browser suite symbols |
+| PR #109 Stage 1 | same candidate / [52436923185](https://github.com/actions/runs/52436923185) | PASS |
+| Corrected PR #109 head | `535ed6e32bcc8f8793c31e1c8095509fc3b48d15` | PENDING exact-head Build, QEMU, storage and ISO checks |
+
+The Build #3007 log shows `undefined reference to zd_test_browser_suite` and `undefined reference to zd_test_zbrowser_suite` from `userspace/desktop/tests/test_main.c`; `desktop-check` failed before QEMU. The correction removes only those obsolete declarations and invocations and extends the browser-removal regression to guard the host runner. A Stage 1 pass on the previous candidate does not validate the corrected head. Do not merge until full exact-head Build/QEMU/storage/production-ISO and Stage 1 pass. Physical hardware, 600-second scheduler soak, power-loss recovery, ACPI, installer/recovery and security audit findings remain independent gates.
