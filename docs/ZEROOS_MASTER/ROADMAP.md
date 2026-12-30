@@ -232,3 +232,13 @@ No completion percentage is changed. Candidate source changes are not counted as
 ## 2026-12-29 — candidate boot-recovery follow-up
 
 PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) fails at desktop-check because the host stress suite retains deleted browser APIs and a TLS test references a removed X.509 struct field. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passed but does not certify full Build/QEMU. Candidate correction removes the obsolete browser-only stress fixture, preserves remaining stress coverage, and asserts the TLS EC subject key separately from its RSA issuer signature algorithm. Exact-head Build/QEMU/storage/ISO and Stage 1 must pass before merge. Main remains build-blocked; no completion percentage change.
+
+
+## 2026-12-30 — restore the native build before downstream certification
+
+1. Validate PR #109's corrected desktop test runner: ensure deleted browser suite declarations/calls are absent while all retained desktop suites still link and run.
+2. Run exact-head reproducible Build, QEMU boot matrix, scheduler/fault certification, AHCI/NVMe persistence, production ISO/boot smoke and Stage 1. Merge only if all required gates pass.
+3. After main is green, prioritize kernel lifecycle (SYS_WAIT wrap safety, TLB shootdown and shared-memory revoke), then storage integrity and recovery, driver/security findings and physical G560 certification.
+4. Keep existing native desktop work intact; browser Stage 7 remains removed as requested. Do not treat host tests or documented plans as guest/hardware integration.
+
+No completion percentage increase; corrected candidate evidence is pending.
