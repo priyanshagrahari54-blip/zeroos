@@ -862,3 +862,11 @@ PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) f
 ## 2026-12-30 — current boot-gate blocker and browser-removal cleanup
 
 Current main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` has no fresh successful QEMU evidence: Build #2936 failed on the stale removed-browser header dependency and Stage 1 #1357 was cancelled. PR #109's next candidate built the native kernel but failed desktop host-test linking because two removed browser suite symbols remained in `test_main.c`. The candidate correction removes those stale references and adds regression coverage. See `VALIDATION.md` for exact run IDs and pending gates. The browser remains intentionally removed; desktop features other than the deleted browser suites are preserved. No stage completion percentage is changed.
+
+
+## 2026-12-31 — latest evidence and blocked integration
+
+- Main is still `5665ecfd3dc222fc04c3fc120f28ea0192457e25`; Build #2936 [51715179354](https://github.com/actions/runs/51715179354) fails on the removed-browser header dependency and Stage 1 #1357 [51715179408](https://github.com/actions/runs/51715179408) was cancelled.
+- PR #109 exact head `032ef4909dc65e7336ff99a97373e499a15d56e3`: Build #3028 [52664740879](https://github.com/actions/runs/52664740879) passes source-contract regressions, native build and ISO verifier, then fails because `build/desktop-tests` segfaults in `desktop-check`. Stage 1 #1449 [52664740865](https://github.com/actions/runs/52664740865) passes on that SHA. QEMU, fault/SMP, storage persistence and production ISO steps are skipped after the Build failure.
+- The browser-removal integration changes remain unmerged. Next action is to reproduce the desktop-test crash under sanitizer/debugger with unbuffered per-suite progress, fix its root cause and add a focused regression. Do not bypass desktop-check.
+- Preserve the existing desktop product and the intentional Stage 7 browser removal. Keep physical G560, power-loss recovery, ACPI, installer/recovery, scheduler soak, Stage 2 IPC and remaining security findings as separate open acceptance gates. No completion percentage changed.
