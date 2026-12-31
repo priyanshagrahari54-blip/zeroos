@@ -242,3 +242,13 @@ PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) f
 4. Keep existing native desktop work intact; browser Stage 7 remains removed as requested. Do not treat host tests or documented plans as guest/hardware integration.
 
 No completion percentage increase; corrected candidate evidence is pending.
+
+
+## 2026-12-31 — desktop test crash blocks native boot recovery
+
+1. Keep PR #109 unmerged. Its exact head `032ef4909dc65e7336ff99a97373e499a15d56e3` passes Stage 1 #1449 but Build #3028 fails at `desktop-check` when `build/desktop-tests` segfaults. QEMU, storage and production ISO gates are skipped.
+2. Reproduce the host-test crash with ASan/UBSan or a debugger, add unbuffered per-suite/test progress and retain a backtrace. Correct the first crashing implementation/test and add a regression; do not skip the suite or relax warnings.
+3. Once desktop-check and full `make check` pass, require the same candidate SHA to pass QEMU normal/NX-disabled/SMP4/failed-IPI diagnostics, AHCI+NVMe two-boot persistence, production ISO/boot smoke and Stage 1. Then merge and repeat validation on main.
+4. After the boot gate is restored, continue kernel/process lifecycle (SYS_WAIT and TLB), storage integrity/recovery, driver/security findings, physical G560/device certification and native desktop hardware integration. Browser Stage 7 remains removed by design.
+
+No completion percentage increase. Main is not currently boot-certified at its latest head; candidate changes are not merged or release-certified.
