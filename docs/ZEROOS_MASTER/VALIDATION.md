@@ -1264,3 +1264,18 @@ The earlier browser-header, String.replace initialization and WebP unused-local 
 | Corrected PR #109 head | `535ed6e32bcc8f8793c31e1c8095509fc3b48d15` | PENDING exact-head Build, QEMU, storage and ISO checks |
 
 The Build #3007 log shows `undefined reference to zd_test_browser_suite` and `undefined reference to zd_test_zbrowser_suite` from `userspace/desktop/tests/test_main.c`; `desktop-check` failed before QEMU. The correction removes only those obsolete declarations and invocations and extends the browser-removal regression to guard the host runner. A Stage 1 pass on the previous candidate does not validate the corrected head. Do not merge until full exact-head Build/QEMU/storage/production-ISO and Stage 1 pass. Physical hardware, 600-second scheduler soak, power-loss recovery, ACPI, installer/recovery and security audit findings remain independent gates.
+
+
+## 2026-12-31 — exact-head validation update
+
+| Gate | Exact revision / run | Result |
+|---|---|---|
+| Main Build | `5665ecfd3dc222fc04c3fc120f28ea0192457e25` / #2936 [51715179354](https://github.com/actions/runs/51715179354) | FAIL — stale deleted browser header; QEMU not reached |
+| Main Stage 1 | same head / #1357 [51715179408](https://github.com/actions/runs/51715179408) | CANCELLED |
+| PR #109 Build | `032ef4909dc65e7336ff99a97373e499a15d56e3` / #3028 [52664740879](https://github.com/actions/runs/52664740879) | FAIL — `build/desktop-tests` segmentation fault at `desktop-check` |
+| PR #109 Stage 1 | same head / #1449 [52664740865](https://github.com/actions/runs/52664740865) | PASS |
+| Candidate kernel verification / QEMU / SMP-fault / storage persistence / production ISO / boot smoke | PR #109 Build #3028 | SKIPPED after desktop-check failure |
+
+Build #3028 completed the source regression steps, native ZEROOS build and ISO verification. The clean reproducible `make check` then built `build/desktop-tests` successfully but the executable segfaulted (Makefile:111). No failure stack or last completed test was retained in the job log; the test output was buffered. The immediate diagnostic action is an ASan/UBSan or debugger run with unbuffered suite/test progress and a retained backtrace. Fix the crashing test or implementation, add a targeted regression, then rerun the complete exact-head Build and Stage 1. Do not merge PR #109 or count downstream QEMU/ISO gates as passed.
+
+The Stage 1 pass is exact-head but independent: it does not certify the failed desktop host suite. The earlier browser-header, String.replace, WebP, X.509 and deleted-browser-test-runner corrections are candidate changes only until full Build succeeds.
