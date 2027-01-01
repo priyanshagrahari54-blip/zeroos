@@ -252,3 +252,14 @@ No completion percentage increase; corrected candidate evidence is pending.
 4. After the boot gate is restored, continue kernel/process lifecycle (SYS_WAIT and TLB), storage integrity/recovery, driver/security findings, physical G560/device certification and native desktop hardware integration. Browser Stage 7 remains removed by design.
 
 No completion percentage increase. Main is not currently boot-certified at its latest head; candidate changes are not merged or release-certified.
+
+## 2027-01-01 — execution checkpoint
+
+1. **Unblock desktop host test:** diagnose the `build/desktop-tests` segmentation fault on PR #109 head `2aefbf8fb5a2af75db924a932ca7c9709982cca9`. Retrieve the core/diagnostic artifact or rerun with ASan/UBSan and unbuffered per-suite markers; fix only after the crashing suite and stack are identified; add a minimal reproducer.
+2. **Restore native Build:** keep PR #109 open until its complete reproducible `make check` / Build gate passes. Its Stage 1 #1454 pass does not override Build #3033 failure.
+3. **Boot certification:** on the exact passing candidate SHA, require QEMU normal/NX-disabled/SMP4/failed-IPI, AHCI/NVMe two-boot persistence, production ISO and boot smoke. Then repeat on post-merge main.
+4. **Kernel lifecycle and storage:** rebase/consolidate existing SYS_WAIT/process PRs #100/#103, TLB PRs #89/#93, GPT consistency PRs #86/#90/#94/#98, and ISO extent PRs #96/#99 against the new main. Avoid parallel duplicate fixes.
+5. **Drivers/security/recovery/desktop:** validate G560 PR #107, display PR #83, audit PR #80, ACPI/repo-hygiene PR #78, and recovery/power-loss requirements with explicit QEMU versus physical-hardware evidence.
+6. **Product scope:** preserve the full Stage 0–10 requirements and existing native desktop work. Stage 7 browser removal remains intentional; do not restore a browser dependency. No stage completion percentage is increased by documentation or partial CI.
+
+Current main Build #2929 and Stage 1 #1350 fail before QEMU. PR #109 Stage 1 #1454 passes, but PR Build #3033 fails in desktop host tests. Production bootability is therefore unverified on current main and candidate.
