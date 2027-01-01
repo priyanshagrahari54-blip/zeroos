@@ -1279,3 +1279,18 @@ The Build #3007 log shows `undefined reference to zd_test_browser_suite` and `un
 Build #3028 completed the source regression steps, native ZEROOS build and ISO verification. The clean reproducible `make check` then built `build/desktop-tests` successfully but the executable segfaulted (Makefile:111). No failure stack or last completed test was retained in the job log; the test output was buffered. The immediate diagnostic action is an ASan/UBSan or debugger run with unbuffered suite/test progress and a retained backtrace. Fix the crashing test or implementation, add a targeted regression, then rerun the complete exact-head Build and Stage 1. Do not merge PR #109 or count downstream QEMU/ISO gates as passed.
 
 The Stage 1 pass is exact-head but independent: it does not certify the failed desktop host suite. The earlier browser-header, String.replace, WebP, X.509 and deleted-browser-test-runner corrections are candidate changes only until full Build succeeds.
+
+## 2027-01-01 — current exact-head validation
+
+| Revision | Check | Evidence | Result |
+|---|---|---|---|
+| `5665ecfd3dc222fc04c3fc120f28ea0192457e25` (`main`) | Build #2929 | [run](https://github.com/actions/runs/51623653829); fails compiling `session_probe.elf` because `desktop.h:25` includes deleted `browser.h` | FAIL |
+| same `main` | Stage 1 #1350 | [run](https://github.com/actions/runs/51623653869) | FAIL |
+| `2aefbf8fb5a2af75db924a932ca7c9709982cca9` (PR #109 head) | Source regressions + native kernel build | [Build #3033](https://github.com/actions/runs/52887696667); all preceding steps succeeded | PASS |
+| same PR head | `desktop-check` host executable | Build #3033; `build/desktop-tests` exits via segmentation fault | FAIL |
+| same PR head | Stage 1 scheduler | [#1454](https://github.com/actions/runs/52887696537) | PASS |
+| same PR head | QEMU / SMP / fault / storage persistence / production ISO / boot smoke | Build #3033 stopped before these steps | NOT RUN |
+
+Build #3033 uploaded [zeroos-boot-diagnostics artifact](https://github.com/actions/runs/52887696667/artifacts/18297589812). The workflow log does not expose a stack trace or identify the final desktop suite reached. Root cause remains unknown. Do not infer QEMU/ISO success from the Stage 1 pass or native kernel compilation. Next check: retrieve the core/diagnostic artifact or rerun `desktop-tests` with ASan/UBSan and unbuffered per-suite markers; then reproduce and fix the identified fault.
+
+Main branch protection currently reports `protected=false` and no required status checks. Merge remains blocked until PR #109 full Build passes and post-merge main Build + Stage 1 + QEMU/persistence/ISO gates pass.
