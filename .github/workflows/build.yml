@@ -122,6 +122,17 @@ jobs:
       - name: Verify kernel formatter integer and width bounds
         run: make kstring-test
 
+      - name: Verify removed browser header has no desktop dependency
+        run: python3 tools/test_browser_stage_removal.py
+      - name: Verify JavaScript String.replace length initialization
+        run: python3 tools/test_zjs_replace_lengths_init.py
+      - name: Verify WebP inverse predictor warning regression
+        run: python3 tools/test_zwebp_predictor_no_unused_row.py
+      - name: Verify X.509 RSA-PSS condition grouping
+        run: python3 tools/test_zx509_pss_condition_grouping.py
+      - name: Verify TLS EC-leaf certificate metadata assertion
+        run: python3 tools/test_ztls13_ec_leaf_metadata.py
+
       - name: Install build and QEMU tools
         run: |
           sudo apt-get update

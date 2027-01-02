@@ -606,9 +606,9 @@ int zx509_parse(struct zx509_cert *out, const uint8_t *der, uint32_t len) {
         if (parse_sig_algid(&alg, &inner_alg, &inner_salt) != 0)
             return -ZD_EINVAL;
         if (inner_alg != out->sig_alg ||
-            (inner_alg == ZX509_SIG_RSA_PSS_SHA256 ||
-             inner_alg == ZX509_SIG_RSA_PSS_SHA384) &&
-                inner_salt != out->pss_salt_len)
+            ((inner_alg == ZX509_SIG_RSA_PSS_SHA256 ||
+              inner_alg == ZX509_SIG_RSA_PSS_SHA384) &&
+             inner_salt != out->pss_salt_len))
             return -ZD_EINVAL;
     }
     /* issuer Name (keep TLV) */

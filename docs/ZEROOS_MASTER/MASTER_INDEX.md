@@ -1,3 +1,11 @@
+## 2026-12-25 — build integration blocker after Stage 7 browser removal
+
+Latest main is `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build #51623653829 and Stage 1 #51623653869 both fail before QEMU because `desktop.h` still includes the deleted browser public header. The detailed compiler error and remediation are recorded in `ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md` and `VALIDATION.md`.
+
+PR #109 proposes the minimal correction plus a regression test wired into both workflows. Its CI was not yet available at this checkpoint. Do not count QEMU, ISO or storage gates as passed for this revision.
+
+Keep browser removal as the product decision reflected in main; do not restore the removed browser. Remove stale compile-time references instead. Existing desktop/UI work remains in scope and must be preserved.
+
 ## 2026-12-22 — current main evidence and engineering queue
 
 - Reviewed main `99910bbb307842ca1e0107047267b23ab12d2c5d`. Build #2658 [50718284258](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284258) and Stage 1 Scheduler #1079 [50718284301](https://github.com/priyanshagrahari54-blip/zeroos/actions/runs/50718284301) are exact-head SUCCESS. Build job steps include native x86-64, reproducible release, kernel/ISO verification, QEMU boot, scheduler fault diagnostics, AHCI/NVMe two-boot persistence, production ISO/smoke and release publication.
@@ -819,3 +827,61 @@ Latest main documentation HEAD `1a947f8343055f2578470c3103924e66d5f20757` is bac
 ## 2026-12-24 evidence checkpoint
 
 Latest main: `20993f6bcfcd0edabaad294e19e549bbce9ab1f5`. Build #51367566893 and Stage 1 #51367565875 passed; Build's QEMU boot, storage persistence, production ISO and smoke steps passed. GitHub-release publication was skipped; no stable ISO digest or QEMU milestone count is asserted. SYS_WAIT D-47 remains a code-level kernel risk; PR #100's candidate branch is 63 commits behind current main and is not safe to merge. See [Current Implementation Status](ZEROOS_CURRENT_IMPLEMENTATION_STATUS.md), [Validation](VALIDATION.md), and [Roadmap](ROADMAP.md) for the dated evidence and required next steps. Open proposals PR #106 and #107 are not counted as merged or physically certified. No completion percentage changed.
+
+
+## 2026-12-26 — current-main build blocker and candidate follow-up
+
+- Latest main remains `5665ecfd3dc222fc04c3fc120f28ea0192457e25`. Build run [#2936](https://github.com/actions/runs/51715179354) fails in `Build ZEROOS` at `userspace/desktop/include/zeroos/desktop/desktop.h:25:10`: deleted `zeroos/desktop/browser.h` is still included; `build/session_probe.elf` is not produced. The matching Stage 1 run #1357 was cancelled before checkout/build. QEMU, persistence and ISO stages were not reached.
+- PR #109 removes the stale include and adds `tools/test_browser_stage_removal.py`. Candidate Build #2946 reached `make check`, proving the deleted-header blocker is cleared, but then failed at `desktop-check`: GCC `-Werror=maybe-uninitialized` reports `an` may be used uninitialized in `ZJS_BM_STR_REPLACE` (`userspace/desktop/src/zjs_vm.c:2220/2054`). Candidate Stage 1 #1367 passed on the earlier PR head; it is not evidence for the follow-up commits.
+- Follow-up candidate commits initialize both String.replace length outputs before `bm_str`, add `tools/test_zjs_replace_lengths_init.py`, and run that regression in the Build workflow. This is a narrow compile-correctness fix; it does not restore the removed browser or alter desktop UI.
+- New candidate push Build #2978 and Stage 1 #1399 were queued/in progress at documentation time. Do not claim candidate success until both finish. QEMU, storage persistence, production ISO and smoke must run on the exact passing candidate head before merge. Main remains build-blocked; no completion percentage increase.
+- Separate cleanup warning remains: checkout post-job cleanup reports `No url found for submodule path '.claude/worktrees/hardening-mem-safety' in .gitmodules`. It is not the compiler failure, but repository hygiene must be corrected and validated independently.
+
+
+## 2026-12-27 — follow-up compile blocker in WebP predictor
+
+- Current main remains `5665ecfd3dc222fc04c3fc120f28ea0192457e25`; Build #51715179354 fails before QEMU on the stale `desktop.h` browser include. Stage 1 #51715179408 was cancelled. No QEMU, storage persistence or production ISO evidence exists for this main head.
+- PR #109 candidate head `60daa22e72d7e6257fbb04b051cdaf0722bda16e` clears the browser-header error and the earlier String.replace warning, but exact Build run [#51889095901](https://github.com/actions/runs/51889095901) still fails during `make check` / `desktop-check`: `userspace/desktop/src/zwebp.c:559:15: error: unused variable 'row' [-Werror=unused-variable]`. Exact Stage 1 run [#51889095907](https://github.com/actions/runs/51889095907) passes scheduler certification, but does not execute the full desktop check or certify QEMU/ISO.
+- Narrow follow-up removes only the unused local `row` declaration from `zw_inverse_predictor()`, adds `tools/test_zwebp_predictor_no_unused_row.py`, and wires the regression into Build CI. No warning flags are weakened; WebP behavior is unchanged.
+- This new follow-up is candidate-only until its own Build and Stage 1 runs finish. Require the Build workflow's `make check`, QEMU boot, SMP/fault gates, AHCI/NVMe persistence, production ISO and boot smoke to pass on one exact candidate SHA before merging. The main branch remains build-blocked; no completion percentage increase.
+- Other release blockers remain: malformed worktree submodule cleanup warning; SYS_WAIT finite-timeout wraparound; TLB/SMP and scheduler soak; storage journal/power-loss recovery; physical G560/device certification; ACPI S5/suspend-resume; installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; audit findings D-05, D-34 and D-41; required branch protection and stable release digest verification.
+
+
+## 2026-12-28 — current boot recovery candidate blocked by X.509 warning
+
+Main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` remains blocked by the browser-header compile regression (Build #2936); Stage 1 #1357 was cancelled. PR #109 fixes the stale include and subsequent native compiler findings, but its Build #2994 reaches `make check` and fails on an unparenthesized RSA-PSS `&&` within `||` at `zx509.c:610`. QEMU, persistence and production ISO gates did not run. Stage 1 #1415 passed on the candidate, but is not full Build evidence.
+
+A narrowly scoped follow-up explicitly groups the RSA-PSS salt-length predicate, adds `tools/test_zx509_pss_condition_grouping.py`, and wires it into Build CI. It is committed to PR #109; fresh exact-head validation is pending. Keep the browser removal intact, preserve the existing desktop implementation, and do not weaken compiler warnings. The next acceptance point is a full candidate Build through QEMU/storage/ISO plus Stage 1, then post-merge main validation.
+
+
+## 2026-12-29 — candidate boot-recovery follow-up
+
+PR #109 Build #2984 [52210451863](https://github.com/actions/runs/52210451863) fails at desktop-check because the host stress suite retains deleted browser APIs and a TLS test references a removed X.509 struct field. Stage 1 #1428 [52210451963](https://github.com/actions/runs/52210451963) passed but does not certify full Build/QEMU. Candidate correction removes the obsolete browser-only stress fixture, preserves remaining stress coverage, and asserts the TLS EC subject key separately from its RSA issuer signature algorithm. Exact-head Build/QEMU/storage/ISO and Stage 1 must pass before merge. Main remains build-blocked; no completion percentage change.
+
+
+## 2026-12-30 — current boot-gate blocker and browser-removal cleanup
+
+Current main `5665ecfd3dc222fc04c3fc120f28ea0192457e25` has no fresh successful QEMU evidence: Build #2936 failed on the stale removed-browser header dependency and Stage 1 #1357 was cancelled. PR #109's next candidate built the native kernel but failed desktop host-test linking because two removed browser suite symbols remained in `test_main.c`. The candidate correction removes those stale references and adds regression coverage. See `VALIDATION.md` for exact run IDs and pending gates. The browser remains intentionally removed; desktop features other than the deleted browser suites are preserved. No stage completion percentage is changed.
+
+
+## 2026-12-31 — latest evidence and blocked integration
+
+- Main is still `5665ecfd3dc222fc04c3fc120f28ea0192457e25`; Build #2936 [51715179354](https://github.com/actions/runs/51715179354) fails on the removed-browser header dependency and Stage 1 #1357 [51715179408](https://github.com/actions/runs/51715179408) was cancelled.
+- PR #109 exact head `032ef4909dc65e7336ff99a97373e499a15d56e3`: Build #3028 [52664740879](https://github.com/actions/runs/52664740879) passes source-contract regressions, native build and ISO verifier, then fails because `build/desktop-tests` segfaults in `desktop-check`. Stage 1 #1449 [52664740865](https://github.com/actions/runs/52664740865) passes on that SHA. QEMU, fault/SMP, storage persistence and production ISO steps are skipped after the Build failure.
+- The browser-removal integration changes remain unmerged. Next action is to reproduce the desktop-test crash under sanitizer/debugger with unbuffered per-suite progress, fix its root cause and add a focused regression. Do not bypass desktop-check.
+- Preserve the existing desktop product and the intentional Stage 7 browser removal. Keep physical G560, power-loss recovery, ACPI, installer/recovery, scheduler soak, Stage 2 IPC and remaining security findings as separate open acceptance gates. No completion percentage changed.
+
+## 2027-01-01 — current build and boot evidence
+
+Main `5665ecfd3dc222fc04c3fc120f28ea0192457e25`: Build [#2929](https://github.com/actions/runs/51623653829) and Stage 1 [#1350](https://github.com/actions/runs/51623653869) failed. Build's exact blocker is the stale deleted-browser header include in `desktop.h:25`. PR #109 head `2aefbf8fb5a2af75db924a932ca7c9709982cca9` removes that dependency and passes its source regressions/native kernel build, and Stage 1 [#1454](https://github.com/actions/runs/52887696537) passes; however Build [#3033](https://github.com/actions/runs/52887696667) fails because `build/desktop-tests` segfaults. QEMU, storage persistence and production ISO/boot smoke were skipped. The segfault root cause is not yet known. Do not merge or count candidate boot evidence. See current status and VALIDATION.md for exact details.
+
+
+## 2027-01-02 — exact-head CI recheck; desktop host-test crash remains the blocker
+
+- Latest main is still `5665ecfd3dc222fc04c3fc120f28ea0192457e25` (merge of PR #108). Exact push Build #2936 [51715179354](https://github.com/actions/runs/51715179354) fails before QEMU at `userspace/desktop/include/zeroos/desktop/desktop.h:25:10` because the intentionally removed `zeroos/desktop/browser.h` is still included. Stage 1 #1357 [51715179408](https://github.com/actions/runs/51715179408) was cancelled. No main-head QEMU, storage-persistence or production-ISO evidence exists.
+- PR #109 is open, unmerged, mergeable, and currently points to `bab81c4023b7192fcb4c96e4cf3d90e8f90f4dfa` on `fix/remove-stale-browser-umbrella-include`. Exact PR-head Build #3040 [53081819036](https://github.com/actions/runs/53081819036) completes source regressions and native kernel build, then fails in the reproducible `make check` gate when `build/desktop-tests` segfaults. The job log confirms the failure at `Makefile:111: desktop-check`; no test-suite progress/backtrace is emitted, so the crashing suite and root cause are not established. The QEMU, fault/SMP, storage-persistence and production ISO/smoke steps are skipped after this failure.
+- Exact PR-head Stage 1 #1461 [53081819006](https://github.com/actions/runs/53081819006) passes the native kernel build and Stage 1 scheduler certification. This does not override the failed full Build and is not QEMU boot evidence.
+- The PR branch's `test_main.c` has removed the obsolete browser suite declarations/calls; the source regression is present. Do not repeat the earlier claim that the latest head still links deleted browser suite symbols. The current failure is a runtime segmentation fault in the desktop host-test executable.
+- No speculative runtime patch is committed: the available log does not identify the faulting suite or stack. Next concrete action: change the test harness to flush each suite marker (or run the binary with stdout unbuffered), rerun `make desktop-check` under ASan/UBSan and a debugger, capture the last suite/backtrace, then fix that specific defect and add a reproducer. Do not remove suites, weaken assertions or bypass `desktop-check`.
+- Open release blockers remain: main Build/QEMU/ISO freshness; PR #109 desktop-test crash; 600-second four-vCPU scheduler soak; physical Lenovo G560/device certification; interrupted-write and real power-loss recovery; ACPI S5/suspend-resume; standalone installer/recovery media; physical desktop display/input; Stage 2 IPC lifecycle; remaining security findings D-05, D-34 and D-41; branch protection/required checks; stable release artifact digest verification. PR #107's G560 stack and PR #78's ACPI/package/repository-hygiene work remain open proposals, not merged physical certification.
+- Preserve the deliberate Stage 7 browser removal and all other desktop/product requirements. No completion percentage increase. Implemented code, host tests, QEMU evidence and physical-hardware certification remain separate evidence classes.

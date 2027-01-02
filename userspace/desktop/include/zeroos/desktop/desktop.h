@@ -22,7 +22,6 @@
 #include <zeroos/desktop/compositor.h>
 #include <zeroos/desktop/display.h>
 #include <zeroos/desktop/automation.h>
-#include <zeroos/desktop/browser.h>
 #include <zeroos/desktop/ai.h>
 #include <zeroos/desktop/bar.h>
 #include <zeroos/desktop/launcher.h>

@@ -556,7 +556,6 @@ static void zw_inverse_predictor(struct zw_xform *t, uint32_t *img) {
     int tiles_per_row = (w + tile_w - 1) >> t->bits;
     uint32_t *modes = t->data;
     int x, y;
-    uint32_t *row;
     /* first row */
     img[0] = zw_add_pix(img[0], 0xff000000u); /* predictor 0 = BLACK */
     for (x = 1; x < w; ++x)
